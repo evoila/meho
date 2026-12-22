@@ -25,6 +25,11 @@ import (
 // WebhookURLEnvVar supplies the webhook address without putting it in argv.
 const WebhookURLEnvVar = "MEHO_CHAT_WEBHOOK_URL"
 
+const (
+	maxChannelListPages     = 500
+	maxWebhookURLStdinBytes = 4096
+)
+
 const notificationsHelp = "Manage the shared chat channels (Slack, Teams Workflows or " +
 	"Mattermost) for the notice \"An approval waits\". You need the tenant_admin role; " +
 	"a machine login cannot use these commands.\n\n" +
@@ -70,10 +75,17 @@ func newNotificationsListCmd() *cobra.Command {
 			}
 			items := []api.ChatopsChannelRead{}
 			params := &api.ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams{}
-			for {
+			seen := map[string]struct{}{"": {}}
+			for page := 0; ; page++ {
 				resp, err := client.ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetWithResponse(cmd.Context(), params)
 				if err != nil {
 					return routeChannelError(cmd, url, err, f.jsonOut)
+				}
+				if resp.StatusCode() != http.StatusOK {
+					return routeChannelError(cmd, url, &httpResponseError{resp.StatusCode(), resp.Body}, f.jsonOut)
+				}
+				if err := validateChannelListPage(resp.Body); err != nil {
+					return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), f.jsonOut)
 				}
 				if resp.JSON200 == nil {
 					return routeChannelError(cmd, url, &httpResponseError{resp.StatusCode(), resp.Body}, f.jsonOut)
@@ -83,9 +95,10 @@ func newNotificationsListCmd() *cobra.Command {
 				if next == nil {
 					break
 				}
-				if params.Cursor != nil && *next == *params.Cursor {
+				if _, dup := seen[*next]; dup || page+1 >= maxChannelListPages {
 					return output.RenderError(cmd.ErrOrStderr(), output.Unexpected("the list of chat channels does not end"), f.jsonOut)
 				}
+				seen[*next] = struct{}{}
 				params.Cursor = next
 			}
 			if f.jsonOut {
@@ -125,7 +138,11 @@ func newNotificationsAddCmd() *cobra.Command {
 			if minRisk != "" {
 				body["min_risk_level"] = minRisk
 			}
-			url, client, payload, err := channelBody(cmd, &f, body, true)
+			payload, err := channelBody(cmd, &f, body, true)
+			if err != nil {
+				return err
+			}
+			url, client, err := runsClient(cmd, f.backplane, f.jsonOut)
 			if err != nil {
 				return err
 			}
@@ -152,7 +169,7 @@ func newNotificationsUpdateCmd() *cobra.Command {
 	var enabled, newURL bool
 	cmd := channelCmd(&f, "update <channel-id>", "Change a chat channel",
 		"update changes only what you name. To change the product, delete the channel and add it again.",
-		func(cmd *cobra.Command, _ string, _ *api.AuthedClient, id uuid.UUID) error {
+		func(cmd *cobra.Command, url string, client *api.AuthedClient, id uuid.UUID) error {
 			body := map[string]any{}
 			if cmd.Flags().Changed("label") {
 				body["label"] = label
@@ -166,7 +183,7 @@ func newNotificationsUpdateCmd() *cobra.Command {
 					body["min_risk_level"] = nil
 				}
 			}
-			url, client, payload, err := channelBody(cmd, &f, body, newURL)
+			payload, err := channelBody(cmd, &f, body, newURL)
 			if err != nil {
 				return err
 			}
@@ -250,11 +267,53 @@ func channelCmd(f *notificationFlags, use, short, long string,
 	return cmd
 }
 
+// validateChannelListPage checks that an HTTP 200 list body is a single JSON
+// object with an "items" array and an explicit "next_cursor" (string or null).
+func validateChannelListPage(body []byte) error {
+	const invalidMsg = "unexpected response for chat channels list"
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var obj map[string]json.RawMessage
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return errors.New(invalidMsg)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New(invalidMsg)
+	}
+	rawItems, ok := obj["items"]
+	if !ok {
+		return errors.New(invalidMsg)
+	}
+	trimmedItems := bytes.TrimSpace(rawItems)
+	if len(trimmedItems) == 0 || trimmedItems[0] != '[' {
+		return errors.New(invalidMsg)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmedItems, &items); err != nil || items == nil {
+		return errors.New(invalidMsg)
+	}
+	rawNext, ok := obj["next_cursor"]
+	if !ok {
+		return errors.New(invalidMsg)
+	}
+	trimmedNext := bytes.TrimSpace(rawNext)
+	if !bytes.Equal(trimmedNext, []byte("null")) {
+		if len(trimmedNext) == 0 || trimmedNext[0] != '"' {
+			return errors.New(invalidMsg)
+		}
+		var next string
+		if err := json.Unmarshal(trimmedNext, &next); err != nil {
+			return errors.New(invalidMsg)
+		}
+	}
+	return nil
+}
+
 // channelBody adds the webhook address to body when withURL is set, and
-// returns the client with the encoded body.
-func channelBody(cmd *cobra.Command, f *notificationFlags, body map[string]any, withURL bool) (string, *api.AuthedClient, io.Reader, error) {
-	fail := func(err error) (string, *api.AuthedClient, io.Reader, error) {
-		return "", nil, nil, output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), f.jsonOut)
+// returns the encoded JSON body.
+func channelBody(cmd *cobra.Command, f *notificationFlags, body map[string]any, withURL bool) (io.Reader, error) {
+	fail := func(err error) (io.Reader, error) {
+		return nil, output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), f.jsonOut)
 	}
 	if withURL {
 		address, err := readWebhookURL(cmd)
@@ -270,8 +329,7 @@ func channelBody(cmd *cobra.Command, f *notificationFlags, body map[string]any, 
 	if err != nil {
 		return fail(errors.New("the request could not be encoded"))
 	}
-	url, client, err := runsClient(cmd, f.backplane, f.jsonOut)
-	return url, client, bytes.NewReader(payload), err
+	return bytes.NewReader(payload), nil
 }
 
 // readWebhookURL reads the address from the environment, a hidden prompt or
@@ -289,9 +347,12 @@ func readWebhookURL(cmd *cobra.Command) (string, error) {
 			}
 			address = string(raw)
 		} else {
-			line, err := bufio.NewReader(in).ReadString('\n')
+			line, err := bufio.NewReader(io.LimitReader(in, maxWebhookURLStdinBytes+1)).ReadString('\n')
 			if err != nil && !errors.Is(err, io.EOF) {
 				return "", errors.New("the webhook address could not be read")
+			}
+			if len(line) > maxWebhookURLStdinBytes {
+				return "", errors.New("the webhook address is too long")
 			}
 			address = line
 		}

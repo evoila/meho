@@ -6,6 +6,7 @@ package approvals
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -121,13 +122,118 @@ func TestNotificationsListReadsEveryPage(t *testing.T) {
 }
 
 func TestNotificationsListStopsWhenThePagesDoNotEnd(t *testing.T) {
-	_, _, err := runNotifications(t, map[string]mockHandler{
-		"GET " + channelsPath: func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(t, w, http.StatusOK, map[string]any{"items": []any{}, "next_cursor": "same"})
-		},
-	}, "", "list")
-	if err == nil {
-		t.Error("want an error for a list that does not end")
+	t.Run("same cursor", func(t *testing.T) {
+		out, _, err := runNotifications(t, map[string]mockHandler{
+			"GET " + channelsPath: func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, http.StatusOK, map[string]any{"items": []any{}, "next_cursor": "same"})
+			},
+		}, "", "list")
+		if err == nil || out != "" {
+			t.Errorf("want error and empty stdout, got err=%v out=%q", err, out)
+		}
+	})
+	t.Run("cursor cycle", func(t *testing.T) {
+		out, _, err := runNotifications(t, map[string]mockHandler{
+			"GET " + channelsPath: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Query().Get("cursor") {
+				case "":
+					writeJSON(t, w, http.StatusOK, map[string]any{"items": []any{channelJSON("first")}, "next_cursor": "c1"})
+				case "c1":
+					writeJSON(t, w, http.StatusOK, map[string]any{"items": []any{channelJSON("second")}, "next_cursor": "c2"})
+				default:
+					writeJSON(t, w, http.StatusOK, map[string]any{"items": []any{}, "next_cursor": "c1"})
+				}
+			},
+		}, "", "list")
+		if err == nil || out != "" {
+			t.Errorf("want error and empty stdout on cycle, got err=%v out=%q", err, out)
+		}
+	})
+	t.Run("max pages cap", func(t *testing.T) {
+		calls := 0
+		out, _, err := runNotifications(t, map[string]mockHandler{
+			"GET " + channelsPath: func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				writeJSON(t, w, http.StatusOK, map[string]any{"items": []any{}, "next_cursor": fmt.Sprintf("c%d", calls)})
+			},
+		}, "", "list")
+		if err == nil || out != "" || calls != maxChannelListPages {
+			t.Errorf("want error after %d pages and empty stdout, got calls=%d err=%v out=%q", maxChannelListPages, calls, err, out)
+		}
+	})
+}
+
+func TestNotificationsListRejectsMalformedPages(t *testing.T) {
+	malformedBodies := map[string]string{
+		"null":                `null`,
+		"array":               `[]`,
+		"primitive":           `"ok"`,
+		"trailing_garbage":    `{"items": [], "next_cursor": null} {}`,
+		"empty_object":        `{}`,
+		"items_null":          `{"items": null, "next_cursor": null}`,
+		"items_object":        `{"items": {}, "next_cursor": null}`,
+		"missing_next_cursor": `{"items": []}`,
+		"next_cursor_number":  `{"items": [], "next_cursor": 123}`,
+		"next_cursor_bool":    `{"items": [], "next_cursor": true}`,
+		"next_cursor_object":  `{"items": [], "next_cursor": {}}`,
+		"next_cursor_array":   `{"items": [], "next_cursor": []}`,
+	}
+	for name, body := range malformedBodies {
+		t.Run("validator/"+name, func(t *testing.T) {
+			if err := validateChannelListPage([]byte(body)); err == nil {
+				t.Errorf("validateChannelListPage(%s): want error, got nil", body)
+			}
+		})
+		t.Run("first_page/"+name, func(t *testing.T) {
+			out, _, err := runNotifications(t, map[string]mockHandler{
+				"GET " + channelsPath: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(body))
+				},
+			}, "", "list")
+			if err == nil || out != "" {
+				t.Errorf("first page %s: want error and empty stdout, got err=%v out=%q", name, err, out)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"null", `null`},
+		{"empty_object", `{}`},
+		{"missing_next_cursor", `{"items": []}`},
+		{"items_null", `{"items": null, "next_cursor": null}`},
+		{"next_cursor_number", `{"items": [], "next_cursor": 123}`},
+	} {
+		t.Run("second_page/"+tc.name, func(t *testing.T) {
+			out, _, err := runNotifications(t, map[string]mockHandler{
+				"GET " + channelsPath: func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("cursor") == "" {
+						writeJSON(t, w, http.StatusOK, map[string]any{"items": []any{channelJSON("first-page-row")}, "next_cursor": "c2"})
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				},
+			}, "", "list")
+			if err == nil {
+				t.Fatalf("second page %s: want error, got nil (stdout=%q)", tc.name, out)
+			}
+			if out != "" || strings.Contains(out, "first-page-row") {
+				t.Errorf("second page %s: must not print page-1 rows on failure, got stdout=%q", tc.name, out)
+			}
+		})
+	}
+}
+
+func TestNotificationsAddRejectsOversizedStdin(t *testing.T) {
+	oversized := webhookURL + "/" + strings.Repeat("a", maxWebhookURLStdinBytes) + "\n"
+	out, _, err := runNotifications(t, nil, oversized, "add", "--label", "Ops room", "--provider", "slack")
+	if err == nil || out != "" {
+		t.Errorf("oversized stdin: want error and empty stdout, got err=%v out=%q", err, out)
 	}
 }
 

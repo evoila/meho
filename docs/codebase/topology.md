@@ -1080,6 +1080,34 @@ rows were excluded. `kind=edges` rows carry `relation_class` and
 `freshness`. The REST routes return the new model fields but keep their
 own shape; they do not take `direction` or `relation_class` yet.
 
+### Groups, parents and assets (`topology/grouping.py`)
+
+`load_topology_grouping(session, tenant_id)` reads the whole live graph of
+one tenant and answers three questions once, for every view. A view draws
+the result and does not work out groups or parents itself.
+
+| Question | Rule |
+|---|---|
+| Which group is a node in? | The one of its `target_id` (the UUID, never the name and never `source_scope`). The target's own `global` node is in that group and listed in `target_node_ids`. A node without a target of this tenant is in *Unassigned* (`target_id` is `None`). |
+| What is it inside of? | `belongs-to` (containment) gives a parent. `runs-on` (placement) gives a host, never a parent. `parent_ids` lists every parent. `parent_id` is set only when there is exactly one and the chain above it ends. |
+| How many real things are there? | Nodes joined by `same-as` share one `asset_id` and count once in `asset_count`. An asset that two targets report counts in both groups, so group counts can add up to more than the total. |
+
+`parent_state` says why `parent_id` is set or not: `one`, `none`, `many`,
+`loop` (the node is inside itself) or `missing` (an edge names a parent that
+is not in the live graph).
+
+Left out are `legacy:` nodes, nodes and edges the latest refresh no longer
+reported, edges with `superseded_by`, and, with `TOPOLOGY_ESTATE_GRAPH` off,
+the stitcher's edges. The result is never cut short, and a failed read
+raises.
+
+In `legacy` identity mode `target_id` names the last target that reported
+the node, so a node that two targets share is in the group of the last one.
+
+The console map takes its target names from `load_target_labels` in this
+module. It does not use the groups yet: `topology-graph.js` still joins
+nodes by the target name.
+
 ### Cycle safety
 
 The `CYCLE` clause makes PostgreSQL track the visited-node set per

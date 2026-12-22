@@ -48,7 +48,7 @@
   </label>
 {% endif %}
 {% for f in declared.fields %}
-  {% if f.kind == "boolean" %}
+  {% if f.kind == "boolean" and not f.required %}
     <label class="label cursor-pointer justify-start gap-3">
       <input type="hidden" name="{{ f.name }}" value="false" />
       <input
@@ -68,7 +68,18 @@
         {{ f.label }}
         {% if f.required %}<span class="text-error" aria-hidden="true">*</span>{% else %}<span class="text-subtle">(optional)</span>{% endif %}
       </span>
-      {% if f.kind == "choice" %}
+      {% if f.kind == "boolean" %}
+        <select
+          name="{{ f.name }}"
+          required
+          class="select select-bordered select-sm w-full {% if f.error %}select-error{% endif %}"
+          aria-label="{{ f.label }}"
+        >
+          <option value="" {% if not f.value %}selected{% endif %}>-</option>
+          <option value="true" {% if f.value == "true" %}selected{% endif %}>Yes</option>
+          <option value="false" {% if f.value == "false" %}selected{% endif %}>No</option>
+        </select>
+      {% elif f.kind == "choice" %}
         <select
           name="{{ f.name }}"
           {% if f.required %}required{% endif %}

@@ -1106,8 +1106,8 @@ register_mcp_tool(
                 "target": {
                     "type": ["string", "object", "null"],
                     "description": (
-                        'Target `name` from `list_targets`: `"<name>"` or '
-                        '`{"name": "<name>"}` (optional `fqdn` override). '
+                        'Target `name` from `list_targets`: `"<target-name>"` or '
+                        '`{"name": "<target-name>"}` (optional `fqdn` override). '
                         "Null for targetless ops."
                     ),
                     "minLength": 1,

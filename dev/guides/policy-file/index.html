@@ -3650,6 +3650,12 @@ Admin), set rules for agents, and set an outer limit for agents.</p>
 <li><strong>export</strong> the stored policy as a file,</li>
 <li>read the <strong>history</strong>: the last 20 imported files.</li>
 </ul>
+<p>Who may read the policy: an Admin of the tenant validates, exports and
+reads the history of the tenant's policy, the same people who may read the
+list of changed operations. A platform admin counts as an Admin when they
+sign in as a person. A service login with the Admin role may read it too;
+an agent login may not. Only a platform admin who signs in as a person
+reads the install's policy.</p>
 <div class="admonition note">
 <p class="admonition-title">On every install</p>
 <p>The policy file needs no setting. Every install takes the commands

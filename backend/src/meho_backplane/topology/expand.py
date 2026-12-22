@@ -83,6 +83,7 @@ __all__ = [
     "PlaceNotFoundError",
     "TopologyExpansion",
     "read_expansion",
+    "read_one_snapshot",
 ]
 
 DEFAULT_EXPAND_NODES: Final[int] = 150
@@ -103,8 +104,6 @@ GroupId = uuid.UUID | Literal["unassigned"]
 #:   :data:`MAX_EXPAND_EDGES` edges, and the rest was left out.
 ExpandLimit = Literal["page_limit", "changed", "edge_limit"]
 
-#: All statements of one answer see the same graph. Must be the first
-#: statement of the transaction. SQLite (the unit tests) has one writer.
 _ONE_SNAPSHOT_SQL: Final = sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
 
 #: Says what the encrypted text is for: other tokens use the same key.
@@ -189,6 +188,15 @@ class _Position:
     gap: ExpandLimit | None  #: Why the pages so far are not complete.
 
 
+async def read_one_snapshot(session: AsyncSession) -> None:
+    """Let all statements of this transaction see the same graph.
+
+    Must be the first statement. SQLite (the unit tests) has one writer.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(_ONE_SNAPSHOT_SQL)
+
+
 async def read_expansion(
     tenant_id: uuid.UUID,
     *,
@@ -211,8 +219,7 @@ async def read_expansion(
     start = _open_cursor(cursor, tenant_id, opened) if cursor is not None else None
 
     async with get_sessionmaker()() as session, session.begin():
-        if session.get_bind().dialect.name == "postgresql":
-            await session.execute(_ONE_SNAPSHOT_SQL)
+        await read_one_snapshot(session)
         labels = await load_target_labels(session, tenant_id)
         place, inside, part = await _load_inside(session, tenant_id, labels, group, parent_id)
         first = bisect_right(inside, start.after) if start else 0

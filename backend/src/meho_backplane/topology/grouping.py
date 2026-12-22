@@ -78,6 +78,7 @@ __all__ = [
     "TreePart",
     "TreePlace",
     "live_edge_conditions",
+    "live_node_conditions",
     "load_target_labels",
     "load_topology_grouping",
     "load_tree_part",
@@ -227,7 +228,7 @@ async def load_topology_grouping(session: AsyncSession, tenant_id: uuid.UUID) ->
     """Read the tenant's live graph and group it. A failed read raises."""
     node_rows = await session.execute(
         sa.select(GraphNode.id, GraphNode.kind, GraphNode.name, GraphNode.target_id)
-        .where(*_live_node_conditions(tenant_id))
+        .where(*live_node_conditions(tenant_id))
         .order_by(GraphNode.kind, GraphNode.name, GraphNode.id)
     )
     # After the nodes: the target of every node read above already exists.
@@ -270,7 +271,7 @@ async def load_tree_part(
         )
         .join(above, GraphNode.id == above.c.id)
         .outerjoin(GraphEdge, sa.and_(GraphEdge.from_node_id == GraphNode.id, contained))
-        .where(*_live_node_conditions(tenant_id))
+        .where(*live_node_conditions(tenant_id))
         .order_by(GraphNode.id, GraphEdge.id)
     )
     nodes: dict[uuid.UUID, _NodeRow] = {}
@@ -293,10 +294,11 @@ def nodes_in_group(
     else:
         of_tenant = sa.select(Target.id).where(Target.tenant_id == tenant_id)
         in_group = sa.or_(GraphNode.target_id.is_(None), GraphNode.target_id.not_in(of_tenant))
-    return sa.select(GraphNode.id).where(*_live_node_conditions(tenant_id), in_group)
+    return sa.select(GraphNode.id).where(*live_node_conditions(tenant_id), in_group)
 
 
-def _live_node_conditions(tenant_id: uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
+def live_node_conditions(tenant_id: uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
+    """What makes a ``graph_node`` row part of a live answer."""
     return (GraphNode.tenant_id == tenant_id, GraphNode.last_seen.is_not(None), NOT_LEGACY_SCOPE)
 
 

@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
 from typing import Any, Final
 
-from sqlalchemy import Select, and_, or_, select
+from sqlalchemy import ColumnElement, Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
@@ -39,6 +39,7 @@ from meho_backplane.topology.resolvers import (
 __all__ = [
     "analyze_impact",
     "compute_estate_health",
+    "exact_identity_condition",
     "inspect_node",
     "search_nodes",
 ]
@@ -143,30 +144,35 @@ def _identity_pairs(raw: str) -> set[tuple[str, str]]:
     return pairs
 
 
+def exact_identity_condition(raw: str) -> ColumnElement[bool] | None:
+    """The identity rows that equal *raw*, by the indexed key type and value.
+
+    ``None`` when *raw* cannot be an identity of any type.
+    """
+    pairs = _identity_pairs(raw)
+    if not pairs:
+        return None
+    return or_(
+        *(
+            and_(GraphNodeIdentity.key_type == key_type, GraphNodeIdentity.key_value == key_value)
+            for key_type, key_value in sorted(pairs)
+        )
+    )
+
+
 async def _exact_identity_node_ids(
     session: AsyncSession,
     tenant_id: uuid.UUID,
     raw: str,
 ) -> set[uuid.UUID]:
-    """Node IDs whose canonical identity equals *raw*, by the indexed key type and value."""
-    pairs = _identity_pairs(raw)
-    if not pairs:
+    """Node IDs whose canonical identity equals *raw*."""
+    matches = exact_identity_condition(raw)
+    if matches is None:
         return set()
     rows = (
         await session.execute(
             select(GraphNodeIdentity.node_id)
-            .where(
-                GraphNodeIdentity.tenant_id == tenant_id,
-                or_(
-                    *(
-                        and_(
-                            GraphNodeIdentity.key_type == key_type,
-                            GraphNodeIdentity.key_value == key_value,
-                        )
-                        for key_type, key_value in sorted(pairs)
-                    )
-                ),
-            )
+            .where(GraphNodeIdentity.tenant_id == tenant_id, matches)
             .distinct()
         )
     ).scalars()

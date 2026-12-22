@@ -10,7 +10,6 @@ Part of :mod:`meho_backplane.operations._errors`.
 from __future__ import annotations
 
 import re
-import shlex
 from typing import Any, Final, Literal
 
 import httpx
@@ -28,6 +27,7 @@ from meho_backplane.connectors._shared.vcf_auth import (
     AUTH_REASON_MISSING_RIGHT,
     ConnectorAuthError,
 )
+from meho_backplane.operations._cli_hint import shell_safe_arg, value_on_own_line
 from meho_backplane.operations._errors.common import UPSTREAM_SAID, _sanitize_free_text
 from meho_backplane.operations._errors.upstream_http import (
     _add_attached_upstream_fault,
@@ -110,25 +110,9 @@ RESTAGE_KV_PUT_DATA_ARG: Final = "@<file>"
 #: named like ``password`` in the text a reader gets; an empty value stays.
 _RESTAGE_JSON_EXAMPLE: Final = '{"username": "", "password": ""}'
 
-
-#: The characters a stored value may hold to stand in a ready-to-paste
-#: command of a hint: letters, digits, ``-``, ``_``, ``.`` and ``/``.
-_SHELL_SAFE_RE: Final = re.compile(r"[A-Za-z0-9_./-]+")
-
-
-def _shell_arg(value: str) -> str | None:
-    """Return *value* quoted as one shell argument, or ``None``.
-
-    The one helper for a stored value (a path, a mount, a target name) that
-    a hint puts into a command line. ``None`` means the value holds a
-    character outside the safe set, or starts with ``-``: the hint then shows
-    the value on its own line and gives no ready-to-paste command. Quotes
-    alone keep a POSIX shell line safe, but not every shell, and a line break
-    inside quotes still splits the line.
-    """
-    if value.startswith("-") or _SHELL_SAFE_RE.fullmatch(value) is None:
-        return None
-    return shlex.quote(value)
+# Back-compat aliases re-exported by ``operations._errors.__init__`` for tests.
+_shell_arg = shell_safe_arg
+_own_line = value_on_own_line
 
 
 def _restage_store(secret_ref: str) -> tuple[str, str]:
@@ -140,14 +124,6 @@ def _restage_store(secret_ref: str) -> tuple[str, str]:
     scheme = parse_credential_scheme(secret_ref)
     default_backend = scheme if scheme is not None else _restage_default_store()
     return split_credential_ref(secret_ref, default_backend=default_backend)
-
-
-def _own_line(what: str, value: str) -> str:
-    """Show a stored *value* that is not safe in a command on its own line."""
-    return (
-        f" The {what} holds characters a shell reads in its own way, so no "
-        f"ready-to-paste command is shown. The {what} is on the next line:\n{value}\n"
-    )
 
 
 def _restage_target_word(target_name: str | None) -> str:

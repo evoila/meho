@@ -15563,10 +15563,11 @@ type UiAgentsRunStreamUiAgentsNameRunStreamGetParams struct {
 
 // ApprovalsIndexUiApprovalsGetParams defines parameters for ApprovalsIndexUiApprovalsGet.
 type ApprovalsIndexUiApprovalsGetParams struct {
-	Tab     *string `form:"tab,omitempty" json:"tab,omitempty"`
-	WorkRef *string `form:"work_ref,omitempty" json:"work_ref,omitempty"`
-	Offset  *int    `form:"offset,omitempty" json:"offset,omitempty"`
-	Order   *string `form:"order,omitempty" json:"order,omitempty"`
+	Tab     *string             `form:"tab,omitempty" json:"tab,omitempty"`
+	WorkRef *string             `form:"work_ref,omitempty" json:"work_ref,omitempty"`
+	Offset  *int                `form:"offset,omitempty" json:"offset,omitempty"`
+	Order   *string             `form:"order,omitempty" json:"order,omitempty"`
+	Open    *openapi_types.UUID `form:"open,omitempty" json:"open,omitempty"`
 }
 
 // ApprovalsInOrderPlanUiApprovalsInOrderGetParams defines parameters for ApprovalsInOrderPlanUiApprovalsInOrderGet.
@@ -47901,6 +47902,22 @@ func NewApprovalsIndexUiApprovalsGetRequest(server string, params *ApprovalsInde
 		if params.Order != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "order", runtime.ParamLocationQuery, *params.Order); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Open != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "open", runtime.ParamLocationQuery, *params.Open); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

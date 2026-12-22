@@ -103,6 +103,7 @@ __all__ = [
     "reachability_scope",
     "router",
     "run_first_start_checks",
+    "run_site_checks",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -834,6 +835,23 @@ async def _probe_all(
 # --- The list ---------------------------------------------------------------
 
 
+async def run_site_checks() -> list[FirstStartLine]:
+    """The checks of MEHO's own site: DNS name, certificate, network and clock.
+
+    They contact no target and read no credential. The "Get started" page
+    runs only these.
+    """
+    backplane_url = get_settings().backplane_url
+    dns = await check_dns(backplane_url)
+    certificate, network, clock = await asyncio.gather(
+        check_certificate(backplane_url, dns_ok=dns.ok),
+        check_network(backplane_url, dns_ok=dns.ok),
+        check_clock(),
+    )
+    dns = await check_destination(backplane_url, dns, certificate)
+    return [dns, certificate, network, clock]
+
+
 async def run_first_start_checks(
     operator: Operator | None, *, tenant_id: uuid.UUID | None
 ) -> FirstStartResponse:
@@ -842,16 +860,11 @@ async def run_first_start_checks(
     *operator* is the signed-in person; *tenant_id* is the tenant whose
     systems are checked (``None``: all tenants, see :func:`reachability_scope`).
     """
-    backplane_url = get_settings().backplane_url
-    dns = await check_dns(backplane_url)
-    certificate, network, clock, reachability = await asyncio.gather(
-        check_certificate(backplane_url, dns_ok=dns.ok),
-        check_network(backplane_url, dns_ok=dns.ok),
-        check_clock(),
+    site, reachability = await asyncio.gather(
+        run_site_checks(),
         check_reachability(operator=operator, tenant_id=tenant_id),
     )
-    dns = await check_destination(backplane_url, dns, certificate)
-    lines = [dns, certificate, network, clock, reachability]
+    lines = [*site, reachability]
     return FirstStartResponse(ok=all(line.ok for line in lines), checks=lines)
 
 

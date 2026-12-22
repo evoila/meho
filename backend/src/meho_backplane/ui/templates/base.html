@@ -345,6 +345,18 @@
 
             {# Everyday operations & governance #}
             <ul class="menu menu-vertical w-full gap-0.5 p-0">
+              {# The guide for a new person. Like the dashboard it is no feature
+                 area, so it is not in ``nav_surfaces``. #}
+              <li>
+                <a
+                  href="/ui/get-started"
+                  class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == 'get-started' %} menu-active font-medium{% endif %}"
+                  {% if active_surface == 'get-started' %}aria-current="page"{% endif %}
+                >
+                  {{ icon("check", class="size-4 shrink-0") }}
+                  <span class="truncate">Get started</span>
+                </a>
+              </li>
               <li>
                 <a
                   href="/ui/"

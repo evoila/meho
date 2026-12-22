@@ -127,6 +127,10 @@ line, 2 without a login (it then calls nothing), 5 without the admin role;
 (`ui/routes/first_start.py`) shows the same list and shares its runs and
 kept lists.
 
+The "Get started" page (`/ui/get-started`, see [ui.md](ui.md)) runs only
+`run_site_checks`: the DNS name, certificate, network and clock checks. It
+does not contact the systems, and it keeps no list.
+
 ## Dependencies
 
 `settings.backplane_url`, `settings.console_ca_file`,

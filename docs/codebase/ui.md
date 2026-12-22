@@ -62,6 +62,7 @@ own page:
 | `/ui/agents/{name}/run` | [`ui-agent-run-console.md`](ui-agent-run-console.md) |
 | `/ui/sensors` | the `meho_backplane.ui.routes` row of "Key types" below, and [`sensor.md`](sensor.md) |
 | `/ui/checks`, `/ui/conventions`, `/ui/operations`, `/ui/connectors/registry` (menu entry "Connectors") | the `meho_backplane.ui.routes` row of "Key types" below |
+| `/ui/get-started` (first menu entry, "Get started") | "Get started page" below |
 | `/ui/event-sources` | no section yet (`ui/routes/event_source/`) |
 | `/ui/settings` | [`settings.md`](settings.md#the-settings-file-page-of-the-web-console) |
 | `/ui/secret-values/{id}` | "Secret values: one page and a fresh sign-in" below, and [`approvals.md`](approvals.md) |
@@ -1139,6 +1140,52 @@ path in the template (`href="/ui/{{ href[4:] }}"`), so the variable
 fills only the part after it. The dashboard's **Quick jump** grid
 (`_SURFACE_TILES` in `ui/routes/dashboard.py`) shows eight shortcuts in
 four columns and builds its links the same way.
+
+### Get started page
+
+`GET /ui/get-started` (`ui/routes/get_started.py`,
+`templates/get_started/index.html`) leads a new person from the install
+checks to the first read. Its menu link is the first one, above Dashboard,
+written in `base.html` and not in `nav_surfaces`, because the page is no
+feature area (`_UI_CHROME_SURFACES` in the maturity drift test). Nothing
+redirects to it.
+
+It has five steps. Each shows "done", "not done" or "not known" from live
+data, and a button that opens the page or form that does the step:
+
+| Step | Done when | Button |
+| --- | --- | --- |
+| Check the install | `run_site_checks` has no red line and the secret store check of `GET /api/v1/health` passes | `/ui/first-start` |
+| Pick a product | `?product=` names an installed product, or the tenant has a target | the same page with `?product=<product>` |
+| Add a target | the tenant has a target | the target form, `GET /ui/connectors/create?product=<product>`, with the product picked and its declared settings and port shown |
+| Store its credential | the connector needs none, or `vault.kv.versions` shows a stored version; outside Vault, when an operation on the target worked | the credential card on the target page |
+| Test the connection | the target is a tested system | the "Test connection" card on the target page |
+
+- **Tested system.** `ui/tested_system.py`: a live target of the tenant with
+  a stored product and version and at least one operation that came back `ok`
+  in the audit log (`worked_calls` in `targets/never_answered.py`). A system
+  that people or agents already use counts too. No column is stored for it.
+- **Which target.** Steps 3 to 5 are about one target (`target_to_guide`): a
+  tested system when there is one, else the newest target.
+- **Site checks only.** Step 1 runs the DNS name, certificate, network and
+  clock checks. It leaves out the check that signs in to every target: the
+  page uses no credential of a target, and a target that is not set up yet
+  must not make the install look broken. The full list is on
+  `/ui/first-start`.
+- **What a load runs.** Two reads that return no secret value,
+  `vault.kv.read_hidden` and `vault.kv.versions`, each with its normal audit
+  row. With `credentialBackend: gsm`, the secret store check reads MEHO's own
+  test secret, as the health route does. The page starts no write.
+- **What MEHO cannot see** is "not known", never "done": a secret store that
+  fails, or a credential in another store before the first good operation.
+- **Roles.** The page needs the `operator` role (`require_ui_operator`). Only
+  a person with the admin role gets the site checks and the buttons that add
+  or test a target. An Operator reads "An Admin of this tenant adds targets."
+  and can still open the credential card.
+
+The dashboard shows a "Get started" card that links to the page while the
+tenant has no tested system (`has_tested_system`). A Reader does not get the
+card, because the page answers them 403.
 
 ### The Audit page: list rows and drawer
 

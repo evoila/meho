@@ -13580,6 +13580,341 @@
         }
       }
     },
+    "/api/v1/approvals/chatops-channels": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "List Chatops Channels",
+        "description": "List the chat channels of the tenant by label. The webhook address is never shown.",
+        "operationId": "list_chatops_channels_api_v1_approvals_chatops_channels_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "description": "``next_cursor`` of the page before.",
+              "title": "Cursor"
+            },
+            "description": "``next_cursor`` of the page before."
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Create Chatops Channel",
+        "description": "Add a chat channel.\n\nMEHO checks the webhook address, stores it encrypted and never shows it\nagain. 422 ``webhook_refused`` with a ``reason`` when MEHO does not send\nto the address, 409 when the label is in use, 503 when the install has\nno ``APPROVAL_HANDOFF_ENCRYPTION_KEY``.",
+        "operationId": "create_chatops_channel_api_v1_approvals_chatops_channels_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatopsChannelCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/chatops-channels/{channel_id}": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Show Chatops Channel",
+        "description": "Show one chat channel. The webhook address is never shown.",
+        "operationId": "show_chatops_channel_api_v1_approvals_chatops_channels__channel_id__get",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Update Chatops Channel",
+        "description": "Change the named fields of a chat channel.\n\nA new ``webhook_url`` is checked like at the add. ``min_risk_level: null``\nclears the level. The provider cannot change.",
+        "operationId": "update_chatops_channel_api_v1_approvals_chatops_channels__channel_id__patch",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatopsChannelUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Delete Chatops Channel",
+        "description": "Delete a chat channel and its stored webhook address.",
+        "operationId": "delete_chatops_channel_api_v1_approvals_chatops_channels__channel_id__delete",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/chatops-channels/{channel_id}/test": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Send Chatops Channel Test",
+        "description": "Send a fixed test message to a saved chat channel, also when it is off.\n\nThe request takes no address and no text. MEHO checks the saved address\nagain before it sends. 422 ``webhook_refused`` when it does not pass, 502\n``webhook_not_delivered`` when the chat service did not accept the\nmessage, 503 when the saved address cannot be read or the install has\nno ``BACKPLANE_URL``.",
+        "operationId": "send_chatops_channel_test_api_v1_approvals_chatops_channels__channel_id__test_post",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelTestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "tags": [
@@ -35019,6 +35354,194 @@
         "title": "CatalogListResponse",
         "description": "Wire envelope for ``GET /api/v1/connectors/catalog``.\n\nWrapped in ``catalog`` (not a bare list) so future paging fields can\nland non-breakingly, mirroring the ``GET /`` list shape. Used as the\nroute's ``response_model`` so the OpenAPI contract explicitly types\nthe envelope + entry fields (rather than a free-form object map)."
       },
+      "ChatopsChannelCreate": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "description": "The name people see, unique in the tenant. Not the webhook address."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/WebhookProvider"
+          },
+          "webhook_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "format": "password",
+            "title": "Webhook Url",
+            "description": "The incoming webhook address. It is a secret: MEHO never shows it again.",
+            "writeOnly": true
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "min_risk_level": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "caution",
+              "dangerous",
+              "destructive"
+            ],
+            "nullable": true,
+            "title": "Min Risk Level",
+            "description": "The lowest risk level that causes a notice. Empty means every level."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "provider",
+          "webhook_url"
+        ],
+        "title": "ChatopsChannelCreate",
+        "description": "A new chat channel."
+      },
+      "ChatopsChannelList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChatopsChannelRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ChatopsChannelList",
+        "description": "One page of channels. ``next_cursor`` is set when more follow."
+      },
+      "ChatopsChannelRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/WebhookProvider"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "min_risk_level": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "caution",
+              "dangerous",
+              "destructive"
+            ],
+            "nullable": true,
+            "title": "Min Risk Level"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "provider",
+          "enabled",
+          "min_risk_level",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ChatopsChannelRead",
+        "description": "What MEHO shows of a channel: never the address, its host or a part of it."
+      },
+      "ChatopsChannelTestResult": {
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Channel Id"
+          },
+          "delivered": {
+            "type": "boolean",
+            "title": "Delivered"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel_id",
+          "delivered"
+        ],
+        "title": "ChatopsChannelTestResult",
+        "description": "The chat service accepted the test message."
+      },
+      "ChatopsChannelUpdate": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "description": "The name people see, unique in the tenant. Not the webhook address.",
+            "nullable": true,
+            "title": "Label"
+          },
+          "webhook_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "format": "password",
+            "description": "The incoming webhook address. It is a secret: MEHO never shows it again.",
+            "writeOnly": true,
+            "nullable": true,
+            "title": "Webhook Url"
+          },
+          "enabled": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Enabled"
+          },
+          "min_risk_level": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "caution",
+              "dangerous",
+              "destructive"
+            ],
+            "nullable": true,
+            "title": "Min Risk Level",
+            "description": "The lowest risk level that causes a notice. Empty means every level."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChatopsChannelUpdate",
+        "description": "The fields to change. The provider is fixed: delete and add instead."
+      },
       "CheckSource": {
         "properties": {
           "kind": {
@@ -51098,6 +51621,16 @@
         ],
         "title": "VersionResponse",
         "description": "``GET /version`` response body."
+      },
+      "WebhookProvider": {
+        "type": "string",
+        "enum": [
+          "slack",
+          "teams_workflows",
+          "mattermost"
+        ],
+        "title": "WebhookProvider",
+        "description": "The chat products MEHO can send to."
       },
       "WhereSpec": {
         "properties": {

@@ -110,6 +110,8 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "agent_runs_disabled_tenants",
         "agent_sync_timeout_seconds",
         "anthropic_api_key",
+        "approval_chatops_hosts",
+        "approval_chatops_private_ranges",
         "approval_decide_limit",
         "approval_default_ttl_seconds",
         "approval_expiry_enabled",

@@ -8,6 +8,7 @@ DELETE /api/v1/agent-budgets
 DELETE /api/v1/agent-principals/{name}/revoke
 DELETE /api/v1/agents/grants/{grant_id}
 DELETE /api/v1/agents/{name}
+DELETE /api/v1/approvals/chatops-channels/{channel_id}
 DELETE /api/v1/broadcast/overrides/{override_id}
 DELETE /api/v1/checks/dashboards/{dashboard_id}
 DELETE /api/v1/connectors/{connector_id}
@@ -40,6 +41,8 @@ GET /api/v1/agents/runs
 GET /api/v1/agents/runs/{handle}
 GET /api/v1/agents/{name}
 GET /api/v1/approvals
+GET /api/v1/approvals/chatops-channels
+GET /api/v1/approvals/chatops-channels/{channel_id}
 GET /api/v1/approvals/{request_id}
 GET /api/v1/approvals/{request_id}/script
 GET /api/v1/audit/by-work-ref/{ref:path}
@@ -113,6 +116,7 @@ GET /api/v1/tenants/flight-recorder-policy
 GET /api/v1/tenants/model-prices
 GET /api/v1/tenants/platform-admins
 PATCH /api/v1/agents/{name}
+PATCH /api/v1/approvals/chatops-channels/{channel_id}
 PATCH /api/v1/checks/dashboards/{dashboard_id}
 PATCH /api/v1/connectors/{connector_id}/classification
 PATCH /api/v1/connectors/{connector_id}/groups/{group_key}
@@ -134,6 +138,8 @@ POST /api/v1/agents/grants/elevate
 POST /api/v1/agents/runs/{handle}/cancel
 POST /api/v1/agents/{name}/run
 POST /api/v1/agents/{name}/run/events
+POST /api/v1/approvals/chatops-channels
+POST /api/v1/approvals/chatops-channels/{channel_id}/test
 POST /api/v1/approvals/{request_id}/approve
 POST /api/v1/approvals/{request_id}/decide
 POST /api/v1/approvals/{request_id}/outcome-check

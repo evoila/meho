@@ -182,6 +182,30 @@ const (
 	CapabilityKindMetaToolFamily CapabilityKind = "meta_tool_family"
 )
 
+// Defines values for ChatopsChannelCreateMinRiskLevel.
+const (
+	ChatopsChannelCreateMinRiskLevelCaution     ChatopsChannelCreateMinRiskLevel = "caution"
+	ChatopsChannelCreateMinRiskLevelDangerous   ChatopsChannelCreateMinRiskLevel = "dangerous"
+	ChatopsChannelCreateMinRiskLevelDestructive ChatopsChannelCreateMinRiskLevel = "destructive"
+	ChatopsChannelCreateMinRiskLevelSafe        ChatopsChannelCreateMinRiskLevel = "safe"
+)
+
+// Defines values for ChatopsChannelReadMinRiskLevel.
+const (
+	ChatopsChannelReadMinRiskLevelCaution     ChatopsChannelReadMinRiskLevel = "caution"
+	ChatopsChannelReadMinRiskLevelDangerous   ChatopsChannelReadMinRiskLevel = "dangerous"
+	ChatopsChannelReadMinRiskLevelDestructive ChatopsChannelReadMinRiskLevel = "destructive"
+	ChatopsChannelReadMinRiskLevelSafe        ChatopsChannelReadMinRiskLevel = "safe"
+)
+
+// Defines values for ChatopsChannelUpdateMinRiskLevel.
+const (
+	ChatopsChannelUpdateMinRiskLevelCaution     ChatopsChannelUpdateMinRiskLevel = "caution"
+	ChatopsChannelUpdateMinRiskLevelDangerous   ChatopsChannelUpdateMinRiskLevel = "dangerous"
+	ChatopsChannelUpdateMinRiskLevelDestructive ChatopsChannelUpdateMinRiskLevel = "destructive"
+	ChatopsChannelUpdateMinRiskLevelSafe        ChatopsChannelUpdateMinRiskLevel = "safe"
+)
+
 // Defines values for CheckSourceKind.
 const (
 	CheckSourceKindDashboard CheckSourceKind = "dashboard"
@@ -1102,6 +1126,13 @@ const (
 	TopologyPathDirectionForward    TopologyPathDirection = "forward"
 	TopologyPathDirectionReverse    TopologyPathDirection = "reverse"
 	TopologyPathDirectionUndirected TopologyPathDirection = "undirected"
+)
+
+// Defines values for WebhookProvider.
+const (
+	WebhookProviderMattermost     WebhookProvider = "mattermost"
+	WebhookProviderSlack          WebhookProvider = "slack"
+	WebhookProviderTeamsWorkflows WebhookProvider = "teams_workflows"
 )
 
 // Defines values for WhereSpecOp.
@@ -4750,6 +4781,71 @@ type CapabilityRead struct {
 type CatalogListResponse struct {
 	Catalog []ConnectorSpecEntry `json:"catalog"`
 }
+
+// ChatopsChannelCreate A new chat channel.
+type ChatopsChannelCreate struct {
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Label The name people see, unique in the tenant. Not the webhook address.
+	Label string `json:"label"`
+
+	// MinRiskLevel The lowest risk level that causes a notice. Empty means every level.
+	MinRiskLevel *ChatopsChannelCreateMinRiskLevel `json:"min_risk_level"`
+
+	// Provider The chat products MEHO can send to.
+	Provider WebhookProvider `json:"provider"`
+
+	// WebhookUrl The incoming webhook address. It is a secret: MEHO never shows it again.
+	WebhookUrl *string `json:"webhook_url,omitempty"`
+}
+
+// ChatopsChannelCreateMinRiskLevel The lowest risk level that causes a notice. Empty means every level.
+type ChatopsChannelCreateMinRiskLevel string
+
+// ChatopsChannelList One page of channels. “next_cursor“ is set when more follow.
+type ChatopsChannelList struct {
+	Items      []ChatopsChannelRead `json:"items"`
+	NextCursor *string              `json:"next_cursor"`
+}
+
+// ChatopsChannelRead What MEHO shows of a channel: never the address, its host or a part of it.
+type ChatopsChannelRead struct {
+	CreatedAt    time.Time                       `json:"created_at"`
+	Enabled      bool                            `json:"enabled"`
+	Id           openapi_types.UUID              `json:"id"`
+	Label        string                          `json:"label"`
+	MinRiskLevel *ChatopsChannelReadMinRiskLevel `json:"min_risk_level"`
+
+	// Provider The chat products MEHO can send to.
+	Provider  WebhookProvider `json:"provider"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// ChatopsChannelReadMinRiskLevel defines model for ChatopsChannelRead.MinRiskLevel.
+type ChatopsChannelReadMinRiskLevel string
+
+// ChatopsChannelTestResult The chat service accepted the test message.
+type ChatopsChannelTestResult struct {
+	ChannelId openapi_types.UUID `json:"channel_id"`
+	Delivered bool               `json:"delivered"`
+}
+
+// ChatopsChannelUpdate The fields to change. The provider is fixed: delete and add instead.
+type ChatopsChannelUpdate struct {
+	Enabled *bool `json:"enabled"`
+
+	// Label The name people see, unique in the tenant. Not the webhook address.
+	Label *string `json:"label"`
+
+	// MinRiskLevel The lowest risk level that causes a notice. Empty means every level.
+	MinRiskLevel *ChatopsChannelUpdateMinRiskLevel `json:"min_risk_level"`
+
+	// WebhookUrl The incoming webhook address. It is a secret: MEHO never shows it again.
+	WebhookUrl *string `json:"webhook_url"`
+}
+
+// ChatopsChannelUpdateMinRiskLevel The lowest risk level that causes a notice. Empty means every level.
+type ChatopsChannelUpdateMinRiskLevel string
 
 // CheckSource Pick a Sensor or a Dashboard as the source of an event trigger (#6182).
 //
@@ -13667,6 +13763,9 @@ type VersionResponse_AgentSwitches_AdditionalProperties struct {
 	union json.RawMessage
 }
 
+// WebhookProvider The chat products MEHO can send to.
+type WebhookProvider string
+
 // WhereSpec A row filter for a “count“: keep the rows whose *field* matches.
 //
 // “op="eq"“ keeps a row whose “field“ strict-equals “value“;
@@ -14139,6 +14238,40 @@ type ListApprovalsApiV1ApprovalsGetParams struct {
 
 // ListApprovalsApiV1ApprovalsGetParamsOrder defines parameters for ListApprovalsApiV1ApprovalsGet.
 type ListApprovalsApiV1ApprovalsGetParamsOrder string
+
+// ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams defines parameters for ListChatopsChannelsApiV1ApprovalsChatopsChannelsGet.
+type ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor ``next_cursor`` of the page before.
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams defines parameters for CreateChatopsChannelApiV1ApprovalsChatopsChannelsPost.
+type CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteParams defines parameters for DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDelete.
+type DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetParams defines parameters for ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGet.
+type ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams defines parameters for UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch.
+type UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams defines parameters for SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost.
+type SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
 
 // GetApprovalRequestApiV1ApprovalsRequestIdGetParams defines parameters for GetApprovalRequestApiV1ApprovalsRequestIdGet.
 type GetApprovalRequestApiV1ApprovalsRequestIdGetParams struct {
@@ -16093,6 +16226,12 @@ type RunAgentApiV1AgentsNameRunPostJSONRequestBody = AgentRunRequest
 
 // RunAgentEventsApiV1AgentsNameRunEventsPostJSONRequestBody defines body for RunAgentEventsApiV1AgentsNameRunEventsPost for application/json ContentType.
 type RunAgentEventsApiV1AgentsNameRunEventsPostJSONRequestBody = AgentRunRequest
+
+// CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody defines body for CreateChatopsChannelApiV1ApprovalsChatopsChannelsPost for application/json ContentType.
+type CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody = ChatopsChannelCreate
+
+// UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody defines body for UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch for application/json ContentType.
+type UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody = ChatopsChannelUpdate
 
 // ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePostJSONRequestBody defines body for ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePost for application/json ContentType.
 type ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePostJSONRequestBody = ApproveRequestBody
@@ -19017,6 +19156,28 @@ type ClientInterface interface {
 	// ListApprovalsApiV1ApprovalsGet request
 	ListApprovalsApiV1ApprovalsGet(ctx context.Context, params *ListApprovalsApiV1ApprovalsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListChatopsChannelsApiV1ApprovalsChatopsChannelsGet request
+	ListChatopsChannelsApiV1ApprovalsChatopsChannelsGet(ctx context.Context, params *ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBody request with any body
+	CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBody(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateChatopsChannelApiV1ApprovalsChatopsChannelsPost(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, body CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDelete request
+	DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDelete(ctx context.Context, channelId openapi_types.UUID, params *DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGet request
+	ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGet(ctx context.Context, channelId openapi_types.UUID, params *ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBody request with any body
+	UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBody(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, body UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost request
+	SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetApprovalRequestApiV1ApprovalsRequestIdGet request
 	GetApprovalRequestApiV1ApprovalsRequestIdGet(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -21375,6 +21536,102 @@ func (c *Client) RunAgentEventsApiV1AgentsNameRunEventsPost(ctx context.Context,
 
 func (c *Client) ListApprovalsApiV1ApprovalsGet(ctx context.Context, params *ListApprovalsApiV1ApprovalsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListApprovalsApiV1ApprovalsGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListChatopsChannelsApiV1ApprovalsChatopsChannelsGet(ctx context.Context, params *ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListChatopsChannelsApiV1ApprovalsChatopsChannelsGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBody(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateChatopsChannelApiV1ApprovalsChatopsChannelsPost(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, body CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDelete(ctx context.Context, channelId openapi_types.UUID, params *DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteRequest(c.Server, channelId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGet(ctx context.Context, channelId openapi_types.UUID, params *ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetRequest(c.Server, channelId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBody(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchRequestWithBody(c.Server, channelId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, body UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchRequest(c.Server, channelId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRequest(c.Server, channelId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -31698,6 +31955,350 @@ func NewListApprovalsApiV1ApprovalsGetRequest(server string, params *ListApprova
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListChatopsChannelsApiV1ApprovalsChatopsChannelsGetRequest generates requests for ListChatopsChannelsApiV1ApprovalsChatopsChannelsGet
+func NewListChatopsChannelsApiV1ApprovalsChatopsChannelsGetRequest(server string, params *ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/chatops-channels")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostRequest calls the generic CreateChatopsChannelApiV1ApprovalsChatopsChannelsPost builder with application/json body
+func NewCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostRequest(server string, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, body CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostRequestWithBody generates requests for CreateChatopsChannelApiV1ApprovalsChatopsChannelsPost with any type of body
+func NewCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostRequestWithBody(server string, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/chatops-channels")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteRequest generates requests for DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDelete
+func NewDeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteRequest(server string, channelId openapi_types.UUID, params *DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "channel_id", runtime.ParamLocationPath, channelId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/chatops-channels/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetRequest generates requests for ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGet
+func NewShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetRequest(server string, channelId openapi_types.UUID, params *ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "channel_id", runtime.ParamLocationPath, channelId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/chatops-channels/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchRequest calls the generic UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch builder with application/json body
+func NewUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchRequest(server string, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, body UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchRequestWithBody(server, channelId, params, "application/json", bodyReader)
+}
+
+// NewUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchRequestWithBody generates requests for UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch with any type of body
+func NewUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchRequestWithBody(server string, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "channel_id", runtime.ParamLocationPath, channelId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/chatops-channels/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRequest generates requests for SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost
+func NewSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRequest(server string, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "channel_id", runtime.ParamLocationPath, channelId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/chatops-channels/%s/test", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -59279,6 +59880,28 @@ type ClientWithResponsesInterface interface {
 	// ListApprovalsApiV1ApprovalsGetWithResponse request
 	ListApprovalsApiV1ApprovalsGetWithResponse(ctx context.Context, params *ListApprovalsApiV1ApprovalsGetParams, reqEditors ...RequestEditorFn) (*ListApprovalsApiV1ApprovalsGetResponse, error)
 
+	// ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetWithResponse request
+	ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetWithResponse(ctx context.Context, params *ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams, reqEditors ...RequestEditorFn) (*ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse, error)
+
+	// CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBodyWithResponse request with any body
+	CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBodyWithResponse(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse, error)
+
+	CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithResponse(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, body CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse, error)
+
+	// DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteWithResponse request
+	DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteWithResponse(ctx context.Context, channelId openapi_types.UUID, params *DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse, error)
+
+	// ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetWithResponse request
+	ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetWithResponse(ctx context.Context, channelId openapi_types.UUID, params *ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetParams, reqEditors ...RequestEditorFn) (*ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse, error)
+
+	// UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBodyWithResponse request with any body
+	UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBodyWithResponse(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse, error)
+
+	UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithResponse(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, body UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse, error)
+
+	// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse request
+	SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse, error)
+
 	// GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse request
 	GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*GetApprovalRequestApiV1ApprovalsRequestIdGetResponse, error)
 
@@ -61879,6 +62502,143 @@ func (r ListApprovalsApiV1ApprovalsGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ListApprovalsApiV1ApprovalsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ChatopsChannelList
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *ChatopsChannelRead
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ChatopsChannelRead
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ChatopsChannelRead
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ChatopsChannelTestResult
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -73010,6 +73770,76 @@ func (c *ClientWithResponses) ListApprovalsApiV1ApprovalsGetWithResponse(ctx con
 	return ParseListApprovalsApiV1ApprovalsGetResponse(rsp)
 }
 
+// ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetWithResponse request returning *ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse
+func (c *ClientWithResponses) ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetWithResponse(ctx context.Context, params *ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetParams, reqEditors ...RequestEditorFn) (*ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse, error) {
+	rsp, err := c.ListChatopsChannelsApiV1ApprovalsChatopsChannelsGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse(rsp)
+}
+
+// CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBodyWithResponse request with arbitrary body returning *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse
+func (c *ClientWithResponses) CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBodyWithResponse(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse, error) {
+	rsp, err := c.CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithResponse(ctx context.Context, params *CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostParams, body CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse, error) {
+	rsp, err := c.CreateChatopsChannelApiV1ApprovalsChatopsChannelsPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse(rsp)
+}
+
+// DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteWithResponse request returning *DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse
+func (c *ClientWithResponses) DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteWithResponse(ctx context.Context, channelId openapi_types.UUID, params *DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse, error) {
+	rsp, err := c.DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDelete(ctx, channelId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse(rsp)
+}
+
+// ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetWithResponse request returning *ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse
+func (c *ClientWithResponses) ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetWithResponse(ctx context.Context, channelId openapi_types.UUID, params *ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetParams, reqEditors ...RequestEditorFn) (*ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse, error) {
+	rsp, err := c.ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGet(ctx, channelId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse(rsp)
+}
+
+// UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBodyWithResponse request with arbitrary body returning *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse
+func (c *ClientWithResponses) UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBodyWithResponse(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse, error) {
+	rsp, err := c.UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithBody(ctx, channelId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithResponse(ctx context.Context, channelId openapi_types.UUID, params *UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams, body UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse, error) {
+	rsp, err := c.UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch(ctx, channelId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse(rsp)
+}
+
+// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse request returning *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse
+func (c *ClientWithResponses) SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse, error) {
+	rsp, err := c.SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost(ctx, channelId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse(rsp)
+}
+
 // GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse request returning *GetApprovalRequestApiV1ApprovalsRequestIdGetResponse
 func (c *ClientWithResponses) GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*GetApprovalRequestApiV1ApprovalsRequestIdGetResponse, error) {
 	rsp, err := c.GetApprovalRequestApiV1ApprovalsRequestIdGet(ctx, requestId, params, reqEditors...)
@@ -80026,6 +80856,197 @@ func ParseListApprovalsApiV1ApprovalsGetResponse(rsp *http.Response) (*ListAppro
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest []ApprovalRequestView
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse parses an HTTP response from a ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetWithResponse call
+func ParseListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse(rsp *http.Response) (*ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListChatopsChannelsApiV1ApprovalsChatopsChannelsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ChatopsChannelList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse parses an HTTP response from a CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostWithResponse call
+func ParseCreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse(rsp *http.Response) (*CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest ChatopsChannelRead
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse parses an HTTP response from a DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteWithResponse call
+func ParseDeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse(rsp *http.Response) (*DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse parses an HTTP response from a ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetWithResponse call
+func ParseShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse(rsp *http.Response) (*ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ShowChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ChatopsChannelRead
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse parses an HTTP response from a UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchWithResponse call
+func ParseUpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse(rsp *http.Response) (*UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ChatopsChannelRead
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse parses an HTTP response from a SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse call
+func ParseSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse(rsp *http.Response) (*SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ChatopsChannelTestResult
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

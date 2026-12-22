@@ -132,9 +132,9 @@ _KIND_TARGET_NAME: Final[str] = "the name of a target"
 #: What the check calls a key named as a secret field of the connector.
 KIND_SECRET_FIELD: Final[str] = "a field named as a secret field of the connector"
 
-#: The tables that hold the login id of a person, with the column of the login id.
+#: Non-audit tables that hold the login id of a person, with the column of the login id.
+#: ``audit_log`` is queried separately in :func:`_login_ids` with ``caller_kind`` and ``method``.
 _LOGIN_ID_COLUMNS: Final[tuple[tuple[Any, Any], ...]] = (
-    (AuditLog, AuditLog.operator_sub),
     (SpecProvenance, SpecProvenance.operator_sub),
     (IngestedAuthProfile, IngestedAuthProfile.operator_sub),
     (OperationGroup, OperationGroup.attributes_confirmed_by),
@@ -150,16 +150,18 @@ _CONNECTOR_TABLES: Final[tuple[Any, ...]] = (
 )
 #: The start of the confirming id of a connector package; it is no person.
 _PACKAGE_ID_PREFIX: Final[str] = "pack:"
-#: Built-in internal non-human actor sentinels (beyond ``system`` and ``system:<job>``)
-#: that MEHO writes to ``audit_log`` under ``caller_kind == "system"``.
-_INTERNAL_AUDIT_SENTINELS: Final[frozenset[str]] = frozenset(
-    {
-        "__checks_investigator__",
-        "__ingest__",
-        "__scheduler__",
-        "__sensor__",
-    }
+#: ``audit_log.method`` values written by MEHO's internal ``system`` / ``system:<job>``
+#: jobs (never HTTP verbs, ``MCP``, or ``DISPATCH``).
+_SYSTEM_AUDIT_METHODS: Final[frozenset[str]] = frozenset(
+    {"CUTOVER", "INTERNAL", "REFRESH", "SERVICE"}
 )
+#: Built-in non-``system`` audit sentinels mapped to the exact ``audit_log.method``
+#: values MEHO's internal writers emit for them.
+_INTERNAL_AUDIT_SENTINEL_METHODS: Final[dict[str, frozenset[str]]] = {
+    "__checks_investigator__": frozenset({"INTERNAL"}),
+    "__ingest__": frozenset({"INGEST"}),
+    "__sensor__": frozenset({"DISPATCH"}),
+}
 
 #: The ``left_out`` text when the reader may not read the agent instructions.
 LEFT_OUT_AGENT_INSTRUCTIONS: Final[str] = "llm_instructions: needs the Admin role"
@@ -415,11 +417,28 @@ async def _overrides(
     return found
 
 
-def _is_internal_audit_row(operator_sub: str, caller_kind: str | None) -> bool:
-    """True when *caller_kind* proves a system row and *operator_sub* is a built-in sentinel."""
-    return caller_kind == "system" and (
-        is_system_name(operator_sub) or operator_sub in _INTERNAL_AUDIT_SENTINELS
-    )
+def _is_internal_audit_row(operator_sub: str, caller_kind: str | None, method: str) -> bool:
+    """True when an ``audit_log`` row is a built-in MEHO internal sentinel row.
+
+    Never excludes a row whose ``caller_kind`` names a real caller (``person``,
+    ``personal_agent``, ``service_agent``, ``runner``). Allows ``caller_kind``
+    to be ``"system"`` or ``None`` (pre-0.50 rows written before ``caller_kind``
+    existed), gated on the exact ``method`` values MEHO's internal writers emit:
+
+    * ``system`` / ``system:<job>``: only internal methods (``INTERNAL``,
+      ``REFRESH``, ``SERVICE``, ``CUTOVER``) — never HTTP verbs, ``MCP``, or
+      ``DISPATCH``, so a real caller whose subject is ``system`` stays protected
+      even on historical mislabelled rows.
+    * Built-in dunder sentinels (``__sensor__``, ``__ingest__``,
+      ``__checks_investigator__``): only the exact ``method`` each internal
+      writer emits.
+    """
+    if caller_kind not in (None, "system"):
+        return False
+    if is_system_name(operator_sub):
+        return method in _SYSTEM_AUDIT_METHODS
+    allowed_methods = _INTERNAL_AUDIT_SENTINEL_METHODS.get(operator_sub)
+    return allowed_methods is not None and method in allowed_methods
 
 
 async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: ConnectorScope) -> set[str]:
@@ -427,28 +446,24 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
 
     An install row (no tenant) of the connector of *scope*, for example the
     import record of a built-in import, holds the login id of the person
-    who made it. On ``audit_log``, a row is excluded only when MEHO recorded
-    ``caller_kind == "system"`` and ``operator_sub`` is one of MEHO's built-in
-    internal actor sentinels (``system``, ``system:<job>``, ``__sensor__``,
-    ``__scheduler__``, ``__ingest__``, ``__checks_investigator__``). On
-    ``operation_group``, ``pack:`` package confirmers are excluded. Every
-    other row — including any real user, service, agent, runner, or
-    ambiguous (``caller_kind IS NULL``) row whose subject matches a sentinel —
-    stays included.
+    who made it. On ``audit_log``, a row is excluded only when
+    :func:`_is_internal_audit_row` matches its ``(operator_sub, caller_kind, method)``.
+    On ``operation_group``, ``pack:`` package confirmers are excluded. Every
+    other row — including any real user, service, agent, or runner row whose
+    subject matches a sentinel, and any sentinel-named subject on an HTTP, MCP,
+    or user-dispatch audit row — stays included.
     """
     found: set[str] = set()
     if tenants:
         audit_stmt = (
-            select(AuditLog.operator_sub, AuditLog.caller_kind)
+            select(AuditLog.operator_sub, AuditLog.caller_kind, AuditLog.method)
             .where(AuditLog.tenant_id.in_(tenants), AuditLog.operator_sub.is_not(None))
             .distinct()
         )
-        for operator_sub, caller_kind in (await session.execute(audit_stmt)).all():
-            if not _is_internal_audit_row(operator_sub, caller_kind):
+        for operator_sub, caller_kind, method in (await session.execute(audit_stmt)).all():
+            if not _is_internal_audit_row(operator_sub, caller_kind, method):
                 found.add(operator_sub)
     for model, column in _LOGIN_ID_COLUMNS:
-        if model is AuditLog:
-            continue
         rows = model.tenant_id.in_(tenants)
         if model in _CONNECTOR_TABLES:
             install_rows = and_(

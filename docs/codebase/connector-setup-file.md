@@ -195,13 +195,15 @@ of value:
      the ids in the audit rows of the tenant, in the API file and sign-in
      records of its imports, in the group confirmations (not a `pack:`
      connector package confirmer), in the overrides and in the policy
-     document. On `audit_log`, a row is left out only when MEHO recorded
-     `caller_kind = "system"` and `operator_sub` is one of MEHO's built-in
-     internal actor names (`system`, `system:<job>`, `__sensor__`,
-     `__scheduler__`, `__ingest__`, `__checks_investigator__`), so ordinary
-     words such as `system` do not block an export. Any real user, service,
-     agent, runner, or ambiguous (`caller_kind IS NULL`) row — even if its
-     subject matches a sentinel — still counts;
+     document. On `audit_log`, a row is left out only when its `caller_kind`
+     is `"system"` or empty (pre-0.50 rows written before `caller_kind`
+     existed) and both `operator_sub` and `method` match a built-in MEHO
+     internal writer: `system` / `system:<job>` with `INTERNAL`, `REFRESH`,
+     `SERVICE`, or `CUTOVER` (never HTTP verbs, `MCP`, or `DISPATCH`),
+     `__sensor__` with `DISPATCH`, `__ingest__` with `INGEST`, or
+     `__checks_investigator__` with `INTERNAL`. Any real user, service,
+     agent, or runner row — and any HTTP, MCP, or mislabelled row whose
+     subject matches `system` — still counts;
    - the login id on each install row (no tenant) of the same connector
      (product, version and implementation): its API file and sign-in
      records, group confirmations and overrides. So a built-in import does

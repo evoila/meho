@@ -1860,17 +1860,27 @@ async def test_redaction_marker_with_extra_value_or_wide_spoof_still_stops_expor
 async def test_internal_non_human_sentinels_do_not_stop_the_export(
     client: TestClient,
 ) -> None:
-    """MEHO's built-in internal audit rows (``caller_kind='system'``) do not block ``system``."""
+    """Built-in internal audit rows (both v0.50 ``system`` and pre-0.50 NULL) do not block."""
     tenant = uuid.uuid4()
     await _seed(tenant)
-    sentinels = (
-        "system",
-        "system:test-mode",
-        "system:topology-scheduler",
-        "__sensor__",
-        "__scheduler__",
-        "__ingest__",
-        "__checks_investigator__",
+    current_rows = (
+        ("system", "INTERNAL", "memory.expire"),
+        ("system:test-mode", "INTERNAL", "yolo_mode"),
+        ("system:topology-scheduler", "REFRESH", "topology.refresh"),
+        ("system:boot-profile-stamp", "SERVICE", "meho_connector_profile_stamp"),
+        ("system:topology-scope-repair", "CUTOVER", "topology.scope_repair.cutover"),
+        ("__sensor__", "DISPATCH", "linux.host.status"),
+        ("__ingest__", "INGEST", "events.ingest"),
+        ("__checks_investigator__", "INTERNAL", "checks.persist_finding"),
+    )
+    legacy_rows = (
+        ("system", "INTERNAL", "memory.expire"),
+        ("system:topology-scheduler", "REFRESH", "topology.refresh"),
+        ("system:ingested-profile-restore", "SERVICE", "meho_connector_profile_stamp"),
+        ("system:topology-scope-repair", "CUTOVER", "topology.scope_repair.cutover"),
+        ("__sensor__", "DISPATCH", "linux.host.status"),
+        ("__ingest__", "INGEST", "events.ingest"),
+        ("__checks_investigator__", "INTERNAL", "checks.persist_finding"),
     )
     async with get_sessionmaker()() as session:
         session.add_all(
@@ -1879,12 +1889,30 @@ async def test_internal_non_human_sentinels_do_not_stop_the_export(
                     tenant_id=tenant,
                     operator_sub=sub,
                     caller_kind="system",
-                    method="INTERNAL",
-                    path="/internal/test",
+                    method=method,
+                    path=path,
                     status_code=200,
                 )
-                for sub in sentinels
+                for sub, method, path in current_rows
             ]
+        )
+        legacy_objs = [
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=sub,
+                caller_kind="system",
+                method=method,
+                path=path,
+                status_code=200,
+            )
+            for sub, method, path in legacy_rows
+        ]
+        session.add_all(legacy_objs)
+        await session.flush()
+        await session.execute(
+            update(AuditLog)
+            .where(AuditLog.id.in_([row.id for row in legacy_objs]))
+            .values(caller_kind=None)
         )
         await session.execute(
             update(OperationGroup)
@@ -1902,7 +1930,8 @@ async def test_internal_non_human_sentinels_do_not_stop_the_export(
         custom_description="List system widgets (__sensor__ / system:test-mode).",
         llm_instructions={
             "when_to_call": (
-                "Inspect system status from __scheduler__, __ingest__, or __checks_investigator__."
+                "Inspect system status from __ingest__ or __checks_investigator__ "
+                "(not system:topology-scheduler)."
             )
         },
     )
@@ -1919,38 +1948,58 @@ async def test_internal_non_human_sentinels_do_not_stop_the_export(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("sentinel_sub", "caller_kind", "text"),
+    ("sentinel_sub", "caller_kind", "method", "text"),
     [
-        ("system", "person", "List system widgets."),
-        ("system", "personal_agent", "List system widgets."),
-        ("system", "service_agent", "List system widgets."),
-        ("system", "runner", "List system widgets."),
-        ("system", None, "List system widgets."),
-        ("__sensor__", "person", "Ask __sensor__ first."),
-        ("__sensor__", "service_agent", "Ask __sensor__ first."),
-        ("__sensor__", None, "Ask __sensor__ first."),
-        ("system:test-mode", "service_agent", "Owned by system:test-mode."),
-        ("unknown", "person", "Returns unknown on error."),
-        ("unknown", None, "Returns unknown on error."),
+        ("system", "person", "GET", "List system widgets."),
+        ("system", "personal_agent", "POST", "List system widgets."),
+        ("system", "service_agent", "DISPATCH", "List system widgets."),
+        ("system", "runner", "INTERNAL", "List system widgets."),
+        ("system", "person", "SERVICE", "List system widgets."),
+        ("system", "personal_agent", "REFRESH", "List system widgets."),
+        ("system", None, "GET", "List system widgets."),
+        ("system", None, "MCP", "List system widgets."),
+        ("__sensor__", "person", "DISPATCH", "Ask __sensor__ first."),
+        ("__sensor__", "service_agent", "DISPATCH", "Ask __sensor__ first."),
+        ("__sensor__", None, "GET", "Ask __sensor__ first."),
+        ("__sensor__", "system", "GET", "Ask __sensor__ first."),
+        ("__ingest__", "person", "INGEST", "Ask __ingest__ first."),
+        ("__ingest__", "system", "POST", "Ask __ingest__ first."),
+        ("__checks_investigator__", "person", "INTERNAL", "Ask __checks_investigator__."),
+        ("__checks_investigator__", "system", "GET", "Ask __checks_investigator__."),
+        ("system:test-mode", "service_agent", "INTERNAL", "Owned by system:test-mode."),
+        ("unknown", "person", "GET", "Returns unknown on error."),
+        ("unknown", None, "INTERNAL", "Returns unknown on error."),
     ],
     ids=[
-        "system-person",
-        "system-personal-agent",
-        "system-service-agent",
-        "system-runner",
-        "system-ambiguous-null",
-        "sensor-person",
-        "sensor-service-agent",
-        "sensor-ambiguous-null",
+        "system-person-get",
+        "system-personal-agent-post",
+        "system-service-agent-dispatch",
+        "system-runner-internal",
+        "system-person-service",
+        "system-personal-agent-refresh",
+        "system-null-get",
+        "system-null-mcp",
+        "sensor-person-dispatch",
+        "sensor-service-agent-dispatch",
+        "sensor-null-get",
+        "sensor-system-get",
+        "ingest-person-ingest",
+        "ingest-system-post",
+        "investigator-person-internal",
+        "investigator-system-get",
         "system-colon-service-agent",
-        "unknown-person",
-        "unknown-ambiguous-null",
+        "unknown-person-get",
+        "unknown-null-internal",
     ],
 )
 async def test_real_or_ambiguous_actor_matching_a_sentinel_still_stops_the_export(
-    client: TestClient, sentinel_sub: str, caller_kind: str | None, text: str
+    client: TestClient,
+    sentinel_sub: str,
+    caller_kind: str | None,
+    method: str,
+    text: str,
 ) -> None:
-    """Real or ambiguous actors matching a sentinel stay protected next to internal rows."""
+    """Real or non-internal-method rows matching a sentinel stay protected next to internal rows."""
     tenant = uuid.uuid4()
     await _seed(tenant)
     async with get_sessionmaker()() as session:
@@ -1960,7 +2009,7 @@ async def test_real_or_ambiguous_actor_matching_a_sentinel_still_stops_the_expor
                 tenant_id=tenant,
                 operator_sub=sentinel_sub,
                 caller_kind="system",
-                method="INTERNAL",
+                method="DISPATCH" if sentinel_sub == "__sensor__" else "INTERNAL",
                 path="/internal/test",
                 status_code=200,
             )
@@ -1969,14 +2018,14 @@ async def test_real_or_ambiguous_actor_matching_a_sentinel_still_stops_the_expor
             tenant_id=tenant,
             operator_sub=sentinel_sub,
             caller_kind=caller_kind or "person",
-            method="GET",
+            method=method,
             path="/api/v1/example",
             status_code=200,
         )
         session.add(real_row)
         await session.flush()
         if caller_kind is None:
-            # Simulate a legacy/ambiguous row with caller_kind IS NULL (bypassing ORM listener).
+            # Simulate a pre-0.50 row with caller_kind IS NULL (bypassing ORM listener).
             await session.execute(
                 update(AuditLog).where(AuditLog.id == real_row.id).values(caller_kind=None)
             )
@@ -1990,6 +2039,37 @@ async def test_real_or_ambiguous_actor_matching_a_sentinel_still_stops_the_expor
         "operation 1 of the file", "custom_description", "the login id of a person"
     )
     _holds_none(response, sentinel_sub, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST", "MCP", "DISPATCH"])
+async def test_historical_misclassified_system_sub_user_row_still_stops_the_export(
+    client: TestClient, method: str
+) -> None:
+    """A historical HTTP/MCP/DISPATCH row mislabelled caller_kind='system' still blocks export."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub="system",
+                caller_kind="system",
+                method=method,
+                path="/api/v1/targets",
+                status_code=200,
+            )
+        )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description="System Inventory overview.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, "/items")
 
 
 @pytest.mark.asyncio
@@ -2124,8 +2204,8 @@ async def test_cross_tenant_login_id_isolation_with_internal_sentinels(
                     tenant_id=tenant_a,
                     operator_sub="__sensor__",
                     caller_kind="system",
-                    method="INTERNAL",
-                    path="/internal/test",
+                    method="DISPATCH",
+                    path="linux.host.status",
                     status_code=200,
                 ),
                 AuditLog(

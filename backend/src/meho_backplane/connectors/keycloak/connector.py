@@ -1100,8 +1100,11 @@ class KeycloakConnector(HttpConnector):
                 path,
                 operator=operator,
                 params={"first": str(seen), "max": str(page_size)},
+                strict=True,
             )
-            if any(isinstance(row, dict) and row.get("id") == group_id for row in rows):
+            if not all(isinstance(row, dict) for row in rows):
+                raise ValueError(f"GET {path} sent a group row that is not an object")
+            if any(row.get("id") == group_id for row in rows):
                 return True
             if len(rows) < page_size:
                 return False

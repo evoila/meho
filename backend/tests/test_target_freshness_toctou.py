@@ -665,8 +665,9 @@ async def test_recorded_host_override_affecting_high_risk_does_not_false_deny(
 ) -> None:
     from meho_backplane.operations.approval_resume_checks import apply_recorded_host
     from meho_backplane.settings import get_settings
+    from meho_backplane.targets.high_risk import is_high_risk
 
-    monkeypatch.setenv("OIDC_ISSUER", "https://login.example.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://login.example.test/realms/meho")
     get_settings.cache_clear()
     try:
         register_connector_v2(
@@ -709,6 +710,8 @@ async def test_recorded_host_override_affecting_high_risk_does_not_false_deny(
         await _mutate_target(inserted.id, high_risk=False, high_risk_source="admin")
         target = await _load_target(_TENANT_A, inserted.id)
         apply_recorded_host(target, "login.example.test")
+        assert is_high_risk(target) is True
+        assert is_high_risk(await _load_target(_TENANT_A, inserted.id)) is False
 
         result = await dispatch(
             operator=_operator(),

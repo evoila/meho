@@ -177,6 +177,7 @@ class _Realm:
         #: Rows sent after the real ones, to send rows in an odd shape.
         self.extra_members: dict[str, list[Any]] = {}
         self.extra_user_groups: list[Any] = []
+        self.raw_user_groups_body: Any = None
         self.roles: dict[str, list[dict[str, Any]]] = {}
         base = f"/admin/realms/{realm}"
         mock.post(f"/realms/{_ADMIN_REALM}/protocol/openid-connect/token").respond(
@@ -276,6 +277,8 @@ class _Realm:
         return self._fail() or _page(request, rows)
 
     def _user_groups(self, request: httpx.Request) -> httpx.Response:
+        if self.raw_user_groups_body is not None:
+            return self._fail() or httpx.Response(200, json=self.raw_user_groups_body)
         user_id = request.url.path.split("/")[-2]
         rows: list[Any] = [self.groups[g] for g, ids in self.members.items() if user_id in ids]
         rows += self.extra_user_groups
@@ -1031,3 +1034,85 @@ async def test_group_member_add_already_member_on_second_page_is_unchanged(
     assert result["status"] == "ok", result
     assert result["result"].get("unchanged") is True
     assert written == []
+
+
+async def test_user_in_group_fails_closed_on_non_list_json_body(
+    kc: KeycloakConnector,  # noqa: F811
+) -> None:
+    target = await _target(_OTHER_REALM_TARGET)
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock, _OTHER_REALM)
+        api.group(_DENY_GROUP, "no-admin", "false")
+        api.raw_user_groups_body = {"error": "unexpected object"}
+        with pytest.raises(ValueError, match="expected a JSON array"):
+            await kc._user_in_group(
+                target, _OTHER_REALM, _ADMIN_UUID, _DENY_GROUP, operator=_operator()
+            )
+        params = {"user_id": _ADMIN_UUID, "group_id": _DENY_GROUP}
+        remove_result = await _run("keycloak.group.member.remove", params, _OTHER_REALM_TARGET)
+        add_result = await _run("keycloak.group.member.add", params, _OTHER_REALM_TARGET)
+        written = _writes(mock)
+    assert remove_result["status"] == "error", remove_result
+    assert remove_result["extras"]["exception_class"] == "ValueError", remove_result
+    assert (remove_result.get("result") or {}).get("unchanged") is not True
+    assert add_result["status"] == "error", add_result
+    assert add_result["extras"]["exception_class"] == "ValueError", add_result
+    assert written == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ["not-an-object"],
+        [{"id": _DENY_GROUP}, "not-an-object"],
+    ],
+    ids=["only-non-dict", "match-plus-non-dict"],
+)
+async def test_user_in_group_raises_value_error_on_non_dict_row(
+    kc: KeycloakConnector,  # noqa: F811
+    payload: list[Any],
+) -> None:
+    target = await _target(_OTHER_REALM_TARGET)
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock, _OTHER_REALM)
+        api.group(_DENY_GROUP, "no-admin", "false")
+        api.raw_user_groups_body = payload
+        with pytest.raises(ValueError, match="not an object"):
+            await kc._user_in_group(
+                target, _OTHER_REALM, _ADMIN_UUID, _DENY_GROUP, operator=_operator()
+            )
+        params = {"user_id": _ADMIN_UUID, "group_id": _DENY_GROUP}
+        remove_result = await _run("keycloak.group.member.remove", params, _OTHER_REALM_TARGET)
+        written = _writes(mock)
+    assert remove_result["status"] == "error", remove_result
+    assert remove_result["extras"]["exception_class"] == "ValueError", remove_result
+    assert written == []
+
+
+async def test_user_in_group_raises_when_pagination_limit_exceeded(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = await _target(_OTHER_REALM_TARGET)
+    seen_calls: list[tuple[dict[str, Any] | None, bool]] = []
+    full_page = [{"id": f"00000000-0000-4000-8000-{idx:012d}"} for idx in range(100)]
+
+    async def _always_full_page(
+        _target: Any,
+        _path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        strict: bool = False,
+    ) -> list[Any]:
+        seen_calls.append((params, strict))
+        return full_page
+
+    monkeypatch.setattr(kc, "_get_admin_list", _always_full_page)
+    with pytest.raises(RuntimeError, match="pagination limit"):
+        await kc._user_in_group(
+            target, _OTHER_REALM, _ADMIN_UUID, _DENY_GROUP, operator=_operator()
+        )
+    assert len(seen_calls) == 1000
+    assert seen_calls[0] == ({"first": "0", "max": "100"}, True)
+    assert seen_calls[-1] == ({"first": "99900", "max": "100"}, True)

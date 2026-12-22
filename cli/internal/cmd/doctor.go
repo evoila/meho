@@ -131,7 +131,7 @@ func newDoctorCmd() *cobra.Command {
 			"As another user it shows one warning and runs nothing; run " +
 			"`sudo meho doctor`. With --no-network this layer is skipped.\n\n" +
 			"The output never contains a token, an OAuth code, a cookie, or a " +
-			"redirect URL. Guides: https://evoila.github.io/meho/clients/troubleshooting/\n\n" +
+			"redirect URL. Guides: https://evoila.github.io/meho/latest/clients/troubleshooting/\n\n" +
 			"Exit codes: 0 no failure, 1 an offline or server check failed, 2 login problem " +
 			"(not logged in, refresh rejected, token refused), 3 network problem " +
 			"(dns, tls, unreachable), 4 unexpected answer or a surface gap.",

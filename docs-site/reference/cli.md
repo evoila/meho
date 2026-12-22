@@ -2469,7 +2469,7 @@ meho harbor robot delete [flags]
 
 #### `meho harbor robot list`
 
-List Harbor system-level robot accounts
+List Harbor robot accounts: system-level, or of one project with --project
 
 ```
 meho harbor robot list [flags]
@@ -2477,6 +2477,7 @@ meho harbor robot list [flags]
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
+- `--project` — list the robots of this Harbor project (default: the system-level robots)
 - `--target` — Harbor target slug
 
 ## `meho hetzner-robot`

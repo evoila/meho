@@ -19,11 +19,14 @@ All four also get ``requires_approval=True``. What that means per login:
 
 * A human waits for approval. The one approve rule decides who may
   approve the request.
-* An agent is refused by default. An explicit agent permission lifts a
-  ``dangerous`` op only to "waits for approval"; a ``destructive`` op is
-  always refused for agents.
+* An agent waits for approval when a grant covers the op. Without a grant
+  (``agent_no_grant``), or when the grant says deny, the call is refused.
 * A service login waits for approval. A standing grant cannot skip the wait:
   the default grant patterns refuse ``DELETE:*`` and ``POST:/vswitch/*``.
+
+The cancel op is switched off. If someone switches it on, MEHO still refuses
+it for every login (``blast_radius_required``), because it has no statement of
+what else is affected.
 
 The floor only raises a level, never lowers it, and it applies to every
 version of the ``hetzner-rest`` connector, because these routes mean the same

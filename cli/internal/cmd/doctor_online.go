@@ -435,7 +435,7 @@ func addSurfaceCheck(r *doctorReport, h *api.HealthResponse, listed map[string]b
 	if len(surface.Gap) > 0 {
 		r.add(authed("working surface", doctorFail, classSurfaceGap,
 			fmt.Sprintf("%d expected tools missing from tools/list: %s", len(surface.Gap), strings.Join(surface.Gap, ", ")),
-			"see https://evoila.github.io/meho/clients/mcp-surface-and-scopes/"))
+			"see https://evoila.github.io/meho/latest/clients/mcp-surface-and-scopes/"))
 		return
 	}
 	r.add(authed("working surface", doctorOK, "",

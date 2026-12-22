@@ -20,6 +20,8 @@ connector. With 10,000 operations a check of a 20-line file took minutes.
   single call still logs its line.
 * The card gives the event loop a turn every 250 operations.
 * A file with a mistake works out no card.
+* Only one plan runs at a time in a process. The others wait and then finish,
+  also when the plan before them failed or was cancelled.
 
 DB is the autouse per-test SQLite + ``alembic upgrade head``.
 """
@@ -68,6 +70,7 @@ from meho_backplane.operations.decide_call import CallFacts, PolicyDocuments
 from meho_backplane.operations.governed_subops import _REGISTRY, register_governed_subops
 from meho_backplane.operations.op_policy import OpKey, load_overrides
 from meho_backplane.policy import agent_rules_plan
+from meho_backplane.policy import service as policy_service
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.service import build_plan, builtin_install_document
 
@@ -759,3 +762,59 @@ async def test_explain_with_a_file_works_out_no_run_lists(
     assert answer.status_code == 200, answer.text
     assert bad.status_code == 422, bad.text
     assert bad.json()["detail"]["mistakes"]
+
+
+@pytest.mark.asyncio
+async def test_no_more_plans_run_at_once_than_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    running = most = 0
+    real = policy_service._build_plan_now
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        try:
+            await asyncio.sleep(0.01)  # every other plan gets a turn to start
+            return await real(*args, **kwargs)
+        finally:
+            running -= 1
+
+    monkeypatch.setattr(policy_service, "_build_plan_now", counted)
+    async with asyncio.timeout(30):
+        plans = await asyncio.gather(*(_preview(TENANT) for _ in range(5)))
+    assert most == policy_service._MAX_PLANS_AT_ONCE == 1
+    assert [plan.mistakes for plan in plans] == [plans[0].mistakes] * 5
+
+
+@pytest.mark.asyncio
+async def test_a_plan_that_fails_or_is_cancelled_gives_its_place_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    calls: list[int] = []
+
+    async def fake(*_args: Any, **_kwargs: Any) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the database went away")
+        if len(calls) == 2:
+            started.set()
+            await asyncio.Event().wait()
+        return "planned"
+
+    monkeypatch.setattr(policy_service, "_build_plan_now", fake)
+    async with asyncio.timeout(30):
+        with pytest.raises(RuntimeError, match="went away"):
+            await _preview(TENANT)
+        hangs = asyncio.create_task(_preview(TENANT))
+        await started.wait()
+        gives_up = asyncio.create_task(_preview(TENANT))
+        waits = asyncio.create_task(_preview(TENANT))
+        await asyncio.sleep(0)
+        gives_up.cancel()
+        hangs.cancel()
+        assert await waits == "planned"
+        for task in (hangs, gives_up):
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert len(calls) == 3  # the plan that was cancelled while it waited never started

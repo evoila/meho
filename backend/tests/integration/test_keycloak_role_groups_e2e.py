@@ -29,8 +29,8 @@ Against that real Keycloak:
    group, and a binding by path and one by attribute both match. The test
    puts the client's mappers back when it is done.
 
-The login is the password grant on ``meho-cli``, switched on by this test
-only (people use the device flow).
+The login is the authorization-code + PKCE sign-in on ``meho-cli`` (the
+client's own standard flow, with no password grant switched on).
 
 It uses the subchart's image (``MEHO_TEST_CORE_KEYCLOAK_IMAGE`` for a
 mirror) and skips when Docker is missing.
@@ -39,20 +39,24 @@ mirror) and skips when Docker is missing.
 from __future__ import annotations
 
 import base64
+import hashlib
+import html
 import json
 import os
+import re
 import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
 from fastapi import HTTPException
 
 from meho_backplane.auth.jwt import clear_jwks_cache, verify_jwt_for_audience
-from meho_backplane.auth.operator import Operator, RoleGroup, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, RoleGroup, TenantRole
 from meho_backplane.auth.rbac import require_approvals_access
 from meho_backplane.core.keycloak import (
     ADMIN_SECRET_ENV,
@@ -174,21 +178,22 @@ def _add_person(site: _Site, username: str, group: str) -> tuple[str, str]:
     return user_id, password
 
 
-def _allow_password_grant_on_cli(site: _Site) -> None:
-    client = httpx.get(
-        f"{site.admin_url}/clients", headers=site.headers(), params={"clientId": _LOGIN_CLIENT}
-    ).json()[0]
-    client["directAccessGrantsEnabled"] = True
-    httpx.put(
-        f"{site.admin_url}/clients/{client['id']}", headers=site.headers(), json=client
-    ).raise_for_status()
+_CLI_REDIRECT_URI = "http://127.0.0.1:18765/cb"
+
+
+def _form_action(page: httpx.Response, form_id: str) -> str:
+    match = re.search(rf'<form[^>]*id="{form_id}"[^>]*action="([^"]+)"', page.text) or re.search(
+        rf'<form[^>]*action="([^"]+)"[^>]*id="{form_id}"', page.text
+    )
+    assert match, f"no form {form_id!r} in page (HTTP {page.status_code}): {page.text[:400]}"
+    return html.unescape(match.group(1))
 
 
 def _finish_first_login(site: _Site, username: str) -> None:
     """What the person's first browser login does, minus a new password.
 
-    Keycloak refuses a direct login while a required action is pending or
-    the profile is incomplete ("Account is not fully set up").
+    Clears required actions (password change, TOTP setup) and fills the
+    profile so the sign-in completes with username and password alone.
     """
     user_id = _user_id(site, username)
     user = httpx.get(f"{site.admin_url}/users/{user_id}", headers=site.headers()).json()
@@ -201,19 +206,70 @@ def _finish_first_login(site: _Site, username: str) -> None:
     ).raise_for_status()
 
 
-def _password_login(site: _Site, username: str, password: str) -> dict[str, Any]:
-    resp = _token(
-        site,
-        {
-            "grant_type": "password",
-            "client_id": _LOGIN_CLIENT,
-            "username": username,
-            "password": password,
-            "scope": "openid",
-        },
+def _browser_login(site: _Site, username: str, password: str) -> dict[str, Any]:
+    """Run ``meho-cli``'s authorization-code + PKCE sign-in; return the token response.
+
+    Keycloak stamps ``auth_time`` on interactive browser/device sessions (via
+    its ``basic`` scope) and omits it on direct password grants. MEHO requires
+    ``auth_time`` to count a token as a person.
+    """
+    oidc = f"{site.issuer}/protocol/openid-connect"
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
-    assert resp.status_code == 200, f"{username}: {resp.text}"
-    return dict(resp.json())
+    jar: dict[str, str] = {}
+
+    def send(
+        client: httpx.Client,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, str] | None = None,
+        data: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        cookie = "; ".join(f"{name}={value}" for name, value in jar.items())
+        resp = client.request(method, url, params=params, data=data, headers={"Cookie": cookie})
+        jar.update(resp.cookies.items())
+        return resp
+
+    with httpx.Client(follow_redirects=False, timeout=30) as client:
+        page = send(
+            client,
+            "GET",
+            f"{oidc}/auth",
+            params={
+                "client_id": _LOGIN_CLIENT,
+                "response_type": "code",
+                "redirect_uri": _CLI_REDIRECT_URI,
+                "scope": "openid",
+                "state": secrets.token_urlsafe(12),
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert page.status_code == 200, f"{username}: HTTP {page.status_code}: {page.text[:400]}"
+        resp = send(
+            client,
+            "POST",
+            _form_action(page, "kc-form-login"),
+            data={"username": username, "password": password},
+        )
+        location = resp.headers.get("location", "")
+        query = parse_qs(urlparse(location).query)
+        assert "code" in query, f"{username}: no code (HTTP {resp.status_code}): {location}"
+        token = _token(
+            site,
+            {
+                "grant_type": "authorization_code",
+                "client_id": _LOGIN_CLIENT,
+                "code": query["code"][0],
+                "redirect_uri": _CLI_REDIRECT_URI,
+                "code_verifier": verifier,
+            },
+        )
+        assert token.status_code == 200, f"{username}: {token.text}"
+        return dict(token.json())
 
 
 async def _verify(site: _Site, access_token: str, monkeypatch: pytest.MonkeyPatch) -> Operator:
@@ -314,7 +370,6 @@ def site() -> Iterator[_Site]:
             admin_username=first_login["admin_username"],
             admin_password=first_login["admin_password"],
         )
-        _allow_password_grant_on_cli(site)
         yield site
     finally:
         container.stop()
@@ -331,7 +386,7 @@ async def test_member_of_one_group_gets_its_tenant_and_role(
     username = f"member-{group.lower()}"
     _, password = _add_person(site, username, group)
 
-    access_token = _password_login(site, username, password)["access_token"]
+    access_token = _browser_login(site, username, password)["access_token"]
     claims = _claims(access_token)
     assert claims.get("tenant_id") == _TENANT_ID
     assert claims.get("tenant_role") == want_role.value
@@ -358,7 +413,7 @@ async def test_leaving_the_group_removes_the_tenant_from_new_logins_and_refreshe
     username = "leaver"
     user_id, password = _add_person(site, username, "MEHO-Operators")
 
-    before = _password_login(site, username, password)
+    before = _browser_login(site, username, password)
     operator = await _verify(site, before["access_token"], monkeypatch)
     assert operator.tenant_role is TenantRole.OPERATOR
 
@@ -369,7 +424,7 @@ async def test_leaving_the_group_removes_the_tenant_from_new_logins_and_refreshe
     assert _user_groups(site, username) == set()
 
     # A new login has no tenant, and MEHO refuses it.
-    after = _password_login(site, username, password)
+    after = _browser_login(site, username, password)
     claims = _claims(after["access_token"])
     for claim in ("tenant_id", "tenant_role", "approver"):
         assert claim not in claims, claim
@@ -416,9 +471,11 @@ async def test_first_admin_gets_its_groups_and_the_realm_has_no_approver_login(
 
     _finish_first_login(site, site.admin_username)
 
-    admin_token = _password_login(site, site.admin_username, site.admin_password)
+    admin_token = _browser_login(site, site.admin_username, site.admin_password)
     admin = await _verify(site, admin_token["access_token"], monkeypatch)
     assert str(admin.tenant_id) == _TENANT_ID
+    assert admin.principal_kind is PrincipalKind.USER
+    assert admin.auth_time is not None
     assert admin.tenant_role is TenantRole.TENANT_ADMIN
     assert admin.platform_admin is True
     assert admin.approver is False
@@ -429,7 +486,7 @@ async def test_a_member_of_operators_clears_the_approvals_plane(
 ) -> None:
     _, password = _add_person(site, "plane-operator", "MEHO-Operators")
 
-    token = _password_login(site, "plane-operator", password)["access_token"]
+    token = _browser_login(site, "plane-operator", password)["access_token"]
     operator = await _verify(site, token, monkeypatch)
 
     assert require_approvals_access(operator) is operator
@@ -513,7 +570,7 @@ async def test_a_person_only_in_a_team_group_gets_the_claims_bindings_match(
     _set_full_group_path(site, True)
     mapper = _add_meho_groups_mapper(site)
     try:
-        access_token = _password_login(site, "network-member", password)["access_token"]
+        access_token = _browser_login(site, "network-member", password)["access_token"]
     finally:
         httpx.delete(
             f"{_cli_mappers_url(site)}/{mapper}", headers=site.headers()

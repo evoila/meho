@@ -946,7 +946,7 @@ def test_console_page_shows_the_same_list(monkeypatch: pytest.MonkeyPatch) -> No
         operators_seen.append(operator)
         return "up"
 
-    monkeypatch.setattr(first_start_page, "resolve_ui_operator", lift)
+    monkeypatch.setattr(first_start_page.ui_roles, "resolve_ui_operator", lift)
     monkeypatch.setattr(first_start, "_probe_one", probe)
     page_app = FastAPI()
     page_app.include_router(build_first_start_router())
@@ -981,7 +981,7 @@ def test_console_page_needs_an_admin(monkeypatch: pytest.MonkeyPatch, person: An
         seen.append(tenant_id)
         return []
 
-    monkeypatch.setattr(first_start_page, "resolve_ui_operator", lift)
+    monkeypatch.setattr(first_start_page.ui_roles, "resolve_ui_operator", lift)
     monkeypatch.setattr(first_start, "_live_targets", targets)
     page_app = FastAPI()
     page_app.include_router(build_first_start_router())
@@ -1006,7 +1006,7 @@ def test_console_page_admits_a_platform_admin_with_the_reader_role(
         scopes.append(tenant_id)
         return []
 
-    monkeypatch.setattr(first_start_page, "resolve_ui_operator", lift)
+    monkeypatch.setattr(first_start_page.ui_roles, "resolve_ui_operator", lift)
     monkeypatch.setattr(first_start, "_live_targets", targets)
     page_app = FastAPI()
 

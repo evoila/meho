@@ -20,6 +20,7 @@ from __future__ import annotations
 from fastapi import Depends
 
 from meho_backplane.auth.rbac import require_approvals_access
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 
 __all__ = ["require_ui_approvals_access"]
@@ -30,7 +31,6 @@ async def require_ui_approvals_access(
 ) -> UISessionContext:
     """Refuse a login that may not read approval requests, as REST does."""
     # Imported here: the routes module includes the routers that use this check.
-    from meho_backplane.ui.routes.approvals import routes
 
-    require_approvals_access(await routes._resolve_operator(session))
+    require_approvals_access(await ui_roles.lift_ui_operator(session))
     return session

@@ -58,6 +58,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.grant_touch import GRANT_TOUCH_URL
 from meho_backplane.operations.run_approval_touch import run_touch_page
 from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.flow import (
     OAuthFlowError,
     _verify_browser_binding,
@@ -258,7 +259,7 @@ async def handle_touch_callback(request: Request, *, state: str, idp_error: str 
             url=login_location(_back_page(touch)), status_code=status.HTTP_302_FOUND
         )
     await require_ui_operator(request, session)
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     result, nonce, presence = await _touch_result(
         request, pending=pending, state=state, idp_error=idp_error, operator=operator
     )
@@ -321,7 +322,7 @@ async def finish_touch(
     if session.session_id != session_id:
         log.warning("ui_approval_touch_other_session", session_ref=session_ref(session_id))
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_OTHER_SESSION_DETAIL)
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     assert touch.result is not None
     recorded = [touch.result]
 

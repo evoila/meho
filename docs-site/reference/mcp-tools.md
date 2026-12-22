@@ -45,7 +45,7 @@ The default agent surface. No elevation required.
 | `search_docs` | experimental | capability `meho-docs` | Search a vendor-document collection (manuals, KB articles, guides) for a vendor fact, e.g. 'NSX config maximums for 9.0' or 'vSphere 8.0 supported snapshot depth'. |
 | `search_knowledge` | ga | — | Search the tenant's knowledge base: vendor API patterns, lab conventions, known-good runbooks, post-incident learnings. |
 | `search_memory` | ga | — | Search the memories this operator can read. |
-| `search_operations` | ga | — | Hybrid BM25 + cosine retrieval over a connector's enabled operations. |
+| `search_operations` | ga | — | Hybrid BM25 + semantic search over a connector's enabled operations (narrow with `group` from `list_operation_groups` when broad). |
 
 ### Add-on working tools
 

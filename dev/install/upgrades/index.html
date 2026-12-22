@@ -5640,6 +5640,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Only a person can change the tenant policies for the flight recorder, the mail recipients and the model prices: a service login with <code>tenant_admin</code> that calls <code>PATCH /api/v1/tenants/flight-recorder-policy</code>, <code>/mail-recipient-policy</code> or <code>/model-prices</code> now gets <code>403 human_principal_required</code>. It can still read them. An add-on login is also refused on <code>/mcp</code>: <code>403 addon_route_closed</code> when it is paired, <code>403 addon_login_not_paired</code> when it is not.</td>
+<td>If a script changes one of these policies with a service login, run that <code>meho tenants</code> command signed in as a person. An add-on uses the REST routes that are open to it, not <code>/mcp</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>The topology estate graph is now on by default (<code>TOPOLOGY_ESTATE_GRAPH=true</code>): <code>preview_operation</code> adds <code>topology_impact</code> for known targets, <code>query_topology</code> exposes <code>search</code>/<code>inspect</code>/<code>impact</code>, elevated (<code>mcp:admin</code>) sessions list <code>meho_topology_refresh</code>, the console approval window shows affected systems, and safe non-secret reads feed the graph.</td>
 <td>None required to use the estate graph; set <code>TOPOLOGY_ESTATE_GRAPH=false</code> in <code>extraEnv</code> to keep the pre-graph tool list and preview answers.</td>
 </tr>

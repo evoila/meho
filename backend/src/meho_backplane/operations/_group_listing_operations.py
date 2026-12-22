@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Each group's typed operations in the group listing, behind a switch (#4713).
+"""Each group's typed operations in the group listing (#4713).
 
-Without this, a model must search to see any operation, and a search needs
-good words. With the switch ``GROUP_LISTING_OPERATIONS``
-(:attr:`~meho_backplane.settings.Settings.group_listing_operations`, off by
-default), ``list_operation_groups`` also lists, for each group, its typed and
-multi-step operations (``source_kind`` ``typed`` and ``composite``). So a
-model can walk down without a search query: connector, group, operation,
-contract (``search_operations`` with ``op_id``), call.
+``list_operation_groups`` lists, for each group, its typed and multi-step
+operations (``source_kind`` ``typed`` and ``composite``). So a model can
+walk down without a search query: connector, group, operation, contract
+(``search_operations`` with ``op_id``), call.
 
 Each listed operation has four fields: ``op_id``, a one-line ``summary``,
 ``safety_level`` and ``requires_approval``. The risk level and the approval
@@ -62,7 +59,6 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations._search_typed_first import TYPED_KINDS
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "ANSWER_MAX_BYTES",
@@ -74,7 +70,6 @@ __all__ = [
     "compact_size",
     "fit_group",
     "fit_text",
-    "group_listing_operations",
     "load_group_operations",
     "page_groups",
     "summary_line",
@@ -102,20 +97,13 @@ _CUT_MARK: Final[str] = "…"
 #: A sentence ends at ``.``, ``!`` or ``?`` before a space and a capital letter.
 _SENTENCE_END: Final[re.Pattern[str]] = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
-#: The line the tool description ends with while the switch is on.
+#: The line the tool description ends with.
 GROUP_OPERATIONS_LINE: Final[str] = (
-    " Each group also lists its typed and multi-step `operations` (`op_id`, a "
-    "one-line `summary`, `safety_level`, `requires_approval`). Pick one, then "
-    "call `search_operations` with its `op_id` for the full contract. "
-    "`operations_more` counts operations left out to keep the answer small; "
-    "find them with `search_operations` and `group`. Pass `group` to list "
-    "one group only."
+    " Each group lists its typed/multi-step `operations` (`op_id`, `summary`, "
+    "`safety_level`, `requires_approval`); call `search_operations(op_id=...)` "
+    "for the contract. `operations_more` counts omitted ops; pass `group` for "
+    "one group."
 )
-
-
-def group_listing_operations() -> bool:
-    """Return the state of the ``GROUP_LISTING_OPERATIONS`` switch."""
-    return get_settings().group_listing_operations
 
 
 def compact_size(value: Any) -> int:

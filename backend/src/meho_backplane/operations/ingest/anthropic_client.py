@@ -204,7 +204,7 @@ def build_anthropic_ingest_llm_client() -> LlmClient:
     from meho_backplane.settings import get_settings
 
     settings = get_settings()
-    api_key = settings.anthropic_api_key
+    api_key = settings.anthropic_api_key.get_secret_value()
     if not api_key:
         raise LlmClientUnavailable(
             "no ANTHROPIC_API_KEY configured for spec-ingestion grouping; "

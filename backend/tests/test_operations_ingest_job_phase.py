@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -100,6 +100,7 @@ def _service(
             raise grouping_error
         return _grouping()
 
+    monkeypatch.setattr(service, "assert_tenant_import_allowed", AsyncMock())
     monkeypatch.setattr(service, "_validate_spec_versions", _validate)
     monkeypatch.setattr(service, "_run_register_phase", _register)
     monkeypatch.setattr(service, "_run_grouping_phase", _group)

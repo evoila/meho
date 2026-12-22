@@ -11,11 +11,12 @@ user write when it hits one of these users:
    that can lock a login out or take its rights away is refused
    (:data:`SERVICE_LOGIN_WRITES`).
 2. **The last active platform admin.** A write that disables, deletes or
-   locks out a platform admin (:data:`LOCK_OUT_WRITES`), or removes them
-   from a group (``keycloak.group.member.remove``), is refused when after
-   the write no other active platform admin is left. The group writes
-   ``keycloak.group.delete`` and ``keycloak.group.update_attributes``
-   follow the same rule
+   locks out a platform admin (:data:`LOCK_OUT_WRITES`), removes them from a
+   group (``keycloak.group.member.remove``), or adds them to a group that
+   weakens their platform admin rights (``keycloak.group.member.add``), is
+   refused when after the write no other active platform admin is left. The
+   group writes ``keycloak.group.delete`` and
+   ``keycloak.group.update_attributes`` follow the same rule
    (:mod:`~meho_backplane.connectors.keycloak.ops_group_meho_access_guard`).
 3. **The account of the person or login that asks.** The lock-out writes
    (:data:`LOCK_OUT_WRITES`) are refused on that account. When an approved
@@ -39,7 +40,9 @@ On any doubt MEHO refuses: when it cannot read Keycloak, cannot count the
 platform admins, cannot take the lock, or cannot tell which realm its own
 login uses. Platform admin rights that come from a realm role
 (``JWT_PLATFORM_ADMIN_ROLE_NAME``) cannot be counted, so with that setting
-such a write on a platform admin is always refused.
+such a write on a platform admin is refused unless it is
+``keycloak.group.member.remove`` from a group (and ancestor chain) that
+grants neither the realm role nor a ``platform_admin`` attribute.
 
 Each refusal is a :exc:`MehoAccessRefusedError`. Its message says what was
 refused and why, and names no user, so the same text is the reason before
@@ -100,6 +103,7 @@ __all__ = [
     "refuse_meho_access_loss",
 ]
 
+_MEMBER_ADD_OP: Final = "keycloak.group.member.add"
 _MEMBER_REMOVE_OP: Final = "keycloak.group.member.remove"
 _USER_UPDATE_OP: Final = "keycloak.user.update"
 _SECRET_MOVE_OP: Final = "secret.move"
@@ -267,18 +271,41 @@ def platform_roles() -> set[str]:
     return roles
 
 
-async def _removed_group_id(
+async def _member_group_id(
     connector: KeycloakConnector,
     operator: Operator,
     target: KeycloakTargetLike,
     params: dict[str, Any],
+    op_id: str,
 ) -> str:
     # Imported late: ``ops_write_groups`` imports the user lookup, which imports this module.
     from meho_backplane.connectors.keycloak.ops_write_groups import _resolve_group_id
 
-    return await _resolve_group_id(
-        connector, target, {**params, "_op_id": _MEMBER_REMOVE_OP}, operator
-    )
+    return await _resolve_group_id(connector, target, {**params, "_op_id": op_id}, operator)
+
+
+async def _group_gives_platform_rights(
+    connector: KeycloakConnector,
+    operator: Operator,
+    target: KeycloakTargetLike,
+    realm: str,
+    counter: Counter,
+    group_id: str,
+    *,
+    roles: set[str],
+) -> bool:
+    """Whether *group_id* or any of its ancestor groups grants platform admin rights (#8071)."""
+    group_value = await counter.value(group_id, after=False)
+    if group_value.wide is True or group_value.login is True:
+        return True
+    if not roles:
+        return False
+    for ancestor in await counter.ancestors(group_id):
+        if await has_platform_role(
+            connector, operator, target, realm, roles=roles, group_id=ancestor
+        ):
+            return True
+    return False
 
 
 async def _loses_last_platform_admin(
@@ -296,17 +323,31 @@ async def _loses_last_platform_admin(
     if not is_person(user):
         return False
     roles = platform_roles()
+    removed: str | None = None
     if op_id == _MEMBER_REMOVE_OP:
-        removed = await _removed_group_id(connector, operator, target, params)
+        removed = await _member_group_id(connector, operator, target, params, _MEMBER_REMOVE_OP)
         change = Change(user_left=(user_id, removed))
+    elif op_id == _MEMBER_ADD_OP:
+        joined = await _member_group_id(connector, operator, target, params, _MEMBER_ADD_OP)
+        change = Change(user_joined=(user_id, joined))
     else:
         change = Change(user_gone=user_id)
     counter = Counter(connector, operator, target, realm, change)
+    if (
+        op_id == _MEMBER_ADD_OP
+        and change.user_joined is not None
+        and change.user_joined[1] in await counter.user_groups(user_id)
+    ):
+        return False
     before = await counter.rights(user, after=False)
     has_role = bool(roles) and await has_platform_role(
         connector, operator, target, realm, roles=roles, user_id=user_id
     )
     if not (before.possible or has_role):
+        return False
+    if removed is not None and not await _group_gives_platform_rights(
+        connector, operator, target, realm, counter, removed, roles=roles
+    ):
         return False
     if roles:
         # A realm role can give the rights in ways MEHO cannot count.
@@ -406,9 +447,11 @@ async def refuse_meho_access_loss(
             f"and {action} can lock that account out of MEHO. Nothing was changed. "
             f"{NO_APPROVAL}",
         )
-    if action is None and op_id != _MEMBER_REMOVE_OP:
+    if action is None and op_id not in (_MEMBER_REMOVE_OP, _MEMBER_ADD_OP):
         return
-    words = action or "removing it from this group"
+    words = action or (
+        "adding it to this group" if op_id == _MEMBER_ADD_OP else "removing it from this group"
+    )
 
     async def _count() -> bool:
         return await _loses_last_platform_admin(
@@ -459,7 +502,7 @@ async def meho_access_park_reason(
     exist, or cannot be read, is let through: the run then fails with "not
     found", or is refused because the card shows no stored user.
     """
-    if op_id not in SERVICE_LOGIN_WRITES:
+    if op_id not in SERVICE_LOGIN_WRITES and op_id != _MEMBER_ADD_OP:
         return None
     realm = resolve_realm_config(target).managed_realm
     if not is_meho_login_realm(realm):

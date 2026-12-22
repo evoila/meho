@@ -141,7 +141,7 @@ async def check_runner_jwt() -> str:
     global _cache
     settings = get_settings()
     client_id = settings.check_runner_client_id
-    client_secret = settings.check_runner_client_secret
+    client_secret = settings.check_runner_client_secret.get_secret_value()
     if not client_id or not client_secret:
         return ""
 

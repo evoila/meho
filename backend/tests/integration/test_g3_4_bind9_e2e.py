@@ -1445,6 +1445,13 @@ def test_remote_bash_with_sudo_is_only_sudo_construction_in_connectors_tree() ->
         # byte-identical wire shape to rke2/_sudo.py.
         connectors_root / "linux" / "_sudo.py",
     }
+    # Narrow per-line exemption for Vault/OpenBao ACL capability names
+    # (``"sudo"`` is a Vault policy capability on root-protected ``sys/auth/*``
+    # endpoints, never a shell sudo argv).
+    vault_acl_capability_file = connectors_root / "vault" / "ops_sys_bootstrap.py"
+    vault_acl_capability_line = (
+        'SYS_AUTH_CAPABILITIES: frozenset[str] = frozenset({"update", "sudo"})'
+    )
     # Match `sudo` only as the first token of a string literal — the
     # universal shape of sudo argv construction, whether it's
     # ``"sudo -S -p '' bash -s"`` (single-string remote command) or
@@ -1461,8 +1468,11 @@ def test_remote_bash_with_sudo_is_only_sudo_construction_in_connectors_tree() ->
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        if sudo_argv_re.search(text):
-            offenders.append(str(path.relative_to(connectors_root)))
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if path == vault_acl_capability_file and line.strip() == vault_acl_capability_line:
+                continue
+            if sudo_argv_re.search(line):
+                offenders.append(f"{path.relative_to(connectors_root)}:{lineno}: {line!r}")
     assert not offenders, (
         "Found sudo-argv construction outside the bind9 safe-primitive surface "
         "(connector.py + _atomic.py). Every match below re-introduces the "

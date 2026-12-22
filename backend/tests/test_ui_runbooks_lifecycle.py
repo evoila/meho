@@ -1090,14 +1090,14 @@ def _build_app_with_session_expired_handler() -> FastAPI:
 @pytest.mark.asyncio
 async def test_resolve_role_reraises_session_expired() -> None:
     """A terminal ``session_expired`` propagates (not swallowed to ``None``)."""
-    from meho_backplane.ui.routes.runbooks.routes import _resolve_role
+    from meho_backplane.ui.roles import resolve_ui_operator as _resolve_role
 
     ctx = UISessionContext(session_id=uuid.uuid4(), operator_sub=_OPERATOR_SUB, tenant_id=_TENANT_A)
     expired = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     with (
-        patch(f"{_RB_ROUTES}.load_fresh_session", AsyncMock(return_value=object())),
+        patch("meho_backplane.ui.roles.load_fresh_session", AsyncMock(return_value=object())),
         patch(
-            f"{_RB_ROUTES}.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             AsyncMock(side_effect=expired),
         ),
         pytest.raises(HTTPException) as excinfo,
@@ -1110,16 +1110,16 @@ async def test_resolve_role_reraises_session_expired() -> None:
 @pytest.mark.asyncio
 async def test_resolve_role_soft_fails_on_non_session_expired_401() -> None:
     """A non-expiry verification failure still fails soft to ``None`` (operator)."""
-    from meho_backplane.ui.routes.runbooks.routes import _resolve_role
+    from meho_backplane.ui.roles import resolve_ui_operator as _resolve_role
 
     ctx = UISessionContext(session_id=uuid.uuid4(), operator_sub=_OPERATOR_SUB, tenant_id=_TENANT_A)
     bad_signature = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED, detail="signature_verification_failed"
     )
     with (
-        patch(f"{_RB_ROUTES}.load_fresh_session", AsyncMock(return_value=object())),
+        patch("meho_backplane.ui.roles.load_fresh_session", AsyncMock(return_value=object())),
         patch(
-            f"{_RB_ROUTES}.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             AsyncMock(side_effect=bad_signature),
         ),
     ):
@@ -1142,9 +1142,9 @@ def test_detail_session_expired_redirects_admin_to_reauth() -> None:
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     expired = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     with (
-        patch(f"{_RB_ROUTES}.load_fresh_session", AsyncMock(return_value=object())),
+        patch("meho_backplane.ui.roles.load_fresh_session", AsyncMock(return_value=object())),
         patch(
-            f"{_RB_ROUTES}.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             AsyncMock(side_effect=expired),
         ),
     ):
@@ -1218,7 +1218,7 @@ def test_detail_soft_failed_admin_lift_surfaces_diagnostic() -> None:
     client = _authenticated_client(session_id)
     # Force the soft-fail branch: the lift returns None (as it does on a
     # transient JWKS/session hiccup or identity mismatch).
-    with patch(f"{_RB_ROUTES}._resolve_role", AsyncMock(return_value=None)):
+    with patch("meho_backplane.ui.roles.resolve_ui_operator", AsyncMock(return_value=None)):
         response = client.get("/ui/runbooks/rotate-cert")
 
     assert response.status_code == 200, response.text

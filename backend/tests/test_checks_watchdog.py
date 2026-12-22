@@ -189,8 +189,10 @@ async def test_never_ticked_runner_trips_from_the_start_baseline(
 
 @pytest.mark.asyncio
 async def test_stall_threshold_scales_with_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SENSOR_RUNNER_STALL_AFTER_TICKS x SENSOR_RUNNER_TICK_INTERVAL_SECONDS."""
-    monkeypatch.setenv("SENSOR_RUNNER_TICK_INTERVAL_SECONDS", "30")
+    """SENSOR_RUNNER_STALL_AFTER_TICKS x checks.runner.TICK_INTERVAL_SECONDS."""
+    from meho_backplane.checks import runner as checks_runner
+
+    monkeypatch.setattr(checks_runner, "TICK_INTERVAL_SECONDS", 30)
     monkeypatch.setenv("SENSOR_RUNNER_STALL_AFTER_TICKS", "4")
     get_settings.cache_clear()
     await _seed_active_sensor(_TENANT_A)
@@ -391,8 +393,9 @@ async def test_watchdog_loop_survives_a_failing_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A raising check is warn-logged and the loop keeps running."""
-    monkeypatch.setenv("SENSOR_RUNNER_TICK_INTERVAL_SECONDS", "1")
-    get_settings.cache_clear()
+    from meho_backplane.checks import runner as checks_runner
+
+    monkeypatch.setattr(checks_runner, "TICK_INTERVAL_SECONDS", 1)
 
     calls = 0
 

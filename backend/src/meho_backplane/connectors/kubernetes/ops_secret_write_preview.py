@@ -120,24 +120,46 @@ def secret_uses_in_pod_spec(pod_spec: Any, secret_name: str) -> list[str]:
     return sorted(set(uses))
 
 
+_MAX_CONSUMER_LIST_PAGES = 50
+
+
 async def list_secret_consumers(
     api_client: Any, *, namespace: str, secret_name: str
 ) -> list[dict[str, Any]]:
     """List the workloads in *namespace* whose pod spec uses the Secret.
 
     One row ``{kind, name, uses}`` per Pod, Deployment, StatefulSet,
-    DaemonSet or CronJob that references the Secret. Reads metadata and
-    specs only, never the Secret.
+    DaemonSet or CronJob that references the Secret. Follows Kubernetes
+    ``_continue`` pagination tokens up to :data:`_MAX_CONSUMER_LIST_PAGES`
+    pages per kind (raising if a huge namespace still has more pages so a
+    partial list is never treated as complete). Reads metadata and specs
+    only, never the Secret.
     """
     consumers: list[dict[str, Any]] = []
     for kind, api_name, list_method, spec_path in _CONSUMER_KINDS:
         api = getattr(client, api_name)(api_client)
-        listed = await getattr(api, list_method)(namespace=namespace)
-        for item in getattr(listed, "items", None) or []:
-            uses = secret_uses_in_pod_spec(_attr_path(item, spec_path), secret_name)
-            if uses:
-                name = getattr(getattr(item, "metadata", None), "name", None)
-                consumers.append({"kind": kind, "name": name, "uses": uses})
+        method = getattr(api, list_method)
+        continue_token: str | None = None
+        for _page in range(_MAX_CONSUMER_LIST_PAGES):
+            if continue_token:
+                listed = await method(namespace=namespace, _continue=continue_token)
+            else:
+                listed = await method(namespace=namespace)
+            for item in getattr(listed, "items", None) or []:
+                uses = secret_uses_in_pod_spec(_attr_path(item, spec_path), secret_name)
+                if uses:
+                    name = getattr(getattr(item, "metadata", None), "name", None)
+                    consumers.append({"kind": kind, "name": name, "uses": uses})
+            meta = getattr(listed, "metadata", None)
+            raw_next = getattr(meta, "_continue", None) if meta is not None else None
+            continue_token = raw_next if isinstance(raw_next, str) and raw_next else None
+            if not continue_token:
+                break
+        else:
+            raise RuntimeError(
+                f"could not finish listing {kind} consumers in namespace {namespace!r} "
+                f"within {_MAX_CONSUMER_LIST_PAGES} pages"
+            )
     return consumers
 
 

@@ -290,3 +290,50 @@ def test_the_known_console_areas_are_the_first_path_parts_of_the_console_routes(
     ]
     areas = {path.removeprefix("/ui/").split("/", 1)[0] for path in paths} - {""}
     assert areas == csrf_module._CONSOLE_AREAS
+
+
+def test_real_app_refuses_non_plain_host_header_when_backplane_url_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from meho_backplane.settings import get_settings
+
+    _tenants()
+    monkeypatch.setenv("BACKPLANE_URL", "")
+    get_settings.cache_clear()
+    client, mock, csrf = _client()
+    try:
+        with structlog.testing.capture_logs() as logs:
+            response = client.post(
+                _PAGE,
+                data=_block_form(csrf, meho_tenant=str(_TENANT_A)),
+                headers={
+                    "Origin": "https://meho.example.test",
+                    "Host": "meho.example.test/ui",
+                },
+            )
+    finally:
+        mock.stop()
+        get_settings.cache_clear()
+    assert response.status_code == 403, response.text
+    assert response.headers["x-csrf-rejection-reason"] == "other_origin"
+    assert _block_rows() == []
+    refusal = next(e for e in logs if e["event"] == "ui_csrf_rejected")
+    assert all("meho.example.test" not in str(value) for value in refusal.values())
+
+
+def test_sign_in_callback_still_runs_without_a_csrf_token() -> None:
+    client, mock, _csrf = _client()
+    try:
+        client.cookies.clear()
+        response = client.get(
+            "/ui/auth/callback?code=fake&state=missing",
+            headers={
+                "Sec-Fetch-Site": "cross-site",
+                "Origin": "https://idp.example.test",
+            },
+            follow_redirects=False,
+        )
+    finally:
+        mock.stop()
+    assert response.headers.get("x-csrf-rejection-reason") is None
+    assert response.status_code != 403

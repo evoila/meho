@@ -286,7 +286,7 @@ async def send_email(*, to: list[str], subject: str, body: str) -> MailSendResul
         starttls=settings.mail_smtp_starttls,
         ca_bundle=settings.mail_smtp_ca_bundle,
         username=settings.mail_smtp_username,
-        password=settings.mail_smtp_password,
+        password=settings.mail_smtp_password.get_secret_value(),
         from_addr=settings.mail_from,
         to_addrs=list(to),
     )

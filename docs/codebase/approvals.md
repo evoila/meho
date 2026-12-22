@@ -118,7 +118,7 @@ stamped a deadline — the machinery was shipped but inert):
    system-operator shape `topology/scheduler.py` uses, required because
    `expire_stale_requests` is tenant-scoped on `operator.tenant_id`. It
    is a *separate* loop from the cron/one-off agent scheduler
-   (`scheduler/loop.py`), independent of `SCHEDULER_ENABLED`, because the
+   (`scheduler/loop.py`), because the
    established convention for a governance-surface expiry sweeper is its
    own opt-out + cadence.
 
@@ -4438,6 +4438,17 @@ The per-op preview is opt-in via a builder registry in
   for `linux.script.run`, `k8s.apply` and each op with a text of what the
   call does (`has_effect_sentence`) it gives the same view as the MCP
   tools (`api/v1/approvals.py::_proposed_effect_for`).
+- `project_approval_params(ctx, *, secret_fields=())` (in
+  `operations/approval_params.py`, re-exported through `meho_connector_kit`)
+  returns `{"params": ..., "params_digest": "sha256:..."}`: keeps every
+  non-secret param, redacts secret-named keys, explicit `secret_fields`,
+  JSON/YAML secret leaves, tenant redaction policy rules, and URL/address
+  credentials, validates PEM blocks against an allowlist and DER-parses
+  each block to match its label (summarizing certificates, `X509 CRL`,
+  public keys and CSRs while redacting private keys and failing closed on
+  smuggled, unknown-label, malformed, nested, empty, or oversized PEM).
+  `params_digest` is the canonical display-projection digest (separate from
+  execution binding).
 - `register_platform_admin_card_filter(op_id, filter)`
   (`operations/platform_admin_card.py`, core only) names the parts of a
   card that only a platform admin who is a person reads, in a call of
@@ -4821,7 +4832,7 @@ later, each with its own builder
 | `k8s.secret.create` | every call | name, namespace, type, all key names, inline key names, the `labels` and `annotations` maps, the `*_secret_ref` store paths per key, the `*_secret_mount` store mounts | any value |
 | `k8s.secret.update` | every call | name, namespace, `mode`, the key names that are set, inline key names, the `*_secret_ref` store paths per key, the `*_secret_mount` store mounts, the key names the Secret has now, in `replace` mode the key names that are removed | any value |
 | `k8s.job.create` | every call | name, namespace and the whole Job `spec` as it will be created: Job settings (`backoffLimit`, ...), node choice (`nodeName`, `nodeSelector`, `tolerations`, `affinity`), `hostPID` / `hostNetwork` / `hostIPC`, service account, pod and container `securityContext`, image, `command`, `args`, `volumes`, `volumeMounts`, env var names, `envFrom` and `valueFrom` references (Secret or ConfigMap name and key) | every inline `env` value and probe `httpHeaders` value (the name stays); on `command` and `args`, read as one command line: the value of a `NAME=VALUE` or `--name=value` whose name holds a secret word (`PGPASSWORD=...`, `--password=...`, any length), the argument after a secret flag (`--password x`, `-p x`; also across the end of `command`), the password in `user:password` after `-u` / `--user`, the password in a URL, tokens with a known vendor prefix (`ghp_...`). A list item is one argument of the program, so such a value runs to the end of the item, spaces and shell operators included (`PGPASSWORD=x;tail` is hidden whole); only in the item after `-c` (alone or in a short option group such as `-ec` or `-lc`), a shell command string, is the value one shell word, quotes and escapes included, and an unquoted shell operator such as `;` or `&&` ends it, so the commands after it stay visible; secret-shaped text anywhere in the spec (JWTs, bearer tokens); the value of a field with a secret-shaped name (a `secret` volume, `imagePullSecrets`). A secret on a command line with no known shape is shown. |
-| `linux.script.run` | every call | target, interpreter, the script text (page 1 of the pages, 64 KiB each, with the page count) with its size and SHA-256, the reviewed copy (`script_ref`) and whether the script matches `expected_sha256`, the argument words (each quoted for the shell, with their byte size and count; a call with a secret-shaped value in them is refused before it waits), each `env` name with its value and a line that secrets belong in `secret_env` (both for a person only: reads by an agent or a token get the `env` names), the `secret_env` references (`path#field`), working directory, `use_sudo`, timeout ([`connectors-linux.md`](connectors-linux.md)) | the `secret_env` values; in the script text and the argument words, values that look like secrets, with the command-line rules of `k8s.job.create` and two changes: `-p` hides its value only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are; and a password glued to `-u` (`curl -uuser:password`) is hidden too (then the SHA-256 is left out too) |
+| `linux.script.run`, `linux.script.run_as_root` | every call | target, interpreter, the script text (page 1 of the pages, 64 KiB each, with the page count) with its size and SHA-256, the reviewed copy (`script_ref`) and whether the script matches `expected_sha256`, the argument words (each quoted for the shell, with their byte size and count; a call with a secret-shaped value in them is refused before it waits), each `env` name with its value and a line that secrets belong in `secret_env` (both for a person only: reads by an agent or a token get the `env` names), the `secret_env` references (`path#field`), working directory, `use_sudo` (`true` only for the root run, whose card also has a `blast_radius` block), timeout ([`connectors-linux.md`](connectors-linux.md)) | the `secret_env` values; in the script text and the argument words, values that look like secrets, with the command-line rules of `k8s.job.create` and two changes: `-p` hides its value only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are; and a password glued to `-u` (`curl -uuser:password`) is hidden too (then the SHA-256 is left out too) |
 | `sddc.host.validate` | an agent's call | host count; per host: `fqdn`, `username`, `storageType`, `networkPoolId` | the ESXi password and any other spec field |
 | `sddc.host.commission` | every call | the same as `sddc.host.validate` | the same |
 | `holodeck.router.patch` | every call | HoloRouter version, whether the call only checks (`verify_only`, a 9.1 router), the patch ids and the module file each one edits | nothing secret exists; the op takes no params |
@@ -6507,7 +6518,8 @@ same holds when the answer does not carry the asked id or a known status
 **A script request is approved on its own.** One function,
 `scriptRequest` in `approve_script_check.go`, decides on every approve
 path (one id, several ids, `--in-order`) whether a request runs a script:
-its operation is `linux.script.run`, or its preview holds a script. With
+its operation is `linux.script.run` or `linux.script.run_as_root`, or its
+preview holds a script. With
 `--in-order` the list row or the read of the step can say so. Only the
 one-id path asks about a script request. With several ids and with
 `--in-order`, the CLI never asks about it and never sends a decision for
@@ -8111,10 +8123,19 @@ since release 0.50; an older row says whether sandbox mode was on). Details:
 ## The approval table
 
 The table holds, for every operation of the core: its class, its risk
-level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). That answer has two columns:
+level, whether it needs approval, and why no grant or run approval can
+cover it:
 
-- `never_covered`: the kind, or `null`.
+- `never_covered`: every kind of reason why no grant covers it, as a sorted
+  list (empty when a grant can). `never_covered_reason` stops at the first
+  of its five checks; the table asks each check itself
+  (`descriptor_credential_reason`, `per_call_approval_grant_reason`,
+  `caller_address_grant_reason`, `always_wait_grant_reason` and
+  `delete_grant_reason` with `STANDING_GRANT_DELETE_PATTERNS`), so a second
+  kind shows too.
+- `root_shell`: `true` when the operation runs a command as root on the host
+  (`is_root_shell`, marked with `declare_root_shell`). A run approval never
+  covers it: a person approves each call.
 
 It also holds ten facts that the operation declares in its code (see
 "What a call does" in [policy-classification.md](policy-classification.md)):
@@ -8178,8 +8199,10 @@ repository, no operation made from an API file at run time.
   script or no table yet, it prints so and passes. The job is not a required
   check.
 - **What fails.** An operation that gets a lower risk level (`destructive` >
-  `dangerous` > `caution` > `safe`); loses "needs approval"; loses "no grant
-  can cover it"; moves from `credential_read`, `credential_write`,
+  `dangerous` > `caution` > `safe`); loses "needs approval"; loses one kind
+  of `never_covered` (`lost_never`; the order of the kinds does not count,
+  and a base row with one kind as a text, or `null`, reads as a list); loses
+  the root-shell mark (`lost_root_shell`); moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
 - **The levels of the model.** A lower `level_by_table`
@@ -8200,10 +8223,15 @@ repository, no operation made from an API file at run time.
   has an answer in the base row and none in the head row fails: the head row
   has no `answer`, or not that column. Any answer other than `run`, `wait` or
   `refuse`, in any row of either table, stops the judge.
+- **Values the judge cannot compare.** The judge stops, and names the row,
+  on a key (operation id and connector id) that stands twice, a
+  `needs_approval` or `root_shell` that is not `true` or `false`, a risk
+  level or class that is not a known word, and a `never_covered` that is not
+  a list of kinds, in either table.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential`, `lowered_level_by_table`,
+  `lost_never`, `lost_root_shell`, `left_credential`, `lowered_level_by_table`,
   `lowered_level_in_force`, `lost_every_call_waits`, `opens_preview`,
   `closes_preview`, `removed` or `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
@@ -8221,6 +8249,32 @@ repository, no operation made from an API file at run time.
   space or a tab starts a comment, which is not part of the value.
 - **The judge tests.** `backend/tests/test_approval_table_judge.py` runs the
   judge on hand-made table pairs.
+
+### Rules on the values of one call
+
+The core applies these rules to the values of one call. Each keeps its own
+list of operations, in the file and function named here:
+
+- **A credential read that shows a secret value.** `has_credential_read_floor`
+  in `operations/credential_read.py`: `vault.kv.read` waits only when the
+  call asks for `reveal_secret`.
+- **A call whose values write a credential.** `params_write_credential` in
+  `operations/rights_change_console.py` (`register_credential_params_check`):
+  the call always waits for a person.
+- **A call whose values change rights.** `is_rights_change` in
+  `operations/grant_approval.py` (`register_rights_change_check`): an admin
+  approves it in the web console.
+- **Who may ask for this call.** `requester_check_denial` in
+  `operations/role_floors.py` (`register_requester_check`). The table shows
+  only that an operation has such a check (`requester_check`).
+- **Values a grant may not cover.** `grant_cover_refusal` in
+  `operations/grant_cover_check.py` (`register_grant_cover_check`).
+- **Values refused before the call can wait.** The params check
+  (`register_params_check` in `operations/_validate.py`) and the check before
+  the wait (`register_park_check` in `operations/_park_check.py`).
+- **A waiting request that nobody may approve, or only a platform admin.**
+  `nobody_approves_reason` and `register_platform_admin_approves` in
+  `operations/grant_approval.py`: they read the stored approval card.
 
 ## References
 

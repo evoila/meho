@@ -63,11 +63,7 @@ from tests.test_ui_unified_grants import _seed_service
 
 __all__ = ["_bff_env", "console_app_guard"]
 
-_LIFT = (
-    "meho_backplane.ui.routes.grants._lift_operator",
-    "meho_backplane.ui.routes.agents.operator._lift_operator",
-    "meho_backplane.ui.routes.agents.grants.operator._lift_operator",
-)
+_LIFT = ("meho_backplane.ui.roles.lift_ui_operator",)
 
 _SERVICE_FORM = {
     "kind": "service",

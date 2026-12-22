@@ -999,26 +999,53 @@ def proposed_effect_for_agent(
     return {**effect, "preview": preview}
 
 
+def _redact_script_ref_in_mapping(mapping: Any) -> Any:
+    """Redact ``script_ref`` in a mapping copy if present and changed."""
+    if not isinstance(mapping, Mapping):
+        return mapping
+    raw_ref = mapping.get("script_ref")
+    if not isinstance(raw_ref, str) or not raw_ref:
+        return mapping
+    from meho_backplane.connectors.linux.script_preview import redact_script_ref
+
+    clean_ref = redact_script_ref(raw_ref)
+    if clean_ref == raw_ref:
+        return mapping
+    return {**mapping, "script_ref": clean_ref}
+
+
 def card_with_params_echo_hidden(effect: Any) -> Any:
     """A stored card *effect* with the secret rule run again over its params echo.
 
     MEHO stores the card of a waiting call when the call waits. A card
     stored under an older rule can hold a value that the rule of today
-    hides (a number under ``password``). So each reader gets the
-    ``params_echo`` of the card, and the one inside its ``preview``, after
-    :func:`_scrub_secret_param_keys`. The stored card is not changed; a
-    new dict is returned. *effect* itself when it has no echo.
+    hides (a number under ``password`` or a secret URL in ``script_ref``).
+    So each reader gets the ``params_echo`` and ``script_ref`` of the card,
+    and those inside its ``preview``, scrubbed on read. The stored card is
+    not changed; a new dict is returned. *effect* itself when unchanged.
     """
     if not isinstance(effect, dict):
         return effect
     shown = effect
     echo = effect.get("params_echo")
     if isinstance(echo, (Mapping, list)):
-        shown = {**shown, "params_echo": _scrub_secret_param_keys(echo)}
+        scrubbed_echo = _redact_script_ref_in_mapping(_scrub_secret_param_keys(echo))
+        shown = {**shown, "params_echo": scrubbed_echo}
     preview = effect.get("preview")
-    if isinstance(preview, dict) and isinstance(preview.get("params_echo"), (Mapping, list)):
-        inner = _scrub_secret_param_keys(preview["params_echo"])
-        shown = {**shown, "preview": {**preview, "params_echo": inner}}
+    if isinstance(preview, dict):
+        updated_preview: dict[str, Any] | None = None
+        if isinstance(preview.get("params_echo"), (Mapping, list)):
+            inner = _redact_script_ref_in_mapping(_scrub_secret_param_keys(preview["params_echo"]))
+            updated_preview = {**preview, "params_echo": inner}
+        raw_script_ref = preview.get("script_ref")
+        if isinstance(raw_script_ref, str) and raw_script_ref:
+            from meho_backplane.connectors.linux.script_preview import redact_script_ref
+
+            clean_ref = redact_script_ref(raw_script_ref)
+            if clean_ref != raw_script_ref:
+                updated_preview = {**(updated_preview or preview), "script_ref": clean_ref}
+        if updated_preview is not None:
+            shown = {**shown, "preview": updated_preview}
     return shown
 
 

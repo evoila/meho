@@ -491,6 +491,7 @@ from meho_backplane.operations._preview import (
     build_proposed_effect,
     describe_preview_provenance,
     has_blast_radius_preview,
+    preview_failure_reason,
 )
 from meho_backplane.operations._preview_steps import agent_acts as _agent_acts
 from meho_backplane.operations._preview_steps import agent_step_refusal
@@ -523,12 +524,19 @@ from meho_backplane.operations._target_connector_limit import (
     refuse_target_connector_not_allowed,
 )
 from meho_backplane.operations._target_connector_match import refuse_target_connector_mismatch
+from meho_backplane.operations._target_freshness import (
+    TARGET_CHANGED_CODE,
+    TARGET_CHANGED_MESSAGE,
+    TargetChangedDuringCallError,
+    check_target_unchanged_before_handler,
+)
 from meho_backplane.operations._target_version_range import refuse_version_outside_range
 from meho_backplane.operations._tls_other_host import (
     other_host_of_failure,
     result_other_host_tls_verify_failed,
 )
 from meho_backplane.operations._tls_presented import probe_presented_leaf
+from meho_backplane.operations._upstream_error_handle import attach_upstream_error_handle
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
     InvalidOpSchemaError,
@@ -629,6 +637,7 @@ from meho_backplane.operations.target_param import (
     DeclaredTargetGoneError,
     declared_target,
     declared_target_param,
+    gone_answer,
 )
 from meho_backplane.operations.uncertain_outcome import (
     UNCERTAIN_OUTCOME,
@@ -2235,6 +2244,23 @@ async def _run_branch_with_error_handling(
             params_hash=params_hash,
             duration_ms=duration_ms,
         )
+    except TargetChangedDuringCallError:
+        policy_decision_var.set(PermissionVerdict.DENY.value)
+        duration_ms = _elapsed_ms(started)
+        return await _audit_denied_and_return(
+            result_denied(
+                op_id,
+                TARGET_CHANGED_MESSAGE,
+                duration_ms,
+                reason_code=TARGET_CHANGED_CODE,
+            ),
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
     except DeclaredTargetGoneError as gone:
         # #8039: the target the params name went away, or out of the view,
         # while the handler ran. The answer is the one of a new call, and
@@ -2538,6 +2564,8 @@ async def _audit_error_and_return(
         op_class=descriptor_op_class(descriptor),
     )
     result = redact_error_result(result)
+    if result.handle is None:
+        handle_metadata = None
     error_extras = _error_extras_for_audit(result)
     if change_may_have_run:
         # The target may have run the change: the audit row says so, with the
@@ -2898,17 +2926,18 @@ async def _handle_http_status_error(
                 if audit_keys:
                     structlog.contextvars.unbind_contextvars(*audit_keys)
 
+    error_result, error_handle = await _classify_and_attach_http_error(
+        http_exc=http_exc,
+        op_id=op_id,
+        descriptor=descriptor,
+        connector_instance=connector_instance,
+        operator=operator,
+        target=target,
+        audit_id=audit_id,
+        duration_ms=duration_ms,
+    )
     return await _audit_error_and_return(
-        _classify_http_status_error(
-            http_exc=http_exc,
-            op_id=op_id,
-            connector_instance=connector_instance,
-            target=target,
-            duration_ms=duration_ms,
-            changes_target=changes_target(descriptor.safety_level),
-            op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-            hide_secret_ref=_hide_secret_ref(operator),
-        ),
+        error_result,
         audit_id=audit_id,
         operator=operator,
         descriptor=descriptor,
@@ -2916,7 +2945,48 @@ async def _handle_http_status_error(
         params=params,
         params_hash=params_hash,
         duration_ms=duration_ms,
+        handle_metadata=_handle_metadata_for_audit(error_handle),
         change_may_have_run=_change_may_have_run(http_exc, descriptor),
+    )
+
+
+async def _classify_and_attach_http_error(
+    *,
+    http_exc: httpx.HTTPStatusError,
+    op_id: str,
+    descriptor: EndpointDescriptor,
+    connector_instance: Any,
+    operator: Operator,
+    target: Any,
+    audit_id: uuid.UUID,
+    duration_ms: float,
+    relogin: Literal["not_available", "reestablished"] = "not_available",
+) -> tuple[OperationResult, ResultHandle | None]:
+    """Classify *http_exc* and spill oversized/multi-message 4xx/5xx bodies to a handle (#3830)."""
+    classified = _classify_http_status_error(
+        http_exc=http_exc,
+        op_id=op_id,
+        connector_instance=connector_instance,
+        target=target,
+        duration_ms=duration_ms,
+        relogin=relogin,
+        changes_target=changes_target(descriptor.safety_level),
+        op_sends_secret=sends_secret(
+            descriptor.op_id, descriptor.tags, descriptor_op_class(descriptor)
+        ),
+        hide_secret_ref=_hide_secret_ref(operator),
+    )
+    return await attach_upstream_error_handle(
+        classified,
+        http_exc.response,
+        op_id=op_id,
+        descriptor=descriptor,
+        operator=operator,
+        target=target,
+        audit_id=audit_id,
+        reducer=_DEFAULT_REDUCER,
+        build_reducer_context=_build_reducer_context,
+        hide_secret_ref=_hide_secret_ref(operator),
     )
 
 
@@ -3051,6 +3121,7 @@ async def _retry_after_expired_session_answer(
     rejected_status = rejected_exc.response.status_code
     await invalidate_session(target, rejected=rejected_exc.request)
     may_have_run = False
+    retry_handle: ResultHandle | None = None
     try:
         # The change was sent once already, so the repeat follows no redirect.
         with change_sent_once_before(), track_operation_send() as op_sent:
@@ -3096,16 +3167,16 @@ async def _retry_after_expired_session_answer(
             )
         else:
             may_have_run = _change_may_have_run(retry_exc, descriptor)
-            result = _classify_http_status_error(
+            result, retry_handle = await _classify_and_attach_http_error(
                 http_exc=retry_exc,
                 op_id=op_id,
+                descriptor=descriptor,
                 connector_instance=connector_instance,
+                operator=operator,
                 target=target,
+                audit_id=audit_id,
                 duration_ms=duration_ms,
                 relogin="reestablished",
-                changes_target=changes_target(descriptor.safety_level),
-                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-                hide_secret_ref=_hide_secret_ref(operator),
             )
     except ConnectorAuthError as retry_exc:
         mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
@@ -3150,6 +3221,7 @@ async def _retry_after_expired_session_answer(
         params_hash=params_hash,
         duration_ms=_elapsed_ms(started),
         change_may_have_run=may_have_run,
+        handle_metadata=_handle_metadata_for_audit(retry_handle),
     )
 
 
@@ -3231,18 +3303,19 @@ async def _retry_after_session_invalidation(
         # #2400: the re-login SUCCEEDED (invalidate_session ran, the re-dispatch
         # re-established a fresh session) yet the fresh session was still
         # rejected -- ``reestablished`` stamps ``session_dispatch_<s>_after_relogin``.
+        error_result, error_handle = await _classify_and_attach_http_error(
+            http_exc=retry_exc,
+            op_id=op_id,
+            descriptor=descriptor,
+            connector_instance=connector_instance,
+            operator=operator,
+            target=target,
+            audit_id=audit_id,
+            duration_ms=duration_ms,
+            relogin="reestablished",
+        )
         return await _audit_error_and_return(
-            _classify_http_status_error(
-                http_exc=retry_exc,
-                op_id=op_id,
-                connector_instance=connector_instance,
-                target=target,
-                duration_ms=duration_ms,
-                relogin="reestablished",
-                changes_target=changes_target(descriptor.safety_level),
-                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-                hide_secret_ref=_hide_secret_ref(operator),
-            ),
+            error_result,
             audit_id=audit_id,
             operator=operator,
             descriptor=descriptor,
@@ -3250,6 +3323,7 @@ async def _retry_after_session_invalidation(
             params=params,
             params_hash=params_hash,
             duration_ms=duration_ms,
+            handle_metadata=_handle_metadata_for_audit(error_handle),
             change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
@@ -3718,12 +3792,14 @@ async def _build_proposed_effect(
     is unchanged; the identity fields and ``safety_level`` are layered on
     here (``setdefault``, so a value the hook already supplied always wins).
 
-    Returns ``None`` only when connector resolution / hook execution
-    raises: those faults degrade to "no preview" (the caller stores its
-    own identifier-only default) so the park always proceeds.
+    When connector resolution fails for a blast-radius op, or when hook
+    execution raises an unexpected error, returns a fail-soft envelope with
+    ``preview_unavailable=True`` and a sanitized ``preview_error`` reason so
+    non-destructive parks still proceed while blast-radius refusals surface
+    the real cause instead of a generic missing-block message.
     """
     try:
-        connector_instance, resolution_error, _ = await _resolve_connector_instance(
+        connector_instance, resolution_error, resolution_msg = await _resolve_connector_instance(
             descriptor, target
         )
         if resolution_error is not None:
@@ -3745,6 +3821,18 @@ async def _build_proposed_effect(
         # declined / is a suppressed credential-class write. The uniform
         # op-identity + metadata fields are stamped on below.
         base = dict(preview) if preview is not None else {}
+        if (
+            resolution_error is not None
+            and has_blast_radius_preview(op_id)
+            and not base.get("preview_error")
+            and BLAST_RADIUS_KEY not in base
+            and not (isinstance(base.get("preview"), dict) and BLAST_RADIUS_KEY in base["preview"])
+        ):
+            detail = f"connector resolution failed ({resolution_error})"
+            if resolution_msg:
+                detail = f"{detail}: {resolution_msg}"
+            base["preview_unavailable"] = True
+            base["preview_error"] = detail
         if preflight is not None:
             base["permission_preflight"] = preflight
             # #2331: promote a will-be-denied preflight to a named,
@@ -3836,16 +3924,28 @@ async def _build_proposed_effect(
         if isinstance(preview_body, dict) and preview_body.get(BLAST_RADIUS_KEY) is not None:
             base.setdefault(BLAST_RADIUS_KEY, preview_body[BLAST_RADIUS_KEY])
         return base
-    except Exception:
+    except Exception as exc:
         import structlog as _structlog
 
+        reason = preview_failure_reason(exc)
         _structlog.get_logger(__name__).warning(
             "proposed_effect_resolution_failed",
             op_id=op_id,
             operator_sub=operator.sub,
+            preview_error=reason,
             exc_info=True,
         )
-        return None
+        if not has_blast_radius_preview(op_id):
+            return None
+        failed = _preview_failed_effect(
+            op_id=op_id,
+            connector_id=connector_id,
+            descriptor=descriptor,
+            target=target,
+        )
+        failed["preview_unavailable"] = True
+        failed["preview_error"] = reason
+        return failed
 
 
 def _preview_failed_effect(
@@ -5520,6 +5620,68 @@ async def _dispatch_now(
         # with ``_approved``, so the login is dropped once for the whole run.
         if _approved and target is not None:
             await drop_login_before_approved_change(descriptor, connector_instance, target)
+
+        # Re-verify the live target row right before handing off to the handler
+        # so an edit or deletion between Step 4 (decision) and Step 6 cannot
+        # run the handler against a target the caller may no longer use.
+        if target is not None:
+            gone_res: OperationResult | None = None
+            try:
+                freshness = await check_target_unchanged_before_handler(operator, target)
+                if freshness == "gone" and declared_target_param(op_id) is not None:
+                    gone_res = await gone_answer(operator, op_id, params)
+            except Exception:
+                _log.exception(
+                    "target_freshness_check_failed",
+                    op_id=op_id,
+                    target_id=str(getattr(target, "id", "")),
+                )
+                duration_ms = _elapsed_ms(started)
+                check_failed = OperationResult(
+                    status="error",
+                    op_id=op_id,
+                    error="Could not verify the target before running the call. Run it again.",
+                    duration_ms=duration_ms,
+                    extras={"error_code": "target_freshness_check_failed"},
+                )
+                return await _audit_error_and_return(
+                    check_failed,
+                    audit_id=uuid.uuid4(),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
+            if freshness is not None:
+                duration_ms = _elapsed_ms(started)
+                if gone_res is not None:
+                    return await _audit_error_and_return(
+                        gone_res.model_copy(update={"duration_ms": duration_ms}),
+                        audit_id=uuid.uuid4(),
+                        operator=operator,
+                        descriptor=descriptor,
+                        target=None,
+                        params=params,
+                        params_hash=params_hash,
+                        duration_ms=duration_ms,
+                    )
+                policy_decision_var.set(PermissionVerdict.DENY.value)
+                return await _audit_denied_and_return(
+                    result_denied(
+                        op_id,
+                        TARGET_CHANGED_MESSAGE,
+                        duration_ms,
+                        reason_code=TARGET_CHANGED_CODE,
+                    ),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
 
         # --- Steps 6/7/8/9: branch + reduce + audit + broadcast -----------
         return await _execute_and_audit(

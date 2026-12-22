@@ -85,9 +85,9 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.operations.meta_tools import call_operation
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
-from meho_backplane.ui.routes.connectors.operator import _lift_operator
 from meho_backplane.ui.routes.keycloak.routes import (
     KEYCLOAK_CONNECTOR_ID,
     _list_keycloak_targets,
@@ -139,7 +139,7 @@ async def _resolve_keycloak_admin_or_403(
     """
     if session_ctx is None:
         session_ctx = await require_ui_session(request)
-    operator = await _lift_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

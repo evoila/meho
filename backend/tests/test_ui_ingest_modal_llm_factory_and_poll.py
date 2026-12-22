@@ -251,6 +251,9 @@ async def test_pipeline_real_run_attaches_committed_result_on_grouping_error(
         sessionmaker=MagicMock(),
     )
 
+    async def _allow_tenant_import(**_kwargs: Any) -> None:
+        return None
+
     def _validate(**_kwargs: Any) -> None:
         return None
 
@@ -260,6 +263,7 @@ async def test_pipeline_real_run_attaches_committed_result_on_grouping_error(
     async def _group(**_kwargs: Any) -> Any:
         raise grouping_error
 
+    monkeypatch.setattr(service, "assert_tenant_import_allowed", _allow_tenant_import)
     monkeypatch.setattr(service, "_validate_spec_versions", _validate)
     monkeypatch.setattr(service, "_run_register_phase", _register)
     monkeypatch.setattr(service, "_run_grouping_phase", _group)
@@ -290,12 +294,16 @@ async def test_pipeline_pre_register_and_dry_run_failures_leave_committed_result
         sessionmaker=MagicMock(),
     )
 
+    async def _allow_tenant_import(**_kwargs: Any) -> None:
+        return None
+
     def _validate(**_kwargs: Any) -> None:
         return None
 
     async def _register_boom(**_kwargs: Any) -> IngestionResult:
         raise LlmClientUnavailable("failed before register committed")
 
+    monkeypatch.setattr(service, "assert_tenant_import_allowed", _allow_tenant_import)
     monkeypatch.setattr(service, "_validate_spec_versions", _validate)
     monkeypatch.setattr(service, "_run_register_phase", _register_boom)
 
@@ -343,6 +351,9 @@ async def test_failed_job_rest_and_mcp_parity_and_rest_route_tenant_isolation(
         sessionmaker=MagicMock(),
     )
 
+    async def _allow_tenant_import(**_kwargs: Any) -> None:
+        return None
+
     def _validate(**_kwargs: Any) -> None:
         return None
 
@@ -352,6 +363,7 @@ async def test_failed_job_rest_and_mcp_parity_and_rest_route_tenant_isolation(
     async def _group(**_kwargs: Any) -> Any:
         raise LlmClientUnavailable("no model key configured")
 
+    monkeypatch.setattr(service, "assert_tenant_import_allowed", _allow_tenant_import)
     monkeypatch.setattr(service, "_validate_spec_versions", _validate)
     monkeypatch.setattr(service, "_run_register_phase", _register)
     monkeypatch.setattr(service, "_run_grouping_phase", _group)
@@ -449,6 +461,9 @@ async def test_console_poll_fragments_running_failed_with_counts_and_cross_tenan
         sessionmaker=MagicMock(),
     )
 
+    async def _allow_tenant_import(**_kwargs: Any) -> None:
+        return None
+
     def _validate(**_kwargs: Any) -> None:
         return None
 
@@ -458,6 +473,7 @@ async def test_console_poll_fragments_running_failed_with_counts_and_cross_tenan
     async def _group(**_kwargs: Any) -> Any:
         raise LlmClientUnavailable("no model key configured")
 
+    monkeypatch.setattr(service, "assert_tenant_import_allowed", _allow_tenant_import)
     monkeypatch.setattr(service, "_validate_spec_versions", _validate)
     monkeypatch.setattr(service, "_run_register_phase", _register)
     monkeypatch.setattr(service, "_run_grouping_phase", _group)

@@ -923,7 +923,7 @@ def get_result_handle_store() -> ResultHandleStore:
     if _STORE is None:
         # Imported lazily so importing this module doesn't pull the
         # broadcast client (and its settings read) at import time.
-        from meho_backplane.broadcast.client import get_broadcast_client
+        from meho_backplane.broadcast.client import get_broadcast_client, redis_password
 
         settings = get_settings()
         shared = get_broadcast_client()
@@ -936,7 +936,7 @@ def get_result_handle_store() -> ResultHandleStore:
             if same_store
             else redis.from_url(
                 settings.result_cache_redis_url,
-                password=settings.result_cache_redis_password,
+                password=redis_password(settings.result_cache_redis_password),
                 decode_responses=True,
                 socket_timeout=_SOCKET_TIMEOUT_SECONDS,
                 socket_connect_timeout=_CONNECT_TIMEOUT_SECONDS,

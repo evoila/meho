@@ -137,6 +137,12 @@ from meho_backplane.operations.ingest import (
     get_job_registry,
     run_ingest_job,
 )
+from meho_backplane.operations.ingest.import_guard import (
+    ImportNeedsPersonError,
+    TenantImportOfBuiltinConnectorError,
+    build_tenant_import_refused_detail,
+    refuse_tenant_import_of_builtin_connector,
+)
 from meho_backplane.operations.ingest.person_only import CONNECTOR_SETUP_PERSON_ONLY
 from meho_backplane.operations.ingest.source_replacement import stored_specs
 
@@ -245,6 +251,7 @@ async def _ingest_handler(
     # with a structured error instead of a success-shaped handle plus an
     # unpollable ``failed`` job (#2214).
     _authorize_write_scope_or_invalid_params(service, tenant_id)
+    await _refuse_tenant_import_or_invalid_params(request, tenant_id)
     try:
         # Each mark once per request, off the event loop; the service keeps them.
         specs = await asyncio.to_thread(stored_specs, request.specs)
@@ -304,6 +311,27 @@ def _authorize_write_scope_or_invalid_params(
         raise McpPermissionDeniedError(str(exc)) from exc
 
 
+async def _refuse_tenant_import_or_invalid_params(
+    request: IngestRequest, tenant_id: UUID | None
+) -> None:
+    """Refuse a tenant import under a built-in connector's name before a job row exists.
+
+    The MCP twin of the REST route's ``_refuse_tenant_import_or_422``;
+    ``ingest()`` runs the same check again.
+    """
+    if request.product is None or request.version is None or request.impl_id is None:
+        return
+    try:
+        await refuse_tenant_import_of_builtin_connector(
+            product=request.product,
+            version=request.version,
+            impl_id=request.impl_id,
+            tenant_id=tenant_id,
+        )
+    except TenantImportOfBuiltinConnectorError as exc:
+        raise McpInvalidParamsError(str(exc), data=build_tenant_import_refused_detail(exc)) from exc
+
+
 async def _run_inline_ingest(
     *,
     service: IngestionPipelineService,
@@ -357,6 +385,10 @@ async def _run_inline_ingest(
         raise McpInvalidParamsError(
             str(exc), data=build_ingested_ops_not_accepted_detail(exc)
         ) from exc
+    except TenantImportOfBuiltinConnectorError as exc:
+        raise McpInvalidParamsError(str(exc), data=build_tenant_import_refused_detail(exc)) from exc
+    except ImportNeedsPersonError as exc:
+        raise McpPermissionDeniedError(str(exc)) from exc
     except SPEC_ERROR_TYPES as exc:
         # The whole typed SpecError sibling set maps onto JSON-RPC -32602
         # with the shared structured ``data`` envelope; the dispatch table

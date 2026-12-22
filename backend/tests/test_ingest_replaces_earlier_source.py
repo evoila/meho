@@ -779,12 +779,15 @@ def test_the_mcp_import_tool_refuses_a_replaces_key() -> None:
     async def _verified() -> Operator:
         return operator
 
+    from meho_backplane.mcp.session_binding import issue_session_id
+
     backplane_app.dependency_overrides[verify_mcp_jwt_and_bind] = _verified
     try:
         answer = (
             TestClient(backplane_app)
             .post(
                 "/mcp",
+                headers={"Mcp-Session-Id": str(issue_session_id(operator))},
                 json={
                     "jsonrpc": "2.0",
                     "id": 1,

@@ -3,11 +3,12 @@
 
 """Retiring the routine REST and MCP wrapper ``audit_log`` rows (#3757).
 
-With ``AUDIT_WRAPPER_ROWS_RETIRED=true`` the action record keeps only
-actions and decisions. This file proves it across the fronts:
+With request counting on (``REQUEST_USAGE_RETENTION_DAYS`` set) the action
+record keeps only actions and decisions. This file proves it across the
+fronts:
 
-* **Gate** -- the setting refuses to start without request usage
-  collection; every writer declares its class; the report readers read
+* **Gate** -- with request counting off every wrapper row stays, so no
+  request goes unrecorded; every writer declares its class; the report readers read
   usage events; the routine route lists match the app.
 * **REST** (the API, and the CLI, which calls the same routes) and
   **MCP** -- one invariant table: safe reads, searches, previews, resource
@@ -44,7 +45,6 @@ import structlog
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
 from sqlalchemy import select
 
 import meho_backplane
@@ -125,9 +125,8 @@ _CHANGE_OP = "stub.thing.delete"
 
 @pytest.fixture
 def cutover_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Turn request usage on and retire the wrapper rows."""
+    """Turn request usage on, which retires the wrapper rows."""
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -154,25 +153,35 @@ def _shape(rows: list[AuditLog]) -> list[tuple[str, str, str]]:
 # ===========================================================================
 
 
-def test_retired_rows_need_request_usage(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Retiring the rows without usage collection fails at startup (fail closed)."""
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
-    monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
-    get_settings.cache_clear()
-    with pytest.raises(ValidationError, match="needs REQUEST_USAGE_RETENTION_DAYS"):
-        get_settings()
-    get_settings.cache_clear()
-
-
 @pytest.mark.usefixtures("cutover_on")
-def test_retired_rows_start_with_request_usage() -> None:
-    assert get_settings().audit_wrapper_rows_retired is True
+def test_request_counting_retires_the_wrapper_rows() -> None:
     assert audit_cutover.wrapper_rows_retired() is True
 
 
-def test_default_keeps_every_wrapper_row() -> None:
-    """Off by default: every request still gets a ``legacy_request`` row."""
-    assert get_settings().audit_wrapper_rows_retired is False
+@pytest.mark.usefixtures("cutover_on")
+def test_the_old_switch_set_to_false_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``AUDIT_WRAPPER_ROWS_RETIRED`` is gone: ``false`` keeps no routine row."""
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "false")
+    get_settings.cache_clear()
+    assert audit_cutover.wrapper_rows_retired() is True
+
+
+def test_settings_that_cannot_load_keep_every_wrapper_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed: a settings error falls back to writing the row."""
+
+    def _broken() -> Any:
+        raise RuntimeError("settings did not load")
+
+    monkeypatch.setattr(audit_cutover, "get_settings", _broken)
+    assert audit_cutover.wrapper_rows_retired() is False
+
+
+def test_without_request_counting_every_wrapper_row_stays() -> None:
+    """No usage events: every request still gets a ``legacy_request`` row."""
+    assert get_settings().request_usage_retention_days is None
+    assert audit_cutover.wrapper_rows_retired() is False
     for status in (200, 403, 422, 500):
         for routine in (True, False):
             assert (
@@ -388,7 +397,6 @@ def test_classified_rows_carry_the_role_source_marker(
     """
     if retired:
         monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-        monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     get_settings.cache_clear()
     try:
         with _role_source_bound(_platform_admin_operator()):
@@ -1134,6 +1142,21 @@ async def test_mcp_reads_and_validation_failures_write_no_audit_row(
     assert len(mcp_events) >= 4
 
 
+async def test_mcp_read_with_the_old_switch_off_writes_only_a_usage_event(
+    mcp: tuple[TestClient, dict[str, Operator]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``AUDIT_WRAPPER_ROWS_RETIRED=false`` no longer brings back the routine row."""
+    client, _holder = mcp
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "false")
+    get_settings.cache_clear()
+    _register_tool("test.cutover_read", _write_tool_handler, op_class="read")
+    assert "result" in _tool_call(client, "test.cutover_read", {})
+
+    assert await _audit_rows() == []
+    mcp_events = [event for event in await read_usage_events() if event.transport == "mcp"]
+    assert len(mcp_events) == 1
+
+
 async def test_mcp_refusal_is_a_policy_decision(
     mcp: tuple[TestClient, dict[str, Operator]],
 ) -> None:
@@ -1339,7 +1362,7 @@ async def test_mcp_connector_edit_keeps_the_session_and_actor_on_its_own_record(
 async def test_mcp_without_cutover_keeps_legacy_wrapper_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Off by default: the same read still writes its ``legacy_request`` row."""
+    """Without request counting the same read still writes its ``legacy_request`` row."""
     op = build_operator(TenantRole.OPERATOR)
 
     async def _fake_verify() -> Operator:
@@ -1365,8 +1388,8 @@ async def test_mcp_without_cutover_keeps_legacy_wrapper_rows(
 # caller's permission rows deny the docs target, the caller may not promote
 # a memory, or a resource URI names another tenant. REST answers 403; MCP
 # answers ``-32602`` through ``McpPermissionDeniedError``. Both fronts write
-# one ``policy_decision`` row with the switch on, and one ``legacy_request``
-# row with it off.
+# one ``policy_decision`` row with request counting on, and one
+# ``legacy_request`` row with it off.
 
 _FOREIGN_TENANT = uuid.UUID("00000000-0000-0000-0000-00000000f0f0")
 _DOCS_CAPABILITIES = frozenset({"meho-docs", "meho-docs:vmware"})
@@ -1375,9 +1398,11 @@ _TENANT_RESOURCES = ("info", "feed", "conventions/team-rule")
 
 @pytest.fixture(params=[True, False], ids=["retired", "legacy"])
 def retired(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[bool]:
-    """Run the test with the switch on and with it off."""
-    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if request.param else "false")
+    """Run the test with request counting on and with it off."""
+    if request.param:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    else:
+        monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
     get_settings.cache_clear()
     yield request.param
     get_settings.cache_clear()

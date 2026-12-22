@@ -12,10 +12,7 @@ verb is ``meho admin tools sign-out --user <name or id> --tool <kind>``.
 
 * ``tool`` is a key of the same fixed list as the account page (``cli``,
   ``claude-code``, ``claude-desktop``, ``other-mcp``). The web console has
-  no sign-out here, and the approval clients are not on the list. Like the
-  account page, the op works only while ``MCP_CLIENT_PER_TOOL_KIND`` is on.
-  While the switch is off, the call is refused at once, before any
-  approval request.
+  no sign-out here, and the approval clients are not on the list.
 * ``user`` is the person's Keycloak user id or exact username in MEHO's
   own sign-in realm (:mod:`meho_backplane.auth.realm_users`). Only a
   person in a role group of the caller's tenant is found.
@@ -96,10 +93,6 @@ TOOL_KEYS: Final[tuple[str, ...]] = ("cli", "claude-code", "claude-desktop", "ot
 NEEDS_PERSON: Final[str] = (
     "tools.sign_out: only a person with the tenant_admin role can sign out "
     "a tool of someone else; an agent or a service login cannot"
-)
-SWITCH_OFF: Final[str] = (
-    "tools.sign_out: signing out one tool is off on this MEHO (the "
-    "MCP_CLIENT_PER_TOOL_KIND switch); nothing was changed"
 )
 NOT_FOUND: Final[str] = (
     "tools.sign_out: MEHO's sign-in realm has no person {user!r} in your tenant; "
@@ -219,8 +212,7 @@ _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
     ),
     "preconditions": (
         "Only a person with the `tenant_admin` role asks; an agent is "
-        "refused. Each call waits until a person approves it. The "
-        "MCP_CLIENT_PER_TOOL_KIND switch must be on."
+        "refused. Each call waits until a person approves it."
     ),
     "parameter_hints": {
         "user": "Required. Keycloak user id or exact username of the person.",
@@ -242,22 +234,16 @@ def tools_sign_out_requester_refusal(operator: Operator, params: dict[str, Any])
     """Why *operator* may not ask for this sign-out, or ``None`` when they may.
 
     Only a person asks, never on someone's behalf. The role floor checks
-    that the person is a ``tenant_admin``. While ``MCP_CLIENT_PER_TOOL_KIND``
-    is off, every call is refused here, so no approval request is made
-    that could only fail.
+    that the person is a ``tenant_admin``.
     """
     del params  # every sign-out has the same rule
     if not is_human_principal(operator) or resolve_actor_sub() is not None:
         return NEEDS_PERSON
-    if not get_settings().mcp_client_per_tool_kind:
-        return SWITCH_OFF
     return None
 
 
 def _kind(settings: Settings, key: str) -> ToolKind:
-    """The tool kind *key* with a sign-out, while the switch is on."""
-    if not settings.mcp_client_per_tool_kind:
-        raise ValueError(SWITCH_OFF)
+    """The tool kind *key* with a sign-out."""
     for kind in tool_kinds(settings):
         if kind.key == key and kind.can_sign_out:
             return kind
@@ -386,7 +372,7 @@ async def build_tools_sign_out_preview(ctx: PreviewContext) -> dict[str, Any] | 
     return {
         **card,
         "user": {"id": found.id, "username": found.username},
-        "result_if_run": "signed_out" if tool and settings.mcp_client_per_tool_kind else "fails",
+        "result_if_run": "signed_out" if tool else "fails",
     }
 
 

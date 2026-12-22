@@ -261,9 +261,21 @@ async def test_dispatch_with_connected_caller_has_no_mark() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _post_then_disconnect(app: FastAPI, path: str, body: dict[str, Any]) -> list[Any]:
+async def _post_then_disconnect(
+    app: FastAPI,
+    path: str,
+    body: dict[str, Any],
+    *,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
+) -> list[Any]:
     """Send one POST over raw ASGI, then report the client as gone."""
     raw = json.dumps(body).encode()
+    headers = [
+        (b"host", b"testserver"),
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(raw)).encode()),
+        *(extra_headers or ()),
+    ]
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
@@ -274,11 +286,7 @@ async def _post_then_disconnect(app: FastAPI, path: str, body: dict[str, Any]) -
         "raw_path": path.encode(),
         "root_path": "",
         "query_string": b"",
-        "headers": [
-            (b"host", b"testserver"),
-            (b"content-type", b"application/json"),
-            (b"content-length", str(len(raw)).encode()),
-        ],
+        "headers": headers,
         "client": ("127.0.0.1", 12345),
         "server": ("testserver", 80),
     }
@@ -334,10 +342,14 @@ async def test_mcp_route_watches_the_caller(monkeypatch: pytest.MonkeyPatch) -> 
     app.include_router(mcp_server.router)
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _operator
 
+    from meho_backplane.mcp.session_binding import issue_session_id
+
+    session_id = issue_session_id(_operator())
     sent = await _post_then_disconnect(
         app,
         "/mcp",
         {"jsonrpc": "2.0", "id": 1, "method": "test/slow", "params": {}},
+        extra_headers=[(b"mcp-session-id", str(session_id).encode())],
     )
 
     assert sent[0]["status"] == 200

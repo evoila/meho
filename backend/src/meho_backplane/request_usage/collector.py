@@ -177,7 +177,7 @@ def note_request_fallback_status(status_code: int) -> None:
 def note_request_tool_texts(tool_texts: ToolTexts) -> None:
     """Record the session's choice of tool texts on the open boundary.
 
-    With ``AUDIT_WRAPPER_ROWS_RETIRED`` on, a read or ``call_operation``
+    With request counting on, a read or ``call_operation``
     writes no ``tools/call`` audit row, so the usage event is the only
     record that names the choice.
     """

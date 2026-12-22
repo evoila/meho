@@ -5263,7 +5263,7 @@ saved. Else, in this order:
    the result page at once, with the status of the request and the
    reason. The page has the HTTP status of the refusal (`401`, `403` or
    `409`), so the audit keeps a refused approve as a refusal, also with
-   `AUDIT_WRAPPER_ROWS_RETIRED=true`.
+   request counting on.
 
 **What is recorded.** The `approval_auth` block of the
 `approval.decision` audit row gets

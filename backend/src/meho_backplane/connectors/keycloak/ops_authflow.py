@@ -61,8 +61,9 @@ from __future__ import annotations
 
 import functools
 import json
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -115,6 +116,7 @@ from meho_backplane.core.keycloak_levels import (
 )
 from meho_backplane.operations._park_check import register_park_check
 from meho_backplane.operations._preview import PreviewContext
+from meho_backplane.operations._redirect_outcome import register_redirect_read_back
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -605,6 +607,7 @@ async def keycloak_authflow_ensure_approval_flow(
     params: dict[str, Any],
 ) -> dict[str, Any]:
     """Make the approval sign-in flow when it is missing and bind it to the client."""
+    _authflow_bind_context_var.set(None)
     realm = resolve_realm_config(target).managed_realm
     client_id = str(params.get("client_id") or _DEFAULT_CLIENT_ID).strip()
     client_uuid = await find_client_uuid(
@@ -636,7 +639,11 @@ async def keycloak_authflow_ensure_approval_flow(
         step = "write the realm's level map"
         level_changed = await _ensure_level_name(self, operator, target, realm)
         step = "bind it to the client"
+        _authflow_bind_context_var.set(
+            (str(getattr(target, "id", "")), client_id, client_path, flow_id)
+        )
         binding = await _bind(self, operator, target, client_path, flow_id)
+        _authflow_bind_context_var.set(None)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 403:
             raise
@@ -690,6 +697,46 @@ async def _approval_flow_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     }
 
 
+_authflow_bind_context_var: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
+    "keycloak_authflow_bind_context", default=None
+)
+
+
+async def _approval_flow_redirect_read_back(
+    connector: KeycloakConnector,
+    operator: Operator,
+    target: KeycloakTargetLike,
+    params: dict[str, Any],
+) -> Literal["verified", "not_verified", "unknown"]:
+    """Confirm whether ``keycloak.authflow.ensure_approval_flow`` bound the client flow.
+
+    Makes strictly **one** GET request against the client path recorded right
+    before ``_bind`` ran in this task. If the redirect happened before the bind
+    step (or on another target/client), returns ``unknown`` with zero extra
+    reads. Because earlier steps may have already created the flow,
+    ``not_verified_is_sure`` is ``False``.
+    """
+    ctx = _authflow_bind_context_var.get()
+    _authflow_bind_context_var.set(None)
+    if ctx is None:
+        return "unknown"
+    target_id_str, ctx_client_id, client_path, flow_id = ctx
+    client_id = str(params.get("client_id") or _DEFAULT_CLIENT_ID).strip()
+    if target_id_str != str(getattr(target, "id", "")) or ctx_client_id != client_id:
+        return "unknown"
+    try:
+        client = await connector._single_get_json_no_redirect(
+            target, client_path, operator=operator
+        )
+    except Exception:
+        return "unknown"
+    if not isinstance(client, dict):
+        return "unknown"
+    overrides = client.get("authenticationFlowBindingOverrides")
+    bound_id = overrides.get("browser") if isinstance(overrides, dict) else None
+    return "verified" if bound_id == flow_id else "not_verified"
+
+
 register_rights_check(
     ENSURE_APPROVAL_FLOW_OP_ID,
     _ROLES,
@@ -697,3 +744,8 @@ register_rights_check(
     per_object=_PER_CLIENT,
 )
 register_park_check(ENSURE_APPROVAL_FLOW_OP_ID, approval_flow_park_check(_DEFAULT_CLIENT_ID))
+register_redirect_read_back(
+    ENSURE_APPROVAL_FLOW_OP_ID,
+    _approval_flow_redirect_read_back,
+    not_verified_is_sure=False,
+)

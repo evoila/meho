@@ -79,9 +79,11 @@ def _service_client() -> Iterator[TestClient]:
     async def _fake_verify() -> Operator:
         return _service_operator()
 
+    from tests.mcp_test_fixtures import _McpSessionTestClient
+
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
-        with TestClient(app) as client:
+        with _McpSessionTestClient(app, _service_operator()) as client:
             yield client
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)

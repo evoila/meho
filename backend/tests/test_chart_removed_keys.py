@@ -150,6 +150,7 @@ _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.databasePoolTimeout": (30.0, "databasePoolTimeout"),
     "config.fileRefParams": ("false", "fileRefParams"),
     "config.freshSignInMaxAgeSeconds": ("900", "freshSignInMaxAgeSeconds"),
+    "config.knowledgeUpkeepIntervalSeconds": (604800, "knowledgeUpkeepIntervalSeconds"),
     "config.policy.classification": ("false", "policy"),
     "config.policy.engineShadow": ("false", "policy"),
     "config.policy.approverRouting": ("true", "policy"),
@@ -172,6 +173,7 @@ _REMOVED_VARIABLES = (
     "DATABASE_POOL_TIMEOUT",
     "FILE_REF_PARAMS",
     "FRESH_SIGN_IN_MAX_AGE_SECONDS",
+    "KNOWLEDGE_UPKEEP_INTERVAL_SECONDS",
     "MEHO_SANDBOX_DELETE_GRANTS_FROM_API",
     "MEHO_SANDBOX_MODE",
     "MEHO_SANDBOX_MODE_CONFIRM",
@@ -235,6 +237,7 @@ def test_the_values_file_and_its_schema_name_no_removed_key() -> None:
         assert "approvalSignInLevel" not in text, name
         assert "databasePoolTimeout" not in text, name
         assert "freshSignInMaxAgeSeconds" not in text, name
+        assert "knowledgeUpkeepIntervalSeconds" not in text, name
         for variable in _REMOVED_VARIABLES:
             assert variable not in text, (name, variable)
 

@@ -11,7 +11,7 @@ import os
 from typing import Any, Final
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -250,18 +250,9 @@ class RuntimeSettings(BaseModel):
         scope. Deployments with fine-grained scope enforcement set
         this to the value the IdP expects. Set via
         ``VCF_PAIF_OIDC_SCOPE``.
-    runner_checks_enabled:
-        Off by default. When on, a check bound to a runner counts like a
-        central check: the result a runner posts for its own check sets the
-        state of the check, shows on the dashboard, sends mails on change and
-        recovery and can start the investigator. A dead runner shows its
-        checks as ``unknown``. When off, MEHO only stores runner results.
-        Env ``RUNNER_CHECKS_ENABLED``.
     runner_check_results_retention_days:
-        Days the clean-up job keeps raw runner result rows while
-        ``RUNNER_CHECKS_ENABLED`` is on (default 7; ``0`` keeps them). With
-        the switch off, the job deletes none. Env
-        ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+        Days the clean-up job keeps raw runner result rows (default 7;
+        ``0`` keeps them). Env ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     """
 
     # Checks per-tick evidence retention (#2756, Initiative #2780) -- the
@@ -364,7 +355,7 @@ class RuntimeSettings(BaseModel):
     # rather than starting a loop with no credentials. ``agent_default_model``
     # is the pinned model id the loop uses when an ``AgentDefinition`` does
     # not override it (full id in config, not a moving ``-latest`` tag).
-    anthropic_api_key: str = Field(default="", repr=False)
+    anthropic_api_key: SecretStr = SecretStr("")
     agent_default_model: str = Field(default="anthropic:claude-sonnet-5-5", min_length=1)
     # #3997 -- output-token limit for each Anthropic agent request. Since
     # pydantic-ai 2.52 an unset ``max_tokens`` means the model's maximum
@@ -417,7 +408,7 @@ class RuntimeSettings(BaseModel):
     # and never touch these settings. Empty defaults are fail-closed: a
     # deploy whose policy never registers an OpenAI-compat backend reads
     # none of these knobs (the bare ``Anthropic``-only path is unchanged).
-    openai_api_key: str = Field(default="", repr=False)
+    openai_api_key: SecretStr = SecretStr("")
     openai_base_url: str = ""
     openai_default_model: str = Field(default="openai:gpt-4o-mini", min_length=1)
     # G11.5-T6 #1080 — pre-execution budget enforcement knobs. The
@@ -463,37 +454,18 @@ class RuntimeSettings(BaseModel):
     vcf_paif_model: str = Field(default="openai:meta-llama/Llama-3.1-8B-Instruct", min_length=1)
     vcf_paif_oidc_token_url: str = ""
     vcf_paif_oidc_client_id: str = ""
-    vcf_paif_oidc_client_secret: str = Field(default="", repr=False)
+    vcf_paif_oidc_client_secret: SecretStr = SecretStr("")
     vcf_paif_oidc_scope: str = ""
     # G11.3-T2 #823 — cron + one-off trigger scheduler. ``tick_interval``
     # bounds how often the loop scans for due triggers; the default
-    # (30 s) is the consumer-doc-accepted granularity for cron triggers
-    # (one minute is the finest cron-expression boundary, so a 30 s
-    # tick guarantees the trigger fires inside its minute window). The
-    # ``enabled`` flag mirrors the MEMORY_EXPIRY / TOPOLOGY_HISTORY_PRUNE
-    # shape so operators using an external scheduler can opt out.
-    scheduler_tick_interval_seconds: int = Field(default=30, ge=1, le=3600)
-    scheduler_enabled: bool = True
-    # Initiative #2416 (#2505) — deterministic sensor check-runner. The
-    # lifespan-owned interval-tick loop scans for due Sensor rows and evaluates
-    # each (dispatch → assertion → projection) with no LLM in the path.
-    # ``tick_interval`` bounds how often it scans; the default (10 s) supports
-    # the sub-minute interval cadence a Sensor may carry (sub-tick cadences
-    # quantize to this grid, documented on the runner module). ``enabled``
-    # mirrors the SCHEDULER_ENABLED shape so an operator running an external
-    # evaluator (or the test path without a runner) can opt out.
-    sensor_runner_enabled: bool = True
-    sensor_runner_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
     # A Sensor whose target refuses the login this many times in a row is
     # paused, so a stale credential is not tried on every tick.
     sensor_auth_failure_park_threshold: int = Field(default=3, ge=1, le=1000)
     # #2763 — evaluation-loop watchdog. A stall is "no completed runner tick
-    # for stall_after_ticks x tick_interval_seconds" (default 6 x 10 s = 60 s);
-    # the threshold scales with the tick grid so a deployment that slows the
-    # cadence widens the stall window with it. Floor of 2: a threshold at or
-    # below one tick interval would flag every ordinary sleep-then-tick gap.
-    # The watchdog itself has no enable flag -- it starts and stops with
-    # SENSOR_RUNNER_ENABLED (a watchdog with its own kill switch is how the
+    # for stall_after_ticks x tick interval" (default 6 x 10 s = 60 s).
+    # Floor of 2: a threshold at or below one tick interval would flag every
+    # ordinary sleep-then-tick gap. The watchdog always starts alongside the
+    # checks runner (a watchdog with its own kill switch is how the
     # silent-stall class stays invisible).
     sensor_runner_stall_after_ticks: int = Field(default=6, ge=2, le=1000)
     # Initiative #2416 (#2507) — tiered-triage investigator wiring. A Dashboard
@@ -512,14 +484,8 @@ class RuntimeSettings(BaseModel):
     # answer came. Off by default: the result is as before. Set via
     # ``CHECKS_FAILED_CALL_DETAILS``.
     checks_failed_call_details: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # With this switch on, the results of a runner count like the results of a
-    # central check: they set the state of the check, show on the dashboard,
-    # send mails and can start the investigator. Off by default: results are
-    # only stored. Set via ``RUNNER_CHECKS_ENABLED``.
-    runner_checks_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # Days the clean-up job keeps raw ``runner_check_results`` rows while
-    # ``RUNNER_CHECKS_ENABLED`` is on. ``0``, or the switch off, keeps them for
-    # ever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    # Days the clean-up job keeps raw ``runner_check_results`` rows.
+    # ``0`` keeps them forever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     runner_check_results_retention_days: int = Field(default=7, ge=0, le=3650)
     # #2717 (Initiative #2716) — mail.* typed connector: one deployment-level
     # SMTP block shared by the agent-callable ``mail.send`` op and the checks
@@ -547,7 +513,7 @@ class RuntimeSettings(BaseModel):
     # by disabling verification.
     mail_smtp_ca_bundle: str = Field(default="")
     mail_smtp_username: str = Field(default="")
-    mail_smtp_password: str = Field(default="", repr=False)
+    mail_smtp_password: SecretStr = SecretStr("")
     mail_from: str = Field(default="")
     mail_recipient_allowlist: str = Field(default="")
     # G11.3-T2 #823 / G0.19-T2 #1478 — autonomous-agent credential
@@ -598,14 +564,6 @@ class RuntimeSettings(BaseModel):
     scheduler_agent_vault_path_pattern: str = Field(
         default="secret/data/agents/{tenant_id}_{client_id}/credentials"
     )
-    # G11.3-T3 #824 — event-outbox drain loop cadence. 10 s default
-    # mirrors the consumer doc's accepted-latency target (the
-    # LISTEN/NOTIFY wake hint drops the typical latency to sub-second;
-    # this is the polled fall-back when no listener is connected).
-    # ``enabled`` mirrors SCHEDULER_ENABLED so operators using an
-    # external orchestrator (or running tests without the drain) opt out.
-    event_drain_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
-    event_drain_enabled: bool = True
 
     @field_validator("agent_model_backend")
     @classmethod
@@ -754,7 +712,7 @@ def runtime_env() -> dict[str, Any]:
         gateway_unreported_mint_tick_interval_seconds=int(
             os.environ.get("GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS", "60"),
         ),
-        anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
+        anthropic_api_key=SecretStr(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
         agent_default_model=os.environ.get(
             "AGENT_DEFAULT_MODEL",
             "anthropic:claude-sonnet-5-5",
@@ -774,7 +732,7 @@ def runtime_env() -> dict[str, Any]:
         agent_approval_wait_timeout_seconds=float(
             os.environ.get("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "1800.0"),
         ),
-        openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+        openai_api_key=SecretStr(os.environ.get("OPENAI_API_KEY", "").strip()),
         openai_base_url=os.environ.get("OPENAI_BASE_URL", "").strip(),
         openai_default_model=os.environ.get(
             "OPENAI_DEFAULT_MODEL",
@@ -797,22 +755,12 @@ def runtime_env() -> dict[str, Any]:
         ),
         vcf_paif_oidc_token_url=os.environ.get("VCF_PAIF_OIDC_TOKEN_URL", "").strip(),
         vcf_paif_oidc_client_id=os.environ.get("VCF_PAIF_OIDC_CLIENT_ID", "").strip(),
-        vcf_paif_oidc_client_secret=os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip(),
+        vcf_paif_oidc_client_secret=SecretStr(
+            os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip()
+        ),
         vcf_paif_oidc_scope=os.environ.get("VCF_PAIF_OIDC_SCOPE", "").strip(),
-        scheduler_tick_interval_seconds=int(
-            os.environ.get("SCHEDULER_TICK_INTERVAL_SECONDS", "30"),
-        ),
-        scheduler_enabled=parse_bool_env(
-            os.environ.get("SCHEDULER_ENABLED", "true"),
-        ),
-        sensor_runner_tick_interval_seconds=int(
-            os.environ.get("SENSOR_RUNNER_TICK_INTERVAL_SECONDS", "10"),
-        ),
         sensor_auth_failure_park_threshold=int(
             os.environ.get("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3"),
-        ),
-        sensor_runner_enabled=parse_bool_env(
-            os.environ.get("SENSOR_RUNNER_ENABLED", "true"),
         ),
         sensor_runner_stall_after_ticks=int(
             os.environ.get("SENSOR_RUNNER_STALL_AFTER_TICKS", "6"),
@@ -825,7 +773,6 @@ def runtime_env() -> dict[str, Any]:
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
-        runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
         runner_check_results_retention_days=int(
             os.environ.get("RUNNER_CHECK_RESULTS_RETENTION_DAYS", "7"),
         ),
@@ -836,17 +783,11 @@ def runtime_env() -> dict[str, Any]:
         ),
         mail_smtp_ca_bundle=os.environ.get("MAIL_SMTP_CA_BUNDLE", "").strip(),
         mail_smtp_username=os.environ.get("MAIL_SMTP_USERNAME", "").strip(),
-        mail_smtp_password=os.environ.get("MAIL_SMTP_PASSWORD", "").strip(),
+        mail_smtp_password=SecretStr(os.environ.get("MAIL_SMTP_PASSWORD", "").strip()),
         mail_from=os.environ.get("MAIL_FROM", "").strip(),
         mail_recipient_allowlist=os.environ.get("MAIL_RECIPIENT_ALLOWLIST", ""),
         scheduler_agent_vault_path_pattern=os.environ.get(
             "SCHEDULER_AGENT_VAULT_PATH_PATTERN",
             "secret/data/agents/{tenant_id}_{client_id}/credentials",
-        ),
-        event_drain_tick_interval_seconds=int(
-            os.environ.get("EVENT_DRAIN_TICK_INTERVAL_SECONDS", "10"),
-        ),
-        event_drain_enabled=parse_bool_env(
-            os.environ.get("EVENT_DRAIN_ENABLED", "true"),
         ),
     )

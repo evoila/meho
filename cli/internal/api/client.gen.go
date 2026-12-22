@@ -1184,6 +1184,13 @@ const (
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPreferTenant  GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer = "tenant"
 )
 
+// Defines values for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer.
+const (
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPreferBuiltin GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer = "builtin"
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPreferLegacy  GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer = "legacy"
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPreferTenant  GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer = "tenant"
+)
+
 // Defines values for ListKbApiV1KbGetParamsOrder.
 const (
 	ListKbApiV1KbGetParamsOrderNewest ListKbApiV1KbGetParamsOrder = "newest"
@@ -7400,11 +7407,9 @@ type HTTPValidationError struct {
 // helper so both surfaces stay consistent).
 //
 // “sensor_runner“ (#2763) carries the checks evaluation-loop's
-// liveness (:class:`SensorRunnerStatus`), and is “None“ exactly
-// when “SENSOR_RUNNER_ENABLED=false“ — a deliberately disabled
-// runner must not read as stalled. The “None“ default keeps
-// response decoders generated against the pre-#2763 shape working;
-// the handler always populates it on an enabled runner.
+// liveness (:class:`SensorRunnerStatus`). The handler always populates
+// it; the “None“ default keeps response decoders generated against
+// the pre-#2763 shape working.
 //
 // “mcp_protocol_version“ (G0.14-T13 #1202) reports the server's
 // pinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.
@@ -10265,8 +10270,8 @@ type ResolvedTargetDescriptor struct {
 // “accepted“ counts rows newly persisted; “duplicates“ counts rows
 // whose “result_uid“ was already ingested for this runner (a re-posted
 // spool batch). “refused“ names the results MEHO refused and did not
-// store (with “RUNNER_CHECKS_ENABLED“ on: a runner time later than
-// MEHO's clock). It is left out of the answer when there is none.
+// store (for example, a runner time later than MEHO's clock). It is left out
+// of the answer when there is none.
 // “accepted + duplicates + len(refused)“ equals the batch length.
 type ResultIngestResponse struct {
 	Accepted   int              `json:"accepted"`
@@ -11125,7 +11130,7 @@ type ScheduledTriggerCreate struct {
 	CronExpr    *string                 `json:"cron_expr"`
 	EventFilter *map[string]interface{} `json:"event_filter"`
 
-	// FireAt One-off fire time (UTC); required for kind=one_off and must be null for cron / event triggers. The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
+	// FireAt One-off fire time (UTC); required for kind=one_off and must be null for cron / event triggers. The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval.
 	FireAt      *time.Time `json:"fire_at"`
 	IdentitySub *string    `json:"identity_sub,omitempty"`
 
@@ -11270,7 +11275,7 @@ type ScheduledTriggerRead struct {
 	CronExpr          *string                 `json:"cron_expr"`
 	EventFilter       *map[string]interface{} `json:"event_filter"`
 
-	// FireAt Stored one-off fire time (UTC), echoed from create; null for cron / event triggers. The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
+	// FireAt Stored one-off fire time (UTC), echoed from create; null for cron / event triggers. The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval.
 	FireAt      *time.Time         `json:"fire_at"`
 	Id          openapi_types.UUID `json:"id"`
 	IdentitySub string             `json:"identity_sub"`
@@ -11331,7 +11336,7 @@ type ScheduledTriggerRead struct {
 	// unit-test time.
 	Kind ScheduledTriggerKind `json:"kind"`
 
-	// LastFiredAt Timestamp of the most recent fire (UTC), stamped with the scheduler tick that claimed the row -- not the trigger's fire_at / next_fire_at. Because fires are tick-aligned, successive last_fired_at values sit on the tick grid and can trail the requested time by up to one tick interval (SCHEDULER_TICK_INTERVAL_SECONDS, default 30 s); null until the first fire.
+	// LastFiredAt Timestamp of the most recent fire (UTC), stamped with the scheduler tick that claimed the row -- not the trigger's fire_at / next_fire_at. Because fires are tick-aligned, successive last_fired_at values sit on the fixed 30 s tick grid and can trail the requested time by up to one tick interval; null until the first fire.
 	LastFiredAt *time.Time `json:"last_fired_at"`
 
 	// LastSkipReason Machine tag of the most recent tick the scheduler skipped this trigger without firing -- one of 'definition_missing', 'definition_disabled', 'credentials_unresolved' (a park also stamps 'invalid_cron_expr' / 'unknown_kind'). null when the trigger has never skipped since its last successful fire (cleared to null on the next fire). A non-null value on an 'active' trigger means it looks healthy but is silently not firing -- fix the named cause. (#2327)
@@ -11340,7 +11345,7 @@ type ScheduledTriggerRead struct {
 	// LastSkippedAt UTC timestamp of the most recent skipped tick; null until the first skip and cleared on the next successful fire. (#2327)
 	LastSkippedAt *time.Time `json:"last_skipped_at"`
 
-	// NextFireAt Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
+	// NextFireAt Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval.
 	NextFireAt *time.Time `json:"next_fire_at"`
 
 	// Notice Optional informational notice set on the create answer when present.
@@ -14492,6 +14497,16 @@ type GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams struct {
 
 // GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer defines parameters for GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet.
 type GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer string
+
+// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams defines parameters for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet.
+type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams struct {
+	// Prefer Disambiguate a connector_id that resolves to BOTH a tenant-curated row and a built-in (tenant_id IS NULL) row. 'tenant' targets the operator's tenant row; 'builtin' the built-in scope (tenant_admin only); 'legacy' the tenant's old copy stored under a former product name (the copy a delete removes first). Omit for the default fail-loud 409 connector_scope_ambiguous response.
+	Prefer        *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer `form:"prefer,omitempty" json:"prefer,omitempty"`
+	Authorization *string                                                                 `json:"authorization,omitempty"`
+}
+
+// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer defines parameters for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet.
+type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer string
 
 // ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams defines parameters for ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet.
 type ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams struct {
@@ -19204,6 +19219,9 @@ type ClientInterface interface {
 	// GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet request
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet(ctx context.Context, connectorId string, params *GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet request
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet request
 	ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet(ctx context.Context, connectorId string, params *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -22279,6 +22297,18 @@ func (c *Client) EditOpEndpointApiV1ConnectorsConnectorIdOperationsOpIdPatch(ctx
 
 func (c *Client) GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet(ctx context.Context, connectorId string, params *GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetRequest(c.Server, connectorId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetRequest(c.Server, connectorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -35457,6 +35487,77 @@ func NewGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetRequest(server strin
 	}
 
 	operationPath := fmt.Sprintf("/api/v1/connectors/%s/review", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Prefer != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "prefer", runtime.ParamLocationQuery, *params.Prefer); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetRequest generates requests for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet
+func NewGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetRequest(server string, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/%s/setup-file", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -59278,6 +59379,9 @@ type ClientWithResponsesInterface interface {
 	// GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetWithResponse request
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetWithResponse(ctx context.Context, connectorId string, params *GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams, reqEditors ...RequestEditorFn) (*GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse, error)
 
+	// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse request
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse, error)
+
 	// ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse request
 	ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse(ctx context.Context, connectorId string, params *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams, reqEditors ...RequestEditorFn) (*ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetResponse, error)
 
@@ -62968,6 +63072,29 @@ func (r GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse) Status() s
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *map[string]interface{}
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -73426,6 +73553,15 @@ func (c *ClientWithResponses) GetReviewEndpointApiV1ConnectorsConnectorIdReviewG
 	return ParseGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse(rsp)
 }
 
+// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse request returning *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse
+func (c *ClientWithResponses) GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse, error) {
+	rsp, err := c.GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet(ctx, connectorId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse(rsp)
+}
+
 // ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse request returning *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetResponse
 func (c *ClientWithResponses) ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse(ctx context.Context, connectorId string, params *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams, reqEditors ...RequestEditorFn) (*ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetResponse, error) {
 	rsp, err := c.ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet(ctx, connectorId, params, reqEditors...)
@@ -81598,6 +81734,39 @@ func ParseGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse(rsp *http
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest ConnectorReviewPayload
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse parses an HTTP response from a GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse call
+func ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse(rsp *http.Response) (*GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest map[string]interface{}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

@@ -76,6 +76,16 @@ func TestScriptRequestIsDecidedByTheOperationOrTheScriptPreview(t *testing.T) {
 	if preview, isScript := scriptRequest(&byOp); !isScript || preview != nil {
 		t.Errorf("linux.script.run without a preview: isScript = %v, preview = %v", isScript, preview)
 	}
+	asRoot := newApprovalView(t, "pending", "")
+	asRoot.OpId = rootScriptOpID
+	if preview, isScript := scriptRequest(&asRoot); !isScript || preview != nil {
+		t.Errorf("linux.script.run_as_root without a preview: isScript = %v, preview = %v", isScript, preview)
+	}
+	nearMiss := newApprovalView(t, "pending", "")
+	nearMiss.OpId = "linux.script.run_as"
+	if _, isScript := scriptRequest(&nearMiss); isScript {
+		t.Error("an operation id that only starts like a script run counts as a script")
+	}
 	byPreview := shaScriptView(t)
 	byPreview.OpId = "other.op"
 	if preview, isScript := scriptRequest(&byPreview); !isScript || preview == nil {

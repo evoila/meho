@@ -178,6 +178,8 @@ class _Realm:
         self.extra_members: dict[str, list[Any]] = {}
         self.extra_user_groups: list[Any] = []
         self.roles: dict[str, list[dict[str, Any]]] = {}
+        self.group_roles: dict[str, list[dict[str, Any]]] = {}
+        self.group_roles_fail = False
         base = f"/admin/realms/{realm}"
         mock.post(f"/realms/{_ADMIN_REALM}/protocol/openid-connect/token").respond(
             200, json={"access_token": "kc-admin-token", "expires_in": 300}
@@ -193,6 +195,9 @@ class _Realm:
         )
         mock.get(url__regex=rf".*{base}/groups/[^/]+/members(\?.*)?$").mock(
             side_effect=self._members
+        )
+        mock.get(url__regex=rf".*{base}/groups/[^/]+/role-mappings/realm/composite(\?.*)?$").mock(
+            side_effect=self._group_roles
         )
         mock.get(url__regex=rf".*{base}/users/[^/]+/groups(\?.*)?$").mock(
             side_effect=self._user_groups
@@ -241,6 +246,12 @@ class _Realm:
         parent = request.url.path.split("/")[-2]
         rows = [g for g in self.groups.values() if g.get("parentId") == parent]
         return self._fail() or _page(request, rows)
+
+    def _group_roles(self, request: httpx.Request) -> httpx.Response:
+        if self.group_roles_fail:
+            return httpx.Response(500)
+        group_id = request.url.path.split("/")[-4]
+        return httpx.Response(200, json=self.group_roles.get(group_id, []))
 
     def group(self, group_id: str, name: str, value: str | None, parent: str | None = None) -> None:
         """Add a group; *value* is its own ``platform_admin`` value, or ``None`` for none."""
@@ -876,6 +887,313 @@ async def test_with_a_realm_role_setting_another_person_still_waits(
         api.add(_user(other, "event-guest"), _TEAM_GROUP)
         call = await _call("keycloak.user.disable", {"id": other})
     assert call["status"] == "awaiting_approval", call
+
+
+async def test_realm_role_allows_removing_platform_admin_from_unrelated_group(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: removing a platform admin from a group granting no MEHO rights is allowed."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    vault_group = "88888888-8888-8888-8888-888888888881"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.group(vault_group, "vault-role-team", None)
+        api.add(_user(holder, "role-holder"), vault_group)
+        api.roles[holder] = [{"id": "made-up-role", "name": "meho-platform-admin"}]
+        params = {"user_id": holder, "group_id": vault_group}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    assert call["status"] == "awaiting_approval", call
+    assert result["status"] == "ok", result
+    assert written == [f"DELETE /admin/realms/{_LOGIN_REALM}/users/{holder}/groups/{vault_group}"]
+
+
+async def test_realm_role_refuses_removing_platform_admin_from_group_granting_role(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: removing from a group that grants the realm role (directly or via composite) fails."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    role_group = "88888888-8888-8888-8888-888888888882"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.group(role_group, "platform-role-group", None)
+        api.group_roles[role_group] = [{"id": "r1", "name": "meho-platform-admin"}]
+        api.add(_user(holder, "role-holder"), role_group)
+        api.roles[holder] = [{"id": "r1", "name": "meho-platform-admin"}]
+        params = {"user_id": holder, "group_id": role_group}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    _refused_before_approval(call, "come from a realm role here")
+    _refused_on_run(result, "meho_access_not_checked")
+    assert written == []
+
+
+async def test_realm_role_refuses_removing_platform_admin_from_subgroup_of_role_group(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: removing from a child group whose parent grants the realm role is refused."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    parent_group = "88888888-8888-8888-8888-888888888883"
+    child_group = "88888888-8888-8888-8888-888888888884"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.group(parent_group, "platform-parent", None)
+        api.group(child_group, "platform-child", None, parent=parent_group)
+        api.group_roles[parent_group] = [{"id": "r1", "name": "meho-platform-admin"}]
+        api.add(_user(holder, "role-holder"), child_group)
+        api.roles[holder] = [{"id": "r1", "name": "meho-platform-admin"}]
+        params = {"user_id": holder, "group_id": child_group}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    _refused_before_approval(call, "come from a realm role here")
+    _refused_on_run(result, "meho_access_not_checked")
+    assert written == []
+
+
+async def test_realm_role_refuses_removing_from_platform_attribute_group_and_on_role_read_error(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: platform_admin=true group or failed group-role read stays fail-closed."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        params = {"user_id": _ADMIN_UUID, "group_id": _PLATFORM_GROUP}
+        call_attr = await _call("keycloak.group.member.remove", params)
+        res_attr = await _run("keycloak.group.member.remove", params)
+
+        api.group_roles_fail = True
+        team_params = {"user_id": _ADMIN_UUID, "group_id": _TEAM_GROUP}
+        call_err = await _call("keycloak.group.member.remove", team_params)
+        res_err = await _run("keycloak.group.member.remove", team_params)
+        written = _writes(mock)
+    _refused_before_approval(call_attr, "come from a realm role here")
+    _refused_on_run(res_attr, "meho_access_not_checked")
+    _refused_before_approval(call_err, "a Keycloak read failed")
+    _refused_on_run(res_err, "meho_access_not_checked")
+    assert written == []
+
+
+async def test_realm_role_still_refuses_service_login_removal_from_unrelated_group(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: MEHO's own service login cannot be removed from any group."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _realm(mock)
+        params = {"user_id": _SERVICE_UUID, "group_id": _TEAM_GROUP}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    _refused_before_approval(call, "login that MEHO itself uses")
+    _refused_on_run(result, "meho_service_login")
+    assert written == []
+
+
+async def test_realm_role_refuses_group_member_remove_on_parent_cycle(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: a cyclic group parent chain (A -> B -> A) fails closed on both park and run."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    group_a = "88888888-8888-8888-8888-888888888811"
+    group_b = "88888888-8888-8888-8888-888888888812"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.group(group_a, "cycle-a", None)
+        api.group(group_b, "cycle-b", None, parent=group_a)
+        api.groups[group_a]["parentId"] = group_b
+        api.add(_user(holder, "role-holder"), group_a)
+        api.roles[holder] = [{"id": "r1", "name": "meho-platform-admin"}]
+        params = {"user_id": holder, "group_id": group_a}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    _refused_before_approval(call, "a Keycloak read failed")
+    _refused_on_run(result, "meho_access_not_checked")
+    assert written == []
+
+
+async def test_realm_role_refuses_group_member_remove_when_parent_chain_exceeds_cap(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: a parent chain deeper than PARENT_CAP fails closed on both park and run."""
+    from meho_backplane.connectors.keycloak.ops_write_grant_platform import PARENT_CAP
+
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        prev: str | None = None
+        for depth in range(PARENT_CAP + 2):
+            gid = f"88888888-8888-8888-8888-{depth:012d}"
+            api.group(gid, f"level-{depth}", None, parent=prev)
+            prev = gid
+        assert prev is not None
+        api.add(_user(holder, "role-holder"), prev)
+        api.roles[holder] = [{"id": "r1", "name": "meho-platform-admin"}]
+        params = {"user_id": holder, "group_id": prev}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    _refused_before_approval(call, "a Keycloak read failed")
+    _refused_on_run(result, "meho_access_not_checked")
+    assert written == []
+
+
+async def test_realm_role_refuses_group_member_remove_on_malformed_ancestor_role_row(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: a malformed composite-role entry (missing 'name') fails closed."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    parent_group = "88888888-8888-8888-8888-888888888821"
+    child_group = "88888888-8888-8888-8888-888888888822"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.group(parent_group, "bad-role-parent", None)
+        api.group(child_group, "bad-role-child", None, parent=parent_group)
+        api.group_roles[parent_group] = [{"id": "r-no-name"}]
+        api.add(_user(holder, "role-holder"), child_group)
+        api.roles[holder] = [{"id": "r1", "name": "meho-platform-admin"}]
+        params = {"user_id": holder, "group_id": child_group}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    _refused_before_approval(call, "a Keycloak read failed")
+    _refused_on_run(result, "meho_access_not_checked")
+    assert written == []
+
+
+async def test_realm_role_respects_inherited_and_overridden_platform_admin_attribute(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8071: child inheriting platform_admin=true is refused; child with false override passes."""
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    inherited_child = "88888888-8888-8888-8888-888888888831"
+    false_child = "88888888-8888-8888-8888-888888888832"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.group(inherited_child, "inherits-true", None, parent=_PLATFORM_GROUP)
+        api.group(false_child, "overrides-false", "false", parent=_PLATFORM_GROUP)
+        api.add(_user(holder, "role-holder"), inherited_child, false_child)
+        api.roles[holder] = [{"id": "r1", "name": "meho-platform-admin"}]
+
+        refused_call = await _call(
+            "keycloak.group.member.remove", {"user_id": holder, "group_id": inherited_child}
+        )
+        refused_run = await _run(
+            "keycloak.group.member.remove", {"user_id": holder, "group_id": inherited_child}
+        )
+        allowed_call = await _call(
+            "keycloak.group.member.remove", {"user_id": holder, "group_id": false_child}
+        )
+        allowed_run = await _run(
+            "keycloak.group.member.remove", {"user_id": holder, "group_id": false_child}
+        )
+        written = _writes(mock)
+    _refused_before_approval(refused_call, "come from a realm role here")
+    _refused_on_run(refused_run, "meho_access_not_checked")
+    assert allowed_call["status"] == "awaiting_approval", allowed_call
+    assert allowed_run["status"] == "ok", allowed_run
+    assert written == [f"DELETE /admin/realms/{_LOGIN_REALM}/users/{holder}/groups/{false_child}"]
+
+
+async def test_no_realm_role_allows_removing_last_admin_from_unrelated_group(
+    kc: KeycloakConnector,  # noqa: F811
+) -> None:
+    """Without a realm admin role, removing the sole admin from a non-admin group works."""
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.members[_TEAM_GROUP].append(_ADMIN_UUID)
+        params = {"user_id": _ADMIN_UUID, "group_id": _TEAM_GROUP}
+        call = await _call("keycloak.group.member.remove", params)
+        result = await _run("keycloak.group.member.remove", params)
+        written = _writes(mock)
+    assert call["status"] == "awaiting_approval", call
+    assert result["status"] == "ok", result
+    assert written == [
+        f"DELETE /admin/realms/{_LOGIN_REALM}/users/{_ADMIN_UUID}/groups/{_TEAM_GROUP}"
+    ]
+
+
+async def test_group_member_remove_by_name_pins_group_uuid_across_approval_and_refuses_swap(
+    kc: KeycloakConnector,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Name-only group.member.remove pins group_id on the approval card and refuses name swaps."""
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import ApprovalRequest
+    from meho_backplane.operations._preview import approved_preview_var
+
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "meho-platform-admin")
+    get_settings.cache_clear()
+    holder = "77777777-7777-7777-7777-777777777777"
+    vault_group = "88888888-8888-8888-8888-888888888841"
+    swapped_group = "88888888-8888-8888-8888-888888888842"
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        api = _realm(mock)
+        api.group(vault_group, "vault-team", None)
+        api.add(_user(holder, "role-holder"), vault_group)
+        api.roles[holder] = [{"id": "r1", "name": "meho-platform-admin"}]
+        params = {"user_id": holder, "group_name": "vault-team"}
+
+        call = await _call("keycloak.group.member.remove", params)
+        assert call["status"] == "awaiting_approval", call
+        req_id = uuid.UUID(call["extras"]["approval_request_id"])
+        async with get_sessionmaker()() as session:
+            row = await session.get(ApprovalRequest, req_id)
+        assert row is not None
+        effect = row.proposed_effect
+        assert effect["preview"]["group_id"] == vault_group
+
+        # Normal approved run with the pinned card removes from the exact pinned UUID.
+        token = approved_preview_var.set(("keycloak.group.member.remove", effect["preview"]))
+        try:
+            ok_res = await _run("keycloak.group.member.remove", params)
+        finally:
+            approved_preview_var.reset(token)
+        assert ok_res["status"] == "ok", ok_res
+
+        # If the group is deleted/renamed and a different UUID takes the same name,
+        # the approved run fails closed and writes nothing.
+        api.groups[vault_group]["name"] = "renamed-away"
+        api.group(swapped_group, "vault-team", None)
+        api.members[swapped_group].append(holder)
+        token = approved_preview_var.set(("keycloak.group.member.remove", effect["preview"]))
+        try:
+            refused = await _run("keycloak.group.member.remove", params)
+        finally:
+            approved_preview_var.reset(token)
+        written = _writes(mock)
+    assert refused["status"] == "error", refused
+    assert refused["extras"]["exception_class"] == "KeycloakDeleteRefusedError", refused
+    assert "group_identity_changed" in refused["extras"]["exception_message"], refused
+    assert written == [f"DELETE /admin/realms/{_LOGIN_REALM}/users/{holder}/groups/{vault_group}"]
 
 
 # ---------------------------------------------------------------------------

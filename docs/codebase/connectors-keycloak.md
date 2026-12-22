@@ -1487,7 +1487,13 @@ check is `ops_user_meho_access_guard.py` for user writes and
   It counts the enabled members who are not a client's service-account
   user. A person with the rights only from their own user value is not
   found this way, so such a person is not counted as another platform
-  admin. For a group write, MEHO first reads the group and the groups
+  admin. For `group.member.remove`, MEHO checks whether the removed group
+  (or any of its ancestor groups) grants platform admin rights through
+  either a `platform_admin=true` attribute or a configured realm role
+  (`JWT_PLATFORM_ADMIN_ROLE_NAME`, direct or composite); removing a
+  platform admin from an unrelated group that grants neither is allowed
+  even when platform admin rights come from a realm role (#8071). For a
+  group write, MEHO first reads the group and the groups
   under it; when no group there loses the value `true` or gets the value
   `false`, it reads nothing more.
 - **On doubt MEHO refuses.** A failed or odd Keycloak read (also a row
@@ -1500,7 +1506,9 @@ check is `ops_user_meho_access_guard.py` for user writes and
   let through to wait; the run checks again. When
   `JWT_PLATFORM_ADMIN_ROLE_NAME` is set, the rights can come from a realm
   role in ways MEHO cannot count, so such a write on a platform admin is
-  always refused. When MEHO finds no realm in its own settings, every
+  refused unless it is `group.member.remove` from a group (and ancestor
+  chain) that grants neither the realm role nor a `platform_admin`
+  attribute (#8071). When MEHO finds no realm in its own settings, every
   realm counts as its login realm.
 - **The refusal.** `MehoAccessRefusedError` (a `KeycloakDeleteRefusedError`)
   with the reason `meho_service_login`, `last_platform_admin`,

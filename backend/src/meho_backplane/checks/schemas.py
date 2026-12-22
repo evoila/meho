@@ -126,12 +126,8 @@ SensorParams = Annotated[dict[str, object], AfterValidator(_refuse_reveal_secret
 
 
 def hide_runner_name(value: str | None) -> bool:
-    """True when an answer leaves ``runner_name`` out.
-
-    It is left out when no runner runs the check: the name is not set, or
-    ``RUNNER_CHECKS_ENABLED`` is off (then the central check loop runs it).
-    """
-    return value is None or not get_settings().runner_checks_enabled
+    """True when an answer leaves ``runner_name`` out (no runner runs the check)."""
+    return value is None
 
 
 #: Schema mark that makes the generated Go client leave an unset field out
@@ -201,8 +197,8 @@ class SensorCreate(BaseModel):
     ] = 15
     identity_sub: Annotated[str, Field(max_length=_IDENTITY_SUB_MAX_LENGTH)] = "__sensor__"
     tenant_id: uuid.UUID | None = None
-    #: Name of a runner of this tenant that runs the check at its site. Needs
-    #: ``RUNNER_CHECKS_ENABLED``. ``None`` means the central check loop runs it.
+    #: Name of a runner of this tenant that runs the check at its site.
+    #: ``None`` means the central check loop runs it.
     #: Not nullable in the schema, so a typed client leaves it out when unset.
     runner_name: (
         Annotated[str, Field(min_length=1, max_length=_NAME_MAX_LENGTH)] | SkipJsonSchema[None]
@@ -331,7 +327,7 @@ class SensorRead(BaseModel):
     identity_sub: str
     created_by_sub: str
     #: The runner that runs this check at its site. Left out of the answer
-    #: unless it is set and ``RUNNER_CHECKS_ENABLED`` is on.
+    #: when unset.
     runner_name: str | SkipJsonSchema[None] = Field(default=None, exclude_if=hide_runner_name)
     created_at: datetime
     updated_at: datetime

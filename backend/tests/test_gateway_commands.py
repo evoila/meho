@@ -5,7 +5,8 @@
 
 Initiative #2415 (Remote execution gateway), Task #2500 — the authorization
 keystone. Covers the central mint gate (the safe-only wall + policy-gate
-refusals that write no rows), the delivery predicate + params-hash
+refusals that write no command rows, and refused remote-write mints that
+write one audit row), the delivery predicate + params-hash
 substitution defence, the one-way consumption latch with central replay
 refusal, expiry bounding, and the result → mint audit lineage.
 
@@ -123,6 +124,7 @@ async def _seed_committed_approval(
     *params_hash* overrides the stored hash (default: the keyed
     :func:`compute_params_hash` of the params).
     """
+    await _seed_tenant()
     resolved = params if params is not None else dict(_PARAMS)
     now = datetime.now(UTC)
     approval = ApprovalRequest(
@@ -308,7 +310,7 @@ async def _claim() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Mint gate — the safe-only wall + policy-gate refusals (no rows)
+# Mint gate — refusals write no command row; refused remote-write mints write one audit row
 # ---------------------------------------------------------------------------
 
 
@@ -1085,6 +1087,8 @@ async def test_every_remote_write_refusal_writes_one_audit_row(
     assert rows[0].event_class == AuditEventClass.POLICY_DECISION
     assert rows[0].status_code == 403
     assert rows[0].payload["result_status"] == code.value
+    if case == "no_request_id":
+        assert "approval_request_id" not in rows[0].payload
     assert await _count(GatewayCommand) == 0
     # The other mint of the race case used the approval; no case uses it here.
     used_by_other = case == "used_by_concurrent_mint"
@@ -2105,3 +2109,96 @@ async def test_a_block_between_the_mints_read_and_its_claim_mints_nothing(
     assert rows[0].payload["result_status"] == MintRefusalCode.ASKER_BLOCKED.value
     assert await _count(GatewayCommand) == 0
     assert await _approval_resumed_at(approval_id) is None
+
+
+async def test_sqlite_caller_with_earlier_write_keeps_its_row_after_lost_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On SQLite, a caller that already wrote in its transaction keeps its row
+    when a subsequent remote-write mint loses the claim (no driver rollback)."""
+    approval_id = await _seed_committed_approval()
+    await _seed_write_allowlist()
+    _patch_lookup(monkeypatch, _descriptor(safety_level="caution"))
+
+    # Claim the approval before the caller opens its write transaction so the
+    # caller's real consume_remote_write_approval UPDATE matches zero rows.
+    async with get_sessionmaker()() as winner:
+        winner_row = await winner.get(ApprovalRequest, approval_id)
+        assert winner_row is not None
+        assert await gc.consume_remote_write_approval(winner, winner_row)
+        await winner.commit()
+
+    real_screen = gc._screen_remote_write
+
+    async def _screen_as_unconsumed(*args: Any, **kwargs: Any) -> Any:
+        async with get_sessionmaker()() as snap:
+            row = await snap.get(ApprovalRequest, approval_id)
+            assert row is not None
+        _, signing_key, _ = await real_screen(*args, **kwargs)
+        return row, signing_key or object(), None
+
+    monkeypatch.setattr(gc, "_screen_remote_write", _screen_as_unconsumed)
+
+    other_tenant_id = uuid.uuid4()
+    async with get_sessionmaker()() as session:
+        session.add(Tenant(id=other_tenant_id, slug="caller-write-t", name="caller-write-t"))
+        await session.flush()
+        result = await mint_gateway_command(
+            session,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=dict(_PARAMS),
+            runner_id=_RUNNER,
+            approval_request_id=approval_id,
+        )
+        await session.commit()
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.REMOTE_WRITE_GATE_UNSATISFIED
+    async with get_sessionmaker()() as check:
+        kept = await check.get(Tenant, other_tenant_id)
+    assert kept is not None
+
+
+async def test_failed_refusal_audit_write_logs_every_identifying_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the refusal audit write fails, the mint still refuses with no audit id
+    and logs caller, approval_request_id, runner, op, code, and agent_session_id."""
+    approval_id = await _seed_committed_approval()
+    _patch_lookup(monkeypatch, _descriptor(safety_level="caution"))
+
+    async def _audit_boom(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("pool exhausted")
+
+    monkeypatch.setattr(gc, "_write_gateway_audit_row", _audit_boom)
+    session_uuid = uuid.uuid4()
+    tok = agent_session_id_var.set(session_uuid)
+    try:
+        with capture_logs() as logs:
+            async with get_sessionmaker()() as session:
+                result = await mint_gateway_command(
+                    session,
+                    operator=_operator(),
+                    connector_id=_CONNECTOR_ID,
+                    op_id=_OP_ID,
+                    target=None,
+                    params=dict(_PARAMS),
+                    runner_id=_RUNNER,
+                    approval_request_id=approval_id,
+                )
+    finally:
+        agent_session_id_var.reset(tok)
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.REMOTE_WRITE_NOT_ALLOWLISTED
+    assert result.refusal_audit_id is None
+    err = next(e for e in logs if e["event"] == "gateway_command_mint_refusal_audit_failed")
+    assert err["reason"] == MintRefusalCode.REMOTE_WRITE_NOT_ALLOWLISTED.value
+    assert err["op_id"] == _OP_ID
+    assert err["operator_sub"] == _MINTER_SUB
+    assert err["runner_id"] == _RUNNER
+    assert err["approval_request_id"] == str(approval_id)
+    assert err["agent_session_id"] == str(session_uuid)

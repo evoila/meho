@@ -675,6 +675,17 @@ class LinuxSshConnector(SshConnector):
 
         return await linux_script_run(self, target, params, operator)
 
+    async def script_run_as_root(
+        self,
+        target: Target,
+        params: dict[str, Any],
+        operator: Operator | None = None,
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``linux.script.run_as_root`` (group ``exec``, destructive)."""
+        from meho_backplane.connectors.linux.ops_write import linux_script_run_as_root
+
+        return await linux_script_run_as_root(self, target, params, operator)
+
     async def sysctl_write(
         self,
         target: Target,

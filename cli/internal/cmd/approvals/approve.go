@@ -78,7 +78,8 @@ const severalIDsHelp = "With several ids, approve shows each request (what it " 
 
 // scriptStepHelp explains the question before an approve of a script.
 const scriptStepHelp = "A request that runs a script (its operation is " +
-	"linux.script.run, or its preview holds a script) is approved on its " +
+	"linux.script.run or linux.script.run_as_root, or its preview holds " +
+	"a script) is approved on its " +
 	"own, with one id. With several ids and with --in-order, approve " +
 	"never asks about such a request and never approves it: it prints a " +
 	"line that says to approve it with `meho approvals approve <id>`. " +

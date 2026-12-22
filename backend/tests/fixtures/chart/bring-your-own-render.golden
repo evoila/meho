@@ -412,7 +412,6 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  KNOWLEDGE_UPKEEP_INTERVAL_SECONDS: "604800"
   # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
   # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
   # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that
@@ -1203,7 +1202,6 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  KNOWLEDGE_UPKEEP_INTERVAL_SECONDS: "604800"
   # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
   # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
   # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that

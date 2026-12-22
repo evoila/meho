@@ -2046,7 +2046,9 @@ def test_wait_limit_counts_run_time_and_runner_tick() -> None:
         retry_backoff_seconds=10,
         created_at=created,
     )
-    tick = inv.get_settings().sensor_runner_tick_interval_seconds
+    from meho_backplane.checks import runner as checks_runner
+
+    tick = checks_runner.TICK_INTERVAL_SECONDS
     step = 10 + inv._RUN_TIME_LIMIT_SECONDS + tick
     limit = created + timedelta(seconds=60 + 6 * step + inv._STALE_GRACE_SECONDS)
 

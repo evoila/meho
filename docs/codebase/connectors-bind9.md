@@ -472,6 +472,8 @@ emits and returns `(zone_name, zonefile_path, view)`:
     error names the views and tells the caller to pass `view`.
 * No suffix match / no writable `file` -> `reason="unresolvable"`.
 
+`bind9.record.add` also runs this zone/view resolution in a pre-approval park check (`_refuse_unresolvable_bind9_zone` in `ops_record_delete_preview.py`), so an unmanaged zone, unknown view, or ambiguous split-horizon zone fails immediately before creating an approval request and names the candidate views; transient SSH outages during the park check fail soft so the approval can still park.
+
 `ZoneResolutionError` renders a human-actionable `str(exc)` (not the
 bare reason code) so the surfaced `exception_message` says what to do.
 All flavours raise **before** any staging, so the dispatcher's

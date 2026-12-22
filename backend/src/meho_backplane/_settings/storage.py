@@ -10,7 +10,7 @@ Part of :class:`meho_backplane.settings.Settings`.
 import os
 from typing import Any, Final
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -211,16 +211,6 @@ class StorageSettings(BaseModel):
         first and then the broadcast store, so turn this on only after every
         backplane replica runs that reader code. Env
         ``RESULT_CACHE_WRITER_ENABLED``.
-    topology_refresh_interval_seconds:
-        Cadence of the G9.1-T3 background topology-refresh loop, in
-        seconds. The scheduler (registered in the FastAPI lifespan)
-        sleeps this long between full sweeps of every tenant's
-        targets. Default 3600 (1 h) matches Initiative #363's stated
-        cadence; operators on fast-moving inventories tighten it via
-        ``TOPOLOGY_REFRESH_INTERVAL_SECONDS``. Per-target failure
-        backoff is derived from this value (2x, capped at 4 h) inside
-        the scheduler, not a separate knob. Read once per loop
-        iteration through :func:`get_settings`'s cache.
     memory_user_default_ttl_days:
         Default time-to-live for user-scoped (``kind="memory-user"``)
         memory entries, in days. G5.2-T2 (#624) consumes this on the
@@ -258,14 +248,6 @@ class StorageSettings(BaseModel):
         :func:`~meho_backplane.memory._internal.is_expired` until the
         external job reaps them. Read once at lifespan startup; toggling
         post-start requires a pod restart to take effect.
-    knowledge_upkeep_interval_seconds:
-        How often the knowledge upkeep job runs, in seconds
-        (:mod:`meho_backplane.lessons.upkeep`). Default 604800 (one
-        week). The job merges duplicate knowledge entries, retires
-        expired ones, sets ``confirmed_at`` again on used confirmed
-        entries and writes one report per tenant. Its window for "used"
-        is the same length. The interval counts from the last recorded
-        run, so a restart does not start it again. Range ``[60, 604800]``.
     knowledge_upkeep_enabled:
         Whether to start the knowledge upkeep job in the FastAPI
         lifespan. Default ``False``: the job changes which entries
@@ -414,7 +396,7 @@ class StorageSettings(BaseModel):
     #: client connects without auth — the pre-auth default and the local-dev
     #: ``redis://localhost:6379`` path. Applied as the ``password`` kwarg on
     #: :func:`redis.asyncio.from_url` in :mod:`meho_backplane.broadcast.client`.
-    broadcast_redis_password: str | None = Field(default=None, repr=False)
+    broadcast_redis_password: SecretStr | None = None
     broadcast_retention_hours: int = Field(default=24, gt=0)
     # Broadcast v2 T2 (#2547) -- durable-announcement retention prune
     # knobs. ``days=0`` is the keep-forever opt-out sentinel;
@@ -430,14 +412,12 @@ class StorageSettings(BaseModel):
     # default window on purpose: the operator chooses how long to keep them.
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
-    result_cache_redis_password: str | None = Field(default=None, repr=False)
+    result_cache_redis_password: SecretStr | None = None
     result_cache_writer_enabled: bool = Field(default=False)
-    topology_refresh_interval_seconds: int = Field(default=3600, gt=0)
     memory_user_default_ttl_days: int = Field(default=7, ge=1, le=365)
     memory_expiry_tick_interval_seconds: int = Field(default=86400, ge=60, le=86400)
     memory_expiry_enabled: bool = True
     # Weekly knowledge upkeep and its report (lessons/upkeep.py).
-    knowledge_upkeep_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     knowledge_upkeep_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     # Spaces (spaces/); see the docstring.
     spaces_enabled: bool = False
@@ -519,13 +499,18 @@ class StorageSettings(BaseModel):
         return value
 
 
+def _secret_or_none(raw: str | None) -> SecretStr | None:
+    """Wrap a set env value in :class:`SecretStr`; an unset or empty one is ``None``."""
+    return SecretStr(raw) if raw else None
+
+
 def storage_env() -> dict[str, Any]:
     """Read the fields of :class:`StorageSettings` from the environment."""
     broadcast_redis_url = os.environ.get("BROADCAST_REDIS_URL", "redis://localhost:6379")
     # ``or None`` collapses an empty-string env to no-auth, so an
     # accidentally-blank BROADCAST_REDIS_PASSWORD does not send a
     # zero-length password on the AUTH command.
-    broadcast_redis_password = os.environ.get("BROADCAST_REDIS_PASSWORD") or None
+    broadcast_redis_password = _secret_or_none(os.environ.get("BROADCAST_REDIS_PASSWORD"))
     # An unset RESULT_CACHE_REDIS_URL falls back to the broadcast store (URL
     # and password), so the reader-first result cache is a no-op until the
     # dedicated pod ships.
@@ -534,7 +519,7 @@ def storage_env() -> dict[str, Any]:
         result_cache_redis_url = broadcast_redis_url
         result_cache_redis_password = broadcast_redis_password
     else:
-        result_cache_redis_password = os.environ.get("RESULT_CACHE_REDIS_PASSWORD") or None
+        result_cache_redis_password = _secret_or_none(os.environ.get("RESULT_CACHE_REDIS_PASSWORD"))
     # An unset or blank REQUEST_USAGE_RETENTION_DAYS keeps request usage
     # collection off (#3734).
     request_usage_retention_raw = os.environ.get("REQUEST_USAGE_RETENTION_DAYS", "").strip()
@@ -581,9 +566,6 @@ def storage_env() -> dict[str, Any]:
         result_cache_writer_enabled=parse_bool_env(
             os.environ.get("RESULT_CACHE_WRITER_ENABLED", "false"),
         ),
-        topology_refresh_interval_seconds=int(
-            os.environ.get("TOPOLOGY_REFRESH_INTERVAL_SECONDS", "3600"),
-        ),
         memory_user_default_ttl_days=int(
             os.environ.get("MEMORY_USER_DEFAULT_TTL_DAYS", "7"),
         ),
@@ -592,9 +574,6 @@ def storage_env() -> dict[str, Any]:
         ),
         memory_expiry_enabled=parse_bool_env(
             os.environ.get("MEMORY_EXPIRY_ENABLED", "true"),
-        ),
-        knowledge_upkeep_interval_seconds=int(
-            os.environ.get("KNOWLEDGE_UPKEEP_INTERVAL_SECONDS", "604800"),
         ),
         knowledge_upkeep_enabled=parse_bool_env(
             os.environ.get("KNOWLEDGE_UPKEEP_ENABLED", "false"),

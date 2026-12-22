@@ -11,7 +11,7 @@ import os
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -54,7 +54,7 @@ class AgentSurfaceSettings(BaseModel):
         with the same message as for the other admin tools. This saves
         its text in every session that has no use for the tool.
     topology_estate_graph:
-        Off by default. When on, turns on the estate-graph features:
+        On by default. When on, turns on the estate-graph features:
         identity indexing and cross-target auto-stitching during topology
         refresh, the Proxmox and Keycloak topology populators,
         ``meho_topology_refresh``, the ``query_topology`` ``search`` /
@@ -63,6 +63,7 @@ class AgentSurfaceSettings(BaseModel):
         topology-node binding inputs and MCP ``graph_node_id`` output,
         ``topology_impact`` notes on ``preview_operation``, and the
         target-scoped affected-systems note in the approval review window.
+        Set ``TOPOLOGY_ESTATE_GRAPH=false`` to turn it off.
         Env ``TOPOLOGY_ESTATE_GRAPH``.
     team_knowledge_recall:
         Off by default. When on, MEHO shows what the team knows without a
@@ -135,7 +136,7 @@ class AgentSurfaceSettings(BaseModel):
     agent_operation_tools_from_mcp: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     operation_contract_guidance: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    topology_estate_graph: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    topology_estate_graph: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_filtered_search: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     kb_wiki_interleave: bool = Field(default=True, json_schema_extra=AGENT_FACING)
@@ -163,9 +164,9 @@ class AgentSurfaceSettings(BaseModel):
     #:, so the operator JWT is never
     #: forwarded. Empty ("") sends no ``Authorization`` header — a corpus
     #: that requires auth then fails closed (401 → ``CorpusUnavailable`` →
-    #: 503) rather than receiving the operator bearer. ``repr=False`` keeps
-    #: the secret out of ``Settings`` reprs / structured logs.
-    corpus_service_token: str = Field(default="", repr=False)
+    #: 503) rather than receiving the operator bearer. A ``SecretStr``: it
+    #: prints as ``**********`` in reprs, dumps and logs.
+    corpus_service_token: SecretStr = SecretStr("")
     #: Hosts of the docs services this deployment uses, as a comma-separated
     #: list of host names or IP addresses (no scheme, port or path). MEHO
     #: dials a docs-service endpoint, and sends ``corpus_service_token``,
@@ -347,7 +348,7 @@ def agent_surface_env() -> dict[str, Any]:
             os.environ.get("MCP_TOPOLOGY_OFF_DEFAULT_LIST"),
         ),
         topology_estate_graph=parse_bool_env(
-            os.environ.get("TOPOLOGY_ESTATE_GRAPH"),
+            os.environ.get("TOPOLOGY_ESTATE_GRAPH", "true"),
         ),
         team_knowledge_recall=parse_bool_env(
             os.environ.get("TEAM_KNOWLEDGE_RECALL"),
@@ -372,7 +373,7 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
-        corpus_service_token=os.environ.get("CORPUS_SERVICE_TOKEN", "").strip(),
+        corpus_service_token=SecretStr(os.environ.get("CORPUS_SERVICE_TOKEN", "").strip()),
         corpus_allowed_hosts=os.environ.get("CORPUS_ALLOWED_HOSTS", "").strip(),
         corpus_timeout_seconds=float(
             os.environ.get("CORPUS_TIMEOUT_SECONDS", "10.0"),

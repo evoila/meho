@@ -29,8 +29,7 @@ a per-tenant system operator, exactly the shape
 :mod:`meho_backplane.topology.scheduler` already uses. Following the
 established per-surface-sweeper convention (each with its own
 ``*_enabled`` opt-out + ``*_tick_interval_seconds`` cadence) keeps the
-approval sweep independent of the cron/one-off scheduler's advisory lock
-and of ``SCHEDULER_ENABLED``.
+approval sweep independent of the cron/one-off scheduler's advisory lock.
 
 Per-tenant isolation
 --------------------

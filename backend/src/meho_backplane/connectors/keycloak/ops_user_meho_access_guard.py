@@ -39,7 +39,9 @@ On any doubt MEHO refuses: when it cannot read Keycloak, cannot count the
 platform admins, cannot take the lock, or cannot tell which realm its own
 login uses. Platform admin rights that come from a realm role
 (``JWT_PLATFORM_ADMIN_ROLE_NAME``) cannot be counted, so with that setting
-such a write on a platform admin is always refused.
+such a write on a platform admin is refused unless it is
+``keycloak.group.member.remove`` from a group (and ancestor chain) that
+grants neither the realm role nor a ``platform_admin`` attribute.
 
 Each refusal is a :exc:`MehoAccessRefusedError`. Its message says what was
 refused and why, and names no user, so the same text is the reason before
@@ -281,6 +283,30 @@ async def _removed_group_id(
     )
 
 
+async def _group_gives_platform_rights(
+    connector: KeycloakConnector,
+    operator: Operator,
+    target: KeycloakTargetLike,
+    realm: str,
+    counter: Counter,
+    group_id: str,
+    *,
+    roles: set[str],
+) -> bool:
+    """Whether *group_id* or any of its ancestor groups grants platform admin rights (#8071)."""
+    group_value = await counter.value(group_id, after=False)
+    if group_value.wide is True or group_value.login is True:
+        return True
+    if not roles:
+        return False
+    for ancestor in await counter.ancestors(group_id):
+        if await has_platform_role(
+            connector, operator, target, realm, roles=roles, group_id=ancestor
+        ):
+            return True
+    return False
+
+
 async def _loses_last_platform_admin(
     connector: KeycloakConnector,
     operator: Operator,
@@ -296,6 +322,7 @@ async def _loses_last_platform_admin(
     if not is_person(user):
         return False
     roles = platform_roles()
+    removed: str | None = None
     if op_id == _MEMBER_REMOVE_OP:
         removed = await _removed_group_id(connector, operator, target, params)
         change = Change(user_left=(user_id, removed))
@@ -307,6 +334,10 @@ async def _loses_last_platform_admin(
         connector, operator, target, realm, roles=roles, user_id=user_id
     )
     if not (before.possible or has_role):
+        return False
+    if removed is not None and not await _group_gives_platform_rights(
+        connector, operator, target, realm, counter, removed, roles=roles
+    ):
         return False
     if roles:
         # A realm role can give the rights in ways MEHO cannot count.

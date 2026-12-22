@@ -79,11 +79,12 @@ _MAX_NAME_LENGTH: Final[int] = 200
 #: How often a waiting card asks again.
 _POLL_SECONDS: Final[int] = 5
 _GUIDE_URL: Final[str] = (
-    "https://evoila.github.io/meho/guides/targets-and-secrets/#store-the-credential-through-meho"
+    "https://evoila.github.io/meho/latest/guides/targets-and-secrets/"
+    "#store-the-credential-through-meho"
 )
 #: The section "Google Secret Manager (`credentialBackend: gsm`)" of the same guide.
 _GSM_GUIDE_URL: Final[str] = (
-    "https://evoila.github.io/meho/guides/targets-and-secrets/"
+    "https://evoila.github.io/meho/latest/guides/targets-and-secrets/"
     "#google-secret-manager-credentialbackend-gsm"
 )
 

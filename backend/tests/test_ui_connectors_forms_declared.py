@@ -20,15 +20,23 @@ import pytest
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.postgres.query_guard import (
+    ALLOW_SUPERUSER_QUERY_EXTRA,
+    _allows_superuser,
+)
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.connectors.target_form import TargetField
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.ui.routes.connectors import forms as forms_module
 
 from .test_ui_connectors_forms import (  # noqa: F401  (the autouse fixture)
     _OP_ADMIN,
     _OP_OPERATOR,
     _PRODUCT,
     _TENANT_A,
+    _TENANT_B,
     _bff_env,
     _client_with_role,
     _form_headers,
@@ -89,6 +97,63 @@ class _TwoB(_Base):
     target_fields = (TargetField(key="b_field", label="Setting of B"),)
 
 
+class _PgLike(_Base):
+    product = "pglike"
+    impl_id = "pglike"
+    target_fields = (
+        TargetField(
+            key=ALLOW_SUPERUSER_QUERY_EXTRA,
+            label="Allow queries as a superuser login",
+            kind="boolean",
+            default=False,
+        ),
+    )
+
+
+class _ChoiceLike(_Base):
+    product = "choicelike"
+    impl_id = "choicelike"
+    target_fields = (
+        TargetField(
+            key="scheme",
+            label="Scheme",
+            kind="choice",
+            choices=("http", "https"),
+            default="http",
+        ),
+    )
+
+
+class _VaultLike(_Base):
+    product = "vaultlike"
+    impl_id = "vaultlike"
+    target_fields = (
+        TargetField(key="vault_role", label="Login role"),
+        TargetField(key="vault_mount", label="Login mount"),
+    )
+
+
+class _RequiredBool(_Base):
+    product = "reqbool"
+    impl_id = "reqbool"
+    target_fields = (
+        TargetField(
+            key="strict",
+            label="Strict mode",
+            help="Must be chosen.",
+            required=True,
+            kind="boolean",
+        ),
+        TargetField(
+            key="verify",
+            label="Verify",
+            required=False,
+            kind="boolean",
+            default=True,
+        ),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _registry() -> Iterator[None]:
     clear_registry()
@@ -96,6 +161,12 @@ def _registry() -> Iterator[None]:
     register_connector_v2(product="declprod", version="1.0", impl_id="declprod", cls=_Declared)
     register_connector_v2(product="twoprod", version="1.0", impl_id="twoprod-a", cls=_TwoA)
     register_connector_v2(product="twoprod", version="1.0", impl_id="twoprod-b", cls=_TwoB)
+    register_connector_v2(product="pglike", version="1.0", impl_id="pglike", cls=_PgLike)
+    register_connector_v2(
+        product="choicelike", version="1.0", impl_id="choicelike", cls=_ChoiceLike
+    )
+    register_connector_v2(product="vaultlike", version="1.0", impl_id="vaultlike", cls=_VaultLike)
+    register_connector_v2(product="reqbool", version="1.0", impl_id="reqbool", cls=_RequiredBool)
     yield
     clear_registry()
 
@@ -501,3 +572,399 @@ def test_a_target_named_like_the_form_path_opens_its_page() -> None:
         mock.stop()
     assert page.status_code == 200, page.text
     assert "page.example.test" in page.text
+
+
+def test_postgres_superuser_checkbox_ignores_string_true_and_never_flips_to_bool() -> None:
+    """Only stored boolean ``True`` checks the box; saving never flips ``"true"`` to ``True``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="pg-str",
+        product="pglike",
+        extras={ALLOW_SUPERUSER_QUERY_EXTRA: "true"},
+    )
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="pg-bool",
+        product="pglike",
+        extras={ALLOW_SUPERUSER_QUERY_EXTRA: True},
+    )
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        modal_str = client.get("/ui/connectors/target/pg-str/edit")
+        modal_bool = client.get("/ui/connectors/target/pg-bool/edit")
+        saved_str = client.patch(
+            "/ui/connectors/target/pg-str",
+            headers=_form_headers(csrf),
+            data={
+                "product": "pglike",
+                "host": "pg.example.test",
+                "auth_model": "shared_service_account",
+                "notes": "updated note",
+                f"extra__{ALLOW_SUPERUSER_QUERY_EXTRA}": "false",
+            },
+        )
+        saved_bool = client.patch(
+            "/ui/connectors/target/pg-bool",
+            headers=_form_headers(csrf),
+            data={
+                "product": "pglike",
+                "host": "pg.example.test",
+                "auth_model": "shared_service_account",
+                "notes": "updated note",
+                f"extra__{ALLOW_SUPERUSER_QUERY_EXTRA}": ["false", "true"],
+            },
+        )
+    finally:
+        mock.stop()
+    assert modal_str.status_code == 200
+    checkbox_str = modal_str.text.split(f'name="extra__{ALLOW_SUPERUSER_QUERY_EXTRA}"')[2].split(
+        "/>"
+    )[0]
+    assert "checked" not in checkbox_str
+    checkbox_bool = modal_bool.text.split(f'name="extra__{ALLOW_SUPERUSER_QUERY_EXTRA}"')[2].split(
+        "/>"
+    )[0]
+    assert "checked" in checkbox_bool
+    assert saved_str.status_code == 204, saved_str.text
+    row_str = _load_target(_TENANT_A, "pg-str")
+    assert row_str is not None
+    assert row_str.extras[ALLOW_SUPERUSER_QUERY_EXTRA] is not True
+    assert not _allows_superuser(row_str)
+    assert row_str.notes == "updated note"
+    assert saved_bool.status_code == 204, saved_bool.text
+    row_bool = _load_target(_TENANT_A, "pg-bool")
+    assert row_bool is not None
+    assert row_bool.extras[ALLOW_SUPERUSER_QUERY_EXTRA] is True
+    assert _allows_superuser(row_bool)
+
+
+def test_select_with_unrecognized_stored_value_stays_selected_and_preserved_on_save() -> None:
+    """An unrecognized stored select value (e.g. ``HTTPS``) is kept selectable and never dropped."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="loki-upper",
+        product="choicelike",
+        extras={"scheme": "HTTPS"},
+    )
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        modal = client.get("/ui/connectors/target/loki-upper/edit")
+        saved_untouched = client.patch(
+            "/ui/connectors/target/loki-upper",
+            headers=_form_headers(csrf),
+            data={
+                "product": "choicelike",
+                "host": "loki.example.test",
+                "auth_model": "shared_service_account",
+                "notes": "only note changed",
+                "extra__scheme": "HTTPS",
+            },
+        )
+        bad_port_rerender = client.patch(
+            "/ui/connectors/target/loki-upper",
+            headers=_form_headers(csrf),
+            data={
+                "product": "choicelike",
+                "host": "loki.example.test",
+                "port": "70000",
+                "auth_model": "shared_service_account",
+                "extra__scheme": "HTTPS",
+            },
+        )
+        bad_new_choice = client.patch(
+            "/ui/connectors/target/loki-upper",
+            headers=_form_headers(csrf),
+            data={
+                "product": "choicelike",
+                "host": "loki.example.test",
+                "auth_model": "shared_service_account",
+                "extra__scheme": "ftp",
+            },
+        )
+    finally:
+        mock.stop()
+    assert modal.status_code == 200
+    assert '<option value="HTTPS" selected>HTTPS</option>' in modal.text
+    assert saved_untouched.status_code == 204, saved_untouched.text
+    row = _load_target(_TENANT_A, "loki-upper")
+    assert row is not None
+    assert row.extras == {"scheme": "HTTPS"}
+    assert row.notes == "only note changed"
+    assert bad_port_rerender.status_code == 422
+    assert '<option value="HTTPS" selected>HTTPS</option>' in bad_port_rerender.text
+    assert bad_new_choice.status_code == 422
+    assert "Pick one of the listed values." in bad_new_choice.text
+
+
+@pytest.mark.parametrize("stored_role", ["", "   ", " my-role "])
+def test_untouched_vault_role_empty_or_whitespace_is_not_treated_as_changed(
+    stored_role: str,
+) -> None:
+    """A non-platform admin editing other fields does not trip the vault_role guard."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="vault-t",
+        product="vaultlike",
+        extras={"vault_role": stored_role},
+    )
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        saved = client.patch(
+            "/ui/connectors/target/vault-t",
+            headers=_form_headers(csrf),
+            data={
+                "product": "vaultlike",
+                "host": "vault.example.test",
+                "auth_model": "shared_service_account",
+                "notes": "updated note",
+                "extra__vault_role": stored_role,
+                "extra__vault_mount": "",
+            },
+        )
+        changed = client.patch(
+            "/ui/connectors/target/vault-t",
+            headers=_form_headers(csrf),
+            data={
+                "product": "vaultlike",
+                "host": "vault.example.test",
+                "auth_model": "shared_service_account",
+                "extra__vault_role": "hijacked-role",
+                "extra__vault_mount": "",
+            },
+        )
+    finally:
+        mock.stop()
+    assert saved.status_code == 204, saved.text
+    row = _load_target(_TENANT_A, "vault-t")
+    assert row is not None
+    assert row.extras == {"vault_role": stored_role}
+    assert row.notes == "updated note"
+    assert changed.status_code == 403
+    row_after = _load_target(_TENANT_A, "vault-t")
+    assert row_after is not None
+    assert row_after.extras == {"vault_role": stored_role}
+
+
+def test_edit_merges_declared_settings_under_row_lock_without_clobbering_concurrent_extras(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent extras written before the row lock survive a declared-fields edit save."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="conc-t",
+        product="declprod",
+        extras={"tenant_code": "acme", "other": "v1"},
+    )
+    real_resolve_by_id = forms_module.resolve_target_by_id
+    lock_calls: list[bool] = []
+    injected = False
+
+    async def _resolve_with_concurrent_write(
+        session: Any, tenant_id: Any, target_id: Any, *, for_update: bool = False
+    ) -> Any:
+        nonlocal injected
+        lock_calls.append(for_update)
+        if for_update and not injected:
+            injected = True
+            # Simulate another transaction committing an extras change before the lock.
+            async with get_sessionmaker()() as other_session, other_session.begin():
+                other_row = await other_session.get(TargetORM, target_id)
+                assert other_row is not None
+                other_row.extras = {**(other_row.extras or {}), "other": "v2", "concurrent": True}
+        return await real_resolve_by_id(session, tenant_id, target_id, for_update=for_update)
+
+    monkeypatch.setattr(forms_module, "resolve_target_by_id", _resolve_with_concurrent_write)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.patch(
+            "/ui/connectors/target/conc-t",
+            headers=_form_headers(csrf),
+            data={
+                "product": "declprod",
+                "host": "h.example.test",
+                "auth_model": "shared_service_account",
+                "extra__tenant_code": "beta",
+                "extra__site": "",
+                "extra__verify": ["false", "true"],
+            },
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == 204, response.text
+    assert lock_calls == [True]
+    row = _load_target(_TENANT_A, "conc-t")
+    assert row is not None
+    assert row.extras == {"tenant_code": "beta", "other": "v2", "concurrent": True}
+
+
+def test_edit_declared_fields_isolates_other_tenant() -> None:
+    """An admin in tenant B cannot edit tenant A's target with declared fields (404)."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="tenant-a-decl",
+        product="declprod",
+        extras={"tenant_code": "acme"},
+    )
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_B, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.patch(
+            "/ui/connectors/target/tenant-a-decl",
+            headers=_form_headers(csrf),
+            data={
+                "product": "declprod",
+                "host": "h.example.test",
+                "auth_model": "shared_service_account",
+                "extra__tenant_code": "",
+            },
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == 404
+    row = _load_target(_TENANT_A, "tenant-a-decl")
+    assert row is not None
+    assert row.extras == {"tenant_code": "acme"}
+
+
+def test_required_boolean_shows_required_mark_and_rejects_unanswered_on_create() -> None:
+    """Create form marks a required yes/no field, rejects missing/blank, and accepts explicit no."""
+    client, mock, csrf = _admin()
+    try:
+        fragment = client.get(_FIELDS, params={"product": "reqbool"})
+        missing = client.post(
+            "/ui/connectors/create",
+            headers=_form_headers(csrf),
+            data=_create_data(name="rb-miss", product="reqbool"),
+        )
+        blank = client.post(
+            "/ui/connectors/create",
+            headers=_form_headers(csrf),
+            data=_create_data(name="rb-blank", product="reqbool", extra__strict=""),
+        )
+        bad = client.post(
+            "/ui/connectors/create",
+            headers=_form_headers(csrf),
+            data=_create_data(name="rb-bad", product="reqbool", extra__strict="maybe"),
+        )
+        explicit_no = client.post(
+            "/ui/connectors/create",
+            headers=_form_headers(csrf),
+            data=_create_data(name="rb-no", product="reqbool", extra__strict="false"),
+        )
+        explicit_yes = client.post(
+            "/ui/connectors/create",
+            headers=_form_headers(csrf),
+            data=_create_data(
+                name="rb-yes",
+                product="reqbool",
+                extra__strict="true",
+                extra__verify=["false", "true"],
+            ),
+        )
+    finally:
+        mock.stop()
+    assert fragment.status_code == 200
+    assert 'name="extra__strict"' in fragment.text
+    strict_section = fragment.text.split("Strict mode", 1)[1].split("</label>", 1)[0]
+    assert 'class="text-error"' in strict_section and "*" in strict_section
+    assert "required" in strict_section
+    assert 'value="true"' in strict_section and 'value="false"' in strict_section
+    # Optional boolean keeps checkbox behavior.
+    assert 'type="checkbox"' in fragment.text and 'name="extra__verify"' in fragment.text
+    for resp, name in ((missing, "rb-miss"), (blank, "rb-blank")):
+        assert resp.status_code == 422
+        assert 'data-error-for="extra__strict"' in resp.text
+        assert "This setting is required." in resp.text
+        assert _load_target(_TENANT_A, name) is None
+    assert bad.status_code == 422
+    assert 'data-error-for="extra__strict"' in bad.text
+    assert _load_target(_TENANT_A, "rb-bad") is None
+    assert explicit_no.status_code == 204, explicit_no.text
+    row_no = _load_target(_TENANT_A, "rb-no")
+    assert row_no is not None
+    assert row_no.extras["strict"] is False
+    assert row_no.extras["verify"] is False
+    assert explicit_yes.status_code == 204, explicit_yes.text
+    row_yes = _load_target(_TENANT_A, "rb-yes")
+    assert row_yes is not None
+    assert row_yes.extras["strict"] is True
+    assert row_yes.extras["verify"] is True
+
+
+def test_required_boolean_rejects_unanswered_and_accepts_explicit_no_on_edit() -> None:
+    """Edit form rejects a missing/blank required yes/no setting and stores explicit ``false``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="rb-edit",
+        product="reqbool",
+        extras={"strict": True, "verify": True},
+    )
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        modal = client.get("/ui/connectors/target/rb-edit/edit")
+        missing = client.patch(
+            "/ui/connectors/target/rb-edit",
+            headers=_form_headers(csrf),
+            data={
+                "product": "reqbool",
+                "host": "h.example.test",
+                "auth_model": "shared_service_account",
+                "notes": "should not save",
+            },
+        )
+        blank = client.patch(
+            "/ui/connectors/target/rb-edit",
+            headers=_form_headers(csrf),
+            data={
+                "product": "reqbool",
+                "host": "h.example.test",
+                "auth_model": "shared_service_account",
+                "extra__strict": "",
+            },
+        )
+        unchanged = _load_target(_TENANT_A, "rb-edit")
+        explicit_no = client.patch(
+            "/ui/connectors/target/rb-edit",
+            headers=_form_headers(csrf),
+            data={
+                "product": "reqbool",
+                "host": "h.example.test",
+                "auth_model": "shared_service_account",
+                "extra__strict": "false",
+                "extra__verify": ["false", "true"],
+            },
+        )
+    finally:
+        mock.stop()
+    assert modal.status_code == 200
+    assert '<option value="true" selected>Yes</option>' in modal.text
+    for resp in (missing, blank):
+        assert resp.status_code == 422
+        assert 'data-error-for="extra__strict"' in resp.text
+        assert "This setting is required." in resp.text
+    assert unchanged is not None
+    assert unchanged.extras["strict"] is True
+    assert unchanged.notes is None
+    assert explicit_no.status_code == 204, explicit_no.text
+    row = _load_target(_TENANT_A, "rb-edit")
+    assert row is not None
+    assert row.extras["strict"] is False
+    assert row.extras["verify"] is True

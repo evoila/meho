@@ -74,9 +74,9 @@ _IN_ADDRESS = "from-the-address"
 
 #: Every value an approval route takes from the address: the id of the
 #: request, the list controls, the page of a script, the flow id of a
-#: passkey touch, and the challenge id of a touch link from the command
-#: line. A text a person types is not one of them: it is a form field of
-#: a POST.
+#: passkey touch, the challenge id of a touch link from the command
+#: line, and the id of the request the list opens. A text a person types
+#: is not one of them: it is a form field of a POST.
 _ADDRESS_VALUES = frozenset(
     {
         "request_id",
@@ -90,11 +90,12 @@ _ADDRESS_VALUES = frozenset(
         "page",
         "state",
         "challenge",
+        "open",
     }
 )
 
 #: The address values that MEHO makes itself and that are a UUID, not a text.
-_UUID_ADDRESS_VALUES = frozenset({"request_id", "challenge"})
+_UUID_ADDRESS_VALUES = frozenset({"request_id", "challenge", "open"})
 
 #: The form fields that hold a text a person types.
 _TYPED_FIELDS = frozenset({"reason", "note"})
@@ -361,23 +362,25 @@ def test_every_form_that_sends_a_typed_text_is_a_post() -> None:
             continue
         assert "hx-post=" in attrs, f"a form of {name} sends a typed text without a POST: {attrs}"
         assert "X-CSRF-Token" in attrs, f"a POST form of {name} sends no CSRF token"
-    # Deny, the touch card step, approve and the outcome check; the three
+    # Deny, the touch card step, the other ways to approve, approve and the
+    # outcome check; the three
     # forms of the card (the sign-in page, the passkey touch, without a
     # passkey); the in-order approve.
     assert sorted(name for name, _attrs in forms) == [
         "approvals/_in_order.html",
-        *["approvals/_modal.html"] * 4,
+        *["approvals/_modal.html"] * 5,
         *["approvals/_touch.html"] * 3,
     ]
 
 
-def test_the_passkey_touch_form_carries_the_csrf_token() -> None:
+@pytest.mark.parametrize("template", ["_touch.html", "_modal.html"])
+def test_the_passkey_touch_form_carries_the_csrf_token(template: str) -> None:
     """The passkey form sends the CSRF token as a field when the browser sends it itself."""
-    markup = _markup(_TEMPLATES / "_touch.html")
+    markup = _markup(_TEMPLATES / template)
     bodies = [
         form.group("body")
         for form in _FORM.finditer(markup)
-        if "data-passkey-touch" in form.group("attrs")
+        if "data-passkey-touch" in form.group("attrs") and _HTML_POST.search(form.group("attrs"))
     ]
     assert len(bodies) == 1
     assert '<input type="hidden" name="csrf_token" value="{{ csrf_token }}">' in bodies[0]

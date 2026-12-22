@@ -70,6 +70,7 @@ from meho_backplane.connectors.kubernetes.ops_listparams import (
     NAMESPACE_PARAM,
     NAMESPACE_XOR_ALL_NAMESPACES,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from kubernetes_asyncio.client.models import CoreV1Event
@@ -453,6 +454,11 @@ K8S_EVENT_LIST_LLM_INSTRUCTIONS: dict[str, Any] = {
     ),
     "pagination_hint": K8S_EVENT_LIST_PAGINATION_HINT,
 }
+
+
+# Any workload or controller in the cluster can write an event's message. The
+# other fields are names and codes that a later call needs as they are.
+register_untrusted_text_fields("k8s.event.list", ("message",))
 
 
 EVENT_OPS: tuple[KubernetesOp, ...] = (

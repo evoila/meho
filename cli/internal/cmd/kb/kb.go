@@ -62,6 +62,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -468,11 +469,10 @@ var readBodyFile = func(path string) ([]byte, error) {
 // so `--metadata "k = v, x = y"` works. Keys must be non-empty;
 // values may be empty.
 //
-// Comma + equals are not escapable in v0.2 — operators who need
-// commas or equals inside a value should construct the JSON body
-// directly via the REST API or wait for v0.2.next. The CLI surface
-// is the convenience path; the full key/value-space lives behind
-// the REST route.
+// The `tags` key is split on whitespace or semicolons into a list of
+// strings (`[]string`) because the backplane lesson header requires
+// `metadata.tags` to be a list of text values. An empty `tags=` yields
+// an empty list (`[]`), not null. All other keys stay strings.
 func parseMetadataFlag(raw string) (map[string]any, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -493,12 +493,94 @@ func parseMetadataFlag(raw string) (map[string]any, error) {
 		if key == "" {
 			return nil, fmt.Errorf("--metadata pair %q has empty key", pair)
 		}
+		if key == "tags" {
+			out[key] = parseMetadataTagsValue(value)
+			continue
+		}
 		out[key] = value
 	}
 	if len(out) == 0 {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// parseMetadataTagsValue splits a `--metadata tags=...` value on
+// whitespace or semicolons into a deduplicated list of non-empty tags.
+// Always returns a non-nil slice so an explicit `tags=` marshals as
+// JSON `[]` instead of `null`.
+func parseMetadataTagsValue(value string) []string {
+	parts := strings.FieldsFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ';'
+	})
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out
+}
+
+// parseTagsFlag trims whitespace, drops empty entries, and deduplicates
+// values passed via `--tag`. Returns nil when no non-empty tags remain.
+func parseTagsFlag(tags []string) []string {
+	out := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, t := range tags {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// mergeTags merges repeatable `--tag` values into the parsed metadata map
+// under `tags`, preserving order and deduplicating exact repeats. If
+// neither metadata nor non-empty tags were supplied, it returns nil so
+// the caller leaves `metadata` unset on the wire.
+func mergeTags(metadata map[string]any, flagTags []string) map[string]any {
+	cleaned := parseTagsFlag(flagTags)
+	if len(cleaned) == 0 {
+		return metadata
+	}
+	if metadata == nil {
+		return map[string]any{"tags": cleaned}
+	}
+	existing, _ := metadata["tags"].([]string)
+	merged := make([]string, 0, len(existing)+len(cleaned))
+	seen := make(map[string]struct{}, len(existing)+len(cleaned))
+	for _, t := range existing {
+		if t == "" {
+			continue
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		merged = append(merged, t)
+	}
+	for _, t := range cleaned {
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		merged = append(merged, t)
+	}
+	metadata["tags"] = merged
+	return metadata
 }
 
 // confirmPrompt prompts on stdin/stdout with the given message and

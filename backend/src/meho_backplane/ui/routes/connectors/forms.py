@@ -95,13 +95,18 @@ from meho_backplane.connectors.registry import registered_product_tokens
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.db.models import GraphNode
 from meho_backplane.targets.high_risk import high_risk_view
-from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.targets.resolver import (
+    TargetNotFoundError,
+    resolve_target,
+    resolve_target_by_id,
+)
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.forms_declared import (
     DeclaredForm,
     check_declared,
+    check_declared_changes,
     declared_view,
     load_declared,
 )
@@ -465,8 +470,15 @@ async def submit_edit(
         "preferred_impl_id": preferred_impl_id or "",
         **(extra_values or {}),
     }
-    declared, extras, impl_id, errors = await _read_declared(
-        operator, product, managed_realm, preferred_impl_id, extra_values
+    found = await resolve_target(db_session, session_ctx.tenant_id, target_name)
+    target = await resolve_target_by_id(
+        db_session, session_ctx.tenant_id, found.id, for_update=True
+    )
+    if target is None:
+        raise TargetNotFoundError(target_name, [])
+    stored = dict(target.extras or {})
+    declared, extras_changes, impl_id, errors = await _read_declared_edit(
+        operator, product, managed_realm, preferred_impl_id, extra_values, stored
     )
     if errors:
         return _render_form_with_errors(
@@ -476,13 +488,11 @@ async def submit_edit(
             values=raw_values,
             errors=errors,
             declared=declared,
+            stored=stored,
         )
     try:
-        merged = await _merged_extras(
-            db_session, session_ctx, target_name, product, managed_realm, declared, extras
-        )
         body = _update_body(
-            merged,
+            extras_changes or None,
             impl_id,
             product=product,
             host=host,
@@ -501,6 +511,7 @@ async def submit_edit(
             exc=exc,
             values=raw_values,
             declared=declared,
+            stored=stored,
         )
 
     updated = await update_target(
@@ -525,7 +536,7 @@ async def _read_declared(
     preferred_impl_id: str | None,
     extra_values: Mapping[str, str] | None,
 ) -> tuple[DeclaredForm | None, dict[str, object], str | None, dict[str, str]]:
-    """The declarations, the extras, the chosen class and the field errors of a submit."""
+    """The declarations, the extras, the chosen class and the field errors of a create submit."""
     declared = await load_declared(operator, product, preferred_impl_id)
     extras: dict[str, object] = {}
     impl_id: str | None = None
@@ -538,30 +549,31 @@ async def _read_declared(
     return declared, extras, impl_id, errors
 
 
-async def _merged_extras(
-    db_session: AsyncSession,
-    session_ctx: UISessionContext,
-    target_name: str,
+async def _read_declared_edit(
+    operator: Operator,
     product: str,
     managed_realm: str | None,
-    declared: DeclaredForm | None,
-    extras: Mapping[str, object],
-) -> dict[str, object] | None:
-    """The stored extras with the submitted declared values and realm put in.
-
-    ``None`` when the form has nothing to change in the extras. Keys the
-    connector does not declare stay as they are.
-    """
-    keycloak_realm = is_keycloak(product) and bool(managed_realm)
-    fields = declared.fields if declared is not None else ()
-    if not keycloak_realm and not fields:
-        return None
-    target = await resolve_target(db_session, session_ctx.tenant_id, target_name)
-    merged = dict(target.extras or {})
-    for field in fields:
-        merged.pop(field.key, None)
-    merged.update(extras)
-    return realm_extras(merged, str(managed_realm)) if keycloak_realm else merged
+    preferred_impl_id: str | None,
+    extra_values: Mapping[str, str] | None,
+    stored: Mapping[str, object],
+) -> tuple[DeclaredForm | None, dict[str, object], str | None, dict[str, str]]:
+    """The declarations, changed extras, chosen class and field errors of an edit submit."""
+    declared = await load_declared(operator, product, preferred_impl_id)
+    changes: dict[str, object] = {}
+    impl_id: str | None = None
+    errors = dict(realm_field_error(product, managed_realm) or {})
+    if declared is not None:
+        changes, impl_id, extra_errors = check_declared_changes(
+            declared, extra_values or {}, preferred_impl_id, stored
+        )
+        errors.update(extra_errors)
+    if (
+        is_keycloak(product)
+        and managed_realm
+        and ("managed_realm" not in stored or stored["managed_realm"] != managed_realm)
+    ):
+        changes["managed_realm"] = managed_realm
+    return declared, changes, impl_id, errors
 
 
 def _create_body(
@@ -613,7 +625,7 @@ def _create_body(
 
 
 def _update_body(
-    merged_extras: dict[str, object] | None,
+    extras_changes: dict[str, object] | None,
     impl_id: str | None,
     *,
     product: str,
@@ -627,8 +639,8 @@ def _update_body(
 ) -> TargetUpdate:
     """Build the :class:`TargetUpdate` of an edit form (may raise a validation error)."""
     update_data: dict[str, object] = {}
-    if merged_extras is not None:
-        update_data["extras"] = merged_extras
+    if extras_changes:
+        update_data["extras_changes"] = extras_changes
     if impl_id:
         update_data["preferred_impl_id"] = impl_id
     update_data.update(
@@ -752,6 +764,7 @@ def _render_form_with_errors(
     exc: ValidationError | ValueError | None = None,
     errors: dict[str, str] | None = None,
     declared: DeclaredForm | None = None,
+    stored: Mapping[str, object] | None = None,
 ) -> HTMLResponse:
     """Re-render the modal form fragment carrying per-field errors + 422.
 
@@ -774,7 +787,7 @@ def _render_form_with_errors(
     context["errors"] = errors
     context["values"] = values
     if declared is not None:
-        context["declared"] = declared_view(declared, values=values, errors=errors)
+        context["declared"] = declared_view(declared, values=values, stored=stored, errors=errors)
     if mode == "edit":
         # The edit modal reads ``target.name`` for the form action URL;
         # echo it back from the submitted values so the re-render posts

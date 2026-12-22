@@ -170,6 +170,7 @@ from meho_backplane.operations.approval_chain_blocks import (
     pending_chain_blocks,
 )
 from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
     ReviewerContext,
     resolve_reviewer_context,
     resolve_target_names,
@@ -181,7 +182,7 @@ from meho_backplane.operations.approval_deciders import (
     who_may_decide,
 )
 from meho_backplane.operations.approval_outcome_check import list_outcome_unknown
-from meho_backplane.operations.approval_presence import touch_applies
+from meho_backplane.operations.approval_presence import compute_card_hash, touch_applies
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
     ApprovalAskerBlockedError,
@@ -662,16 +663,20 @@ def build_approvals_router() -> APIRouter:
         work_ref: str = Query(default=""),
         offset: int = Query(default=0, ge=0),
         order: str = Query(default=""),
+        open_request: uuid.UUID | None = Query(default=None, alias="open"),
     ) -> HTMLResponse:
         """Render the approvals surface, content-negotiated by ``HX-Request``.
 
         The bell's modal-open ``hx-get`` (``HX-Request: true``) gets the
         existing pending **panel** fragment unchanged; a normal navigation
         gets the full-page **console** with the status tabs + history.
+        ``?open=<id>`` also opens the window of that request on the page.
         """
         if _is_htmx(request):
             return await _render_panel(request, session)
-        return await _render_index(request, session, tab, work_ref, offset, order)
+        return await _render_index(
+            request, session, tab, work_ref, offset, order, open_request=open_request
+        )
 
     @router.get("/ui/approvals/{request_id}", response_class=HTMLResponse)
     async def approval_detail(
@@ -1007,6 +1012,8 @@ async def _render_index(
     work_ref: str,
     offset: int,
     order: str = "",
+    *,
+    open_request: uuid.UUID | None = None,
 ) -> HTMLResponse:
     """Render the full-page approvals console for a normal navigation.
 
@@ -1019,6 +1026,7 @@ async def _render_index(
     context = await _build_history_context(session, tab, work_ref, offset, order)
     context["active_surface"] = "approvals"
     context["page_title"] = "Approvals"
+    context["open_request"] = open_request
     return _history_response(
         get_templates().TemplateResponse(request, "approvals/index.html", context), context
     )
@@ -1218,12 +1226,28 @@ async def _render_detail_modal(
     checks again either way.
     """
     operator = await ui_roles.lift_ui_operator(session)
-    approval, reviewer_context, delegation, chain, blocked = await _get_request_with_context_or_404(
-        session, request_id
-    )
+    try:
+        (
+            approval,
+            reviewer_context,
+            delegation,
+            chain,
+            blocked,
+        ) = await _get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        refusal = StepRefusal(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            text=str(exc),
+        )
+        if not _is_htmx(request):
+            return refused_step_page(request, refusal, reason=reason)
+        return refused_step_window(request, refusal, reason=reason)
 
     right, deciders, approve_cannot_run = await _who_decides(operator, approval)
-    if not isinstance(approval.proposed_effect, dict):
+    approve_with_touch = touch_applies(approval)
+    # A stored card that cannot be read is never approved right from the window.
+    readable = isinstance(approval.proposed_effect, dict)
+    if not readable:
         # A stored card that cannot be read: the list above names no role.
         # The window is drawn with an empty card, so it opens and says so.
         # The row is not in a database session: nothing is written.
@@ -1233,6 +1257,17 @@ async def _render_detail_modal(
     csrf_token = mint_csrf_token(str(session.session_id))
     operations = await operations_for(
         get_sessionmaker(), tenant_id=session.tenant_id, rows=[approval]
+    )
+    # A cycle at import time: ``touch`` renders this window.
+    from meho_backplane.ui.routes.approvals.touch import touch_from_window
+
+    inline_touch = (
+        approve_with_touch
+        and readable
+        and right.may_approve
+        and not approve_cannot_run
+        and not approve_needs_sign_in
+        and await touch_from_window(session)
     )
     from meho_backplane.topology.advisory import build_operation_topology_advisory
 
@@ -1291,8 +1326,13 @@ async def _render_detail_modal(
         "fresh_sign_in_error": fresh_sign_in_error,
         "approve_needs_sign_in": approve_needs_sign_in,
         "sign_in_url": sign_in_url,
-        # #6215: the approve of this request goes through the passkey touch card.
-        "approve_with_touch": touch_applies(approval),
+        # #6215: the approve of this request needs a passkey touch.
+        "approve_with_touch": approve_with_touch,
+        # The person has a MEHO passkey: Approve asks for it at once. The
+        # hash names the request as this window shows it.
+        "inline_touch": inline_touch,
+        "card_hash": compute_card_hash([approval]) if inline_touch else "",
+        "touch_required": get_settings().approval_presence_touch == "required",
         "operator_sub": operator.sub,
         "status_pill_class": STATUS_PILL_CLASS,
         "result_state_pill": RESULT_STATE_PILL,

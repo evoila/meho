@@ -950,6 +950,13 @@ from 64 KiB up), then checks the stated size and checksum. Every error is a
 flags a direct YAML load, a YAML loader built in place, `zipfile.ZipFile`,
 `zipfile.Path` and `shutil.unpack_archive` under `connectors/`.
 
+From kit 1.23 the kit has `register_untrusted_text_fields`
+(`operations/untrusted_fields.py`). A package names the answer fields of an
+operation that hold free text somebody else wrote. An agent then gets those
+values in an envelope; the stored result and the REST answer stay plain. See
+[untrusted-text-envelope.md](untrusted-text-envelope.md), "Declared free-text
+fields".
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

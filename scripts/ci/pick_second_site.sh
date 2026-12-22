@@ -41,6 +41,10 @@
 #                        the outputs of the `changes` job; a site is used
 #                        only when all six shards really run
 #   GITHUB_REPOSITORY, GITHUB_OUTPUT, GH_TOKEN  set by the runner
+#   HOSTED_WAITING_FILE  optional file path; when set, this script writes the
+#                        count of jobs waiting for a GitHub-hosted runner
+#                        from the same ci.yml job lists it already reads (zero
+#                        extra API reads) so pick_pr_hosted.sh can reuse it.
 #
 # How it knows a site is online: the job token cannot list self-hosted
 # runners (GitHub answers 403), so it reads the run history of the site's
@@ -359,11 +363,12 @@ next_run() {
 # for the sites that need that list. Returns 1 or 2 the same way when the
 # run list of ci.yml, which every site needs, cannot be read.
 site_waiting() {
-  local since site workflow runs ci_runs picked open listed ids run jobs counts code
+  local since site workflow runs ci_runs picked open listed ids run jobs counts code read_code
   local pages_left="${max_open_runs}" max_pages used labels="" index
+  local hosted_waiting=0 ci_read=0 ci_listed=0 hosted_failed="" hosted_count="" ci_ids=""
   local -a numbers=() counted=() order=() needing=()
   local -A total=() waiting_jobs=() running_jobs=() limit=() read_runs=() stopped=() \
-    failed=() wanted=() position=() site_open=() site_listed=() taken=()
+    failed=() wanted=() position=() site_open=() site_listed=() taken=() is_ci_run=()
   since="$(jq -nr --argjson h "${lookback_hours}" \
     'now - $h * 3600 | floor | strftime("%Y-%m-%dT%H:%M:%SZ")')" || return 1
 
@@ -371,6 +376,15 @@ site_waiting() {
     "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?per_page=100&event=pull_request&created=%3E%3D${since}" \
     "${run_pages}" workflow_runs)" || return $?
   ci_runs="$(open_runs "${runs}" pull_request)" || return 1
+  if ci_ids="$(jq -er 'map(.id) | join(" ")' <<<"${ci_runs}" 2>/dev/null)"; then
+    for run in ${ci_ids}; do
+      is_ci_run[${run}]=1
+    done
+    # Total unique open pull request runs of ci.yml before the max_open_runs cap.
+    ci_listed="${#is_ci_run[@]}"
+  else
+    return 1
+  fi
   for site in "${counting[@]}"; do
     workflow="$(value "${site}" smoke_workflow)"
     code=0
@@ -438,6 +452,9 @@ site_waiting() {
     # all job lists together stay within max_open_runs reads.
     if (( pages_left <= 0 )); then
       for site in "${needing[@]}"; do failed[${site}]=2; done
+      if [[ -n "${is_ci_run[${run}]:-}" && -z "${hosted_failed}" ]]; then
+        hosted_failed=2
+      fi
       continue
     fi
     max_pages=$(( pages_left < 2 ? pages_left : 2 ))
@@ -445,9 +462,39 @@ site_waiting() {
     jobs="$(read_pages \
       "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100&filter=all" \
       "${max_pages}" jobs)" || code=$?
+    read_code="${code}"
     used="$(jq -s length <<<"${jobs}" 2>/dev/null)" || used="${max_pages}"
     (( code == 1 )) && used=$(( used + 1 ))
     pages_left=$(( pages_left - used ))
+    # Count waiting GitHub-hosted jobs from the same ci.yml job lists we
+    # already fetched (zero extra API reads), isolated so an odd hosted job
+    # never breaks the runner-site counts and vice versa.
+    if [[ -n "${is_ci_run[${run}]:-}" ]]; then
+      if (( read_code != 0 )); then
+        [[ -n "${hosted_failed}" ]] || hosted_failed="${read_code}"
+      elif [[ -z "${hosted_failed}" ]]; then
+        if hosted_count="$(jq -ser '
+          if length == 0 then error("no answer") else . end
+          | if all(.[]; (.jobs | type) == "array") then . else error("not a list") end
+          | [.[].jobs[]
+             | if (.status | IN("queued", "waiting", "requested", "pending", "in_progress"))
+                  and (if (.labels | type) == "array"
+                       then any(.labels[]; type != "string") else true end)
+               then error("no labels") else . end
+             | select((.labels // [])
+                      | (any(. == "self-hosted") | not)
+                        and any(test("^(ubuntu|windows|macos)-")))
+             | if (.status | IN("queued", "in_progress", "completed", "waiting",
+                                "requested", "pending")) then . else error("unknown status") end
+             | select(.status | IN("queued", "waiting", "requested", "pending"))]
+          | length' <<<"${jobs}" 2>/dev/null)" && [[ "${hosted_count}" =~ ^[0-9]+$ ]]; then
+          hosted_waiting=$(( hosted_waiting + 10#${hosted_count} ))
+          ci_read=$(( ci_read + 1 ))
+        else
+          hosted_failed=1
+        fi
+      fi
+    fi
     # A job that waits or runs must have a list of labels, each a text:
     # without one, it could be at any site.
     if (( code == 0 )) && ! counts="$(jq -ser --arg labels "${labels}" '
@@ -496,7 +543,16 @@ site_waiting() {
       echo "${site} ${waiting_jobs[${site}]} ${running_jobs[${site}]} ${read_runs[${site}]} ${site_open[${site}]} ${site_listed[${site}]}"
     fi
   done
+  if [[ -n "${hosted_failed}" ]]; then
+    echo "hosted - ${hosted_failed}"
+  else
+    echo "hosted ${hosted_waiting} ${ci_read} ${ci_listed} $(( ci_read == ci_listed ? 1 : 0 ))"
+  fi
 }
+
+if [[ -n "${HOSTED_WAITING_FILE:-}" ]]; then
+  rm -f -- "${HOSTED_WAITING_FILE}"
+fi
 
 counting=()
 for site in "${sites[@]}"; do
@@ -511,13 +567,26 @@ if (( ${#counting[@]} > 0 )); then
   code=0
   lines="$(site_waiting)" || code=$?
   declare -A waiting=() running=() read_runs=() open_runs=() listed_runs=()
+  hosted_a="" hosted_b="" hosted_c="" hosted_d=""
   while read -r key w run r o l; do
     case "${key}" in
       site2|site3)
         waiting[${key}]="${w:-}"; running[${key}]="${run:-}"; read_runs[${key}]="${r:-}"
         open_runs[${key}]="${o:-}"; listed_runs[${key}]="${l:-}" ;;
+      hosted)
+        hosted_a="${w:-}"; hosted_b="${run:-}"; hosted_c="${r:-}"; hosted_d="${o:-}" ;;
     esac
   done <<<"${lines}"
+  if [[ -n "${HOSTED_WAITING_FILE:-}" ]]; then
+    if (( code != 0 )); then
+      printf 'fail %s\n' "${code}" > "${HOSTED_WAITING_FILE}"
+    elif [[ "${hosted_a}" == "-" ]]; then
+      printf 'fail %s\n' "${hosted_b:-1}" > "${HOSTED_WAITING_FILE}"
+    elif [[ "${hosted_a}" =~ ^[0-9]+$ && "${hosted_b}" =~ ^[0-9]+$ \
+      && "${hosted_c}" =~ ^[0-9]+$ && "${hosted_d}" =~ ^[01]$ ]]; then
+      printf 'ok %s %s %s %s\n' "${hosted_a}" "${hosted_b}" "${hosted_c}" "${hosted_d}" > "${HOSTED_WAITING_FILE}"
+    fi
+  fi
   for site in "${counting[@]}"; do
     name="$(value "${site}" name)"
     w="${waiting[${site}]:-}"

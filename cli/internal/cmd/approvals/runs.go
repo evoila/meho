@@ -148,6 +148,7 @@ func newRunsApproveCmd() *cobra.Command {
 					return routeRunsError(cmd, url, err, jsonOut)
 				}
 				printRunApproval(cmd.OutOrStdout(), run)
+				fmt.Fprintf(cmd.OutOrStdout(), "  Server:       %s\n", shownServer(url))
 				in := bufio.NewReader(cmd.InOrStdin())
 				if !askYes(in, cmd.OutOrStdout(), "\nApprove every operation on this list for this run? Type yes: ") {
 					fmt.Fprintln(cmd.OutOrStdout(), "not approved")

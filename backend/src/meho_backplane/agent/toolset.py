@@ -202,6 +202,7 @@ from meho_backplane.operations.meta_tools import (
     search_operations,
 )
 from meho_backplane.operations.role_floors import reader_change_refusal
+from meho_backplane.operations.untrusted_fields import wrapped_answer
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import caller_view
 
@@ -793,13 +794,15 @@ def _make_meta_tool(
                 result = await _finish_connector_list(ctx.deps, result, allowed_connectors)
             if is_call_operation and result.get("status") == "awaiting_approval":
                 settings = get_settings()
-                return await resume_or_surface_awaiting_approval(
+                result = await resume_or_surface_awaiting_approval(
                     operator=ctx.deps,
                     call_arguments=call_arguments,
                     awaiting_envelope=result,
                     timeout_seconds=settings.agent_approval_wait_timeout_seconds,
                 )
-            return result
+            # The shared handler gives the plain answer; the model gets
+            # declared free text in its envelope, as an MCP client does.
+            return wrapped_answer(result) if is_call_operation else result
 
     return Tool.from_schema(
         _tool,

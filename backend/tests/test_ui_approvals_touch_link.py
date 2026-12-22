@@ -25,6 +25,9 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalPresenceChallenge
 from meho_backplane.operations.approval_presence import start_touch, touch_link_page
 from meho_backplane.settings import get_settings
+from tests._webauthn_soft_authenticator import SoftAuthenticator
+from tests.test_ui_approvals import _decision_approval_auth
+from tests.test_ui_approvals_passkey_touch import _ORIGIN, _add_passkey, _begin, _finish
 from tests.test_ui_approvals_touch import (
     _AUTHORIZATION_ENDPOINT,
     _PENDING,
@@ -85,6 +88,66 @@ def test_the_link_shows_the_card_with_the_same_code() -> None:
     # No approve without the passkey, and opening the page made no new challenge.
     assert 'data-action="approve-without-touch"' not in response.text
     assert [row.id for row in _challenges()] == [challenge.id]
+    assert _request_status(touch.rid) == _PENDING
+
+
+def test_the_card_of_the_link_is_the_one_window_of_the_page() -> None:
+    """The outcome card replaces the card of the link, so one window is ever on the page."""
+    touch = _Touch()
+    page = _open(touch, touch_link_page(touch.rid, _link(touch).id)).text
+    assert page.count('id="meho-approvals-modal"') == 1
+    container = page.split('<div id="meho-approvals-modal-container">')[1]
+    assert container.lstrip().startswith('<dialog id="meho-approvals-modal"')
+
+
+def test_a_touch_on_the_link_page_approves_right_there() -> None:
+    touch = _Touch(level="destructive")
+    device = SoftAuthenticator()
+    passkey = _add_passkey(device)
+    challenge = _link(touch)
+    page = _open(touch, touch_link_page(touch.rid, challenge.id)).text
+    assert challenge.match_code in page
+    assert f'action="/ui/approvals/{touch.rid}/passkey/finish"' in page
+
+    begun = _begin(touch, challenge.id)
+    assert begun.status_code == 200, begun.text
+    credential = device.assertion(begun.text, origin=_ORIGIN)
+    answer = _finish(touch, challenge.id, credential, reason="typed on the phone")
+
+    # The outcome card, with no redirect and no trip to the sign-in page.
+    assert answer.status_code == 200, answer.text
+    assert answer.headers["HX-Trigger"] == "meho:approval-decided"
+    assert "Location" not in answer.headers and "HX-Redirect" not in answer.headers
+    assert _request_status(touch.rid) == "approved"
+    auth = _decision_approval_auth(touch.rid)
+    assert isinstance(auth, dict)
+    assert auth["method"] == "passkey_touch"
+    assert auth["presence"]["passkey_id"] == str(passkey.id)
+    assert auth["binding"]["challenge_id"] == str(challenge.id)
+    # The link is used up: it shows where the request is now, and no button.
+    again = _open(touch, touch_link_page(touch.rid, challenge.id)).text
+    assert 'data-testid="approval-touch-status">approved<' in again
+    assert "Your passkey touch was confirmed." in again
+    assert "Keycloak confirmed" not in again
+    assert _begin(touch, challenge.id).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"approver_sub": "someone-else"},
+        {"tenant_id": uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")},
+    ],
+    ids=["other-person", "other-tenant"],
+)
+def test_the_link_of_another_person_or_tenant_starts_no_prompt(change: dict[str, Any]) -> None:
+    touch = _Touch()
+    _add_passkey(SoftAuthenticator())
+    challenge = _link(touch)
+    _set_challenge(challenge.id, **change)
+    begun = _begin(touch, challenge.id)
+    assert begun.status_code == 409, begun.text
+    assert "publicKey" not in begun.text and "allowCredentials" not in begun.text
     assert _request_status(touch.rid) == _PENDING
 
 

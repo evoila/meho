@@ -4061,6 +4061,11 @@ def _log_unmarked_blast_radius(op_id: str, effect: dict[str, Any]) -> None:
         _log.warning("preview_blast_radius_without_mark", op_id=op_id)
 
 
+def needs_preview_first(descriptor: EndpointDescriptor) -> bool:
+    """True when a call of *descriptor* needs a preview before it can wait or run."""
+    return descriptor.safety_level == "destructive"
+
+
 async def _destructive_binding_refusal(
     *,
     op_id: str,
@@ -4378,7 +4383,7 @@ async def _handle_needs_approval(
             )
             stamp_card_levels(proposed_effect, descriptor.safety_level, level_in_force)
             blocked = await _block_refusal_while_preparing(op_id, duration_ms)
-        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+        if blocked is None and refusal is None and needs_preview_first(descriptor):
             # #3197: the destructive tier refuses to park (fail-closed, no
             # approval row) unless the caller presented a matching
             # preview_hash and the blast-radius statement is present.

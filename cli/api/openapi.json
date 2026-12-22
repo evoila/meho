@@ -25202,7 +25202,7 @@
           "ui-approvals"
         ],
         "summary": "Approvals Index",
-        "description": "Render the approvals surface, content-negotiated by ``HX-Request``.\n\nThe bell's modal-open ``hx-get`` (``HX-Request: true``) gets the\nexisting pending **panel** fragment unchanged; a normal navigation\ngets the full-page **console** with the status tabs + history.",
+        "description": "Render the approvals surface, content-negotiated by ``HX-Request``.\n\nThe bell's modal-open ``hx-get`` (``HX-Request: true``) gets the\nexisting pending **panel** fragment unchanged; a normal navigation\ngets the full-page **console** with the status tabs + history.\n``?open=<id>`` also opens the window of that request on the page.",
         "operationId": "approvals_index_ui_approvals_get",
         "parameters": [
           {
@@ -25244,6 +25244,17 @@
               "type": "string",
               "default": "",
               "title": "Order"
+            }
+          },
+          {
+            "name": "open",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "title": "Open"
             }
           }
         ],

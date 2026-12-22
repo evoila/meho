@@ -492,12 +492,25 @@ def test_target_no_login_error_shape_respects_hide_secret_ref() -> None:
     op_result = result_target_no_login("targets.probe", exc, duration_ms=1.5, hide_secret_ref=True)
 
     assert op_detail["error"] == "target_no_login"
-    assert "--secret-ref <path>" in op_detail["remediation"]
+    assert "`meho targets update kc-prod --secret-ref <path>`" in op_detail["remediation"]
     assert agent_detail["error"] == "target_no_login"
     assert "--secret-ref" not in agent_detail["message"]
     assert "Ask an operator" in agent_detail["remediation"]
     assert op_result.status == "error"
     assert op_result.extras["error_code"] == "target_no_login"
+
+
+@pytest.mark.parametrize("unsafe_name", ["kc prod", "kc;id", "$(whoami)", "-rf", "bad\nline"])
+def test_target_no_login_unsafe_target_name_omits_pasteable_command(unsafe_name: str) -> None:
+    """Target names with spaces or shell metacharacters omit the ready-to-paste CLI command."""
+    exc = TargetSecretUnconfiguredError(target_name=unsafe_name)
+    detail = target_secret_error_detail(exc, tenant_id=_TENANT_A, hide_secret_ref=False)
+
+    assert detail["error"] == "target_no_login"
+    assert "`meho targets update" not in detail["remediation"]
+    assert "`meho targets update" not in detail["message"]
+    assert "no ready-to-paste command is shown" in detail["remediation"]
+    assert "Credential card" in detail["remediation"]
 
 
 @pytest.mark.asyncio

@@ -143,11 +143,23 @@ def target_no_login_parts(
             "then run the operation again."
         )
     else:
-        remediation = (
-            f"Set a secret path on target {exc.target_name!r} "
-            f"(`meho targets update {exc.target_name} --secret-ref <path>`) "
-            "or store a credential in the Credential card, then run the operation again."
+        own_line, cmd = format_meho_command(
+            "targets update",
+            value_label="target name",
+            value=exc.target_name,
+            suffix="--secret-ref <path>",
         )
+        if cmd is not None:
+            remediation = (
+                f"Set a secret path on target {exc.target_name!r} ({cmd}) "
+                "or store a credential in the Credential card, then run the operation again."
+            )
+        else:
+            remediation = (
+                f"Set a secret path on target {exc.target_name!r} "
+                "or store a credential in the Credential card, then run the operation again."
+                f"{own_line}"
+            )
     message = (
         f"target_no_login: target {exc.target_name!r} has no login configured "
         "(this target has no secret path). MEHO did not call the secret store. "

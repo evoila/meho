@@ -49,6 +49,18 @@ The pipeline is broken into work items per Initiative #389:
   operations (`tests/test_ingest_batched_upsert.py`). A service that
   gives back another number of vectors than texts stops the import, and
   nothing is stored.
+* **Who may import, and under which name** (`ingest/import_guard.py`,
+  `operations/_lookup.py::builtin_operations_clause`):
+  - **Only a person starts an import.** An agent login, a service login,
+    and a hosted agent run of a person's login (`resolve_actor_sub()`) are
+    refused before anything is stored (REST `403`, MCP
+    `McpPermissionDeniedError`, which writes a denied decision audit row).
+  - **A tenant import cannot use the name of a connector that has built-in
+    operations** (a typed or multi-step row with `tenant_id IS NULL` and
+    `source_kind != 'ingested'`). REST returns `422` and MCP returns
+    `-32602` with `kind: "builtin_connector_tenant_import"`, before any
+    spec fetch, write, or background job row (including dry runs). An
+    install-wide import (`tenant_id=None`) by a platform admin still works.
 * **T3 — LLM-summarised grouping** (`ingest/llm_groups.py` +
   `ingest/_llm_grouping_internals.py` + `ingest/prompts/`). Two-pass
   LLM run: (1) propose 8–15 groups from the full op list, (2) assign
@@ -631,8 +643,12 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   (`lock_connector_op_classes`, a PostgreSQL advisory lock for the
   transaction). The start takes the locks of all marked connectors first,
   in the order of the key, and then reads, decides, writes and warns
-  under them. An ingest by an older MEHO version that runs at the same
-  moment can still store its own class; the next start warns about it.
+  under them. Ingest also locks its existing descriptor rows (`FOR UPDATE`
+  in `id` order within each batch) before deciding and writing `op_class`, so a concurrent
+  writer cannot slip between read and write; when an ingest meets a stored
+  secret class that differs from the incoming class, it keeps the stored
+  class and logs one warning (`ingest_secret_class_kept`) naming both
+  classes.
   It writes
   only the rows that need the class, at most 1,000 in one write, so a
   second start writes nothing. It runs no package code.
@@ -2101,6 +2117,14 @@ the operation.
   row, in a group or not), and the line comes back. So does an import
   that turns such an operation into a delete against a stored "does not
   delete" (see "An operation that becomes a delete" below).
+- **Take the setup to another MEHO.** `GET /api/v1/connectors/{connector_id}/setup-file`,
+  or the CLI verb `meho connector export <connector_id> [-o file]` writes the
+  setup file of the connector: the groups and their texts, and per
+  imported operation its texts, category, labels, a stricter level or
+  approval, its on/off state and its nine attributes, with the checksum
+  of the API file. Role Operator, like the review read; the agent
+  instructions are in the file only for a tenant Admin. The format and
+  what is never in the file: `docs/codebase/connector-setup-file.md`.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact
@@ -3506,7 +3530,7 @@ admin seat yet. The rules:
   carries the agent session (`agent_session_id`), read through
   `resolve_agent_session_id` like every row `write_audit_row` builds,
   so a session search finds it whether or not
-  `AUDIT_WRAPPER_ROWS_RETIRED` is on. The async MCP path keeps the
+  request counting is on. The async MCP path keeps the
   session too: the background task copies the tool call's context.
   If that write fails, the ingest stops with nothing written. A dry
   run into another tenant reads that tenant's stored operations, so it

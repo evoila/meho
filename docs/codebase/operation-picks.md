@@ -16,8 +16,7 @@ What is true today:
 
 - The model sees nothing new. No tool, argument, result or tool text changes.
 - Recording is **off** unless `REQUEST_USAGE_RETENTION_DAYS` is set, the same
-  switch as [request usage events](request-usage.md). It does not depend on
-  `AUDIT_WRAPPER_ROWS_RETIRED`.
+  switch as [request usage events](request-usage.md).
 - A failed write is logged with the exception class only. It never changes
   the answer of the tool.
 - The same daily job that deletes old request usage events deletes old
@@ -62,7 +61,7 @@ One row for each search, in ranked mode and in exact-operation mode.
 | `outcome` | The search's `outcome` field (`matched`, `ambiguous`, `no_match`, ...). `exact_op` for a found operation in exact mode. For a refused search: `rate_limited`, `unknown_op`, `unknown_connector`, `connector_not_ingested` or `error`. |
 | `hit_count`, `op_ids` | The returned operation ids, in rank order. |
 | `query_hash` | SHA-256 of the query text. Empty in exact mode. |
-| `query_text` | The query text, only when `OPERATION_SEARCH_STORE_QUERY_TEXT` is on (at most 2000 characters). |
+| `query_text` | The query text, only when `KEEP_SEARCH_QUESTION_TEXT` is on (at most 2000 characters). |
 
 ### The call record (`operation_call_record`)
 
@@ -89,8 +88,9 @@ another connector never links.
 - Operation ids, connector ids, group keys, counts and outcomes are MEHO
   catalogue data. They hold no operator data.
 - The query text is operator data: it can show what someone was working on.
-  By default MEHO stores only its hash. `OPERATION_SEARCH_STORE_QUERY_TEXT=true`
-  also stores the text. It is off by default.
+  By default MEHO stores only its hash. `KEEP_SEARCH_QUESTION_TEXT=true`
+  also stores the text. It is off by default. The same variable makes the
+  docs search log its query text ([docs-search.md](docs-search.md)).
 - No log line holds the query text.
 - The records are kept for `REQUEST_USAGE_RETENTION_DAYS` days. The daily job
   deletes older records, with any stored query text.

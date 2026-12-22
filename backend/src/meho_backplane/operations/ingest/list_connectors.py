@@ -100,6 +100,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.operations._cli_hint import format_meho_command_bare
 from meho_backplane.operations._code_presence import code_missing_connectors
 from meho_backplane.operations._lookup import (
     connector_exists,
@@ -705,8 +706,26 @@ def _legacy_tenant_copy_hint(
         return None
     if parsed_product == product:
         return None
+    own_line, bare_cmd = format_meho_command_bare(
+        "connector delete",
+        value_label="connector id",
+        value=connector_id,
+    )
+    if bare_cmd is None:
+        prefix = (
+            f"stored under old product {product!r} instead of {parsed_product!r}; "
+            "delete it in the console."
+        )
+        rationale = f"{prefix}{own_line}"
+        if len(rationale) > 512:
+            suffix = "... (truncated)\n"
+            rationale = rationale[: 512 - len(suffix)] + suffix
+        return NextStep(
+            verb="delete this old copy in the console",
+            rationale=rationale,
+        )
     return NextStep(
-        verb=f"meho connector delete {connector_id}",
+        verb=bare_cmd,
         rationale=(
             f"this copy is stored under the former product name {product!r}; calls "
             f"use the product name {parsed_product!r}, so this copy can never be "

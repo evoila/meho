@@ -254,7 +254,7 @@ func TestShowPrintsTheLinkedMcpSessions(t *testing.T) {
 	}
 }
 
-// With AUDIT_SESSION_LINKS off the server leaves mcp_sessions out. The
+// An older server can leave mcp_sessions out. The
 // --json output must leave it out too, not print "mcp_sessions": null.
 func TestShowJSONKeepsAFieldTheServerLeavesOut(t *testing.T) {
 	mux := http.NewServeMux()

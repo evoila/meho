@@ -268,11 +268,26 @@ async def test_the_call_routes_let_a_readers_agent_run_a_safe_read(
             assert response.status_code == 200, response.text
             assert response.json()["status"] == "ok", response.text
         else:
+            init = await ac.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "0"},
+                    },
+                },
+                headers=headers,
+            )
+            assert init.status_code == 200, init.text
             call = {"name": "call_operation", "arguments": _body(op_id)}
             response = await ac.post(
                 "/mcp",
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
-                headers=headers,
+                headers={**headers, "Mcp-Session-Id": init.headers["mcp-session-id"]},
             )
             content = response.json()["result"]["structuredContent"]
             assert content["status"] == "ok", content

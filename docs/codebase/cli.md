@@ -1150,7 +1150,8 @@ lines (indented JSON, an error message) and keeps the line breaks.
   approves; on a pipe only the matching SHA-256 approves. A wrapper script
   can run `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.
   There is no `--yes` flag. A request that runs a script (operation
-  `linux.script.run`, or a preview with a script) is approved on its own,
+  `linux.script.run` or `linux.script.run_as_root`, or a preview with a
+  script) is approved on its own,
   with one id: with several ids and with `--in-order`, approve never asks
   about it and sends no decision for it, says to approve it with its id,
   and skips it or stops the run. With answers from a pipe, a run with
@@ -1447,8 +1448,8 @@ command names go into it, never an argument or a flag. The request
 editor and the hand-rolled requests send it in the `Meho-Command` header
 (`api.SetCommandHeader`, next to `api.SetWorkRefHeader`).
 
-The backplane reads it in the audit middleware. With the switch
-`AUDIT_SESSION_LINKS` on, a row of a CLI login session stores it as
+The backplane reads it in the audit middleware. A row of a CLI login
+session stores it as
 `payload.cli_command`. A command such as `meho vmware vm list` picks its
 operation itself (`GET:/vcenter/vm`), so the command path is how an
 uploaded agent session finds the audit rows of the commands it ran (see
@@ -2031,7 +2032,8 @@ narrow-waist contract.
   operation does not run, so no audit row is written for it. The HTTP
   request itself is audited like any other request: by default it writes
   one request row (`http.post:/api/v1/operations/preview`); with
-  `AUDIT_WRAPPER_ROWS_RETIRED=true` it writes none unless it is refused.
+  request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) it writes none
+  unless it is refused.
   The summary also prints the plan (`proposed_effect`)
   when the preview has one, or the `plan_note` when it does not (#4028). The `preview_hash` is the binding a
   `safety_level='destructive'` op requires (#3197): the dispatcher

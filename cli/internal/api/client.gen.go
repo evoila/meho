@@ -108,6 +108,12 @@ const (
 	AuditEventClassSecurityEvent      AuditEventClass = "security_event"
 )
 
+// Defines values for AuthConfigResponseMcpClientsStatus.
+const (
+	AuthConfigResponseMcpClientsStatusOk      AuthConfigResponseMcpClientsStatus = "ok"
+	AuthConfigResponseMcpClientsStatusUnknown AuthConfigResponseMcpClientsStatus = "unknown"
+)
+
 // Defines values for AuthModel.
 const (
 	AuthModelImpersonation        AuthModel = "impersonation"
@@ -1176,6 +1182,13 @@ const (
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPreferBuiltin GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer = "builtin"
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPreferLegacy  GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer = "legacy"
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPreferTenant  GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer = "tenant"
+)
+
+// Defines values for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer.
+const (
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPreferBuiltin GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer = "builtin"
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPreferLegacy  GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer = "legacy"
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPreferTenant  GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer = "tenant"
 )
 
 // Defines values for ListKbApiV1KbGetParamsOrder.
@@ -2634,7 +2647,7 @@ type AuditEntryDetail struct {
 	SecretReadAs     *string                `json:"secret_read_as"`
 	StatusCode       int                    `json:"status_code"`
 
-	// StoredSessionId The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only with the switch AUDIT_SESSION_LINKS on, to a person who may read sessions, for a row with a stored session.
+	// StoredSessionId The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only to a person who may read sessions, for a row with a stored session.
 	StoredSessionId *string             `json:"stored_session_id"`
 	TargetId        *openapi_types.UUID `json:"target_id"`
 	TargetName      *string             `json:"target_name"`
@@ -2672,7 +2685,7 @@ type AuditEntryDetail struct {
 //   - :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every
 //     row written before migration “0106“ reads as this class; it is never
 //     guessed from “method“ / “path“. The REST and MCP request wrapper
-//     rows also keep this class while “AUDIT_WRAPPER_ROWS_RETIRED“ is off;
+//     rows also keep this class while request counting is off;
 //     with it on they write a decision or execution class, or no row
 //     (#3757, :mod:`meho_backplane.audit_cutover`).
 type AuditEventClass string
@@ -2718,7 +2731,7 @@ type AuditQueryRequest struct {
 	// * :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every
 	//   row written before migration ``0106`` reads as this class; it is never
 	//   guessed from ``method`` / ``path``. The REST and MCP request wrapper
-	//   rows also keep this class while ``AUDIT_WRAPPER_ROWS_RETIRED`` is off;
+	//   rows also keep this class while request counting is off;
 	//   with it on they write a decision or execution class, or no row
 	//   (#3757, :mod:`meho_backplane.audit_cutover`).
 	EventClass    *AuditEventClass    `json:"event_class,omitempty"`
@@ -2874,12 +2887,16 @@ type AuditTraceSearchResult struct {
 // empty-string from absent-key and emits the same actionable
 // public-client error in both cases.
 type AuthConfigResponse struct {
-	Audience           string             `json:"audience"`
-	CliApproveClientId *string            `json:"cli_approve_client_id,omitempty"`
-	CliClientId        string             `json:"cli_client_id"`
-	KeycloakIssuer     string             `json:"keycloak_issuer"`
-	McpClients         *map[string]string `json:"mcp_clients,omitempty"`
+	Audience           string                              `json:"audience"`
+	CliApproveClientId *string                             `json:"cli_approve_client_id,omitempty"`
+	CliClientId        string                              `json:"cli_client_id"`
+	KeycloakIssuer     string                              `json:"keycloak_issuer"`
+	McpClients         *map[string]string                  `json:"mcp_clients"`
+	McpClientsStatus   *AuthConfigResponseMcpClientsStatus `json:"mcp_clients_status,omitempty"`
 }
+
+// AuthConfigResponseMcpClientsStatus defines model for AuthConfigResponse.McpClientsStatus.
+type AuthConfigResponseMcpClientsStatus string
 
 // AuthModel Per-target identity model per v0.1-spec L447-454.
 type AuthModel string
@@ -7378,24 +7395,9 @@ type HTTPValidationError struct {
 // HealthResponse “GET /api/v1/health“ response body.
 //
 // “mcp_session_id_capture“ (G0.14-T6 #1147) reports the deploy's
-// audit-replay capture mode in a single field:
-//
-//   - “"when_negotiated"“ — a “Mcp-Session-Id“ header is captured
-//     into “audit_log.agent_session_id“ only when the client
-//     negotiated a session via the “initialize“ handshake and echoes
-//     the server-issued id; a header-less call is accepted and its row's
-//     session id lands as NULL (invisible to session-lineage replay).
-//     This is the default. It reads “"when_negotiated"“ rather than
-//     “"always"“ because capture is not a guarantee — #2700 reported
-//     the former “"always"“ label as misleading, since header-less
-//     callers stay out of lineage. Distinguish an empty forest from an
-//     empty history via the replay surface's
-//     “excluded_null_session_count“.
-//   - “"enforced"“ — capture works the same way **plus** a missing
-//     header is a JSON-RPC “-32600“ reject before any audit row is
-//     written, so every accepted MCP call carries a session id. Flipped
-//     on by “MCP_REQUIRE_SESSION_ID=true“ in compliance deploys that
-//     forbid header-less calls.
+// audit-replay capture mode (always “"enforced"“: every non-“initialize“
+// MCP call requires a valid “Mcp-Session-Id“ header, otherwise it is
+// rejected with JSON-RPC “-32600“ before any audit row is written).
 //
 // The field is the canonical operator-facing surface for the
 // capture state until T7 #1148's “/ready“ features block ships
@@ -10270,8 +10272,8 @@ type ResolvedTargetDescriptor struct {
 // “accepted“ counts rows newly persisted; “duplicates“ counts rows
 // whose “result_uid“ was already ingested for this runner (a re-posted
 // spool batch). “refused“ names the results MEHO refused and did not
-// store (with “RUNNER_CHECKS_ENABLED“ on: a runner time later than
-// MEHO's clock). It is left out of the answer when there is none.
+// store (for example, a runner time later than MEHO's clock). It is left out
+// of the answer when there is none.
 // “accepted + duplicates + len(refused)“ equals the batch length.
 type ResultIngestResponse struct {
 	Accepted   int              `json:"accepted"`
@@ -12000,7 +12002,7 @@ type SessionDetail struct {
 	// LastSeenAt When MEHO last got an upload for this session.
 	LastSeenAt time.Time `json:"last_seen_at"`
 
-	// McpSessions The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session. Sent only with the switch AUDIT_SESSION_LINKS on.
+	// McpSessions The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session.
 	McpSessions   *[]SessionMcpLink   `json:"mcp_sessions"`
 	Outcome       *string             `json:"outcome"`
 	Project       string              `json:"project"`
@@ -14497,6 +14499,16 @@ type GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams struct {
 
 // GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer defines parameters for GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet.
 type GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer string
+
+// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams defines parameters for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet.
+type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams struct {
+	// Prefer Disambiguate a connector_id that resolves to BOTH a tenant-curated row and a built-in (tenant_id IS NULL) row. 'tenant' targets the operator's tenant row; 'builtin' the built-in scope (tenant_admin only); 'legacy' the tenant's old copy stored under a former product name (the copy a delete removes first). Omit for the default fail-loud 409 connector_scope_ambiguous response.
+	Prefer        *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer `form:"prefer,omitempty" json:"prefer,omitempty"`
+	Authorization *string                                                                 `json:"authorization,omitempty"`
+}
+
+// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer defines parameters for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet.
+type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParamsPrefer string
 
 // ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams defines parameters for ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet.
 type ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams struct {
@@ -19209,6 +19221,9 @@ type ClientInterface interface {
 	// GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet request
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet(ctx context.Context, connectorId string, params *GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet request
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet request
 	ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet(ctx context.Context, connectorId string, params *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -22284,6 +22299,18 @@ func (c *Client) EditOpEndpointApiV1ConnectorsConnectorIdOperationsOpIdPatch(ctx
 
 func (c *Client) GetReviewEndpointApiV1ConnectorsConnectorIdReviewGet(ctx context.Context, connectorId string, params *GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetRequest(c.Server, connectorId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetRequest(c.Server, connectorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -35462,6 +35489,77 @@ func NewGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetRequest(server strin
 	}
 
 	operationPath := fmt.Sprintf("/api/v1/connectors/%s/review", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Prefer != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "prefer", runtime.ParamLocationQuery, *params.Prefer); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetRequest generates requests for GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet
+func NewGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetRequest(server string, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/%s/setup-file", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -59283,6 +59381,9 @@ type ClientWithResponsesInterface interface {
 	// GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetWithResponse request
 	GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetWithResponse(ctx context.Context, connectorId string, params *GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParams, reqEditors ...RequestEditorFn) (*GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse, error)
 
+	// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse request
+	GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse, error)
+
 	// ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse request
 	ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse(ctx context.Context, connectorId string, params *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams, reqEditors ...RequestEditorFn) (*ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetResponse, error)
 
@@ -62973,6 +63074,29 @@ func (r GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse) Status() s
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *map[string]interface{}
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -73431,6 +73555,15 @@ func (c *ClientWithResponses) GetReviewEndpointApiV1ConnectorsConnectorIdReviewG
 	return ParseGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse(rsp)
 }
 
+// GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse request returning *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse
+func (c *ClientWithResponses) GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse, error) {
+	rsp, err := c.GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGet(ctx, connectorId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse(rsp)
+}
+
 // ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse request returning *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetResponse
 func (c *ClientWithResponses) ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetWithResponse(ctx context.Context, connectorId string, params *ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetParams, reqEditors ...RequestEditorFn) (*ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGetResponse, error) {
 	rsp, err := c.ListTenantSettingsEndpointApiV1ConnectorsConnectorIdTenantSettingsGet(ctx, connectorId, params, reqEditors...)
@@ -81603,6 +81736,39 @@ func ParseGetReviewEndpointApiV1ConnectorsConnectorIdReviewGetResponse(rsp *http
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest ConnectorReviewPayload
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse parses an HTTP response from a GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetWithResponse call
+func ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse(rsp *http.Response) (*GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest map[string]interface{}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

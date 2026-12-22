@@ -23,6 +23,7 @@ from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
 )
+from meho_backplane.operations._cli_hint import escape_hint_value, format_meho_command
 from meho_backplane.operations._errors.common import _sanitize_free_text
 
 #: HTTP methods with which hvac changes a secret.
@@ -180,7 +181,7 @@ def result_connector_vault_forbidden(
 
     caller_tenant_id = tenant_id or _tenant_id_from_expected_ref(expected_secret_ref)
     refused_by_tenant_scope = refused_by == "tenant_scope"
-    safe_target_name = safe_target_name_for_output(target_name)
+    safe_target_name = escape_hint_value(safe_target_name_for_output(target_name))
     safe_secret_ref = _safe_path_for_output(
         raw_secret_ref,
         caller_tenant_id=caller_tenant_id,
@@ -207,6 +208,12 @@ def result_connector_vault_forbidden(
     if not hide_secret_ref:
         extras["secret_ref"] = safe_secret_ref
         extras["expected_secret_ref"] = safe_expected_secret_ref
+    own_line, cmd = format_meho_command(
+        "targets update",
+        value_label="target name",
+        value=safe_target_name_for_output(target_name),
+        suffix="--secret-ref <path>",
+    )
     if refused_by_tenant_scope:
         expected_phrase = (
             f"{safe_expected_secret_ref!r} on the 'secret' mount"
@@ -231,27 +238,33 @@ def result_connector_vault_forbidden(
                 f"the dispatch error convention."
             )
         elif path_could_move:
+            update_step = (
+                f"and update the target's secret_ref ({cmd}), then retry. "
+                if cmd is not None
+                else f"and update the target's secret_ref, then retry.{own_line}"
+            )
             summary = (
                 f"connector_vault_forbidden: MEHO's tenant folder check refused "
                 f"the credential path for {safe_target_name} before Vault was asked "
                 f"because the path has a '.' or '..' segment, a '%' or a backslash. "
-                f"To fix, store the credential under {expected_phrase} and update "
-                f"the target's secret_ref "
-                f"(`meho targets update {safe_target_name} --secret-ref <path>`), then "
-                f"retry. See docs/codebase/connectors-vault-tenant-scope.md for the "
+                f"To fix, store the credential under {expected_phrase} {update_step}"
+                f"See docs/codebase/connectors-vault-tenant-scope.md for the "
                 f"tenant folder rules and docs/codebase/error-message-shape.md for "
                 f"the dispatch error convention."
             )
         else:
             ref_part = f" ({safe_secret_ref!r})" if safe_secret_ref else ""
+            update_step = (
+                f"and update the target's secret_ref ({cmd}), then retry. "
+                if cmd is not None
+                else f"and update the target's secret_ref, then retry.{own_line}"
+            )
             summary = (
                 f"connector_vault_forbidden: MEHO's tenant folder check refused "
                 f"the credential path{ref_part} for {safe_target_name} before Vault was "
                 f"asked because it is outside this tenant's Vault folder. To fix, "
-                f"store the credential under {expected_phrase} and update the "
-                f"target's secret_ref "
-                f"(`meho targets update {safe_target_name} --secret-ref <path>`), then "
-                f"retry. See docs/codebase/connectors-vault-tenant-scope.md for the "
+                f"store the credential under {expected_phrase} {update_step}"
+                f"See docs/codebase/connectors-vault-tenant-scope.md for the "
                 f"tenant folder rules and docs/codebase/error-message-shape.md for "
                 f"the dispatch error convention."
             )
@@ -271,6 +284,11 @@ def result_connector_vault_forbidden(
             )
         else:
             shown_ref = repr(safe_secret_ref) if safe_secret_ref else "the default path"
+            update_step = (
+                f"run {cmd} and retry. "
+                if cmd is not None
+                else f"update the target's secret_ref and retry.{own_line}"
+            )
             summary = (
                 f"connector_vault_forbidden: Vault denied the credential read for "
                 f"{safe_target_name} for {login_kind} login (permission denied). The "
@@ -279,8 +297,7 @@ def result_connector_vault_forbidden(
                 f"secret_ref, or a person set the same path. Vault's policy for "
                 f"that login did not allow reading that path. To fix, store the "
                 f"credential at another path that login may read (not {shown_ref}), "
-                f"then run `meho targets update {safe_target_name} --secret-ref <path>` "
-                f"and retry. Do NOT widen the backplane's Vault policy — it is "
+                f"then {update_step}Do NOT widen the backplane's Vault policy — it is "
                 f"deploy-owned and re-applied on every upgrade. See "
                 f"docs/codebase/error-message-shape.md for the dispatch error "
                 f"convention."
@@ -300,14 +317,18 @@ def result_connector_vault_forbidden(
             )
         else:
             ref_clause = repr(safe_secret_ref) if safe_secret_ref else "the target's secret_ref"
+            update_step = (
+                f"and update the target's secret_ref ({cmd}), then retry. "
+                if cmd is not None
+                else f"and update the target's secret_ref, then retry.{own_line}"
+            )
             summary = (
                 f"connector_vault_forbidden: Vault denied the credential read for "
                 f"{safe_target_name} for {login_kind} login (permission denied). Vault's "
                 f"policy for that login did not allow reading {ref_clause}. To fix, "
                 f"check which paths Vault allows that login to read, or store the "
-                f"credential at a path that login may read and update the target's "
-                f"secret_ref (`meho targets update {safe_target_name} --secret-ref <path>`), "
-                f"then retry. Do NOT widen the backplane's Vault policy — it is "
+                f"credential at a path that login may read {update_step}"
+                f"Do NOT widen the backplane's Vault policy — it is "
                 f"deploy-owned and re-applied on every upgrade. See "
                 f"docs/codebase/error-message-shape.md for the dispatch error "
                 f"convention."

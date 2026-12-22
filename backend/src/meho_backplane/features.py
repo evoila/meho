@@ -39,7 +39,8 @@ box on my deploy?". Each entry carries:
 
 The audit-replay entry additionally exposes ``capture_mode`` —
 ``"when_negotiated"`` on a default deploy, ``"enforced"`` when
-``MCP_REQUIRE_SESSION_ID=true``. It is resolved from the same
+``POST /mcp`` always requires a valid ``Mcp-Session-Id`` header after
+``initialize``. The mode is resolved from the same
 :func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode` helper
 the ``/status`` health surface uses (passed this block's
 :class:`Settings` snapshot), so the two surfaces cannot drift (#2700).
@@ -250,6 +251,7 @@ _READY_ENTRY_FEATURE: dict[str, str] = {
     "approval_queue": "approvals",
     "approval_custody": "approvals",
     "vault_tenant_scope": "auth_tenancy",
+    "gsm_allowed_projects": "auth_tenancy",
 }
 
 
@@ -335,11 +337,9 @@ def _audit_replay_block(settings: Settings) -> dict[str, Any]:
       ``"always"``, which read as a guarantee that every ``method=MCP``
       row carries a session id when in fact header-less callers stay
       out of lineage.
-    * ``"enforced"`` — capture works the same way **plus** a missing
-      header is rejected with ``-32600`` before any audit row is
-      written, so every accepted MCP call carries a session id. Flipped
-      on by ``MCP_REQUIRE_SESSION_ID=true``
-      (:attr:`Settings.mcp_require_session_id`).
+    * ``"enforced"`` — a missing or malformed ``Mcp-Session-Id`` header on
+      non-``initialize`` calls is rejected with ``-32600`` before any audit
+      row is written, so every accepted MCP call carries a session id.
 
     No env var is "missing" for this feature — capture is
     feature-coupled to MCP itself, not to an admin-configurable knob.
@@ -366,8 +366,7 @@ def _mcp_block(settings: Settings) -> dict[str, Any]:
     a benchmark knows its state. ``profile_connector_lists`` is the
     ``MCP_PROFILE_CONNECTOR_LISTS`` switch (#6099). ``/ready`` needs no
     login, so it does not name the profiles of ``MCP_CONNECTOR_PROFILES``.
-    ``client_per_tool_kind`` is the
-    ``MCP_CLIENT_PER_TOOL_KIND`` switch: when on, Claude Code and Claude
+    ``client_per_tool_kind`` is always ``True``: Claude Code and Claude
     Desktop sign in with their own login client, and ``/ready`` adds
     ``tool_clients`` (:func:`~meho_backplane.auth.tool_clients.tool_clients_report`:
     are these clients in Keycloak). ``protocol_version`` is the spec revision
@@ -408,7 +407,7 @@ def _mcp_block(settings: Settings) -> dict[str, Any]:
         "protocol_version": PROTOCOL_VERSION,
         "short_tool_texts": settings.mcp_short_tool_texts,
         "profile_connector_lists": settings.mcp_profile_connector_lists,
-        "client_per_tool_kind": settings.mcp_client_per_tool_kind,
+        "client_per_tool_kind": True,
         "missing_env": [],
     }
 
@@ -501,6 +500,27 @@ def _vault_tenant_scope_block(settings: Settings) -> dict[str, Any]:
     }
 
 
+def _gsm_allowed_projects_block(settings: Settings) -> dict[str, Any]:
+    """Whether a Google Secret Manager install has allowed Google Cloud projects configured.
+
+    When ``CREDENTIAL_BACKEND=gsm``, MEHO refuses every ``gsm:`` target login
+    whose project is not in ``GSM_PARAM_ALLOWED_PROJECTS``. When the list is
+    empty, ``configured`` is ``False``, ``allowed_projects_empty`` is ``True``,
+    and ``missing_env`` names ``GSM_PARAM_ALLOWED_PROJECTS``. On non-GSM
+    installs, ``configured`` is ``True`` and ``allowed_projects_empty`` is ``False``.
+    """
+    is_gsm = settings.credential_backend == "gsm"
+    raw_allowed = settings.gsm_param_allowed_projects or ""
+    allowed_projects = [item.strip() for item in raw_allowed.split(",") if item.strip()]
+    empty = is_gsm and not allowed_projects
+    return {
+        "configured": not empty,
+        "allowed_projects_empty": empty,
+        "missing_env": ["GSM_PARAM_ALLOWED_PROJECTS"] if empty else [],
+        "docs": "docs/codebase/connectors-shared-vault-creds.md",
+    }
+
+
 def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
     """Return the ``features`` block exposed under ``/ready``.
 
@@ -562,6 +582,7 @@ def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
         "approval_queue": _approval_queue_block(settings),
         "approval_custody": _approval_custody_block(settings),
         "vault_tenant_scope": _vault_tenant_scope_block(settings),
+        "gsm_allowed_projects": _gsm_allowed_projects_block(settings),
         "mcp": _mcp_block(settings),
     }
     for entry_name, feature_key in _READY_ENTRY_FEATURE.items():

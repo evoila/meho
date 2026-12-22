@@ -625,7 +625,7 @@ meho approvals show <id> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--json` — emit raw JSON instead of the human-readable view
-- `--script-page` — print this page (from 1) of the script of a linux.script.run request
+- `--script-page` — print this page (from 1) of the script of a script-run request
 
 ### `meho approvals withdraw`
 
@@ -1469,6 +1469,18 @@ meho connector enable-reads <connector_id> [flags]
 - `--backplane` — accepted and not used
 - `--confirm` — accepted and not used
 - `--json` — emit machine-readable JSON to stderr instead of the human text
+
+### `meho connector export`
+
+Write the setup file of an imported connector
+
+```
+meho connector export <connector_id> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--output`, `-o` — write the setup file to this file instead of stdout
+- `--prefer` — which connector to use when the id matches both a built-in connector and one in your tenant: tenant, builtin, or legacy (your tenant's old copy stored under a former product name; the copy delete removes first) (default: stop with an error that asks you to pick one)
 
 ### `meho connector groups`
 
@@ -5026,7 +5038,7 @@ meho sensor create [flags]
 - `--params` — optional op-params JSON object (inline JSON, @<path>, or @-)
 - `--retry-backoff-seconds` — accelerated re-check spacing in seconds while a state change is pending, 5..300 (omitted when unset; the server then applies its default of 15)
 - `--retry-times` — consecutive confirming re-checks required before a state change commits, 0..5 (default 0 = off)
-- `--runner` — name of a runner that runs the check at its site (needs RUNNER_CHECKS_ENABLED)
+- `--runner` — name of a runner that runs the check at its site
 - `--severity` — worst rollup state a failing assertion drives: degraded | critical (default critical)
 - `--target` — optional dispatch-target JSON object (inline JSON, @<path>, or @-)
 - `--tenant` — target tenant UUID (platform_admin cross-tenant create)

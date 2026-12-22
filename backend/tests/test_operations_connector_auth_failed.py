@@ -1068,8 +1068,11 @@ async def test_dispatch_restage_hint_shows_an_unsafe_vault_path_on_its_own_line(
         secret_ref=path,
     )
 
+    from meho_backplane.operations._cli_hint import escape_hint_value
+
+    shown_path = escape_hint_value(path)
     for text in (error, remediation):
-        assert f"\n{path}\n" in text
+        assert f"\n{shown_path}\n" in text
         assert "`meho vault kv put secret <path> --data @<file>`" in text
         assert f"kv put secret {path}" not in text
         assert "kv put secret tenants/" not in text

@@ -286,16 +286,16 @@ in `op_classes.py`.
 
 The join. A person runs the reviewed script
 `connectors/freeipa/scripts/join-client.sh` on the new machine with one
-approved `linux.script.run`:
+approved `linux.script.run_as_root`:
 
 1. `secret_env` `{"IPA_OTP": "<otp_ref>"}`: MEHO reads the password from
    Vault at run time and sends it to the script over standard input, never
    on MEHO's command line, the approval card or the audit row.
 2. `env`: `IPA_SERVER`, `IPA_DOMAIN`, `IPA_REALM` and `IPA_HOSTNAME`. The
-   `linux.script.run` card shows every `env` value to a person, so the
+   script card shows every `env` value to a person, so the
    approver sees which IPA server gets the password. (`arguments` would
    show only their size.)
-3. `use_sudo: true`, `script_ref` (the script's path in this repository)
+3. `script_ref` (the script's path in this repository)
    and `expected_sha256` (its SHA-256). The card then shows that the script
    matches the reviewed copy. The hash is on the onboarding page.
 
@@ -309,9 +309,8 @@ with the installer's exit code (0 joined, 3 already joined). The password is
 on the installer's command line for the few seconds of the join; the owner
 accepted this for one-time passwords (decision of 1 December 2026 on #5358).
 FreeIPA 4.13 overwrites it with `X` in its own process list, keeps it out of
-its log, and passes it on to `ipa-join -w` for the join. The script needs a
-`linux.script.run` with `use_sudo`, because `ipa-client-install` runs as
-root. The steps for a person are in
+its log, and passes it on to `ipa-join -w` for the join. The script needs
+`linux.script.run_as_root`, because `ipa-client-install` runs as root. The steps for a person are in
 [`docs/cross-repo/freeipa-onboarding.md`](../cross-repo/freeipa-onboarding.md).
 
 ### The user, group and role writes
@@ -515,7 +514,7 @@ The other writes show the generic echo of their parameters.
   before any change; `otp_ref` is a reference `secret_env` takes; the trace
   mask; and the join script (its hash on the onboarding page, the three
   places that use the password, no print of it, the documented call passes
-  the `linux.script.run` checks and its card shows the IPA server, and runs
+  the `linux.script.run_as_root` checks and its card shows the IPA server, and runs
   with a fake installer, also with each value empty).
 - `backend/tests/test_connectors_freeipa_access_writes.py`: the same for the
   sudo, access rule and password policy writes, plus the external names of

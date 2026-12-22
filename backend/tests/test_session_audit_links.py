@@ -14,8 +14,9 @@
   the command ran), since many conversations share one login session.
 * No link for a reader who may not read sessions, for a row with no stored
   session, and for a CLI login session id alone.
-* All of it is behind the switch ``AUDIT_SESSION_LINKS``; with it off the
-  answers are the same as before.
+* An old ``AUDIT_SESSION_LINKS=false`` no longer turns the links off.
+* A lookup that matches more rows than the cap links nothing of its kind;
+  the upload still succeeds. Another tenant's rows do not count.
 
 SQLite checks foreign keys here, like PostgreSQL, so a link row written
 before its session row fails the upload. The object storage is an
@@ -38,7 +39,6 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from meho_backplane.audit_query import AuditEntry
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
@@ -47,6 +47,7 @@ from meho_backplane.main import app
 from meho_backplane.operations import agent_run as run_lifecycle
 from meho_backplane.operations._audit import SESSION_FROM_CLIENT_KEY
 from meho_backplane.operations._validate import compute_audit_params_hash
+from meho_backplane.session_store import audit_links as audit_links_module
 from meho_backplane.session_store.audit_links import stored_session_for
 from meho_backplane.session_store.hosted_runs import HOSTED_RUN_APP, add_run_session
 from meho_backplane.session_store.models import AgentSessionAuditLink, AgentSessionLink
@@ -91,7 +92,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("SESSION_STORE_ENDPOINT", "https://objects.example.com")
     monkeypatch.setenv("SESSION_STORE_BUCKET", "sessions")
     monkeypatch.setenv("SESSION_STORE_CREDENTIALS_VAULT_PATH", "secret/data/meho/session-store")
-    monkeypatch.setenv("AUDIT_SESSION_LINKS", "true")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -537,34 +537,22 @@ def test_cli_calls_in_reads_only_finished_meho_commands() -> None:
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_nothing_links_and_answers_are_unchanged(
+async def test_the_old_switch_set_to_false_still_links(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``AUDIT_SESSION_LINKS`` is gone: ``false`` no longer turns the links off."""
     monkeypatch.setenv("AUDIT_SESSION_LINKS", "false")
-    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "false")
     get_settings.cache_clear()
     mcp_session = uuid.uuid4()
     row_id = await _audit_row(agent_session_id=mcp_session, work_ref="CHG-7")
     body = _upload(client, _tool_use_line("mcp__meho__call_operation", _ARGS))
     assert body["outcome"] == "created"
 
-    show = client.get(f"/api/v1/audit/show/{row_id}", headers=_headers())
-    assert show.status_code == 200, show.text
-    # ``secret_read_as`` is always present; a row with no kind of caller has no ``caller_kind``.
-    assert set(show.json()) == set(AuditEntry.model_fields) - {"caller_kind"}
+    assert _stored_session_id(client, row_id) == _SID
     detail = client.get(f"/api/v1/sessions/{_SID}", headers=_headers()).json()
-    assert "mcp_sessions" not in detail
+    assert detail["mcp_sessions"] == [{"mcp_session_id": str(mcp_session), "work_ref": "CHG-7"}]
     async with get_sessionmaker()() as session:
-        assert list(await session.scalars(select(AgentSessionLink))) == []
-        assert list(await session.scalars(select(AgentSessionAuditLink))) == []
-        upload_rows = [
-            row
-            for row in await session.scalars(select(AuditLog))
-            if (row.payload or {}).get("op_id") == "sessions.upload"
-        ]
-    assert [
-        set(row.payload) & {"linked_mcp_sessions", "linked_cli_rows"} for row in upload_rows
-    ] == [set()]
+        assert len(list(await session.scalars(select(AgentSessionLink)))) == 1
 
 
 @pytest.mark.asyncio
@@ -593,3 +581,114 @@ async def test_deleting_the_session_removes_its_links(client: TestClient) -> Non
     async with get_sessionmaker()() as session:
         assert list(await session.scalars(select(AgentSessionLink))) == []
         assert list(await session.scalars(select(AgentSessionAuditLink))) == []
+
+
+class _LogRecorder:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def warning(self, event: str, **fields: Any) -> None:
+        self.events.append((event, fields))
+
+
+@pytest.fixture
+def small_cap(monkeypatch: pytest.MonkeyPatch) -> _LogRecorder:
+    """Cap each link lookup at two rows and record the module's log lines."""
+    recorder = _LogRecorder()
+    monkeypatch.setattr(audit_links_module, "_MAX_MATCHING_ROWS", 2)
+    monkeypatch.setattr(audit_links_module, "_log", recorder)
+    return recorder
+
+
+async def _links() -> tuple[list[AgentSessionLink], list[AgentSessionAuditLink]]:
+    async with get_sessionmaker()() as session:
+        return (
+            list(await session.scalars(select(AgentSessionLink))),
+            list(await session.scalars(select(AgentSessionAuditLink))),
+        )
+
+
+@pytest.mark.asyncio
+async def test_more_mcp_rows_than_the_cap_link_nothing(
+    client: TestClient, small_cap: _LogRecorder
+) -> None:
+    mcp_session = uuid.uuid4()
+    rows = [await _audit_row(agent_session_id=mcp_session) for _ in range(3)]
+    body = _upload(client, _tool_use_line("mcp__meho__call_operation", _ARGS))
+
+    assert body["outcome"] == "created"
+    assert all(_stored_session_id(client, row_id) is None for row_id in rows)
+    assert await _links() == ([], [])
+    assert [(event, fields["kind"]) for event, fields in small_cap.events] == [
+        ("session_store_links_skipped_too_many_rows", "mcp")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_mcp_rows_up_to_the_cap_still_link(
+    client: TestClient, small_cap: _LogRecorder
+) -> None:
+    mcp_session = uuid.uuid4()
+    row_id = await _audit_row(agent_session_id=mcp_session)
+    await _audit_row(agent_session_id=mcp_session)
+    # A second tenant's rows of the same call do not count toward the cap.
+    for _ in range(3):
+        await _audit_row(agent_session_id=uuid.uuid4(), tenant_id=_TENANT_B)
+    _upload(client, _tool_use_line("mcp__meho__call_operation", _ARGS))
+
+    assert _stored_session_id(client, row_id) == _SID
+    mcp_links, _cli_links = await _links()
+    assert [link.mcp_session_id for link in mcp_links] == [mcp_session]
+    assert all(link.tenant_id == _TENANT_A for link in mcp_links)
+    assert small_cap.events == []
+
+
+@pytest.mark.asyncio
+async def test_more_cli_rows_than_the_cap_link_nothing(
+    client: TestClient, small_cap: _LogRecorder
+) -> None:
+    login = uuid.uuid4()
+    base = datetime.now(UTC) - timedelta(minutes=5)
+    rows = [
+        await _audit_row(
+            agent_session_id=login,
+            op_id="pods.list",
+            method="DISPATCH",
+            extra={SESSION_FROM_CLIENT_KEY: True},
+            occurred_at=base + timedelta(seconds=1),
+        )
+        for _ in range(3)
+    ]
+    lines = _bash_lines("meho call k8s pods.list", base, base + timedelta(seconds=2))
+    body = _upload(client, lines, started_at=base - timedelta(minutes=1))
+
+    assert body["outcome"] == "created"
+    assert all(_stored_session_id(client, row_id) is None for row_id in rows)
+    assert await _links() == ([], [])
+    assert [(event, fields["kind"]) for event, fields in small_cap.events] == [
+        ("session_store_links_skipped_too_many_rows", "cli")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cli_rows_up_to_the_cap_still_link(
+    client: TestClient, small_cap: _LogRecorder
+) -> None:
+    login = uuid.uuid4()
+    base = datetime.now(UTC) - timedelta(minutes=5)
+    cli: dict[str, Any] = {
+        "method": "DISPATCH",
+        "extra": {SESSION_FROM_CLIENT_KEY: True},
+        "occurred_at": base + timedelta(seconds=1),
+    }
+    rows = {await _audit_row(agent_session_id=login, op_id="pods.list", **cli) for _ in range(2)}
+    for _ in range(3):
+        await _audit_row(
+            agent_session_id=uuid.uuid4(), op_id="pods.list", tenant_id=_TENANT_B, **cli
+        )
+    lines = _bash_lines("meho call k8s pods.list", base, base + timedelta(seconds=2))
+    _upload(client, lines, started_at=base - timedelta(minutes=1))
+
+    _mcp_links, cli_links = await _links()
+    assert {link.audit_id for link in cli_links} == rows
+    assert small_cap.events == []

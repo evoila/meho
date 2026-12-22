@@ -228,8 +228,17 @@ class InstallToolTests(FakeCommandsTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.tool_dir = self.home / ".cache/meho-ci-tools/mytool-v2.12.2"
-        self.cached = self.tool_dir / "mytool"
+        self.cached = self.tool_dir / "download"
         self.installed = self.home / ".local/bin/mytool"
+
+    def write_archive(self, program: bytes) -> str:
+        """Make the download a .tar.gz file that holds ``program``; return its member path."""
+        source = self.tmp / "pkg/mytool"
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(program)
+        with tarfile.open(self.payload, "w:gz") as archive:
+            archive.add(source, arcname="mytool-2.12.2-linux/mytool")
+        return "mytool-2.12.2-linux/mytool"
 
     def set_download(self, program: bytes) -> str:
         self.payload.write_bytes(program)
@@ -238,50 +247,84 @@ class InstallToolTests(FakeCommandsTestCase):
     def install(self, sha: str = "0" * 64, *member: str, **env: str):
         return self.run_script(INSTALL_TOOL, "mytool", "v2.12.2", URL, sha, *member, **env)
 
-    def test_tool_on_the_runner_at_the_version_is_used(self) -> None:
-        for printed in ("2.12.2", "v2.12.2", "2.12.2 built with go1.26.2"):
-            with self.subTest(printed=printed):
-                self.fake_tool_on_runner(printed)
-                result = self.install()
-                self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertIn("already on the runner", result.stdout)
-                self.assertEqual(self.downloads(), 0)
-                self.assertFalse(self.installed.exists())
-
-    def test_similar_version_on_the_runner_is_rejected(self) -> None:
-        for printed in ("2.12.20", "12.12.2", "2.12.2-rc1", "2.12.2.1", "2.12.1"):
-            with self.subTest(printed=printed):
-                self.log.write_text("")
-                self.fake_tool_on_runner(printed)
-                sha = self.set_download(tool_program("2.12.2"))
-                result = self.install(sha)
-                self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertNotIn("already on the runner", result.stdout)
-                self.assertEqual(self.downloads(), 1)
-                self.cached.unlink()
-
-    def test_version_argument_is_passed_to_the_tool(self) -> None:
-        self.fake(
-            "mytool",
-            """\
-            #!/bin/sh
-            [ "$1" = version ] && echo 'mytool v2.12.2 go1.26.2 linux/amd64'
-            """,
-        )
-        result = self.install(VERSION_ARG="version")
+    def test_pinned_program_on_the_runner_is_used(self) -> None:
+        self.fake_tool_on_runner("2.12.2")
+        result = self.install(sha256(tool_program("2.12.2")))
+        self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("already on the runner", result.stdout)
         self.assertEqual(self.downloads(), 0)
+        self.assertFalse(self.installed.exists())
 
-    def test_cached_tool_is_used_without_a_download(self) -> None:
+    def test_program_on_the_runner_with_another_sha256_is_not_used(self) -> None:
+        # It even prints the right version: only the sha256 counts.
+        self.fake_tool_on_runner("2.12.2")
+        sha = self.set_download(tool_program("2.12.2") + b"# the pinned file\n")
+        result = self.install(sha)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("already on the runner", result.stdout)
+        self.assertEqual(self.downloads(), 1)
+        self.assertEqual(self.installed.read_bytes(), self.payload.read_bytes())
+
+    def test_program_from_an_archive_on_the_runner_is_not_used(self) -> None:
+        # Its sha256 cannot be checked against the archive's, so a right
+        # version is not enough.
+        self.fake_tool_on_runner("2.12.2")
+        member = self.write_archive(tool_program("2.12.2"))
+        result = self.install(sha256(self.payload.read_bytes()), member)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.downloads(), 1)
+        self.assertEqual(self.installed.read_bytes(), tool_program("2.12.2"))
+
+    def test_version_argument_is_passed_to_the_tool(self) -> None:
+        sha = self.set_download(b"#!/bin/sh\n[ \"$1\" = version ] && echo 'mytool v2.12.2'\n")
+        result = self.install(sha, VERSION_ARG="version")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(result.stdout.rstrip().endswith("mytool v2.12.2"))
+
+    def test_cached_file_with_the_pinned_sha256_is_used_without_a_download(
+        self,
+    ) -> None:
         self.tool_dir.mkdir(parents=True)
         self.cached.write_bytes(tool_program("2.12.2"))
-        self.cached.chmod(0o755)
-        result = self.install()
+        result = self.install(sha256(tool_program("2.12.2")))
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("comes from the cache", result.stdout)
         self.assertEqual(self.downloads(), 0)
         self.assertEqual(self.installed.read_bytes(), tool_program("2.12.2"))
         self.assertEqual(self.github_path.read_text().strip(), str(self.installed.parent))
+
+    def test_cached_file_with_another_sha256_is_replaced_by_a_checked_download(
+        self,
+    ) -> None:
+        other = b"#!/bin/sh\necho 'mytool has version 2.12.2'; touch other-ran\n"
+        sha = self.set_download(tool_program("2.12.2"))
+        for name in ("download", "mytool"):
+            with self.subTest(name=name):
+                self.log.write_text("")
+                shutil.rmtree(self.tool_dir, ignore_errors=True)
+                self.tool_dir.mkdir(parents=True)
+                (self.tool_dir / name).write_bytes(other)
+                (self.tool_dir / name).chmod(0o755)
+                result = self.install(sha)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("comes from the cache", result.stdout)
+                self.assertEqual(self.downloads(), 1)
+                self.assertEqual(self.cached.read_bytes(), tool_program("2.12.2"))
+                self.assertEqual(self.installed.read_bytes(), tool_program("2.12.2"))
+                self.assertEqual(sorted(p.name for p in self.tool_dir.iterdir()), ["download"])
+                self.assertFalse((self.tmp / "other-ran").exists())
+
+    def test_cached_archive_with_the_pinned_sha256_is_used_without_a_download(
+        self,
+    ) -> None:
+        member = self.write_archive(tool_program("2.12.2"))
+        sha = sha256(self.payload.read_bytes())
+        self.tool_dir.mkdir(parents=True)
+        shutil.copy(self.payload, self.cached)
+        result = self.install(sha, member)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.downloads(), 0)
+        self.assertEqual(self.installed.read_bytes(), tool_program("2.12.2"))
 
     def test_plain_program_is_downloaded_and_kept_for_the_cache(self) -> None:
         sha = self.set_download(tool_program("2.12.2"))
@@ -293,15 +336,11 @@ class InstallToolTests(FakeCommandsTestCase):
         self.assertIn("2.12.2", result.stdout)
 
     def test_archive_member_is_extracted(self) -> None:
-        member = self.tmp / "pkg/mytool"
-        member.parent.mkdir()
-        member.write_bytes(tool_program("2.12.2"))
-        with tarfile.open(self.payload, "w:gz") as archive:
-            archive.add(member, arcname="mytool-2.12.2-linux/mytool")
+        member = self.write_archive(tool_program("2.12.2"))
         sha = sha256(self.payload.read_bytes())
-        result = self.install(sha, "mytool-2.12.2-linux/mytool")
+        result = self.install(sha, member)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.cached.read_bytes(), tool_program("2.12.2"))
+        self.assertEqual(self.cached.read_bytes(), self.payload.read_bytes())
         self.assertEqual(self.installed.read_bytes(), tool_program("2.12.2"))
 
     def test_missing_archive_member_fails(self) -> None:
@@ -311,7 +350,6 @@ class InstallToolTests(FakeCommandsTestCase):
             archive.add(member, arcname="other")
         result = self.install(sha256(self.payload.read_bytes()), "mytool")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.cached.exists())
         self.assertFalse(self.installed.exists())
 
     def test_wrong_checksum_fails_after_three_tries(self) -> None:
@@ -334,6 +372,16 @@ class InstallToolTests(FakeCommandsTestCase):
         result = self.run_script(INSTALL_TOOL, "mytool", "v2.12.2", URL)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.downloads(), 0)
+
+    def test_a_sha256_that_is_not_64_hex_characters_is_a_usage_error(self) -> None:
+        self.fake_tool_on_runner("2.12.2")
+        for sha in ("", "abc", "g" * 64, "0" * 63):
+            with self.subTest(sha=sha):
+                result = self.install(sha)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("64 hex characters", result.stderr)
+                self.assertEqual(self.downloads(), 0)
+                self.assertFalse(self.installed.exists())
 
 
 class InstallSpacyModelTests(FakeCommandsTestCase):

@@ -70,7 +70,7 @@ from meho_backplane.gateway.errors import (
     AssignmentTargetUnknownError,
     AssignmentValidationError,
 )
-from meho_backplane.gateway.repository import ingest_results, lock_assignment_row
+from meho_backplane.gateway.repository import lock_assignment_row
 from meho_backplane.gateway.runner_checks import (
     SetAsideNotSavedError,
     error_class_only,
@@ -85,7 +85,6 @@ from meho_backplane.gateway.schemas import (
     ResultIngestResponse,
 )
 from meho_backplane.runner import wire
-from meho_backplane.settings import get_settings
 
 __all__ = ["router"]
 
@@ -270,57 +269,41 @@ async def post_results(
             package_set=package_set,
         )
         results = [error_class_only(item) for item in batch.results]
-        if get_settings().runner_checks_enabled:
-            # Clear the stale mark first, under the runner's row lock, then
-            # store and count each result in its own transaction.
-            await lock_assignment_row(
-                session, tenant_id=operator.tenant_id, runner_name=batch.runner_id
-            )
-            await clear_runner_stale(
-                session, tenant_id=operator.tenant_id, runner_name=batch.runner_id
-            )
-            await session.commit()
-            received_at = datetime.now(UTC)
-            screened = screen_batch(results, received_at, runner_name=batch.runner_id)
-            accepted, duplicates = await ingest_and_count(
-                tenant_id=operator.tenant_id,
-                runner_name=batch.runner_id,
-                screened=screened,
-                received_at=received_at,
-            )
-            if (
-                batch.set_aside
-                or batch.set_aside_skipped
-                or batch.set_aside_total is not None
-                or batch.set_aside_last_at is not None
-            ):
-                # Also a post that only carries the runner's count: the
-                # runner sends its count once after each start.
-                await _record_set_aside(operator.tenant_id, batch)
-            if screened.refused and len(screened.refused) == len(results):
-                raise HTTPException(
-                    status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail={
-                        "code": "results_refused",
-                        "refused": [entry.model_dump() for entry in screened.refused],
-                    },
-                )
-            return ResultIngestResponse(
-                accepted=accepted, duplicates=duplicates, refused=screened.refused or None
-            )
-        accepted, duplicates = await ingest_results(
-            session,
-            tenant_id=operator.tenant_id,
-            runner_name=batch.runner_id,
-            results=results,
+        # Clear the stale mark first, under the runner's row lock, then
+        # store and count each result in its own transaction.
+        await lock_assignment_row(
+            session, tenant_id=operator.tenant_id, runner_name=batch.runner_id
         )
-        # Recovery clear seam (#2501): an accepted result batch proves the
-        # runner is alive and reporting, so reset any dead-man flip marker
-        # the central sweeper set. The sweeper only ever flips; this is the
-        # only clear path. Idempotent when the runner was never flipped.
         await clear_runner_stale(session, tenant_id=operator.tenant_id, runner_name=batch.runner_id)
         await session.commit()
-    return ResultIngestResponse(accepted=accepted, duplicates=duplicates)
+        received_at = datetime.now(UTC)
+        screened = screen_batch(results, received_at, runner_name=batch.runner_id)
+        accepted, duplicates = await ingest_and_count(
+            tenant_id=operator.tenant_id,
+            runner_name=batch.runner_id,
+            screened=screened,
+            received_at=received_at,
+        )
+        if (
+            batch.set_aside
+            or batch.set_aside_skipped
+            or batch.set_aside_total is not None
+            or batch.set_aside_last_at is not None
+        ):
+            # Also a post that only carries the runner's count: the
+            # runner sends its count once after each start.
+            await _record_set_aside(operator.tenant_id, batch)
+        if screened.refused and len(screened.refused) == len(results):
+            raise HTTPException(
+                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={
+                    "code": "results_refused",
+                    "refused": [entry.model_dump() for entry in screened.refused],
+                },
+            )
+        return ResultIngestResponse(
+            accepted=accepted, duplicates=duplicates, refused=screened.refused or None
+        )
 
 
 def _principal_from_operator(operator: Operator) -> wire.RunnerPrincipal:

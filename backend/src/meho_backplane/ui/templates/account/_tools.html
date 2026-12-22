@@ -2,10 +2,8 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  "Your tools" card of the account page. Shown only while the
-  MCP_CLIENT_PER_TOOL_KIND switch is on (the route passes ``tools=None``
-  while it is off). Rendered inline on the page and as the HTMX swap
-  target after "Sign out this tool" (``POST /ui/account/tools/sign-out``,
+  "Your tools" card of the account page. Rendered inline on the page and as
+  the HTMX swap target after "Sign out this tool" (``POST /ui/account/tools/sign-out``,
   form field ``tool``). The whole card is swapped, so the result line
   ``tools_result`` shows at its top.
 

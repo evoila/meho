@@ -117,6 +117,12 @@ FEATURE_GATE_CONTRACT: dict[str, dict[str, Any]] = {
         "env_vars": ("VAULT_KV_TENANT_SCOPE_PREFIX",),
         "settings_attrs": ("vault_kv_tenant_scope_prefix",),
     },
+    "gsm_allowed_projects": {
+        "docs": "docs/codebase/connectors-shared-vault-creds.md",
+        "env_vars": ("GSM_PARAM_ALLOWED_PROJECTS",),
+        "settings_attrs": ("gsm_param_allowed_projects",),
+        "requires": {"credential_backend": "gsm"},
+    },
 }
 
 
@@ -216,7 +222,10 @@ def test_gate_missing_env_lists_every_contracted_var_when_unset(gate_name: str) 
     the list is a wire-compat break.
     """
     contract = FEATURE_GATE_CONTRACT[gate_name]
-    unset_overrides = dict.fromkeys(contract["settings_attrs"], "")
+    unset_overrides: dict[str, Any] = {
+        **contract.get("requires", {}),
+        **dict.fromkeys(contract["settings_attrs"], ""),
+    }
     block = build_features_block(_settings_fully_wired(**unset_overrides))
 
     gate = block[gate_name]

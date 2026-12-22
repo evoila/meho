@@ -267,13 +267,18 @@ async def test_an_import_never_changes_a_built_in_row(
     connector = dict(zip(("product", "version", "impl_id"), triple, strict=True))
     text = _spec(*ids)
 
-    for tenant_id in (None, _TENANT):
-        await _import(text, embedding, tenant_id=tenant_id, connector=connector)
-        await _import(text, embedding, tenant_id=tenant_id, connector=_CONNECTOR)
-        await _import(text, embedding, tenant_id=tenant_id, connector=connector)
+    from meho_backplane.operations.ingest.import_guard import TenantImportOfBuiltinConnectorError
+
+    await _import(text, embedding, tenant_id=None, connector=connector)
+    await _import(text, embedding, tenant_id=None, connector=_CONNECTOR)
+    await _import(text, embedding, tenant_id=None, connector=connector)
+
+    with pytest.raises(TenantImportOfBuiltinConnectorError):
+        await _import(text, embedding, tenant_id=_TENANT, connector=connector)
+    await _import(text, embedding, tenant_id=_TENANT, connector=_CONNECTOR)
 
     imported = await _rows(source_kind="ingested")
-    assert len(imported) == 12
+    assert len(imported) == 9
     assert set(_marks(imported).values()) == {_NONE}
 
     after = [row for row in await _rows() if row.source_kind != "ingested"]

@@ -19,8 +19,8 @@ Job runs it, with a fake Secret store in place of the Kubernetes API:
 3. The first admin asks for a credential write through the backplane's REST
    API. It waits for approval, and a second admin (a person this test adds
    to ``MEHO-Admins``) approves it through the approvals API, which runs
-   the write. The second admin's password-grant token alone is refused: it
-   shows no sign-in time (#3979).
+   the write. The second admin's plain ``meho-cli`` token alone is refused:
+   it is not from the approval client (#3979).
 4. The plan names one extra tenant. Its three groups carry only
    ``meho_tenant``: a person in ``MEHO-Readers`` and
    ``MEHO-lab-b-Operators`` gets both tenants in ``meho_tenants`` and the
@@ -54,8 +54,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
+import re
 import secrets
 import struct
 import time
@@ -64,6 +66,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlparse
 from uuid import UUID
 
 import httpx
@@ -75,7 +78,7 @@ from httpx import ASGITransport
 
 from meho_backplane.auth.approval_sign_in import ApprovalAuth
 from meho_backplane.auth.jwt import clear_jwks_cache, verify_jwt_for_audience
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.broadcast import reset_broadcast_client_for_testing
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
@@ -391,10 +394,6 @@ def _password_login(
     return _token(kc, "meho", data)
 
 
-def _login_with_code(kc: _Keycloak, username: str, password: str) -> httpx.Response:
-    return _password_login(kc, username, password, _one_time_code(kc, username))
-
-
 def _finish_first_login(kc: _Keycloak, username: str) -> dict[str, Any]:
     """What the browser's first login does, minus the new password.
 
@@ -446,16 +445,107 @@ def _check_the_code_is_needed(kc: _Keycloak, username: str, password: str) -> No
         assert refused.json()["error"] == "invalid_grant", refused.text
 
 
+_CLI_REDIRECT_URI = "http://127.0.0.1:18765/cb"
+
+
+def _form_action(page: httpx.Response, form_id: str) -> str:
+    match = re.search(rf'<form[^>]*id="{form_id}"[^>]*action="([^"]+)"', page.text) or re.search(
+        rf'<form[^>]*action="([^"]+)"[^>]*id="{form_id}"', page.text
+    )
+    assert match, f"no form {form_id!r} in page (HTTP {page.status_code}): {page.text[:400]}"
+    return html.unescape(match.group(1))
+
+
+def _browser_login(
+    kc: _Keycloak, username: str, password: str, *, code: str | None = None
+) -> dict[str, Any]:
+    """Run ``meho-cli``'s authorization-code + PKCE sign-in; return the token response.
+
+    Keycloak stamps ``auth_time`` on interactive browser/device sessions (via
+    its ``basic`` scope) and omits it on direct password grants. MEHO requires
+    ``auth_time`` to count a token as a person.
+    """
+    oidc = f"{kc.base_url}/realms/meho/protocol/openid-connect"
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    )
+    jar: dict[str, str] = {}
+
+    def send(
+        client: httpx.Client,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, str] | None = None,
+        data: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        cookie = "; ".join(f"{name}={value}" for name, value in jar.items())
+        resp = client.request(method, url, params=params, data=data, headers={"Cookie": cookie})
+        jar.update(resp.cookies.items())
+        return resp
+
+    with httpx.Client(follow_redirects=False, timeout=30) as client:
+        page = send(
+            client,
+            "GET",
+            f"{oidc}/auth",
+            params={
+                "client_id": "meho-cli",
+                "response_type": "code",
+                "redirect_uri": _CLI_REDIRECT_URI,
+                "scope": "openid",
+                "state": secrets.token_urlsafe(12),
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert page.status_code == 200, f"auth page HTTP {page.status_code}: {page.text[:400]}"
+        resp = send(
+            client,
+            "POST",
+            _form_action(page, "kc-form-login"),
+            data={"username": username, "password": password},
+        )
+        if code is not None:
+            assert resp.status_code == 200, (
+                f"expected OTP challenge for {username!r} (HTTP {resp.status_code}): "
+                f"{resp.headers.get('location')}"
+            )
+            resp = send(
+                client,
+                "POST",
+                _form_action(resp, "kc-otp-login-form"),
+                data={"otp": code},
+            )
+        location = resp.headers.get("location", "")
+        query = parse_qs(urlparse(location).query)
+        assert "code" in query, (
+            f"no auth code for {username!r} (HTTP {resp.status_code}): {location}"
+        )
+        token = client.post(
+            f"{oidc}/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": "meho-cli",
+                "code": query["code"][0],
+                "redirect_uri": _CLI_REDIRECT_URI,
+                "code_verifier": verifier,
+            },
+        )
+        assert token.status_code == 200, token.text
+        return dict(token.json())
+
+
 async def _operator_for(
     kc: _Keycloak, username: str, password: str, monkeypatch: pytest.MonkeyPatch
 ) -> Any:
-    resp = _login_with_code(kc, username, password)
-    assert resp.status_code == 200, resp.text
+    tokens = _browser_login(kc, username, password, code=_one_time_code(kc, username))
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", f"{kc.base_url}/realms/meho")
     get_settings.cache_clear()
     clear_jwks_cache()
     return await verify_jwt_for_audience(
-        f"Bearer {resp.json()['access_token']}", expected_audience="meho-backplane"
+        f"Bearer {tokens['access_token']}", expected_audience="meho-backplane"
     )
 
 
@@ -477,6 +567,8 @@ async def test_first_admin_must_change_the_password_then_is_a_platform_admin(
     _check_the_code_is_needed(keycloak, "admin", first_login["admin_password"])
     operator = await _operator_for(keycloak, "admin", first_login["admin_password"], monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
+    assert operator.principal_kind is PrincipalKind.USER
+    assert operator.auth_time is not None
     assert operator.tenant_role is TenantRole.TENANT_ADMIN
     assert operator.platform_admin is True
     assert operator.approver is False
@@ -793,14 +885,11 @@ async def test_a_second_admin_approves_the_first_admins_credential_write(
     from meho_backplane.main import app
 
     first_login = keycloak.first_login
-    admin_token = _login_with_code(keycloak, "admin", first_login["admin_password"]).json()[
-        "access_token"
-    ]
-    _allow_password_grant_on_cli(keycloak)
+    admin_token = _browser_login(
+        keycloak, "admin", first_login["admin_password"], code=_one_time_code(keycloak, "admin")
+    )["access_token"]
     second_password = _person_in(keycloak, "second-admin", ["MEHO-Admins"])
-    approver_token = _password_login(keycloak, "second-admin", second_password).json()[
-        "access_token"
-    ]
+    approver_token = _browser_login(keycloak, "second-admin", second_password)["access_token"]
 
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", f"{keycloak.base_url}/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
@@ -838,8 +927,8 @@ async def test_a_second_admin_approves_the_first_admins_credential_write(
             request_id = asked.json()["extras"]["approval_request_id"]
             assert _WRITES == []
 
-            # A password-grant token is a plain API token: it is not made for
-            # the approval client, so it never approves over REST (#3979).
+            # A plain meho-cli token is not made for the approval client, so
+            # it never approves over REST (#3979).
             plain = await api.post(
                 f"/api/v1/approvals/{request_id}/decide",
                 headers=as_approver,

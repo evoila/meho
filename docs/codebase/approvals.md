@@ -4444,6 +4444,17 @@ The per-op preview is opt-in via a builder registry in
   for `linux.script.run`, `k8s.apply` and each op with a text of what the
   call does (`has_effect_sentence`) it gives the same view as the MCP
   tools (`api/v1/approvals.py::_proposed_effect_for`).
+- `project_approval_params(ctx, *, secret_fields=())` (in
+  `operations/approval_params.py`, re-exported through `meho_connector_kit`)
+  returns `{"params": ..., "params_digest": "sha256:..."}`: keeps every
+  non-secret param, redacts secret-named keys, explicit `secret_fields`,
+  JSON/YAML secret leaves, tenant redaction policy rules, and URL/address
+  credentials, validates PEM blocks against an allowlist and DER-parses
+  each block to match its label (summarizing certificates, `X509 CRL`,
+  public keys and CSRs while redacting private keys and failing closed on
+  smuggled, unknown-label, malformed, nested, empty, or oversized PEM).
+  `params_digest` is the canonical display-projection digest (separate from
+  execution binding).
 - `register_platform_admin_card_filter(op_id, filter)`
   (`operations/platform_admin_card.py`, core only) names the parts of a
   card that only a platform admin who is a person reads, in a call of

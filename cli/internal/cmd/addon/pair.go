@@ -46,8 +46,8 @@ func newPairCmd() *cobra.Command {
 			"sends its heartbeat and reads its events. With --operations it may " +
 			"also search, preview and call operations and read stored results; " +
 			"every change waits for a person unless a standing grant or a run " +
-			"approval covers it. To change the choice later, unpair the add-on " +
-			"and pair it again. " +
+			"approval covers it. To change the choice later, use " +
+			"`meho addon set-operations`. " +
 			"The secret goes to stdout only. Use --json to pass the whole " +
 			"answer to a secret store. Requires tenant_admin.",
 		Args:          cobra.ExactArgs(1),
@@ -177,6 +177,7 @@ func printPairResult(cmd *cobra.Command, result *api.PairAddonResult) {
 	w := cmd.OutOrStdout()
 	fmt.Fprintf(w, "paired add-on %q\n", result.Pairing.Name)
 	fmt.Fprintf(w, "  client_id:                    %s\n", result.ClientId)
+	fmt.Fprintf(w, "  service_account_sub:          %s\n", formatLoginSub(result.Pairing.ServiceAccountSub))
 	fmt.Fprintf(w, "  negotiated_contract_version:  %d\n", result.NegotiatedContractVersion)
 	fmt.Fprintf(w, "  client_secret:                %s\n", result.ClientSecret)
 	fmt.Fprintln(w, secretNote)

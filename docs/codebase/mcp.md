@@ -2020,6 +2020,7 @@ These synthetic connectors follow this mould (natural key
 | `spaces-records-1.x` | `spaces.assign`, `spaces.unassign`, `spaces.reassign`, `spaces.member.disable`, `spaces.overview`, `spaces.drift` | (dispatch-only; `spaces.assign` is `caution` + `requires_approval`, the other three writes are `dangerous` + `requires_approval`, and all four need `tenant_admin`; the overview and the drift check are `safe` reads) | #4933 |
 | `inventory-1.x` | `inventory.export` | (dispatch-only; a `safe` read that turns stored or inline inventories into a file in a named format) | #5218 |
 | `tools-admin-1.x` | `tools.sign_out` | (dispatch-only; `dangerous` + `requires_approval`, every call waits for approval, needs `tenant_admin`; a tenant admin signs out one tool of another person, `meho admin tools sign-out`) | #6303 |
+| `addon-registry-1.x` | `addon.set_operations` | (dispatch-only; `dangerous` + `requires_approval`, a change of rights: every call waits and only an Admin approves it in the web console; only a person with the `operator` role or higher asks; turns the operations access of a paired add-on on or off, `meho addon set-operations`) | — |
 
 **Per-op role floor.** `targets.register`, `targets.update`, the four `spaces.*` writes, the five `topology.*`
 writes and `tools.sign_out` (`tools-admin-1.x`) need the `tenant_admin` role from a person, the same as their

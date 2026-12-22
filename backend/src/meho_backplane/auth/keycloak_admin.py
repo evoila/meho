@@ -216,6 +216,39 @@ def _agent_protocol_mappers(
     return mappers
 
 
+def _tenant_role_mapper(resp: httpx.Response) -> dict[str, Any]:
+    """The one hardcoded ``tenant_role`` mapper in a client's list of protocol mappers.
+
+    Every mapper that writes the ``tenant_role`` claim counts. None, more
+    than one, or one of another type raises :class:`KeycloakAdminError`, and
+    so does an answer that is not a list of mappers.
+    """
+    try:
+        mappers: Any = resp.json()
+    except ValueError as exc:
+        raise KeycloakAdminError("Keycloak protocol mapper list is not JSON") from exc
+    if not isinstance(mappers, list) or not all(isinstance(entry, dict) for entry in mappers):
+        raise KeycloakAdminError("Keycloak protocol mapper list has an unknown shape")
+    found = [
+        entry
+        for entry in mappers
+        if isinstance(entry.get("config"), dict)
+        and entry["config"].get("claim.name") == "tenant_role"
+    ]
+    if len(found) != 1:
+        raise KeycloakAdminError(
+            f"Keycloak client has {len(found)} mappers for tenant_role; expected exactly one"
+        )
+    mapper: dict[str, Any] = found[0]
+    if (
+        mapper.get("protocolMapper") != "oidc-hardcoded-claim-mapper"
+        or not isinstance(mapper.get("id"), str)
+        or not mapper["id"]
+    ):
+        raise KeycloakAdminError("Keycloak tenant_role mapper is not the one MEHO made")
+    return mapper
+
+
 def _client_create_representation(
     *,
     client_id: str,
@@ -781,6 +814,58 @@ class KeycloakAdminClient:
             raise KeycloakClientNotFoundError(f"Keycloak client {keycloak_internal_id!r} not found")
         if put_resp.status_code not in (200, 204):
             raise KeycloakAdminError(f"Keycloak {what} PUT failed: HTTP {put_resp.status_code}")
+
+    async def set_client_tenant_role(self, keycloak_internal_id: str, tenant_role: str) -> None:
+        """Set the ``tenant_role`` claim that new tokens of the client carry.
+
+        Reads the client's protocol mappers, changes the value of the one
+        hardcoded-claim mapper :meth:`create_client` made for ``tenant_role``,
+        and writes that mapper back. Nothing else of the client changes: the
+        login, its secret and its other mappers stay. A token issued before
+        the change keeps the old role until it ends.
+
+        Raises
+        ------
+        KeycloakClientNotFoundError
+            The client, or the mapper between the read and the write, is gone.
+        KeycloakAdminError
+            Any other failure, and a client that does not have exactly one
+            hardcoded mapper for ``tenant_role``: then MEHO cannot tell which
+            role the tokens carry, so it writes nothing.
+        """
+        assert self._http is not None
+        assert self._token
+        url = f"{self._admin_url}/clients/{keycloak_internal_id}/protocol-mappers/models"
+        try:
+            resp = await self._http.get(url, headers=self._auth_headers())
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak set_client_tenant_role GET network error: {type(exc).__name__}"
+            ) from exc
+        if resp.status_code == 404:
+            raise KeycloakClientNotFoundError(f"Keycloak client {keycloak_internal_id!r} not found")
+        if resp.status_code != 200:
+            raise KeycloakAdminError(
+                f"Keycloak set_client_tenant_role GET failed: HTTP {resp.status_code}"
+            )
+        mapper = _tenant_role_mapper(resp)
+        mapper["config"] = {**mapper["config"], "claim.value": tenant_role}
+        try:
+            put_resp = await self._http.put(
+                f"{url}/{quote(mapper['id'], safe='')}",
+                content=json.dumps(mapper),
+                headers={**self._auth_headers(), "Content-Type": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            raise KeycloakAdminError(
+                f"Keycloak set_client_tenant_role PUT network error: {type(exc).__name__}"
+            ) from exc
+        if put_resp.status_code == 404:
+            raise KeycloakClientNotFoundError(f"Keycloak client {keycloak_internal_id!r} not found")
+        if put_resp.status_code not in (200, 204):
+            raise KeycloakAdminError(
+                f"Keycloak set_client_tenant_role PUT failed: HTTP {put_resp.status_code}"
+            )
 
     async def delete_client(self, keycloak_internal_id: str) -> None:
         """Delete the Keycloak client identified by *keycloak_internal_id*.

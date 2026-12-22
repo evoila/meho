@@ -34,7 +34,7 @@ One login can be in several tenants. MEHO then works in one current tenant, and 
 
 ## `meho addon`
 
-Manage add-on pairings (pair / list / show / unpair)
+Manage add-on pairings (pair / list / show / set-operations / unpair)
 
 ```
 meho addon
@@ -65,6 +65,19 @@ meho addon pair <name> [flags]
 - `--min-backplane-version` — oldest MEHO contract version the add-on accepts (required)
 - `--operations` — let the add-on use operations (its login gets the operator role)
 - `--owner-sub` — OIDC sub of the pairing's owner (defaults to the caller)
+
+### `meho addon set-operations`
+
+Ask to turn a paired add-on's access to operations on or off (waits for an Admin)
+
+```
+meho addon set-operations <name> (--on | --off) [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the answer as JSON, with the approval request id, instead of the human summary
+- `--off` — take the add-on's access to operations away
+- `--on` — let the add-on use operations
 
 ### `meho addon show`
 

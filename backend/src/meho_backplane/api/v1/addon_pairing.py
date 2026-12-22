@@ -29,6 +29,12 @@ Route inventory
 * ``DELETE /api/v1/addons/pairings/{name}`` — unpair. 204 on success; 404
   when absent; 503/502 on Keycloak admin failure. Role: ``tenant_admin``,
   and a person only (403 ``human_principal_required`` for a machine login).
+* ``PUT /api/v1/addons/pairings/{name}/operations-access`` — ask to turn the
+  operations access of a paired add-on on or off, on the same login. It never
+  changes anything at once: it waits for approval as ``addon.set_operations``
+  (202 with the approval request id), and only an Admin approves it, in the web
+  console. 404 when absent / cross-tenant. Role: ``operator``, and a person
+  only (403 ``human_principal_required`` for a machine login).
 * ``POST /api/v1/addons/pairings/{name}/heartbeat`` — the paired add-on
   reports liveness (stamps ``last_seen_at``). Requires a **service**
   principal (403 otherwise); 404 when the add-on is not paired.
@@ -45,8 +51,13 @@ from typing import Annotated, Final
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi import status as http_status
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
+from meho_backplane.api.v1._wait_for_approval import (
+    AWAITING_APPROVAL_RESPONSES,
+    WriteAwaitingApproval,
+    dispatch_rest_write,
+)
 from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminError,
     KeycloakAdminNotConfiguredError,
@@ -65,6 +76,7 @@ from meho_backplane.operations.addon_pairing_schemas import (
     PairAddonResult,
     PairedAddonListResponse,
     PairedAddonRead,
+    SetOperationsAccessRequest,
 )
 from meho_backplane.operations.addon_step_events import (
     AddonStepEventService,
@@ -97,11 +109,25 @@ def _require_person(operator: Operator = _require_jwt) -> Operator:
     return operator
 
 
+_SET_OPERATIONS_NEEDS_PERSON: Final[str] = (
+    "only a person can ask to change the operations access of an add-on, because it "
+    "changes the rights of a login. A person with the operator role runs "
+    "`meho addon set-operations <name> --on` or `--off` with their own sign-in."
+)
+
+
+def _require_person_for_operations(operator: Operator = _require_jwt) -> Operator:
+    """Refuse a service, agent or runner login before the route runs."""
+    ensure_human_principal(operator, remediation=_SET_OPERATIONS_NEEDS_PERSON)
+    return operator
+
+
 _OP_IDS: Final[dict[str, str]] = {
     "list": "addon.list",
     "show": "addon.show",
     "pair": "addon.pair",
     "unpair": "addon.unpair",
+    "set_operations": "addon.set_operations",
     "heartbeat": "addon.heartbeat",
     "events": "addon.events",
 }
@@ -239,6 +265,51 @@ async def unpair_addon(
             detail="addon_not_paired",
         )
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+
+
+@router.put(
+    "/{name}/operations-access",
+    response_model=WriteAwaitingApproval,
+    status_code=http_status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(_require_person_for_operations)],
+    responses=AWAITING_APPROVAL_RESPONSES,
+)
+async def set_operations_access(
+    name: Annotated[str, Path()],
+    payload: SetOperationsAccessRequest,
+    operator: Operator = _require_operator,
+) -> JSONResponse:
+    """Ask to turn the operations access of a paired add-on on or off.
+
+    The add-on keeps its login, its secret, its read limits, its standing
+    grants and its open requests. Nothing changes until an Admin approves the
+    request in the web console (202 with the approval request id). An add-on
+    that is not paired in the caller's tenant answers 404, and no request is
+    made.
+    """
+    # Imported here: the connector package imports the dispatcher.
+    from meho_backplane.connectors.addon.ops import (
+        ADDON_REGISTRY_CONNECTOR_ID,
+        ADDON_SET_OPERATIONS_OP_ID,
+    )
+
+    structlog.contextvars.bind_contextvars(
+        audit_op_id=_OP_IDS["set_operations"],
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_addon_name=name,
+    )
+    if await AddonPairingService().get(operator.tenant_id, name) is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail="addon_not_paired",
+        )
+    return await dispatch_rest_write(
+        operator,
+        connector_id=ADDON_REGISTRY_CONNECTOR_ID,
+        op_id=ADDON_SET_OPERATIONS_OP_ID,
+        params={"name": name, "operations_access": payload.operations_access},
+    )
 
 
 @router.post("/{name}/heartbeat", response_model=PairedAddonRead)

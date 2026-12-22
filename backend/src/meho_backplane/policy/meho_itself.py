@@ -5,7 +5,7 @@
 
 An operation of one of these connectors works on MEHO: its policy, its
 secret store, its tool logins, its targets, its topology, its spaces, its
-audit log, its inventory. It counts as high risk in every call, with or
+audit log, its inventory, its add-ons. It counts as high risk in every call, with or
 without a target (:func:`~meho_backplane.policy.level.level_in_force`).
 
 The list is closed. A new connector of MEHO itself is added here by hand.
@@ -22,6 +22,7 @@ __all__ = ["MEHO_OWN_CONNECTORS"]
 #: The wire connector ids (``<impl_id>-<version>``) of MEHO's own connectors.
 MEHO_OWN_CONNECTORS: Final[frozenset[str]] = frozenset(
     {
+        "addon-registry-1.x",
         "audit-integrity-1.x",
         "inventory-1.x",
         "policy-registry-1.x",

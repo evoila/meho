@@ -13,8 +13,10 @@ token of an old login after the same name is paired anew.
 
 * Every paired add-on reaches :data:`ADDON_ROUTES`: its own pairing routes
   and ``GET /api/v1/health/live``.
-* An add-on paired with operations access also reaches
-  :data:`ADDON_OPERATIONS_ROUTES`.
+* An add-on with operations access also reaches
+  :data:`ADDON_OPERATIONS_ROUTES`. The choice is made at pairing and can be
+  changed later; the stored choice is read on every call, so a change to "no
+  operations" closes these routes at once.
 * Every other route answers 403. The list is default-deny: a route added
   later is closed to an add-on until someone puts it on the list.
 
@@ -71,7 +73,7 @@ ADDON_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
     }
 )
 
-#: Routes only an add-on paired with operations access reaches.
+#: Routes only an add-on with operations access reaches.
 ADDON_OPERATIONS_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
     {
         # Health with the secret store check; the role check of the route stays.
@@ -112,7 +114,8 @@ ADDON_OPERATIONS_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
 
 NO_OPERATIONS_CODE: Final[str] = "insufficient_role"
 NO_OPERATIONS_MESSAGE: Final[str] = (
-    "This login has no access to operations. Pair the add-on again with operations access."
+    "This login has no access to operations. A person can ask for it with "
+    "`meho addon set-operations <name> --on`; an Admin approves the request."
 )
 UNPAIRED_CODE: Final[str] = "addon_login_not_paired"
 UNPAIRED_MESSAGE: Final[str] = (

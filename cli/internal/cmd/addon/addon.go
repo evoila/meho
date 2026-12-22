@@ -6,12 +6,15 @@
 // add-on. Pairing gives the add-on its own login to MEHO: a client id and a
 // client secret. MEHO shows the secret only once.
 //
-// The four verbs wrap the operator routes in
+// The five verbs wrap the operator routes in
 // `backend/src/meho_backplane/api/v1/addon_pairing.py`:
 //
 //   - `meho addon pair <name>` — POST /api/v1/addons/pairings. Role: tenant_admin.
 //   - `meho addon list` — GET /api/v1/addons/pairings. Role: operator.
 //   - `meho addon show <name>` — GET /api/v1/addons/pairings/{name}. Role: operator.
+//   - `meho addon set-operations <name>` — PUT
+//     /api/v1/addons/pairings/{name}/operations-access. Role: operator; an
+//     Admin approves the request.
 //   - `meho addon unpair <name>` — DELETE /api/v1/addons/pairings/{name}. Role: tenant_admin.
 //
 // The package copies the shape of `meho runner-principal`: the typed
@@ -39,18 +42,19 @@ import (
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "addon",
-		Short: "Manage add-on pairings (pair / list / show / unpair)",
+		Short: "Manage add-on pairings (pair / list / show / set-operations / unpair)",
 		Long: "Manage the pairings between MEHO and its add-ons. An add-on is " +
 			"a separate product that works with MEHO, for example the " +
 			"automation add-on. Pairing gives the add-on its own login to " +
 			"MEHO: a client id and a client secret. MEHO shows the secret " +
-			"only once. pair and unpair need the tenant_admin role; list and " +
-			"show need the operator role. Pairing health is part of " +
+			"only once. pair and unpair need the tenant_admin role; list, " +
+			"show and set-operations need the operator role. Pairing health is part of " +
 			"`meho status --json`.",
 	}
 	cmd.AddCommand(newPairCmd())
 	cmd.AddCommand(newListCmd())
 	cmd.AddCommand(newShowCmd())
+	cmd.AddCommand(newSetOperationsCmd())
 	cmd.AddCommand(newUnpairCmd())
 	return cmd
 }
@@ -133,10 +137,12 @@ func renderRequestError(
 }
 
 // Role advice for a 403, per verb. pair and unpair are tenant_admin
-// actions; list and show are operator reads.
+// actions; list and show are operator reads. An operator asks for
+// set-operations, and an Admin approves it.
 const (
-	adminRoleAdvice    = "pair and unpair need the tenant_admin role"
-	operatorRoleAdvice = "list and show need the operator role"
+	adminRoleAdvice         = "pair and unpair need the tenant_admin role"
+	operatorRoleAdvice      = "list and show need the operator role"
+	setOperationsRoleAdvice = "set-operations needs a person with the operator role"
 )
 
 // renderHTTPStatus turns a non-success answer into a structured error.
@@ -233,6 +239,15 @@ func formatLastSeen(t *time.Time) string {
 	return formatTime(*t)
 }
 
+// formatLoginSub renders the sub of the add-on's login. Read limits and
+// standing grants are set for it. A very old pairing has none stored.
+func formatLoginSub(sub *string) string {
+	if sub == nil || *sub == "" {
+		return "not stored"
+	}
+	return *sub
+}
+
 // printPairingFields renders every field of one pairing.
 func printPairingFields(w io.Writer, e *api.PairedAddonRead) {
 	if e == nil {
@@ -242,6 +257,7 @@ func printPairingFields(w io.Writer, e *api.PairedAddonRead) {
 	fmt.Fprintf(w, "  tenant_id:                    %s\n", e.TenantId.String())
 	fmt.Fprintf(w, "  name:                         %s\n", e.Name)
 	fmt.Fprintf(w, "  keycloak_client_id:           %s\n", e.KeycloakClientId)
+	fmt.Fprintf(w, "  service_account_sub:          %s\n", formatLoginSub(e.ServiceAccountSub))
 	fmt.Fprintf(w, "  owner_sub:                    %s\n", e.OwnerSub)
 	fmt.Fprintf(w, "  contract_version:             %d\n", e.ContractVersion)
 	fmt.Fprintf(w, "  addon_contract_version:       %d\n", e.AddonContractVersion)

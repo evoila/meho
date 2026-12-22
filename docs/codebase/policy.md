@@ -519,8 +519,8 @@ mark of the call's target (`is_high_risk`).
    logins. So only an Admin or a Platform Admin approves them, also for a
    target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
-   connector whose handlers live in one of eight packages under
-   `meho_backplane.connectors` is missing from the list: `audit`,
+   connector whose handlers live in one of nine packages under
+   `meho_backplane.connectors` is missing from the list: `addon`, `audit`,
    `inventory` (without its inventory sources of vendor systems), `policy`,
    `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
    MEHO itself must be added to the package list of that test too.

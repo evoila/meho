@@ -3539,9 +3539,17 @@ fails when that job did not succeed on such a run.
 1-3" in the `changes` job (`scripts/ci/pick_pr_hosted.sh`) writes
 `pr_hosted=on` only when all of these hold: the variable is exactly `on`,
 the event is `pull_request` from this repository (not a fork), it is the
-first attempt of the run, and all six shards really run (not docs-only, a
-backend change, not a one-connector run, not a test map run). Every doubt
-gives today's pool. Its notice says why.
+first attempt of the run, all six shards really run (not docs-only, a
+backend change, not a one-connector run, not a test map run), and at most
+`max_hosted_waiting` (3) jobs wait for a GitHub-hosted runner in the
+open-run job lists that `scripts/ci/pick_second_site.sh` already read.
+`pick_pr_hosted.sh` makes no extra GitHub API reads of its own (so total
+reads per pick stay capped at 16 with all switches on): if the runner-site
+pick did not run, read no open `ci.yml` runs, stopped early or hit the
+8-run read cap before reading every open `ci.yml` run, or hit a read error,
+`pr_hosted` stays empty (today's pool).
+With the switch off, `pick_pr_hosted.sh` exits immediately with no read.
+Every doubt gives today's pool. Its notice says why.
 
 **Which shard runs where.**
 
@@ -3558,8 +3566,11 @@ gives today's pool. Its notice says why.
 
 "Second site on" means that the pick of the run said `on`. When the site
 is switched on but the pick says today's pool (for example, more than 3
-jobs already wait there), the run is in the "second site off" row. The
-third site and the extra shards of the sites change this table: a shard
+jobs already wait there), the run is in the "second site off" row. At
+least one runner site (`MEHO_CI_SECOND_SITE` or `MEHO_CI_THIRD_SITE`) must
+be switched on and pass its smoke check so `pick_second_site.sh` reads the
+open `ci.yml` job lists; otherwise `pr_hosted` stays empty (today's pool).
+The third site and the extra shards of the sites change this table: a shard
 that a site takes does not run here. The full table is under "Third runner
 site".
 
@@ -3585,7 +3596,10 @@ slots; this switch moves none of them. With the switch on, the shards that
 still run on our heavy pool wait for it as before: shards 4-6 when the
 second site is off, shards 1 and 4 when it is on.
 
-**Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`.
+**Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`. At
+least one runner site (`MEHO_CI_SECOND_SITE` or `MEHO_CI_THIRD_SITE`) must
+also be switched on and pass its smoke check so `pick_second_site.sh`
+reads the open `ci.yml` job lists that `pick_pr_hosted.sh` reuses.
 
 **Switch off (the way back).** Set it to any other value, or delete it. The
 next run puts shards 1-3 back on our heavy pool. Shards 4-6 run on our

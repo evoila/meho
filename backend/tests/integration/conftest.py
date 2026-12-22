@@ -474,7 +474,7 @@ async def pg_engine(integration_env: None, async_pg_url: str) -> AsyncIterator[N
         await conn.execute(
             text(
                 "TRUNCATE TABLE agent_announcement, agent_announcement_sequence, "
-                "approval_execution_payload, "
+                "approval_chatops_channel, approval_execution_payload, "
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_enroll_refusal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "
@@ -551,7 +551,7 @@ async def pg_engine_empty_tenant(
         await conn.execute(
             text(
                 "TRUNCATE TABLE agent_announcement, agent_announcement_sequence, "
-                "approval_execution_payload, "
+                "approval_chatops_channel, approval_execution_payload, "
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_enroll_refusal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "

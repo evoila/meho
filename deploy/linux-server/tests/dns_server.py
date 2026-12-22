@@ -10,6 +10,7 @@ reply. The functions below build the parts of a reply (RFC 1035, section
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 import struct
 import threading
@@ -120,9 +121,10 @@ def start_dns_servers(test: unittest.TestCase, *replies: Reply) -> list[FakeDnsS
     """One server for each reply function, on 127.0.0.1, 127.0.0.2 and so on,
     all on the same free port. They stop at the end of the test."""
     servers: list[FakeDnsServer] = []
-    for number, reply in enumerate(replies, start=1):
+    for number, reply in enumerate(replies):
+        address = str(ipaddress.IPv4Address("127.0.0.1") + number)
         port = servers[0].port if servers else 0
-        server = FakeDnsServer(reply, f"127.0.0.{number}", port)
+        server = FakeDnsServer(reply, address, port)
         test.addCleanup(server.close)
         servers.append(server)
     return servers

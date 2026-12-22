@@ -3696,8 +3696,7 @@ a session.</p>
   project, app, start and end time, state (<code>open</code>, <code>ended</code> or
   <code>unfinished</code>) and the file hashes;</li>
 <li>one audit row for each upload, read and delete;</li>
-<li>with the switch <code>AUDIT_SESSION_LINKS</code> on: the links from MEHO's audit
-  log to the session (see "From an audit row to its session" below).</li>
+<li>the links from MEHO's audit log to the session (see "From an audit row to its session" below).</li>
 </ul>
 <p>MEHO never keeps:</p>
 <ul>
@@ -4019,9 +4018,6 @@ use the session routes.</p>
 <p>Every call sees only the caller's tenant. A session of another tenant
 answers <code>404 session_not_found</code>.</p>
 <h2 id="from-an-audit-row-to-its-session">From an audit row to its session<a class="headerlink" href="#from-an-audit-row-to-its-session" title="Permanent link">&para;</a></h2>
-<p>This part works only with the switch <code>AUDIT_SESSION_LINKS</code> set to <code>true</code>
-(off by default). With it off, MEHO stores no links and its answers do not
-change.</p>
 <p>At upload time MEHO finds the audit rows of the session's MEHO calls:</p>
 <ul>
 <li>an MCP call: the same person, the same tool and the same arguments,

@@ -5540,6 +5540,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Audit rows always link to their uploaded agent session. <code>AUDIT_SESSION_LINKS</code> is gone. MEHO no longer reads it; at start it writes a <code>removed_install_variable</code> warning when it is still set.</td>
+<td>Remove <code>AUDIT_SESSION_LINKS</code> from <code>extraEnv</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Check events (<code>check.sensor.changed</code>, <code>check.dashboard.changed</code>, <code>check.sensor.parked</code>) can always start a scheduled agent trigger that an admin set up for them; <code>CHECKS_AGENT_EVENTS</code> is gone.</td>
 <td>Remove <code>CHECKS_AGENT_EVENTS</code> from <code>extraEnv</code> if you set it previously.</td>
 </tr>
@@ -5557,6 +5562,11 @@ Rows of the next release are in this table at once.</p>
 <td><strong>v0.53.0</strong></td>
 <td>Database step <code>0215</code> checks every table with a foreign key to <code>tenant</code> (across all schemas on PostgreSQL) or a <code>tenant_id</code> / <code>*_tenant_id</code> column in the current schema to see whether the legacy first-site tenant (<code>rdc-internal</code>, created by step <code>0018</code>) holds any data: if it holds zero rows, the row is removed so fresh and unused installs do not carry it; if it holds one row or more, the tenant and all of its data are left untouched.</td>
 <td>Run database migrations as usual during the upgrade while no writers are creating new rows for <code>rdc-internal</code>. Check the migration log for <code>0215 first-site tenant</code> to see whether the row was removed or kept.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
+<td>When request counting is on (<code>REQUEST_USAGE_RETENTION_DAYS</code> is set), routine REST and MCP requests no longer write a <code>legacy_request</code> audit row: the request counting record holds them. The request counting record is written after the answer is sent; when that write fails, it is logged and dropped, so a routine request can leave no record. Changes and refusals still write their audit row before the answer. With request counting off, every request still writes its <code>legacy_request</code> row. <code>AUDIT_WRAPPER_ROWS_RETIRED</code> is gone. <code>KEEP_SEARCH_QUESTION_TEXT</code> replaces <code>OPERATION_SEARCH_STORE_QUERY_TEXT</code> and <code>DOCS_DEBUG_LOG_QUERY_TEXT</code>. MEHO no longer reads the three old variables; at start it writes a <code>removed_install_variable</code> warning for each one that is still set.</td>
+<td>Read routine requests from the request counting records. Remove <code>AUDIT_WRAPPER_ROWS_RETIRED</code> from <code>extraEnv</code>. If you set one of the two search-text variables, rename it to <code>KEEP_SEARCH_QUESTION_TEXT</code>.</td>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>

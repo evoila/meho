@@ -35,8 +35,9 @@ VERSION = "v9.8.0"
 RUN = "https://github.com/evoila/meho/actions/runs/123"
 GRID = "tests/test_policy_doors_grid.py"
 CELL = "test_each_cell_through_each_door[safe-person-Reader-console_call-L24]"
-SECRET = "made-up-secret-7f3a"
-FAILED = f"<failure message='{SECRET}'>{SECRET}</failure>"
+# Made-up failure marker; must never reach the written page or script output.
+FAILURE_MARKER = "made-up-marker-7f3a"
+FAILED = f"<failure message='{FAILURE_MARKER}'>{FAILURE_MARKER}</failure>"
 
 
 def operation(op_id: str = "box.read", **change: Any) -> dict[str, Any]:
@@ -169,7 +170,7 @@ class PageTests(unittest.TestCase):
         self.assertIn(f"`{GRID}::{CELL}` failed", page)
         self.assertIn("more cells can differ", page)
         self.assertIn("owner's word", page)
-        self.assertNotIn(SECRET, page + out)
+        self.assertNotIn(FAILURE_MARKER, page + out)
 
     def test_an_error_and_a_skipped_cell_are_differences(self) -> None:
         for result, says in (("<error/>", "failed"), ("<skipped/>", "was skipped")):
@@ -189,7 +190,21 @@ class PageTests(unittest.TestCase):
 
     def test_a_broken_or_empty_junit_file_stops_the_script(self) -> None:
         path = self.junit / f"{script.ARTIFACT}1" / script.JUNIT_FILE
-        for text, says in (("<testsuites><tes", "cannot read"), ("<testsuites/>", "no test")):
+        dtd_bomb = (
+            '<!DOCTYPE testsuites [<!ENTITY x "boom">]>'
+            '<testsuites><testsuite><testcase file="a" name="b">&x;</testcase></testsuite>'
+            "</testsuites>"
+        )
+        bare_dtd = (
+            "<!DOCTYPE testsuites [<!ELEMENT testsuites ANY>]>"
+            '<testsuites><testsuite><testcase file="a" name="b"/></testsuite></testsuites>'
+        )
+        for text, says in (
+            ("<testsuites><tes", "cannot read"),
+            ("<testsuites/>", "no test"),
+            (dtd_bomb, "DTDForbidden"),
+            (bare_dtd, "DTDForbidden"),
+        ):
             with self.subTest(text=text):
                 path.write_text(text)
                 self.assert_no_page(says)
@@ -205,7 +220,7 @@ class PageTests(unittest.TestCase):
         self.cases[0].append(("tests/test_other.py", "test_other", FAILED))
         self.write_junit()
         out = self.assert_no_page("Other tests failed: `tests/test_other.py::test_other`")
-        self.assertNotIn(SECRET, out)
+        self.assertNotIn(FAILURE_MARKER, out)
 
     def test_an_operation_below_the_rule_table_is_named(self) -> None:
         runs = {"person": "run", "personal_agent": "wait", "service_agent": "wait"}

@@ -25,7 +25,7 @@ has no file, when a file cannot be read, when a listed cell test file has no
 result, and when a test that is no cell test failed: CI stops a shard at its
 first failed test, so the cells after it did not run.
 
-Usage, from the root of the repository (docs/RELEASING.md, step 1)::
+Usage, from the root of the repository (docs/RELEASING.md, step 1b)::
 
     gh run download <run-id> --repo evoila/meho \\
       --pattern 'python-unit-shard-junit-*' --dir <junit-dir>
@@ -47,12 +47,14 @@ import json
 import re
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = "backend/tests/policy_plan/plan_tables.yaml"
@@ -190,8 +192,8 @@ def read_cells(folder: Path) -> Cells:
     others: list[str] = []
     for path in _junit_files(folder):
         try:
-            cases = list(ET.parse(path).getroot().iter("testcase"))
-        except (ET.ParseError, OSError) as exc:
+            cases = list(ElementTree.parse(path, forbid_dtd=True).getroot().iter("testcase"))
+        except (ElementTree.ParseError, DefusedXmlException, OSError) as exc:
             raise PageError(f"cannot read {path}: {type(exc).__name__}") from exc
         if not cases:
             raise PageError(f"{path} holds no test result")
@@ -281,8 +283,8 @@ def _plan_writer() -> ModuleType:
 
 def plan_tables(path: Path) -> list[str]:
     """The plan's tables as Markdown lines."""
-    writer = _plan_writer()
     try:
+        writer = _plan_writer()
         plan = writer.load_plan(path)
         lines: list[str] = []
         for name, block in writer.render_blocks(plan).items():
@@ -291,6 +293,8 @@ def plan_tables(path: Path) -> list[str]:
         for row in plan["rule_table"]:
             level = f"`{row['level']}`" if "level" in row else "none of its own"
             lines.append(f"| `{row['rule']}` | {level} | {row['fits']} |")
+    except PageError:
+        raise
     except Exception as exc:  # any shape the writer cannot show means no page
         raise PageError(f"cannot read the plan in {path}: {type(exc).__name__}: {exc}") from exc
     return lines

@@ -1163,6 +1163,18 @@ text as the import refusal. The entries are data: no call reads them
   operation (`operation_policy_override`), made after the plan. The run
   plans again, so the floors and conflict checks still use the policy of
   that moment; only the diff the approver saw can be out of date.
+- One process makes one plan at a time (`_MAX_PLANS_AT_ONCE` in
+  `policy/service.py`). The preview, the import, `validate`, each opened
+  approval window of an import, the approve click and the run all make a
+  plan, and each plan loads every operation the tenant can see. The others
+  wait in `build_plan`, before their first read. Without the limit, ten
+  windows opened at once with 9,213 made-up operations went from about 430 MB
+  to 3,700 MB of memory; with it the peak is about 830 MB, below the chart's default
+  limit of 1 GiB. The last window is ready at about the same time either
+  way, because a plan is mostly CPU work in one thread. A plan that hangs
+  holds up the other plans of its process. Code that runs inside a plan must
+  not call `build_plan`: it would wait for itself. The approve click still
+  makes a new plan and compares it with the card.
 - The same file twice, or a file with the same meaning, is "No change.":
   nothing waits, and no version is written. So is the file that
   `export_policy` wrote, for each scope: a tenant's file

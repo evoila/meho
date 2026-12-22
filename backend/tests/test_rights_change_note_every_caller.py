@@ -73,10 +73,7 @@ from tests.test_rights_change_console_run import (
 
 _ASKER = "console-rights-admin"
 _OTHER_ADMIN = "another-admin"
-_GUIDE = (
-    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
-    "#changes-of-rights-need-another-admin"
-)
+_GUIDE = "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights"
 #: The whole note, word for word.
 _NOTE = (
     "A platform admin must approve this change. It is in MEHO's own login realm, in "

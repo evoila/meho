@@ -736,7 +736,8 @@ implementations. `NewTokenStore` picks the backend at runtime:
 Every file the CLI writes for one person only goes through
 `internal/privatefile`: the token file, the config file, the
 migration marker, `settings export --out`, `targets export --out`,
-`dashboard export`, `policy export`, `sessions get`, the receipt of
+`dashboard export`, `policy export`, `sessions get`, the text that
+`conventions edit` opens in the editor, the receipt of
 `sessions push` (`meho-receipt.json`) and
 `connector ingest --save-converted`.
 
@@ -757,6 +758,9 @@ migration marker, `settings export --out`, `targets export --out`,
   kind of file (a named pipe, or a device such as `/dev/stdout`) gives
   an error and nothing is changed. The export commands then say that
   leaving out `--out` (or `--output`) prints the file to standard output.
+- An export command refuses `--out ""` (or `--output ""`) before it calls
+  MEHO (`privatefile.CheckOutFlag`), so a script with an unset variable
+  does not print the file into a log.
 - A link at `path` is checked through to its target. The write goes on
   when the target does not exist. Any other failure of that check (for
   example a target in a folder the person may not search) gives an

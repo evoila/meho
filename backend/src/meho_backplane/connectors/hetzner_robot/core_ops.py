@@ -357,17 +357,18 @@ ROBOT_CORE_GROUPS: Final[tuple[RobotCoreGroup, ...]] = (
 )
 
 
-#: What the agent gets back from a vSwitch membership write, per login kind
-#: (the safety floor in :mod:`.ingest_safety` makes both writes ``dangerous``
-#: + ``requires_approval``; ``auth/permissions.py`` refuses a ``dangerous`` op
-#: for an agent without an explicit permission).
+#: What the caller gets back from a vSwitch membership write (the safety floor
+#: in :mod:`.ingest_safety` makes both writes ``dangerous`` +
+#: ``requires_approval``; ``auth/permissions.py`` refuses every call of an
+#: agent that no grant covers; the one approve rule decides who may approve).
 _VSWITCH_APPROVAL_NOTE: Final[str] = (
-    "This change WAITS FOR A HUMAN APPROVAL. A human or service login gets "
-    "status awaiting_approval, and a second person must approve: the person "
-    "who asked cannot approve it. An agent needs an explicit permission for "
-    "this op. Without it the call is refused (status denied): ask a human to "
-    "run it instead of retrying. With it the call also returns "
-    "awaiting_approval."
+    "This change WAITS FOR A HUMAN APPROVAL. The call returns status "
+    "awaiting_approval and runs when a person approves it: wait for that, and "
+    "do not send the call again. MEHO's approve rule decides who may approve; "
+    "it can be the person who asked, never an agent. An agent also needs a "
+    "grant that covers this op. Without one, or when the grant says deny, the "
+    "call is refused (status denied) and nothing waits: ask a person for the "
+    "grant instead of retrying."
 )
 
 

@@ -43,7 +43,7 @@ const inOrderHelp = "With --filter-work-ref REF --in-order, approve takes every 
 	"and at any refusal (for example you sent the request yourself). " +
 	"Then it exits non-zero and names the step that stopped it and the " +
 	"steps it did not run.\n\n" +
-	"At each pending step it shows what the step does (the operation, " +
+	"At each pending step it shows the server and what the step does (the operation, " +
 	"the connector and its version, the target, the risk level and the " +
 	"parameters) and asks you about it. Type yes to approve that one " +
 	"step and go on; anything else stops the run. The run stops at a " +
@@ -451,7 +451,7 @@ func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestVi
 	if requesterRuns := requesterRunsFor(step.ID, detail); requesterRuns != "" {
 		runs = "Approving it runs nothing. " + requesterRuns
 	}
-	showRequest(w, fmt.Sprintf("Step %d of %d is %s. %s", step.Step, r.total, output.SafeText(level), runs), detail)
+	showRequest(w, fmt.Sprintf("Step %d of %d is %s. %s", step.Step, r.total, output.SafeText(level), runs)+serverLine(r.backplaneURL), detail)
 	if !askYes(r.in, w, fmt.Sprintf("Type yes to approve step %d and go on. Anything else stops here: ", step.Step)) {
 		return "you did not type yes for this step", nil
 	}

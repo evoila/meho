@@ -293,3 +293,72 @@ async def test_the_audit_row_names_an_operation_with_no_stored_answers(
     assert await _mark() is None
     [audit] = await _changed_answers_audit()
     assert {change["op_id"] for change in audit.payload["changes"]} == {_PUT}
+
+
+@pytest.mark.asyncio
+async def test_the_pack_mark_goes_when_a_later_overlay_stops_naming_an_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve_catalog(monkeypatch, _overlay())
+    await _import(
+        ("items.yaml", _ITEMS),
+        ("things.yaml", _THINGS),
+        llm=[_PROPOSE, json.dumps({_LIST: "items", _PUT: "items"})],
+    )
+    assert await _mark() == _PACK
+
+    _serve_catalog(
+        monkeypatch,
+        _CATALOG_HEAD
+        + "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items", effect="read"),
+    )
+    await _import(("items.yaml", _ITEMS))
+
+    assert await _mark() is None
+    assert await _changed_answers_audit() == []
+
+
+@pytest.mark.asyncio
+async def test_the_pack_mark_goes_when_a_later_overlay_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve_catalog(monkeypatch, _overlay())
+    await _import(
+        ("items.yaml", _ITEMS),
+        ("things.yaml", _THINGS),
+        llm=[_PROPOSE, json.dumps({_LIST: "items", _PUT: "items"})],
+    )
+    assert await _mark() == _PACK
+
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(("items.yaml", _ITEMS))
+
+    assert await _mark() is None
+    assert await _changed_answers_audit() == []
+
+
+@pytest.mark.asyncio
+async def test_a_persons_mark_stays_when_a_partial_or_empty_overlay_leaves_ops_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import_both_and_confirm()
+    assert await _mark() == "person-7327"
+
+    _serve_catalog(
+        monkeypatch,
+        _CATALOG_HEAD
+        + "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items", effect="read"),
+    )
+    await _import(("items.yaml", _ITEMS))
+
+    assert await _mark() == "person-7327"
+    assert await _changed_answers_audit() == []
+
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(("items.yaml", _ITEMS))
+
+    assert await _mark() == "person-7327"
+    assert await _changed_answers_audit() == []

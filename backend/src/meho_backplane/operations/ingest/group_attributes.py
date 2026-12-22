@@ -173,9 +173,17 @@ class ConfirmNeedsPersonError(Exception):
         )
 
 
+_PACK_CONFIRMER_PREFIX = "pack:"
+
+
 def pack_confirmer(product: str, version: str) -> str:
     """The ``attributes_confirmed_by`` value of a group a pack's catalog row confirmed."""
-    return f"pack:{product}/{version}"
+    return f"{_PACK_CONFIRMER_PREFIX}{product}/{version}"
+
+
+def _is_pack_confirmer(confirmed_by: str | None) -> bool:
+    """True when *confirmed_by* is a connector package's mark, not a person's sign-in id."""
+    return confirmed_by is not None and confirmed_by.startswith(_PACK_CONFIRMER_PREFIX)
 
 
 def facts_from_declared(declared: DeclaredAttributes) -> OperationFacts:
@@ -908,8 +916,9 @@ async def refresh_group_marks(
     import did not bring), the group is not confirmed and waits for a person.
     Otherwise a group is not confirmed when one of its imported operations
     has no stored attributes, joined the group in this import, or was added
-    after the group was confirmed (nobody reviewed it). Every other group
-    keeps its mark.
+    after the group was confirmed (nobody reviewed it), or when the group
+    held a pack mark and the overlay no longer names every imported
+    operation of it. Every other group keeps its mark.
 
     When this step clears a person's mark or gives the group the pack's
     mark in its place, it writes one audit row for the group under the
@@ -942,6 +951,7 @@ async def refresh_group_marks(
         if not rows:
             continue
         before = group.attributes_confirmed_by
+        is_pack_mark = _is_pack_confirmer(before)
         differing = (
             {row.op_id for row in rows if not _pack_answers_in_force(row, overlay)}
             if all(overlay_names(row, overlay) for row in rows)
@@ -953,7 +963,7 @@ async def refresh_group_marks(
             if before != confirmer:
                 group.attributes_confirmed_by = confirmer
                 group.attributes_confirmed_at = now
-        elif differing or unreviewed:
+        elif differing or unreviewed or (differing is None and is_pack_mark):
             group.attributes_confirmed_by = None
             group.attributes_confirmed_at = None
             changes = _answers_of(rows, unreviewed) + [
@@ -965,7 +975,7 @@ async def refresh_group_marks(
                 }
                 for op_id in sorted((differing or set()) - unreviewed)
             ]
-        if before is not None and before != confirmer and group.attributes_confirmed_by != before:
+        if before is not None and not is_pack_mark and group.attributes_confirmed_by != before:
             await _write_cleared_mark_audit(
                 session,
                 connector_id=connector_id,

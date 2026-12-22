@@ -227,11 +227,8 @@ from meho_backplane.operations.approval_script import (
     read_script_page,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.auth.refresh import (
-    load_fresh_session,
-    verify_access_token_with_refresh,
-)
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
 from meho_backplane.ui.routes.approvals.render import (
@@ -363,57 +360,6 @@ _APPROVALS_PATH: Final[str] = "/ui/approvals"
 _require_session = Depends(require_ui_approvals_access)
 #: The bell badge only: every console page loads it, so it never refuses.
 _require_any_session = Depends(require_ui_session)
-
-
-async def _resolve_operator(session: UISessionContext) -> Operator:
-    """Reconstruct the full :class:`Operator` from the BFF session.
-
-    The approval-queue service needs a real :class:`Operator` (it reads
-    ``operator.tenant_role`` for the role gate and ``operator.sub`` for the
-    self-approval guard + the audit + broadcast principal). The
-    :class:`UISessionContext` the middleware hands route handlers carries
-    only ``operator_sub`` / ``tenant_id``, so -- mirroring the corpus
-    surface and :func:`~meho_backplane.ui.auth.middleware.require_ui_admin`
-    -- this loads the decrypted session and presents its (silently
-    refreshed) access token to the chassis JWT chain via
-    :func:`~meho_backplane.ui.auth.refresh.verify_access_token_with_refresh`.
-
-    Raises :class:`fastapi.HTTPException` 401 when the session was revoked /
-    expired between the middleware check and here (the BFF error handler
-    maps the ``ui_session_required`` detail to a login redirect for HTML
-    requests).
-    """
-    decrypted = await load_fresh_session(session.session_id)
-    if decrypted is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="ui_session_required",
-        )
-    settings = get_settings()
-    _refreshed, operator = await verify_access_token_with_refresh(
-        decrypted,
-        expected_audience=settings.keycloak_audience,
-        request_tenant=session.tenant_id,
-    )
-    return operator
-
-
-async def _operator_or_none(session: UISessionContext) -> Operator | None:
-    """Return the session's :class:`Operator`, or ``None`` when it cannot be checked.
-
-    The Pending tab uses it to put the requests this person may approve
-    first. The list pages are open with the session alone, and a list is
-    still useful without that order. So any failed check (a session that
-    ended, a tenant switched in another tab, the sign-in service not
-    reachable) shows the plain order with no "waiting for you" mark,
-    instead of an error. The decision routes keep the strict
-    :func:`_resolve_operator`.
-    """
-    try:
-        return await _resolve_operator(session)
-    except Exception as exc:
-        log.warning("ui_approvals_waiting_order_skipped", error=type(exc).__name__)
-        return None
 
 
 def _is_htmx(request: Request) -> bool:
@@ -770,7 +716,7 @@ async def _render_badge(request: Request, session: UISessionContext) -> HTMLResp
     does not answer) is an error, never a count of 0: an empty queue and
     an unchecked login must not look the same.
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     readable = may_read_approvals(operator)
     context: dict[str, object] = {"pending_count": await _badge_count(session) if readable else 0}
     return get_templates().TemplateResponse(request, "approvals/_badge.html", context)
@@ -898,7 +844,7 @@ async def _build_history_context(
         resolved_order = "oldest"
     else:
         resolved_order = "newest"
-    operator = await _operator_or_none(session) if pending_tab else None
+    operator = await ui_roles.resolve_ui_operator(session) if pending_tab else None
     waiting: set[uuid.UUID] = set()
     if operator is not None:
         rows, has_more, waiting = await _list_pending_waiting_first(
@@ -1214,7 +1160,7 @@ async def _render_detail_modal(
     in place of the Approve button (``approve_needs_sign_in``); the POST
     checks again either way.
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     try:
         (
             approval,
@@ -1258,7 +1204,6 @@ async def _render_detail_modal(
         and not approve_needs_sign_in
         and await touch_from_window(session)
     )
-    from meho_backplane.settings import get_settings
     from meho_backplane.topology.advisory import build_operation_topology_advisory
 
     topology_impact: dict[str, object] | None = None
@@ -1391,7 +1336,7 @@ class DecisionClickRoute(CountedClickRoute):
     """
 
     async def operator_of(self, session: UISessionContext) -> Operator:
-        return await _resolve_operator(session)
+        return await ui_roles.lift_ui_operator(session)
 
     async def refused_answer(
         self,
@@ -1441,7 +1386,7 @@ async def _decide(
     *amend_auth* replaces the note of a failed touch start: the inline
     passkey touch passes the proof of its touch here.
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     try:
         approval = await _commit_decision(
             operator=operator,

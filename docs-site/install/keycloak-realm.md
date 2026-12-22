@@ -213,7 +213,9 @@ the next section says.
 Do not
 run `meho admin keycloak bootstrap-clients` for this: on an existing
 realm it also rewrites the `meho-cli` and `meho-mcp` clients and their
-tenant and role mappers. Use it only for a new realm. On a new realm,
+tenant and role mappers. Use it only for a new realm. A run with
+`--dry-run` is safe: it changes nothing, and shows for each client what
+differs from the expected setup. On a new realm,
 a run that stopped half-way leaves a flow with missing steps; the next
 run finishes it. A flow `meho approval sign-in level` with other steps
 than the ones above, or with other level settings, is left as it is, and
@@ -809,9 +811,9 @@ group. A binding never changes the role in the token.
 
 ## Step 6 — Create an operator user
 
-Device-code login requires a real user to approve the request — a
-fresh realm prepared only for service-to-service traffic may not have
-one. Create at least one user with:
+Device-code login needs a real user who signs in through the browser. A
+fresh realm prepared only for service-to-service traffic may have none.
+Create at least one user with:
 
 - a password (whatever your realm policy requires), and
 - membership in the **`MEHO-Admins`** group, so the user gets the
@@ -1178,6 +1180,8 @@ built-in login setup gets the scope at the next upgrade. On your own
 Keycloak, assign it as described in Step 2, in the admin console. Do
 not run `meho admin keycloak bootstrap-clients` on a realm that already
 works: it also rewrites the other sign-in clients and their mappers.
+A run with `--dry-run` is safe: it changes nothing, and shows for each
+client what differs from the expected setup.
 
 ### How long an MCP login lasts
 
@@ -1571,15 +1575,35 @@ usually appear:
 |---|---|---|
 | `unauthorized_client` at login start | The client is confidential, or the device grant is off | Step 2 — public client, device grant **On**. |
 | `meho login` fails at once with `invalid_request` and "Missing parameter: code_challenge_method" | The login client (`meho-cli`) requires a PKCE method, and the CLI is older than 0.44.0. Those versions send no PKCE at the device login, and Keycloak checks PKCE there too. A realm made with MEHO 0.40.0, 0.41.0, 0.42.0 or 0.43.0 (the built-in Keycloak, or `meho admin keycloak bootstrap-clients`) set `S256` on it. | Update the CLI to 0.44.0 or later. Or clear the PKCE method on the login client in the Keycloak admin console (Advanced → Proof Key for Code Exchange, set it to empty). In MEHO's own login realm, MEHO refuses this change through the operation `keycloak.client.update` (the key `attributes`). Step 2. |
-| Token issued, every call 401s with `invalid_audience` / `missing_tenant_claim` / `missing_tenant_role_claim` | Missing protocol mappers, or the person is in none of the role groups | Step 3 — add all the mappers; Step 5 — put the person in one group. Then log out and back in. |
-| Everyone gets the same role, whatever their group | A fixed-value (Hardcoded claim) `tenant_role` mapper is still on the client | Delete it, and add the User Attribute mapper of Step 3 in the admin console. On an existing realm, do not run `meho admin keycloak bootstrap-clients` for this: it rewrites all the mappers and clients. |
+| Token issued, every call 401s with `invalid_audience` / `missing_tenant_claim` / `missing_tenant_role_claim` | Missing protocol mappers, or the person is in none of the role groups | Step 3 — add all the mappers; Step 5 — put the person in one group. Then log out and back in. To see which claim is missing, [look at the token in Keycloak](#look-at-a-login-token-in-keycloak). |
+| Everyone gets the same role, whatever their group | A fixed-value (Hardcoded claim) `tenant_role` mapper is still on the client | Delete it, and add the User Attribute mapper of Step 3 in the admin console. On an existing realm, do not run `meho admin keycloak bootstrap-clients` for this: it rewrites all the mappers and clients. A run with `--dry-run` is safe: it changes nothing, and shows for each client what differs. |
 | Token issued, every call 401s with `invalid_token` or `missing_sub`; the decoded token has no `sub` | The `basic` scope is not a default scope on the client | Step 4 — assign it, re-login (existing tokens stay broken). |
 | `meho approvals approve` fails with `approval_sign_in_required` right after you signed in | The access token was not made for the approval client: the chart's `config.keycloakCliApproveClientId` does not name the client | Check the client ID in Step 2. Or approve in the web interface. |
 | For your own change of rights, or for an edit that turns approval off or lowers a risk level, the console shows **Sign in to approve** right after you signed in with your password | The access token of `meho-web` has no `auth_time` (the `basic` scope is missing on `meho-web`), or `PER_ACTION_SIGN_IN_MAX_AGE_SECONDS` is very short | Step 4 — assign `basic` to `meho-web` as a default scope, then sign in again. |
-| The browser shows "Client not found" or "Invalid parameter: redirect_uri" during `meho approvals approve` | `meho-cli-approve` is missing, or `http://127.0.0.1:*` is not one of its redirect URIs | Step 2 — create it, or add the redirect URI with `keycloak.client.update`. Use `meho admin keycloak bootstrap-clients` only on a new realm. |
-| `meho login` times out before you can approve | An ambient wrapper timeout (CI step, IDE task) shorter than the approval wait | Run `meho login` in a real terminal, or raise the wrapper timeout. |
+| The browser shows "Client not found" or "Invalid parameter: redirect_uri" during `meho approvals approve` | `meho-cli-approve` is missing, or `http://127.0.0.1:*` is not one of its redirect URIs | Step 2 — create it, or add the redirect URI with `keycloak.client.update`. Use `meho admin keycloak bootstrap-clients` only on a new realm; with `--dry-run` it changes nothing and shows what differs. |
+| `meho login` times out before you can sign in | An ambient wrapper timeout (CI step, IDE task) shorter than the wait for the sign-in | Run `meho login` in a real terminal, or raise the wrapper timeout. |
 | MCP login fails with `invalid_scope` ("Invalid scopes: …") and the Keycloak login page never appears | The client asked for a scope that `meho-mcp` does not offer: `offline_access`, `mcp:read`, `mcp:execute` or `mcp:admin` | Create the scope if it is missing (for example with `keycloak.client_scope.create`), then assign it as an **optional** scope on `meho-mcp` (see the MCP client table above). On a new realm, `meho admin keycloak bootstrap-clients` does both. |
 | `x509: certificate signed by unknown authority` | Workstation OS trust store missing your CA | Step 1 / [TLS and ingress](tls-ingress.md#your-workstation-os-trust-store). |
+
+### Look at a login token in Keycloak
+
+Keycloak can show the token a person would get, with no login. In the
+Keycloak admin console, pick the realm of MEHO:
+
+1. Open **Clients →** the client (`meho-cli` for the command line,
+   `meho-mcp` for MCP clients) **→ Client scopes → Evaluate**.
+2. Pick the person in **Users**.
+3. Open **Generated access token** and look for `tenant_id` and
+   `tenant_role`.
+
+| What is missing | Cause |
+|---|---|
+| Both claims, for every person | The client has no `tenant-id` and no `tenant-role` mapper (Step 3) |
+| Both claims, for this person only | The person is in no role group (Step 5) |
+| Only one of the two | Its mapper is missing on the client or names another **User Attribute** (Step 3), or the role group does not have the attribute (Step 5) |
+
+The token on this page is an example that Keycloak does not sign. Nobody
+can log in with it.
 
 The client-by-client troubleshooting page is
 [Connect clients: troubleshooting](../clients/troubleshooting.md). The

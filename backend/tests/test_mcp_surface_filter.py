@@ -90,10 +90,10 @@ _AUTOMATION_GATED: frozenset[str] = frozenset({"meho_automation_list"})
 #: ``active_addon_families`` argument.
 _AUTOMATION_FAMILY = "automation"
 
-#: Tools gated behind ``TOPOLOGY_ESTATE_GRAPH=true`` (off by default). Absent
-#: from every session's default listing until the switch is enabled, so they
-#: complete the registry partition separately like ``_AUTOMATION_GATED``.
-_ESTATE_GRAPH_GATED: frozenset[str] = frozenset({"meho_topology_refresh"})
+#: Tools gated behind ``TOPOLOGY_ESTATE_GRAPH`` when off. Since
+#: ``TOPOLOGY_ESTATE_GRAPH`` is now on by default (#7930),
+#: ``meho_topology_refresh`` sits on ``_OPERATOR_SURFACE`` by default.
+_ESTATE_GRAPH_GATED: frozenset[str] = frozenset()
 
 #: The default working surface: the full, exact set every session lists
 #: (do-work + coordinate). Pinned so any drift — a new tool that forgets
@@ -189,6 +189,7 @@ _OPERATOR_SURFACE: frozenset[str] = frozenset(
         "meho_topology_bulk_import",
         "meho_topology_create_node",
         "meho_topology_delete_node",
+        "meho_topology_refresh",
         "meho_topology_unannotate",
         "query_audit",
     }

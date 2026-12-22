@@ -78,6 +78,10 @@ from meho_backplane.connectors.keycloak._paths import (
     _USER_GROUP_PATH,
     fill_path,
 )
+from meho_backplane.connectors.keycloak.ops_write_delete_lookup import (
+    KeycloakDeleteRefusedError,
+    get_or_none,
+)
 from meho_backplane.connectors.keycloak.ops_write_groups_schemas import (
     GROUP_WRITE_OPS,
     WHEN_TO_USE_GROUP_WRITE,
@@ -87,6 +91,7 @@ from meho_backplane.connectors.keycloak.ops_write_user_identity import (
     read_user_for_write,
 )
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
+from meho_backplane.operations._preview import approved_preview
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -161,12 +166,46 @@ async def _resolve_group_id(
     """
     op_id = params["_op_id"]
     group_id = _opt_str(params.get("group_id"))
+    group_name = _opt_str(params.get("group_name"))
+    managed_realm = resolve_realm_config(target).managed_realm
+    card = approved_preview(op_id) if op_id == "keycloak.group.member.remove" else None
+    if card is not None:
+        pinned_id = _opt_str(card.get("group_id"))
+        if group_id is not None:
+            if pinned_id is not None and pinned_id != group_id:
+                raise KeycloakDeleteRefusedError(
+                    op_id,
+                    "group_id_mismatch",
+                    "approved group_id does not match request group_id. Nothing was changed.",
+                )
+            return group_id
+        if pinned_id is None:
+            raise KeycloakDeleteRefusedError(
+                op_id,
+                "group_id_not_pinned",
+                f"the approval card has no resolved group_id for group_name={group_name!r}. "
+                "Nothing was changed; send a new request.",
+            )
+        if group_name is not None:
+            stored = await get_or_none(
+                connector,
+                target,
+                fill_path(_GROUP_PATH, {"realm": managed_realm, "group-id": pinned_id}),
+                operator,
+            )
+            stored_name = _opt_str(stored.get("name")) if isinstance(stored, dict) else None
+            if stored_name is None or stored_name != group_name:
+                raise KeycloakDeleteRefusedError(
+                    op_id,
+                    "group_identity_changed",
+                    f"the approved group no longer has name {group_name!r}. "
+                    "Nothing was changed; send a new request.",
+                )
+        return pinned_id
     if group_id is not None:
         return group_id
-    group_name = _opt_str(params.get("group_name"))
     if group_name is None:
         raise ValueError(f"{op_id} requires either 'group_id' (UUID) or 'group_name'")
-    managed_realm = resolve_realm_config(target).managed_realm
     parent_id = _opt_str(params.get("parent_id"))
     row = await connector._find_group(
         target, managed_realm, group_name, parent_id, operator=operator

@@ -48,6 +48,7 @@ from typing import Any, Final
 import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict, TenantPolicy
@@ -98,6 +99,15 @@ _ORDINARY_REALM = "runs_in_an_ordinary_realm"
 #: The card gives the event loop a turn after this many operations.
 _ROWS_PER_TURN: Final[int] = 250
 
+#: The large columns no decision reads. With thousands of operations they take
+#: hundreds of megabytes, once for each plan that runs at the same time.
+_COLUMNS_NOT_READ: Final = (
+    EndpointDescriptor.response_schema,
+    EndpointDescriptor.llm_instructions,
+    EndpointDescriptor.description,
+    EndpointDescriptor.embedding,
+)
+
 _log = structlog.get_logger(__name__)
 
 #: The tenant role of each rule role.
@@ -141,18 +151,24 @@ async def _visible_rows(session: AsyncSession, tenant_id: uuid.UUID) -> list[End
     tenant's on/off choice of a built-in operation, and the installed
     packages. A row whose code is missing is left out: the same rows as
     :func:`~meho_backplane.operations._code_presence.row_code_missing`, with
-    one read for all connectors.
+    one read for all connectors. The rows come without
+    :data:`_COLUMNS_NOT_READ`.
     """
-    stmt = select(EndpointDescriptor).where(
-        visible_scope_clause(
-            EndpointDescriptor,
-            tenant_id=tenant_id,
-            product=EndpointDescriptor.product,
-            version=EndpointDescriptor.version,
-            impl_id=EndpointDescriptor.impl_id,
-        ),
-        enabled_for_tenant_clause(tenant_id=tenant_id),
-        installed_owner_clause(),
+    stmt = (
+        select(EndpointDescriptor)
+        .where(
+            visible_scope_clause(
+                EndpointDescriptor,
+                tenant_id=tenant_id,
+                product=EndpointDescriptor.product,
+                version=EndpointDescriptor.version,
+                impl_id=EndpointDescriptor.impl_id,
+            ),
+            enabled_for_tenant_clause(tenant_id=tenant_id),
+            installed_owner_clause(),
+        )
+        # ``raiseload`` makes a read by mistake an error, not one more read per row.
+        .options(*(defer(column, raiseload=True) for column in _COLUMNS_NOT_READ))
     )
     rows = list((await session.execute(stmt)).scalars())
     if not any(code_may_be_missing(row) for row in rows):

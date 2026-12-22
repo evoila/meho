@@ -282,23 +282,15 @@ async def _contract(op_id: str) -> dict[str, Any]:
     return operation
 
 
-def test_switch_is_off_by_default() -> None:
-    assert get_settings().operation_contract_guidance is False
-
-
 @pytest.mark.asyncio
-async def test_switch_off_contract_has_no_guidance(
+async def test_contract_always_carries_guidance_even_with_removed_env_false(
     embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Existing sessions see the same contract as before."""
     await _register(embedding_stub, op_id="vault.widget.read", llm_instructions=_GUIDANCE)
-    contract = await _contract("vault.widget.read")
-    assert "guidance" not in contract
-    # The machine key still reaches the contract where it always did.
-    assert contract["pagination_hint"] == {"style": "cursor", "param": "after"}
-
     _switch(monkeypatch, on=False)
-    assert "guidance" not in await _contract("vault.widget.read")
+    contract = await _contract("vault.widget.read")
+    assert contract["guidance"]["when_to_call"] == _GUIDANCE["when_to_call"]
+    assert contract["pagination_hint"] == {"style": "cursor", "param": "after"}
 
 
 @pytest.mark.asyncio
@@ -350,6 +342,7 @@ async def test_switch_on_ranked_hits_do_not_change(
 
     assert answer["hits"], answer
     for hit in answer["hits"]:
+        assert "guidance" not in hit
         assert set(hit) == {
             "op_id",
             "summary",
@@ -357,36 +350,36 @@ async def test_switch_on_ranked_hits_do_not_change(
             "group_key",
             "safety_level",
             "requires_approval",
+            "required_params",
+            "target_required",
         }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("on", [True, False])
 async def test_exact_op_answer_matches_output_schema(
-    embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch, on: bool
+    embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The MCP answer, with and without the block, matches ``outputSchema``."""
+    """The MCP answer, with and without guidance, matches ``outputSchema``."""
     long_instructions = {**_GUIDANCE, "when_to_use": "w" * 4000}
     await _register(embedding_stub, op_id="vault.widget.read", llm_instructions=long_instructions)
-    _switch(monkeypatch, on=on)
+    await _register(embedding_stub, op_id="vault.widget.bare", llm_instructions=None)
+    _switch(monkeypatch, on=False)
 
-    answer = with_data_notice(
-        await search_operations(
-            _operator(), {"connector_id": "vault-1.x", "op_id": "vault.widget.read"}
+    for op_id, expect_guidance in (("vault.widget.read", True), ("vault.widget.bare", False)):
+        answer = with_data_notice(
+            await search_operations(_operator(), {"connector_id": "vault-1.x", "op_id": op_id})
         )
-    )
-
-    assert ("guidance" in answer["operation"]) is on
-    entry = mcp_registry.get_tool("search_operations")
-    assert entry is not None
-    schema = entry[0].outputSchema
-    assert schema is not None
-    jsonschema.validate(
-        instance=answer,
-        schema=schema,
-        cls=jsonschema.Draft202012Validator,
-        format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
-    )
+        assert ("guidance" in answer["operation"]) is expect_guidance
+        entry = mcp_registry.get_tool("search_operations")
+        assert entry is not None
+        schema = entry[0].outputSchema
+        assert schema is not None
+        jsonschema.validate(
+            instance=answer,
+            schema=schema,
+            cls=jsonschema.Draft202012Validator,
+            format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
+        )
 
 
 def test_output_schema_rejects_an_unknown_guidance_key() -> None:

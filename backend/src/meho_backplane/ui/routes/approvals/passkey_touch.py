@@ -90,6 +90,7 @@ from meho_backplane.operations.approval_queue import (
     get_request,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.touch_token import TOUCH_OK
@@ -157,7 +158,7 @@ def passkey_binding(challenge: ApprovalPresenceChallenge, request_id: uuid.UUID)
 
 async def _person(session: UISessionContext) -> Operator:
     """The operator of the session; ``403`` when it is not a person."""
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     if operator.principal_kind != PrincipalKind.USER or is_test_mode_robot(operator):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_NOT_A_PERSON)
     return operator

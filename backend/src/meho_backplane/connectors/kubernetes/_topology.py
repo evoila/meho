@@ -127,7 +127,7 @@ def _estate_graph_enabled() -> bool:
     try:
         return bool(get_settings().topology_estate_graph)
     except KeyError:
-        return False
+        return True
 
 
 def node_node_hint(node: V1Node, *, now: datetime | None = None) -> NodeHint:

@@ -719,10 +719,10 @@ def _wait_is_over(sensor: Sensor, now: datetime) -> bool:
     at = _as_utc(now)
     if sensor.next_fire_at is not None and at > _as_utc(sensor.next_fire_at) + grace:
         return True
+    from meho_backplane.checks import runner as checks_runner
+
     step = (
-        sensor.retry_backoff_seconds
-        + _RUN_TIME_LIMIT_SECONDS
-        + get_settings().sensor_runner_tick_interval_seconds
+        sensor.retry_backoff_seconds + _RUN_TIME_LIMIT_SECONDS + checks_runner.TICK_INTERVAL_SECONDS
     )
     window = timedelta(seconds=(sensor.retry_times + 1) * step)
     return at > _first_due_at(sensor) + window + grace

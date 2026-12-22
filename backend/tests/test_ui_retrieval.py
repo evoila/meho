@@ -96,7 +96,7 @@ _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 
 #: The route-module symbol patched so the handlers get an operator without a
 #: live JWKS round-trip.
-_RESOLVE_OPERATOR = "meho_backplane.ui.routes.retrieval.routes._resolve_operator"
+_RESOLVE_OPERATOR = "meho_backplane.ui.roles.lift_ui_operator"
 
 #: The route-module symbol the diagnostics handler calls; mocked to control the
 #: returned hit list / raised failure without a live corpus + embedder.

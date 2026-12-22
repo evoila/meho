@@ -17,6 +17,13 @@ You keep the policy as one file, `policy: v1`. You can:
 - **export** the stored policy as a file,
 - read the **history**: the last 20 imported files.
 
+Who may read the policy: an Admin of the tenant validates, exports and
+reads the history of the tenant's policy, the same people who may read the
+list of changed operations. A platform admin counts as an Admin when they
+sign in as a person. A service login with the Admin role may read it too;
+an agent login may not. Only a platform admin who signs in as a person
+reads the install's policy.
+
 !!! note "On every install"
 
     The policy file needs no setting. Every install takes the commands

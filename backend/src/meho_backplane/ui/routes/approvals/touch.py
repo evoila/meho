@@ -99,6 +99,7 @@ from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.approved_reveal import runs_when_called_again, waits_for_requester
 from meho_backplane.operations.op_policy import SAFETY_RANK
 from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.flow import OAuthFlowConfigurationError, prepare_authorization_request
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.auth.routes import compute_redirect_uri, set_login_binding_cookie
@@ -247,7 +248,7 @@ async def _render_card(
     decided in the meantime, the person may not approve it, or the sign-in
     is too old.
     """
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     try:
         (
             approval,
@@ -292,7 +293,7 @@ async def _link_card(
     """
     if get_settings().approval_presence_touch == "off":
         return None
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     async with get_sessionmaker()() as db_session:
         challenge = await open_touch(
             db_session, challenge_id, operator=operator, request_id=request_id
@@ -458,7 +459,7 @@ async def _start(
     """
     if get_settings().approval_presence_touch == "off":
         return await _routes._render_detail_modal(request, session, request_id)
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     async with get_sessionmaker()() as db_session:
         challenge = await open_touch(
             db_session, challenge_id, operator=operator, request_id=request_id

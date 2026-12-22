@@ -595,9 +595,9 @@ func classifyDeviceTokenError(parentCtx context.Context, err error) error {
 		// misattribution case — name it so the operator stops
 		// chasing the IdP for a CI/wrapper timeout.
 		if parentCtx != nil && errors.Is(parentCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("meho: login timed out waiting for approval; the parent process imposed a deadline shorter than the %s device-flow cap — rerun in a terminal without a wrapping timeout, or approve faster", PollTimeout)
+			return fmt.Errorf("meho: login timed out waiting for the sign-in; the parent process set a deadline shorter than the %s login limit. Run `meho login` again in a terminal without a wrapping timeout, and enter the code sooner", PollTimeout)
 		}
-		return fmt.Errorf("meho: login timed out waiting for approval after %s; rerun and approve sooner, or pass a longer device-code lifetime via your IdP", PollTimeout)
+		return fmt.Errorf("meho: login timed out after %s waiting for the sign-in; run `meho login` again and enter the code sooner", PollTimeout)
 	}
 	if errors.Is(err, context.Canceled) {
 		return fmt.Errorf("meho: login cancelled before approval (received SIGINT/SIGTERM or explicit cancel)")

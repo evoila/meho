@@ -32,10 +32,8 @@ What's shipped:
 - Per-op `description`, `safety_level`, `requires_approval` and
   `llm_instructions` metadata is curated. `description`, `safety_level`
   and `requires_approval` reach every agent. The prose keys of
-  `llm_instructions` reach an agent only in the exact-op contract of
-  `search_operations`, and only while the switch
-  `OPERATION_CONTRACT_GUIDANCE` is on (off by default). See "How the
-  guidance reaches an agent" below.
+  `llm_instructions` reach an agent in the exact-op contract of
+  `search_operations`. See "How the guidance reaches an agent" below.
 - Integration tests (testcontainers / k3d / mock-loader) exercise the
   dispatch path against an **injected loader** — not against real
   per-target credentials.
@@ -389,10 +387,7 @@ The texts in `llm_instructions` do not reach every agent yet.
   `when_to_use`, `preconditions`, `parameter_hints`, `output_shape`,
   `next_step`) reach an agent only in the exact-op contract
   (`search_operations` with `op_id`), in its `guidance` block. They are
-  cut to a size limit. This happens only while the switch
-  `OPERATION_CONTRACT_GUIDANCE` is on. It is off by default until model
-  tests show that it helps. Details: `docs/codebase/mcp.md`, exact-op
-  mode.
+  cut to a size limit. Details: `docs/codebase/mcp.md`, exact-op mode.
 - **Machine keys** (`pagination_hint`, `result_ordering`,
   `result_scalars`, `result_objects`, `result_digest`) are read by MEHO
   itself to shape the result. `pagination_hint` is also in the contract.

@@ -175,11 +175,7 @@ from meho_backplane.api.v1._wait_for_approval import (
 from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
-from meho_backplane.auth.store_errors import (
-    log_store_error,
-    logs_without_store_text,
-    store_text_for_log,
-)
+from meho_backplane.auth.store_errors import log_store_error
 from meho_backplane.connectors._shared.credential_backend import (
     SecretReadFailure,
     split_credential_ref,
@@ -229,6 +225,7 @@ from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS,
 from meho_backplane.operations.live_read_gate import LiveReadDeniedError, ensure_live_read_allowed
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
+from meho_backplane.targets.field_rules import target_has_unsafe_names
 from meho_backplane.targets.high_risk import (
     drop_lowering_if_moved,
     high_risk_view,
@@ -1407,9 +1404,20 @@ def _enforce_secret_ref_tenant_scope(
     )
 
 
+#: Minimum batch size when scanning targets for ``?unsafe_names=true``.
+_UNSAFE_NAMES_SCAN_BATCH_SIZE: Final[int] = 200
+
+
 @router.get("", response_model=TargetListResponse)
 async def list_targets(
     product: str | None = Query(default=None),
+    unsafe_names: bool = Query(
+        default=False,
+        description=(
+            "When true, return only targets whose name, aliases, or secret_ref "
+            "contain characters outside the safe set."
+        ),
+    ),
     limit: int = Query(default=100, ge=1, le=500),
     cursor: str | None = Query(default=None),
     operator: Operator = _require_operator,
@@ -1437,25 +1445,49 @@ async def list_targets(
     exhausted the matching set (so callers see "no more pages" without
     inspecting list length).
     """
-    stmt = select(TargetORM).where(
+    base_stmt = select(TargetORM).where(
         TargetORM.tenant_id == operator.tenant_id,
         TargetORM.deleted_at.is_(None),
     )
     if product is not None:
-        stmt = stmt.where(TargetORM.product == product)
-    if cursor is not None:
-        stmt = stmt.where(TargetORM.name > cursor)
-    # G0.16-T6 review-iter-1 M1 (#1312). Over-fetch ``limit + 1`` so the
-    # presence of an extra row directly proves there's another page,
-    # rather than inferring from ``len(rows) >= limit`` (which produces
-    # a false-positive non-null ``next_cursor`` on the terminal page
-    # when the matching set size is an exact multiple of ``limit``).
-    stmt = stmt.order_by(TargetORM.name).limit(limit + 1)
-    result = await session.execute(stmt)
-    fetched = list(result.scalars().all())
+        base_stmt = base_stmt.where(TargetORM.product == product)
+    hide_secret_ref = is_agent_caller(operator)
+    if unsafe_names:
+        matched: list[TargetORM] = []
+        scan_cursor = cursor
+        batch_size = max(limit + 1, _UNSAFE_NAMES_SCAN_BATCH_SIZE)
+        while len(matched) <= limit:
+            batch_stmt = base_stmt
+            if scan_cursor is not None:
+                batch_stmt = batch_stmt.where(TargetORM.name > scan_cursor)
+            batch_stmt = batch_stmt.order_by(TargetORM.name).limit(batch_size)
+            batch = list((await session.execute(batch_stmt)).scalars().all())
+            if not batch:
+                break
+            for row in batch:
+                checked_ref = None if hide_secret_ref else row.secret_ref
+                if target_has_unsafe_names(row.name, row.aliases, checked_ref):
+                    matched.append(row)
+                    if len(matched) > limit:
+                        break
+            if len(batch) < batch_size:
+                break
+            scan_cursor = batch[-1].name
+        fetched = matched
+    else:
+        stmt = base_stmt
+        if cursor is not None:
+            stmt = stmt.where(TargetORM.name > cursor)
+        # G0.16-T6 review-iter-1 M1 (#1312). Over-fetch ``limit + 1`` so the
+        # presence of an extra row directly proves there's another page,
+        # rather than inferring from ``len(rows) >= limit`` (which produces
+        # a false-positive non-null ``next_cursor`` on the terminal page
+        # when the matching set size is an exact multiple of ``limit``).
+        stmt = stmt.order_by(TargetORM.name).limit(limit + 1)
+        result = await session.execute(stmt)
+        fetched = list(result.scalars().all())
     has_more = len(fetched) > limit
     rows = fetched[:limit]
-    hide_secret_ref = is_agent_caller(operator)
     summaries = [project_target_to_summary(t, hide_secret_ref=hide_secret_ref) for t in rows]
     next_cursor = rows[-1].name if has_more else None
     return TargetListResponse(items=summaries, next_cursor=next_cursor)
@@ -1560,7 +1592,6 @@ async def discover_targets(
                 connector=label,
                 tenant_id=str(operator.tenant_id),
                 error_class=type(exc).__name__,
-                error=store_text_for_log(exc),
             )
             # No cap here: the reason is the connector's whole message.
             reason = connector_failure_text(exc, op_id=_DISCOVER_OP_ID, cap=sys.maxsize)
@@ -1635,9 +1666,8 @@ def _raise_fingerprint_failed(
     dispatcher's ``connector_error`` envelope). The log line has the class
     of the exception and a fixed reason, never the exception's text or its
     stacktrace: a connector's error text can hold a credential. A secret
-    store error is logged once more as ``vault_request_failed``. During a
-    probe that line holds no text of the store's error: its ``store_text``
-    field is empty.
+    store error is logged once more as ``vault_request_failed``, with no
+    text of the store's error.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
     if isinstance(exc, CaughtSecretReadError):
@@ -1680,7 +1710,6 @@ def _raise_target_secret_error(
 
 
 @router.post("/{name}/probe", response_model=FingerprintResult)
-@logs_without_store_text  # the whole probe: no log line holds store text
 async def probe_target(
     name: str,
     operator: Operator = _require_operator,

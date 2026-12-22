@@ -866,8 +866,8 @@ async def test_a_failed_store_read_in_a_probe_shows_no_store_text(
         assert hidden not in answer
     events = [e for e in logs if e["event"] == "vault_request_failed"]
     assert len(events) == 1, logs
-    # During a probe the line holds no text of the store.
-    assert events[0]["store_text"] is None
+    # The line holds no text of the store.
+    assert "store_text" not in events[0]
     assert events[0]["store_request_id"] == "req-1"
     for hidden in (store_words, "vault.test", password, token):
         assert hidden not in str(logs)

@@ -88,8 +88,7 @@ func newCreateCmd() *cobra.Command {
 			"refused with 422 sensor_target_never_answered. --force creates " +
 			"the sensor anyway.\n\n--runner names a runner of the tenant " +
 			"that runs the check at its site instead of the central check " +
-			"loop. It needs RUNNER_CHECKS_ENABLED on the backplane (else 422 " +
-			"sensor_runner_checks_disabled), a runner of that name (else 422 " +
+			"loop. It needs a runner of that name (else 422 " +
 			"sensor_runner_unknown) and an op the runner can run unattended " +
 			"(else 422 sensor_runner_op_unsupported).",
 		Args:          cobra.NoArgs,
@@ -152,7 +151,7 @@ func newCreateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false,
 		"create the sensor even when its connector does not fit the target, or the target has never answered")
 	cmd.Flags().StringVar(&runner, "runner", "",
-		"name of a runner that runs the check at its site (needs RUNNER_CHECKS_ENABLED)")
+		"name of a runner that runs the check at its site")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit raw Sensor JSON instead of the human summary")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")

@@ -115,8 +115,13 @@ func TestBootstrap_ToolClientsAreNamedInTheOutput(t *testing.T) {
 		}
 	}
 	summary := strings.Join(buildConfigKeySummary(fullOpts().withDefaults()), "\n")
-	if !strings.Contains(summary, "MCP_CLIENT_PER_TOOL_KIND=true") {
-		t.Errorf("summary does not name the switch:\n%s", summary)
+	for _, id := range []string{"meho-mcp-code", "meho-mcp-desktop"} {
+		if !strings.Contains(summary, id) {
+			t.Errorf("summary does not name %s:\n%s", id, summary)
+		}
+	}
+	if strings.Contains(summary, "MCP_CLIENT_PER_TOOL_KIND") {
+		t.Errorf("summary still names retired switch:\n%s", summary)
 	}
 }
 

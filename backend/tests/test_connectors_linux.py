@@ -77,6 +77,7 @@ from meho_backplane.connectors.linux.ops_host import (
     UNIT_NAME_PATTERN,
     LinuxDnsLookupProbeError,
     LinuxServiceStatusProbeError,
+    LinuxSysctlProbeError,
     build_dns_lookup_command,
     build_service_status_command,
     build_sysctl_read_command,
@@ -632,12 +633,13 @@ async def test_file_read_of_a_link_to_a_folder_outside_the_roots_is_refused() ->
 
 @pytest.mark.asyncio
 async def test_log_tail_of_a_link_to_a_folder_outside_the_roots_is_refused() -> None:
+    """The reported path is checked before the folder answer."""
     connector = LinuxSshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
-        mock_cmd.return_value = _opened("/root/.ssh", "", 4096)
+        opened = _opened("/root/.ssh", "", 4096)
+        mock_cmd.return_value = _proc(stdout=opened.stdout, exit_status=20)
         with pytest.raises(PathConfinementError):
             await connector.log_tail(_TARGET, {"path": "/var/log/link"})
-    assert "[ -d" not in _cmd_of(mock_cmd)
 
 
 @pytest.mark.asyncio
@@ -1034,15 +1036,200 @@ async def test_sysctl_read_returns_key_value() -> None:
 async def test_sysctl_read_unknown_key_returns_null_value() -> None:
     connector = LinuxSshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
-        mock_cmd.return_value = _proc(stdout="", exit_status=255)
+        mock_cmd.return_value = _proc(
+            stdout="",
+            stderr="sysctl: cannot stat /proc/sys/net/ipv4/does_not_exist: "
+            "No such file or directory\n",
+            exit_status=255,
+        )
         result = await connector.sysctl_read(_TARGET, {"key": "net.ipv4.does_not_exist"})
     assert result == {"key": "net.ipv4.does_not_exist", "value": None}
+
+
+@pytest.mark.asyncio
+async def test_sysctl_read_busybox_unknown_key_returns_null_value() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stderr="sysctl: error: 'net.ipv4.nope' is an unknown key\n", exit_status=1
+        )
+        result = await connector.sysctl_read(_TARGET, {"key": "net.ipv4.nope"})
+    assert result == {"key": "net.ipv4.nope", "value": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stderr", "exit_status"),
+    [
+        ("", 1),
+        ("", 255),
+        ("sh: 1: sysctl: not found\n", 127),
+        ("sysctl: permission denied on key 'kernel.secret-planted-value'\n", 255),
+        ('sysctl: reading key "net.ipv6.conf.all.stable_secret": Input/output error\n', 255),
+    ],
+)
+async def test_sysctl_read_raises_when_sysctl_fails_for_another_reason(
+    stderr: str, exit_status: int
+) -> None:
+    # Only an unknown key is a "no value" answer; any other failure is not read.
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="", stderr=stderr, exit_status=exit_status)
+        with pytest.raises(LinuxSysctlProbeError) as info:
+            await connector.sysctl_read(_TARGET, {"key": "kernel.hostname"})
+    assert "secret-planted-value" not in str(info.value)
+    assert str(exit_status) in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_sysctl_read_busybox_cannot_open_returns_null_value() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stderr="sysctl: can't open '/proc/sys/net/ipv4/nope': No such file or directory\n",
+            exit_status=1,
+        )
+        result = await connector.sysctl_read(_TARGET, {"key": "net.ipv4.nope"})
+    assert result == {"key": "net.ipv4.nope", "value": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stderr", "exit_status"),
+    [
+        # The shell's own text for a missing sysctl, not an unknown key.
+        ("bash: /sbin/sysctl: No such file or directory\n", 127),
+        ("sysctl: cannot stat /proc/sys/net/ipv4/nope: No such file or directory\n", 127),
+        ("sysctl: cannot stat /proc/sys/net/ipv4/nope: No such file or directory\n", 126),
+        ("sysctl: cannot open /etc/sysctl.d/x.conf: No such file or directory\n", 255),
+    ],
+)
+async def test_sysctl_read_raises_when_the_command_itself_is_missing(
+    stderr: str, exit_status: int
+) -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="", stderr=stderr, exit_status=exit_status)
+        with pytest.raises(LinuxSysctlProbeError):
+            await connector.sysctl_read(_TARGET, {"key": "net.ipv4.nope"})
+
+
+def test_sysctl_read_command_keeps_the_error_text_in_english() -> None:
+    cmd = build_sysctl_read_command("net.ipv4.ip_forward")
+    assert cmd == "LC_ALL=C sysctl -n net.ipv4.ip_forward"
 
 
 def test_validate_sysctl_key_rejects_shell_metacharacters() -> None:
     with pytest.raises(ValueError):
         validate_sysctl_key("net.ipv4.ip_forward; cat /etc/shadow")
     assert validate_sysctl_key("net/ipv4/ip_forward") == "net/ipv4/ip_forward"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "kernel/../../../etc/shadow",
+        "../etc/passwd",
+        "/etc/passwd",
+        "net/./ipv4/ip_forward",
+        "net//ipv4",
+        "net..ipv4",
+        "net.ipv4.",
+        ".net.ipv4",
+        "kernel/..",
+        "",
+        "net.ipv4.ip_forward\n",
+    ],
+)
+def test_validate_sysctl_key_refuses_a_key_that_leaves_proc_sys(key: str) -> None:
+    # procps 3.3 opens /proc/sys/<key> as written, so '..' would reach any file.
+    with pytest.raises(ValueError):
+        validate_sysctl_key(key)
+
+
+@pytest.mark.parametrize(
+    "key", ["net.ipv4.conf.br-lan.forwarding", "net/ipv4/conf/eth0.1/rp_filter", "vm.swappiness"]
+)
+def test_validate_sysctl_key_keeps_real_keys(key: str) -> None:
+    assert validate_sysctl_key(key) == key
+
+
+@pytest.mark.asyncio
+async def test_sysctl_read_sends_nothing_for_a_dotdot_key() -> None:
+    connector = LinuxSshConnector()
+    with (
+        patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd,
+        pytest.raises(ValueError),
+    ):
+        await connector.sysctl_read(_TARGET, {"key": "kernel/../../../etc/shadow"})
+    mock_cmd.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sysctl_read_without_an_exit_code_raises() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="1\n", exit_status=None)
+        with pytest.raises(LinuxSysctlProbeError, match="no exit code"):
+            await connector.sysctl_read(_TARGET, {"key": "net.ipv4.ip_forward"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_status", [1, 137, 255, None])
+async def test_service_status_raises_when_the_probe_did_not_finish(
+    exit_status: int | None,
+) -> None:
+    # The probe ends with printf, so a finished probe exits 0 for every state.
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="active=active\n", exit_status=exit_status)
+        with pytest.raises(LinuxServiceStatusProbeError, match="could not be read"):
+            await connector.service_status(_TARGET, {"unit": "nginx"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "",
+        "active=\nenabled=\nsub=\n",
+        "active=\nenabled=enabled\nsub=running\n",
+        "active=active\nenabled=enabled\nsub=\n",
+    ],
+)
+async def test_service_status_raises_when_systemctl_printed_no_state(stdout: str) -> None:
+    # printf exits 0 even when systemctl failed (no bus, no rights) and printed nothing.
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout=stdout, exit_status=0)
+        with pytest.raises(LinuxServiceStatusProbeError, match="no state"):
+            await connector.service_status(_TARGET, {"unit": "nginx"})
+
+
+@pytest.mark.asyncio
+async def test_service_status_of_a_missing_unit_keeps_an_empty_enabled_field() -> None:
+    # is-enabled prints nothing for a unit that does not exist; that stays None.
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="active=inactive\nenabled=\nsub=dead\n", exit_status=0)
+        result = await connector.service_status(_TARGET, {"unit": "nope.service"})
+    assert result == {
+        "unit": "nope.service",
+        "active": "inactive",
+        "enabled": None,
+        "sub_state": "dead",
+    }
+
+
+@pytest.mark.parametrize("unit", ["--help", "--version", "-.mount"])
+def test_service_status_command_puts_the_unit_after_double_dash(unit: str) -> None:
+    # The unit check refuses a leading '-' already; '--' is a second guard,
+    # since 'systemctl is-active --help' exits 0.
+    cmd = build_service_status_command(unit)
+    quoted = shlex.quote(unit)
+    assert f"is-active -- {quoted} " in cmd
+    assert f"is-enabled -- {quoted} " in cmd
+    assert f"--value -- {quoted} " in cmd
 
 
 # ---------------------------------------------------------------------------
@@ -1129,8 +1316,8 @@ def test_parse_dns_lookup_output_empty_success_is_not_found() -> None:
     assert result["addresses"] == []
 
 
-@pytest.mark.parametrize("exit_status", [1, 3, 127])
-def test_parse_dns_lookup_output_other_failures_raise(exit_status: int) -> None:
+@pytest.mark.parametrize("exit_status", [1, 3, 127, None])
+def test_parse_dns_lookup_output_other_failures_raise(exit_status: int | None) -> None:
     with pytest.raises(LinuxDnsLookupProbeError):
         parse_dns_lookup_output("x.example.com", "", exit_status)
 
@@ -1613,6 +1800,7 @@ _WRITE_OP_IDS: frozenset[str] = frozenset(
         "linux.file.write",
         "linux.service.control",
         "linux.script.run",
+        "linux.script.run_as_root",
         "linux.sysctl.write",
         "linux.firewall.load",
         "linux.firewall.confirm",
@@ -1630,7 +1818,7 @@ _EXPECTED_OP_IDS: frozenset[str] = (
 
 
 def test_linux_ops_count_matches_expected() -> None:
-    # about + sixteen read verbs + http.head + six write verbs + two patching writes.
+    # about + sixteen read verbs + http.head + seven write verbs + two patching writes.
     assert len(LINUX_OPS) == len(_EXPECTED_OP_IDS)
 
 
@@ -1658,24 +1846,29 @@ def test_linux_read_ops_all_safe_read_only_no_approval() -> None:
 
 
 def test_linux_write_ops_carry_the_correct_tier() -> None:
-    """AC: every write is dangerous and requires approval.
+    """AC: every write requires approval; only the root script run is destructive.
 
-    No write op is registered ``destructive`` (so the destructive-tier
-    blast-radius builder gate does not apply here), and none carries the
-    ``read-only`` tag.
+    ``linux.script.run_as_root`` is ``destructive`` (#3551); every other
+    write is ``dangerous``. None carries the ``read-only`` tag.
     """
     by_id = {op.op_id: op for op in LINUX_OPS}
     for op_id in _WRITE_OP_IDS:
         op = by_id[op_id]
-        assert op.safety_level != "destructive", f"{op.op_id!r} must not be destructive"
         assert "read-only" not in op.tags, f"{op.op_id!r} must not be tagged read-only"
+
+    assert by_id["linux.script.run_as_root"].safety_level == "destructive"
+    assert by_id["linux.script.run_as_root"].requires_approval is True
 
     assert by_id["linux.service.control"].safety_level == "dangerous"
     assert by_id["linux.service.control"].requires_approval is True
     assert by_id["linux.firewall.confirm"].safety_level == "dangerous"
     assert by_id["linux.firewall.confirm"].requires_approval is True
 
-    for op_id in _WRITE_OP_IDS - {"linux.service.control", "linux.firewall.confirm"}:
+    for op_id in _WRITE_OP_IDS - {
+        "linux.service.control",
+        "linux.firewall.confirm",
+        "linux.script.run_as_root",
+    }:
         op = by_id[op_id]
         assert op.safety_level == "dangerous", f"{op.op_id!r} must be dangerous"
         assert op.requires_approval is True, f"{op.op_id!r} must require approval"

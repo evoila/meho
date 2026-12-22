@@ -40,13 +40,13 @@ writing the new ``audit_log.tenant_id`` column (see :func:`_resolve_tenant_id`).
 Wrapper row cutover (#3757)
 ===========================
 
-With ``AUDIT_WRAPPER_ROWS_RETIRED=true`` this middleware no longer
-writes a row for every request.
+When request counting is on (``REQUEST_USAGE_RETENTION_DAYS`` is set),
+this middleware no longer writes a row for every request.
 :func:`~meho_backplane.audit_cutover.wrapper_row_class` decides: routine
 reads, dispatcher calls, validation failures and requests that already
 wrote a classified row get no row (the request usage event records
 them); a refused request gets a ``policy_decision`` row; any other change
-gets an ``operation_execution`` row. With the setting off, every authenticated
+gets an ``operation_execution`` row. With request counting off, every authenticated
 request writes one ``legacy_request`` row, as described below.
 
 Audit receipt header (#4976)
@@ -532,8 +532,8 @@ async def _write_audit_row(
     ``legacy_request`` before the cutover (#3733), a decision or execution
     class after it (#3757).
 
-    With ``AUDIT_CLIENT_IDENTITY`` on, the ``client`` block the login check
-    bound for this request (:mod:`meho_backplane.auth.client_identity`) is
+    The ``client`` block the login check bound for this request
+    (:mod:`meho_backplane.auth.client_identity`) is added to the payload.
     added to *payload*. A request without a checked login has none.
     """
     row = _build_audit_row(
@@ -1057,7 +1057,7 @@ class AuditMiddleware:
         """Audit one HTTP request: bind the work-ref, run the inner app, write the row."""
         start = time.monotonic()
         # The ``client`` block of an earlier request on this task must not
-        # reach this request's row (AUDIT_CLIENT_IDENTITY).
+        # reach this request's row.
         reset_request_client()
         # Nor the login of an earlier request (the kind of caller).
         reset_request_caller()

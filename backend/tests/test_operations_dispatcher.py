@@ -60,7 +60,13 @@ from meho_backplane.connectors.registry import (
 from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AgentPermission, AuditLog, EndpointDescriptor, Tenant
+from meho_backplane.db.models import (
+    AgentPermission,
+    AuditEventClass,
+    AuditLog,
+    EndpointDescriptor,
+    Tenant,
+)
 from meho_backplane.operations import (
     PassThroughReducer,
     dispatch,
@@ -1443,7 +1449,7 @@ async def test_dispatch_missing_target_is_checked_before_the_policy_gate(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
 ) -> None:
-    """A destructive op without a target fails at once: no approval wait, no audit row."""
+    """A destructive op without a target fails at once: no approval wait, one denied audit row."""
     await _add_ghost_ingested_op(
         session,
         stub_embedding_service.encode_one.return_value,
@@ -1461,10 +1467,16 @@ async def test_dispatch_missing_target_is_checked_before_the_policy_gate(
     )
     assert result.status == "error"
     assert result.extras["error_code"] == "target_required"
-    rows = await session.scalar(
-        select(func.count()).select_from(AuditLog).where(AuditLog.path == "DELETE:/api/test")
+    assert result.audit_id is not None
+    rows = (
+        (await session.execute(select(AuditLog).where(AuditLog.path == "DELETE:/api/test")))
+        .scalars()
+        .all()
     )
-    assert rows == 0
+    assert len(rows) == 1
+    assert rows[0].event_class == AuditEventClass.POLICY_DECISION
+    assert rows[0].payload["result_status"] == "denied"
+    assert rows[0].payload["error"]["error_code"] == "target_required"
 
 
 @pytest.mark.asyncio
@@ -4161,6 +4173,12 @@ async def test_park_without_builder_uses_identifier_default(
             "call_target": {"fqdn": None},
             # The card shows who asked: the record of the agent.
             "permission_preflight": {"requester": _TEST_AGENT_RECORD},
+            "client": {
+                "azp": None,
+                "channel": "token",
+                "principal_kind": "agent",
+                "sid_hash": None,
+            },
         }
         assert "preview" not in row.proposed_effect
 
@@ -4223,6 +4241,12 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
             "call_target": {"fqdn": None},
             # The card shows who asked: the record of the agent.
             "permission_preflight": {"requester": _TEST_AGENT_RECORD},
+            "client": {
+                "azp": None,
+                "channel": "token",
+                "principal_kind": "agent",
+                "sid_hash": None,
+            },
         }
 
 

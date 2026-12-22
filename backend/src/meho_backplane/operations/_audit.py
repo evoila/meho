@@ -157,8 +157,8 @@ client_session_id_var: ContextVar[uuid.UUID | None] = ContextVar(
 
 #: ContextVar carrying the command path the ``meho`` CLI sends in the
 #: ``Meho-Command`` header (for example ``"vmware vm list"``). The audit
-#: middleware binds it for the whole request. With ``AUDIT_SESSION_LINKS``
-#: on, the rows of a CLI login session store it as :data:`CLI_COMMAND_KEY`,
+#: middleware binds it for the whole request. The rows of a CLI login
+#: session store it as :data:`CLI_COMMAND_KEY`,
 #: so an uploaded agent session can find the rows of a command that resolves
 #: its operation itself (:mod:`meho_backplane.session_store.audit_links`). It
 #: is a label the client sends. Nothing that decides or advises reads it.
@@ -373,7 +373,7 @@ def resolve_audit_session_id() -> uuid.UUID | None:
 SESSION_FROM_CLIENT_KEY: Final[str] = "session_from_client"
 
 #: Payload key of the CLI command path (:data:`client_command_var`) on a row
-#: of a CLI login session. Written only with ``AUDIT_SESSION_LINKS`` on.
+#: of a CLI login session.
 CLI_COMMAND_KEY: Final[str] = "cli_command"
 
 

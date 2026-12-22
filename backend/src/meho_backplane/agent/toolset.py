@@ -389,22 +389,11 @@ _HAND_WRITTEN_OPERATION_TOOLS: tuple[MetaToolSpec, ...] = (
     ),
 )
 _OPERATIONS_META_TOOLS: tuple[MetaToolSpec, ...] = _with_argument_check(
-    *_HAND_WRITTEN_OPERATION_TOOLS
-)
-
-#: The hand-written discovery tools with the ``include_raw`` input, by name.
-#: They take the place of the plain copies while ``SEARCH_TYPED_FIRST`` is on
-#: (#4712), because the shared handlers then hide raw operations.
-_OPERATIONS_META_TOOLS_WITH_RAW: dict[str, MetaToolSpec] = {
-    spec.name: spec
-    for spec in _with_argument_check(
-        *(
-            with_include_raw_input(spec)
-            for spec in _HAND_WRITTEN_OPERATION_TOOLS
-            if spec.name in INCLUDE_RAW_TOOLS
-        )
+    *(
+        with_include_raw_input(spec) if spec.name in INCLUDE_RAW_TOOLS else spec
+        for spec in _HAND_WRITTEN_OPERATION_TOOLS
     )
-}
+)
 
 
 #: The full agent meta-tool catalog: the connector-execution tools, the
@@ -438,23 +427,16 @@ def _active_catalog() -> tuple[MetaToolSpec, ...]:
     With ``KB_WIKI_INTERLEAVE`` or ``KB_SEARCH_WORD_HINT`` on,
     ``search_knowledge`` is built again with the texts these switches set.
 
-    With these switches, ``AGENT_OPERATION_TOOLS_FROM_MCP`` and
-    ``SEARCH_TYPED_FIRST`` all off: :data:`_META_TOOL_CATALOG` as it is.
+    With these switches and ``AGENT_OPERATION_TOOLS_FROM_MCP`` off:
+    :data:`_META_TOOL_CATALOG` as it is.
     With ``AGENT_OPERATION_TOOLS_FROM_MCP`` on: the same catalog, with the
     three operation tools built from the MCP tools in the place of the
     hand-written copies. Tool names and order do not change.
-
-    The ``include_raw`` input of the two discovery tools follows the
-    ``SEARCH_TYPED_FIRST`` switch in both forms (#4712). So the MCP-based
-    tools are built here, for each run, and with the setting off the
-    hand-written copies with the input take the place of the plain ones.
     """
     settings = get_settings()
     swap: dict[str, MetaToolSpec]
     if settings.agent_operation_tools_from_mcp:
         swap = {spec.name: spec for spec in build_operation_meta_tools()}
-    elif settings.search_typed_first:
-        swap = dict(_OPERATIONS_META_TOOLS_WITH_RAW)
     else:
         swap = {}
     if settings.k8s_apply_preview_dry_run:

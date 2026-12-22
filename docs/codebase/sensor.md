@@ -222,23 +222,19 @@ flapping reading that never commits still lands in history.
 
 `sensor.runner_name` (nullable) names a runner of the same tenant. A Sensor
 with a `runner_name` runs on that runner, never in the central check loop
-while `RUNNER_CHECKS_ENABLED` is on (`claim_due_sensors` then leaves it out;
-with the switch off the central loop runs it). Create accepts `runner_name` only when
-`RUNNER_CHECKS_ENABLED` is on and the runner exists, is not revoked and
-belongs to the tenant, and the op is one the runner can run unattended
-(`checks/runner_binding.py`, 422 `sensor_runner_checks_disabled`,
+(`claim_due_sensors` leaves it out). Create accepts `runner_name` only when
+the runner exists, is not revoked and belongs to the tenant, and the op is
+one the runner can run unattended (`checks/runner_binding.py`, 422
 `sensor_runner_unknown` or `sensor_runner_op_unsupported`). An edit, and a
 Dashboard file import, of a bound Sensor refuse such an op too. The REST
 body field is not nullable in the schema, so a typed client leaves it out
-when unset. `meho sensor create --runner` and the MCP tool (input shown only
-while the switch is on) set it. The runner's
-results set the state through `record_sensor_result`, the same write path as
-the central loop: see `docs/codebase/satellite-runner.md`, "Checks that run
-at a site". The dashboard member view carries `runner_name`, and the console
-row says "runs at: runner <name>". Every answer (REST, MCP, CLI JSON, the
-dashboard member view) leaves `runner_name` out unless it is set and the
-switch is on, so with the switch off the answers keep their old shape and
-the console names no runner.
+when unset. `meho sensor create --runner` and the MCP tool (`meho_sensor_create`)
+set it. The runner's results set the state through `record_sensor_result`,
+the same write path as the central loop: see
+`docs/codebase/satellite-runner.md`, "Checks that run at a site". The
+dashboard member view carries `runner_name`, and the console row says
+"runs at: runner <name>". Every answer (REST, MCP, CLI JSON, the dashboard
+member view) leaves `runner_name` out when unset.
 
 ### Topology node binding (`graph_node_id`)
 
@@ -442,10 +438,9 @@ Tests: `tests/test_sensor_runner.py` (the real dispatcher),
 
 ### Changes as events (#6180)
 
-With `CHECKS_AGENT_EVENTS` on, `_persist_outcome` writes one
-`check.sensor.changed` event in the same transaction as `last_state` when the
-confirmed state changed. A reading held by the re-check window writes none.
-With the switch off nothing is written. Payload: `docs/codebase/events.md`,
+`_persist_outcome` writes one `check.sensor.changed` event in the same
+transaction as `last_state` when the confirmed state changed. A reading held by
+the re-check window writes none. Payload: `docs/codebase/events.md`,
 "Check events".
 
 ### Per-tick evidence history (#2756)
@@ -562,8 +557,7 @@ runner mails a warning (reason `target_credential_stale`,
 `checks/park_notify.py`) to the `notify_email` of every Dashboard that holds
 the Sensor. The mail uses the checks mail path: the recipient allowlist, the
 `last_mail_*` columns of the Dashboard and the alert-mail audit row (see
-`checks-notifications.md`). It does not depend on `CHECKS_AGENT_EVENTS`.
-With `CHECKS_AGENT_EVENTS` on, the pause also writes a `check.sensor.parked`
+`checks-notifications.md`). The pause also writes a `check.sensor.parked`
 event (same reason, `checks/events.py`) that an event trigger can match. A
 resume re-arms the Sensor: if the credential is still stale, it is paused
 again after the same number of refused logins.

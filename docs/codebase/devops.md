@@ -198,6 +198,16 @@ and an empty digest (the default) keeps the tag path unchanged. The
 `image.yml` quarantine → scan → promote ordering guarantees any digest an
 operator can pin from a release alias was scanned before it was advertised.
 
+**Forward-only `:main` tag and commit label.** Every published backplane
+image carries its 40-character git commit SHA in the OCI image label
+`org.opencontainers.image.revision`, which can be read without pulling image
+layers (`docker buildx imagetools inspect ghcr.io/evoila/meho:main --format '{{json .Image}}'`).
+When two `main` builds finish out of order, `scripts/ci/promote_image_tags.py`
+checks git ancestry before promoting `:main`: `:main` moves forward only, and
+a late-finishing older commit still publishes its immutable `:sha-<commit>`
+tag without rolling `:main` backward. Consumers that need an exact commit
+must pin `:sha-<commit>`, a `v*` tag, or `@sha256:…`.
+
 **Verifying provenance before deploy.** The install path SHOULD gate on a
 `cosign verify` of the pinned digest against the trusted keyless identity
 before `helm upgrade`, e.g.
@@ -514,7 +524,7 @@ mode the chart renders no Job; the backplane Deployment
   `backend/tests/test_chart_migrate_init_container.py` compares the two
   container specs and checks both modes.
 - Every replica runs it before the backplane container starts. The runner
-  waits for the database (`MIGRATION_DB_WAIT_SECONDS`, default 300 s) and
+  waits for the database (up to 300 s, fixed) and
   holds a PostgreSQL advisory lock while it migrates, so a second replica
   waits and then changes nothing. An older image (after `helm rollback`)
   leaves a newer schema alone. Details:
@@ -4227,10 +4237,13 @@ problem.
 
 A job must not fail because a download failed once. The rules:
 
-- `scripts/ci/install_tool.sh` puts a pinned tool on the PATH. It uses the
-  tool already on the runner when the version matches, then the copy in
-  `~/.cache/meho-ci-tools` (restored with `actions/cache`, keyed by the
-  hash of `tool-versions.env`), and downloads last.
+- `scripts/ci/install_tool.sh` puts a pinned tool on the PATH. It checks
+  the sha256 of every file it uses. It uses the program on the runner only
+  when that file is the pinned download (a plain program, not one from an
+  archive), then the downloaded file kept in `~/.cache/meho-ci-tools`
+  (restored with `actions/cache`, keyed by the hash of `tool-versions.env`
+  and `install_tool.sh`) when its sha256 matches, and downloads last. A
+  cached file that does not match is replaced by a checked download.
 - `scripts/ci/fetch_with_retry.sh` is the download. It tries three times
   (pauses of 5 s and 15 s) and counts a wrong sha256 as a failed try.
 - `scripts/ci/install_spacy_model.sh` puts the spaCy model into the job's

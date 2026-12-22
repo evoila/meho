@@ -2028,8 +2028,8 @@ and the proof of the approve (`approval_auth`: channel `web` or `rest`,
 method `session`, `approval_sign_in`, `one_time_code` or
 `test_mode_robot_session`).
 
-With `AUDIT_CLIENT_IDENTITY` on (off by default), approvals also name the
-login client (see the `client` block in [audit_query.md](audit_query.md)):
+Approvals also always name the login client (see the `client` block in
+[audit_query.md](audit_query.md)):
 
 - The request keeps the requester's `client` block in its stored effect
   (`proposed_effect["client"]`). No new column. A request made again for
@@ -3093,6 +3093,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 |---|---|
 | The caller made the request (`sub == principal_sub`). | 403 `not_request_owner` |
 | `result_state` is `failed`. Not `executed`, not `uncertain` (MEHO does not know if the change happened, so it never runs it again), not `started` (still running), not a request that is not `approved`. | 409 `approval_rerun_not_allowed` |
+| The stored result is not a refusal MEHO recorded before the run started (`refused_before_run`), except when MEHO had no params to run with (`approval_resume_params_unavailable`) or could not check whether the asker is blocked (`principal_block_check_unavailable`). The requester makes a new request. | 409 `approval_rerun_not_allowed` |
 | The stored result is not the refusal of a blocked asker (`principal_blocked`). That refusal is final: the block came after the approve, ahead of the run or between two steps of it, so the approval covers no later run, also after the block is lifted. (The approve of a request whose asker is blocked is refused, and nothing is stored.) MEHO checks this rule first, also for a secret reveal and a call whose answer only the caller gets. The claim does not match such a result either. | 409 `approval_rerun_needs_new_approval` (`asker_blocked`) |
 | The request is not for a step of a multi-step operation (neither `resume_parent` nor `resume_parent_params_hash` is set). A re-run would send the steps after the approved step again, so the requester starts a new run of the operation. | 409 `approval_rerun_needs_new_approval` (`multi_step_run`) |
 | MEHO has params to run with: the caller sent them, or the request stored them. | 422 `approval_rerun_params_required` |
@@ -4443,6 +4444,17 @@ The per-op preview is opt-in via a builder registry in
   for `linux.script.run`, `k8s.apply` and each op with a text of what the
   call does (`has_effect_sentence`) it gives the same view as the MCP
   tools (`api/v1/approvals.py::_proposed_effect_for`).
+- `project_approval_params(ctx, *, secret_fields=())` (in
+  `operations/approval_params.py`, re-exported through `meho_connector_kit`)
+  returns `{"params": ..., "params_digest": "sha256:..."}`: keeps every
+  non-secret param, redacts secret-named keys, explicit `secret_fields`,
+  JSON/YAML secret leaves, tenant redaction policy rules, and URL/address
+  credentials, validates PEM blocks against an allowlist and DER-parses
+  each block to match its label (summarizing certificates, `X509 CRL`,
+  public keys and CSRs while redacting private keys and failing closed on
+  smuggled, unknown-label, malformed, nested, empty, or oversized PEM).
+  `params_digest` is the canonical display-projection digest (separate from
+  execution binding).
 - `register_platform_admin_card_filter(op_id, filter)`
   (`operations/platform_admin_card.py`, core only) names the parts of a
   card that only a platform admin who is a person reads, in a call of
@@ -4826,7 +4838,7 @@ later, each with its own builder
 | `k8s.secret.create` | every call | name, namespace, type, all key names, inline key names, the `labels` and `annotations` maps, the `*_secret_ref` store paths per key, the `*_secret_mount` store mounts | any value |
 | `k8s.secret.update` | every call | name, namespace, `mode`, the key names that are set, inline key names, the `*_secret_ref` store paths per key, the `*_secret_mount` store mounts, the key names the Secret has now, in `replace` mode the key names that are removed | any value |
 | `k8s.job.create` | every call | name, namespace and the whole Job `spec` as it will be created: Job settings (`backoffLimit`, ...), node choice (`nodeName`, `nodeSelector`, `tolerations`, `affinity`), `hostPID` / `hostNetwork` / `hostIPC`, service account, pod and container `securityContext`, image, `command`, `args`, `volumes`, `volumeMounts`, env var names, `envFrom` and `valueFrom` references (Secret or ConfigMap name and key) | every inline `env` value and probe `httpHeaders` value (the name stays); on `command` and `args`, read as one command line: the value of a `NAME=VALUE` or `--name=value` whose name holds a secret word (`PGPASSWORD=...`, `--password=...`, any length), the argument after a secret flag (`--password x`, `-p x`; also across the end of `command`), the password in `user:password` after `-u` / `--user`, the password in a URL, tokens with a known vendor prefix (`ghp_...`). A list item is one argument of the program, so such a value runs to the end of the item, spaces and shell operators included (`PGPASSWORD=x;tail` is hidden whole); only in the item after `-c` (alone or in a short option group such as `-ec` or `-lc`), a shell command string, is the value one shell word, quotes and escapes included, and an unquoted shell operator such as `;` or `&&` ends it, so the commands after it stay visible; secret-shaped text anywhere in the spec (JWTs, bearer tokens); the value of a field with a secret-shaped name (a `secret` volume, `imagePullSecrets`). A secret on a command line with no known shape is shown. |
-| `linux.script.run` | every call | target, interpreter, the script text (page 1 of the pages, 64 KiB each, with the page count) with its size and SHA-256, the reviewed copy (`script_ref`) and whether the script matches `expected_sha256`, the argument words (each quoted for the shell, with their byte size and count; a call with a secret-shaped value in them is refused before it waits), each `env` name with its value and a line that secrets belong in `secret_env` (both for a person only: reads by an agent or a token get the `env` names), the `secret_env` references (`path#field`), working directory, `use_sudo`, timeout ([`connectors-linux.md`](connectors-linux.md)) | the `secret_env` values; in the script text and the argument words, values that look like secrets, with the command-line rules of `k8s.job.create` and two changes: `-p` hides its value only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are; and a password glued to `-u` (`curl -uuser:password`) is hidden too (then the SHA-256 is left out too) |
+| `linux.script.run`, `linux.script.run_as_root` | every call | target, interpreter, the script text (page 1 of the pages, 64 KiB each, with the page count) with its size and SHA-256, the reviewed copy (`script_ref`) and whether the script matches `expected_sha256`, the argument words (each quoted for the shell, with their byte size and count; a call with a secret-shaped value in them is refused before it waits), each `env` name with its value and a line that secrets belong in `secret_env` (both for a person only: reads by an agent or a token get the `env` names), the `secret_env` references (`path#field`), working directory, `use_sudo` (`true` only for the root run, whose card also has a `blast_radius` block), timeout ([`connectors-linux.md`](connectors-linux.md)) | the `secret_env` values; in the script text and the argument words, values that look like secrets, with the command-line rules of `k8s.job.create` and two changes: `-p` hides its value only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are; and a password glued to `-u` (`curl -uuser:password`) is hidden too (then the SHA-256 is left out too) |
 | `sddc.host.validate` | an agent's call | host count; per host: `fqdn`, `username`, `storageType`, `networkPoolId` | the ESXi password and any other spec field |
 | `sddc.host.commission` | every call | the same as `sddc.host.validate` | the same |
 | `holodeck.router.patch` | every call | HoloRouter version, whether the call only checks (`verify_only`, a 9.1 router), the patch ids and the module file each one edits | nothing secret exists; the op takes no params |
@@ -5262,7 +5274,7 @@ saved. Else, in this order:
    the result page at once, with the status of the request and the
    reason. The page has the HTTP status of the refusal (`401`, `403` or
    `409`), so the audit keeps a refused approve as a refusal, also with
-   `AUDIT_WRAPPER_ROWS_RETIRED=true`.
+   request counting on.
 
 **What is recorded.** The `approval_auth` block of the
 `approval.decision` audit row gets
@@ -6512,7 +6524,8 @@ same holds when the answer does not carry the asked id or a known status
 **A script request is approved on its own.** One function,
 `scriptRequest` in `approve_script_check.go`, decides on every approve
 path (one id, several ids, `--in-order`) whether a request runs a script:
-its operation is `linux.script.run`, or its preview holds a script. With
+its operation is `linux.script.run` or `linux.script.run_as_root`, or its
+preview holds a script. With
 `--in-order` the list row or the read of the step can say so. Only the
 one-id path asks about a script request. With several ids and with
 `--in-order`, the CLI never asks about it and never sends a decision for
@@ -8149,6 +8162,12 @@ decision of every call reads the level in force (`decide_call`):
   operation. `normal` is the level for a normal target, `high_risk` the
   level for a high-risk target, and `every_call_waits` is `true` when every
   call waits for a person.
+- `agent_preview`: whether an agent gets a preview (`_is_previewable` in
+  `operations/_request_preview.py`) with `PREVIEW_TYPED_WRITES` off
+  (`preview_typed_writes_off`) and on (`preview_typed_writes_on`). Any
+  change from `false` to `true` (`opens_preview`) or `true` to `false` (or
+  a dropped column/key, `closes_preview`) fails the judge unless approved in
+  `backend/tests/snapshots/approval_table_approved.yaml`.
 
 A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
@@ -8203,8 +8222,8 @@ repository, no operation made from an API file at run time.
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
   `lost_never`, `left_credential`, `lowered_level_by_table`,
-  `lowered_level_in_force`, `lost_every_call_waits`, `removed` or
-  `lost_answer`) and `reason`. A `runs_more`
+  `lowered_level_in_force`, `lost_every_call_waits`, `opens_preview`,
+  `closes_preview`, `removed` or `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
   that rule for that caller column. One `lost_answer` entry covers every

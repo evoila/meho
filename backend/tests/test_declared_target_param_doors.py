@@ -196,4 +196,8 @@ def test_a_persons_call_in_the_web_console_for_another_tenants_name_probes_nothi
     assert got.answer != "run", got
     assert "no_target" in str(got.body)
     assert _ASKED == []
-    assert _probe_rows() == []
+    rows = _probe_rows()
+    assert len(rows) == 1
+    assert rows[0].target_id is None
+    assert rows[0].payload["result_status"] == "denied"
+    assert rows[0].payload["error"]["error_code"] == "no_target"

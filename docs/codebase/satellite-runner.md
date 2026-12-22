@@ -510,8 +510,8 @@ fails closed. An expired or already-consumed token fails closed at unwrap.
 
 **Runner env for the outbound unwrap.** `MEHO_RUNNER_VAULT_ADDR` (required for
 the write tier — the runner needs an outbound Vault to unwrap against; unset
-fails closed), plus optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise) and
-`MEHO_RUNNER_VAULT_TIMEOUT_SECONDS` (default 10). Wrapped brokering is a Vault
+fails closed) and optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise); the
+unwrap timeout is fixed at 10 s. Wrapped brokering is a Vault
 feature; a Vault-free (`gsm`) deployment has no wrapped-brokering path yet.
 
 ## Store-and-forward effect audit + un-reported-mint alarm — mechanism 4 (#3193)
@@ -760,15 +760,9 @@ five-state rollup #2506 defines (`UNKNOWN → degraded`). #2501 landed the
 marker + audit trail only; the flip is observable on the
 `runner_assignments` row and in the `gateway.runner.stale` audit path.
 
-### Checks that run at a site (`RUNNER_CHECKS_ENABLED`)
+### Checks that run at a site
 
-Off by default. The switch changes the input of the MCP tool
-`meho_sensor_create`, so `GET /version` lists it under `agent_switches`.
-Off: `POST /api/v1/checks/results` only stores the rows, the
-runner's list holds only the hand-written items, a dead runner flips only
-`stale_at`, and `runner_name` is refused on a Sensor create.
-
-On, a Sensor with `runner_name = <runner>` is a check of that runner:
+A Sensor with `runner_name = <runner>` is a check of that runner:
 
 - **List.** `gateway/assignment_service.py::materialize_assignment` adds one
   work item for each active Sensor of the runner, after the hand-written
@@ -992,23 +986,21 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   transaction. When that save fails, MEHO keeps nothing of the notices and
   the post answers 503 with `detail.code` `set_aside_not_saved`; the results
   of the same post are stored before. The runner keeps its notices and sends
-  them again on the next tick. With
-  `RUNNER_CHECKS_ENABLED` on, the console page `/ui/runners` has a "Set
+  them again on the next tick. The console page `/ui/runners` has a "Set
   aside" column with both, and the list and get answers of
   `/api/v1/runner-principals` hold `set_aside_count` for every runner and
   `set_aside_last_at` only for a runner that has set a batch aside. A runner
   that has never set a batch aside has the count `0` and no time key; no
   answer holds the time as `null`. `meho runner-principal list` and `show`
   print both (`-` for a missing time), and their `--json` output holds the
-  same keys as the answer. With the switch off the page has no such column
-  and the answers and the CLI output have neither field.
+  same keys as the answer.
 - **Measure.** `runner_check_results_total{outcome}` with `counted`,
   `not_in_list`, `too_large`, `future_time`, `no_time`, `old`. A stored
   result is added after its transaction commits, so a result that rolls
   back and is sent again counts once.
-- **Clean-up.** While the switch is on, raw rows older than
-  `RUNNER_CHECK_RESULTS_RETENTION_DAYS` (7) are deleted by the evidence prune
-  tick (`checks/evidence_retention.py`). With the switch off it deletes none.
+- **Clean-up.** Raw rows older than `RUNNER_CHECK_RESULTS_RETENTION_DAYS`
+  (7) are deleted by the evidence prune
+  tick (`checks/evidence_retention.py`). With `0` days it deletes none.
 
 The hand-written list (`PUT /api/v1/checks/assignment/{runner}`) still works;
 the docs call it the old way.
@@ -1043,7 +1035,7 @@ default), `GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS` (default 30),
 A runner logs in in one of two modes. Which one runs is decided at start by
 `runner.login.open_signed_jwt_login`:
 
-- A login record (`runner-login.json`) in `MEHO_RUNNER_KEY_DIR`: key mode.
+- A login record (`runner-login.json`) in `/var/lib/meho/runner-key`: key mode.
 - Else `MEHO_RUNNER_ENROLLMENT_CODE` set: enroll first, then key mode.
 - Else `MEHO_RUNNER_TOKEN` set: the fixed token mode (no key, no renewal).
   It runs only when the key folder holds no login record and no code is set;
@@ -1102,7 +1094,7 @@ the same machine, and then no proxy from the environment is used
 record is damaged, or the key is missing or another one, the runner enrolls
 with `MEHO_RUNNER_ENROLLMENT_CODE`. Without a code it stops with an error that
 says how to recover: put the files back, or register a new runner under a new
-name with a new, empty `MEHO_RUNNER_SPOOL_DIR` (the old spool's results carry
+name with a new, empty spool directory (`/var/lib/meho/runner-spool`) (the old spool's results carry
 the old name, and central refuses them under the new one). It never makes a
 new key for an old record without a code. The record is written in one step, so a stop leaves no half record.
 
@@ -1161,7 +1153,7 @@ authenticator. The lines the code follows:
   - "The client uses the private key to sign the JWT, while Keycloak uses the
     certificate or public key to verify the signature. Keycloak does not need
     and does not store the client's private key." The runner keeps its
-    private key in `MEHO_RUNNER_KEY_DIR`; MEHO stores only the public key on
+    private key in `/var/lib/meho/runner-key`; MEHO stores only the public key on
     the client, as a key set in `jwks.string`.
 
 Three facts of the key login:

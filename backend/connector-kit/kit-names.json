@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.21",
+  "kit_version": "1.22",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -70,6 +70,9 @@
       "kind": "class"
     },
     "ConnectorAuthError": {
+      "kind": "class"
+    },
+    "ConnectorInvalidParamsError": {
       "kind": "class"
     },
     "ConnectorOwnMessage": {
@@ -214,6 +217,14 @@
     "OperatorTokenRequiredError": {
       "kind": "class"
     },
+    "ParkCheck": {
+      "inputs": [
+        "*args",
+        "**kwargs"
+      ],
+      "kind": "function",
+      "returns": null
+    },
     "PermissionPreflight": {
       "kind": "class"
     },
@@ -326,6 +337,12 @@
     "VaultCredentialsReadError": {
       "kind": "class"
     },
+    "YamlTextError": {
+      "kind": "class"
+    },
+    "ZipReadError": {
+      "kind": "class"
+    },
     "build_http_client": {
       "inputs": [
         "*",
@@ -427,6 +444,31 @@
       "kind": "function",
       "returns": "Iterator[None]"
     },
+    "project_approval_params": {
+      "inputs": [
+        "ctx: PreviewContext",
+        "*",
+        "secret_fields: Iterable[str] = ()"
+      ],
+      "kind": "function",
+      "returns": "dict[str, Any]"
+    },
+    "read_zip_member_bounded": {
+      "inputs": [
+        "archive: bytes",
+        "member: str"
+      ],
+      "kind": "function",
+      "returns": "bytes"
+    },
+    "refresh_rejected_session": {
+      "inputs": [
+        "ctx: PreviewContext",
+        "exc: httpx.HTTPStatusError"
+      ],
+      "kind": "function",
+      "returns": "bool"
+    },
     "register_connector_catalog": {
       "inputs": [
         "package: str",
@@ -442,6 +484,14 @@
         "version: str",
         "impl_id: str",
         "cls: type[Connector]"
+      ],
+      "kind": "function",
+      "returns": "None"
+    },
+    "register_park_check": {
+      "inputs": [
+        "op_id: str",
+        "check: ParkCheck"
       ],
       "kind": "function",
       "returns": "None"
@@ -521,6 +571,15 @@
       ],
       "kind": "function",
       "returns": "AuthenticatedTls"
+    },
+    "safe_yaml_load": {
+      "inputs": [
+        "text: str | bytes",
+        "*",
+        "default: Any = None"
+      ],
+      "kind": "function",
+      "returns": "Any"
     },
     "send_login_request": {
       "inputs": [

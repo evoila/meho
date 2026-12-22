@@ -144,7 +144,6 @@ config:
   vaultOidcMountPath: jwt
   vaultTimeoutSeconds: "10.0"
   databasePoolSize: "10"
-  databasePoolTimeout: "30.0"
   # Reverse-proxy trust list. uvicorn's default `127.0.0.1` fails closed
   # in a cluster: the ingress controller's pod address is never the loopback.
   # SECURITY BASELINE (narrow forwarded-header trust). Trust `X-Forwarded-*`

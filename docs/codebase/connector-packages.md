@@ -492,7 +492,8 @@ A test vendor often has no TLS and sits on a private address:
   target. The default is `https`.
 - A vendor on a private address needs that address or range in
   `config.targetSsrfAllowlist`. MEHO refuses private addresses by default
-  ([`target-ssrf-guard.md`](target-ssrf-guard.md)).
+  ([`target-ssrf-guard.md`](target-ssrf-guard.md); named file sources use
+  [`file-sources.md`](file-sources.md)).
 
 ### Tier 2: an image evoila signs
 
@@ -931,6 +932,24 @@ without its body. A per-call `follow_redirects=False` on that client runs
 the same block; a per-call `True` stays ignored. A read that uses a query to
 keep secret fields out of the answer must use it.
 
+From kit 1.22 the kit has the two readers for input from a caller or a
+vendor. `safe_yaml_load` (`connectors/_shared/yaml_text.py`) reads one YAML
+document like `yaml.safe_load`, through `load_yaml_text`: it refuses text
+over 1 MiB, any anchor or alias, lists and maps nested deeper than 64
+levels, and more than 100 000 values, all counted while the parser reads,
+before a value is built. Every error is a `YamlTextError` that names at
+most a line. `read_zip_member_bounded` (`connectors/_shared/zip_member.py`)
+reads one member of an archive in memory. It refuses an archive over 50 MiB
+or with more than 1000 entries (counted before `zipfile` reads the entry
+list), and a member that is encrypted, not a plain file, has an unsafe name,
+or is packed with anything but stored or deflate. It unpacks deflate with
+`zlib` and a hard output cap (10 MiB, and at most 100 times the packed size
+from 64 KiB up), then checks the stated size and checksum. Every error is a
+`ZipReadError` with fixed text. The Semgrep rule
+`meho-connector-unbounded-parse` (`.semgrep/rules/meho-connector-parse.yaml`)
+flags a direct YAML load, a YAML loader built in place, `zipfile.ZipFile`,
+`zipfile.Path` and `shutil.unpack_archive` under `connectors/`.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`
@@ -1019,8 +1038,9 @@ What the dispatcher does on `True`:
   target alone; `rejected` is optional.
 - The audit row of the call has `session_relogin` (true whenever MEHO dropped
   the kept login), `session_resent` (true only when MEHO sent the operation
-  again), `result_unknown` (true when MEHO did not send it again: the change
-  may or may not have been made) and `session_relogin_status`.
+  again), `result_unknown` (true when the operation was not safe to repeat,
+  so the change may or may not have been made; false when a safe read failed
+  before sending again) and `session_relogin_status`.
 - A method that answers something other than `True` or `False`, or that
   raises, counts as "no". MEHO writes one warning log line for it.
 - It never repeats twice. If the sign-in is refused, the caller gets
@@ -1029,6 +1049,32 @@ What the dispatcher does on `True`:
   still ended the session.
 - The connector needs `invalidate_session` as well; without it the hook is not
   asked. Details: `docs/architecture/connector-auth.md`.
+
+### Wrong input from a handler
+
+A handler raises `kit.ConnectorInvalidParamsError(sentence, param=...)` when
+the input does not fit and nothing changed yet (a read to find that out is
+fine). The dispatcher, and the old run path without it, answer
+`invalid_params`: the `error` text and the one `validation_errors` entry
+(`validator: handler_check`, `path: $.<param>`) hold the sentence, and the
+call's audit row has the same code. Write the sentence yourself, with no
+secret and no vendor text. Every other error keeps its `connector_error`
+answer. `bind9.record.add` and `bind9.record.remove` use it for a name
+outside the zone and for a zone or view they cannot find.
+
+### A check before the wait
+
+`kit.register_park_check(op_id, check)` registers a check that runs before
+a call waits for approval, and in the preview of such a call
+(`operations/_park_check.py`). It may read the target, and it answers with
+the reason it refuses the call, the `ValueError` that the run would raise,
+or `None`. When a read in it gets a login failure (an `httpx` status error),
+it may call `kit.refresh_rejected_session(ctx, exc)` and, on `True`, read
+once more. What it must not do: change the target, name a param value in
+its reason (only a value it first found to have a fixed safe shape), or
+retry more than once. A check that raises refuses the call, and only the
+error's class name is shown. The old name `_refresh_rejected_session` works
+until the next kit version.
 
 ### `Connector.execute`
 

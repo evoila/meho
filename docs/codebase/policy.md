@@ -533,6 +533,31 @@ The decision of a call reads it only through `level_in_force`, with
 `credential`, to give the level. The agent-rule key `rights_changes` no
 longer counts in a decision.
 
+### Secrets in free-form values or behind a path of the call
+
+When an operation's input or answer can carry a secret only in a free-form
+field or only on some paths of the call, connectors pick one of three tools
+so daily reads never wait for a person without a security gain:
+
+1. **Hide the free-form values in the answer** (for daily reads whose answer
+   can carry user-supplied values under plain names): `argocd.app.list`,
+   `argocd.app.get` and `argocd.app.diff` run `trace_mask.mask_answer` on
+   their returned payload as well as on the flight-recorder trace. The read
+   stays `safe` (and `argocd.app.list` remains the connector's test read);
+   the caller keeps application names, charts, repos, paths, sync/health
+   status and diff structure while free-form Helm/plugin/Kustomize/Jsonnet
+   values are replaced by `<left out by MEHO: can hold a secret>`.
+2. **Decide per call** (for multi-path read operations where only specific
+   vendor paths return credentials): `proxmox.api.get` uses
+   `declare_credential_check` (`connectors/proxmox/op_classes.py`) so only
+   secret-returning paths wait for a person while plain node and VM reads
+   stay `safe`.
+3. **Declare the `credential` fact** (for operations that can write or mint
+   arbitrary credentials and already wait for a person on every call):
+   `argocd.app.set` and `k8s.exec` declare `credential="write"`. Plain
+   targets keep their existing wait behavior, and a `high_risk` target raises
+   their level in force from `dangerous` to `destructive`.
+
 ### The default policy
 
 `decide(level, column, role, cells, limits, op_rule, cover, *, always_waits)` in

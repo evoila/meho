@@ -250,18 +250,9 @@ class RuntimeSettings(BaseModel):
         scope. Deployments with fine-grained scope enforcement set
         this to the value the IdP expects. Set via
         ``VCF_PAIF_OIDC_SCOPE``.
-    runner_checks_enabled:
-        Off by default. When on, a check bound to a runner counts like a
-        central check: the result a runner posts for its own check sets the
-        state of the check, shows on the dashboard, sends mails on change and
-        recovery and can start the investigator. A dead runner shows its
-        checks as ``unknown``. When off, MEHO only stores runner results.
-        Env ``RUNNER_CHECKS_ENABLED``.
     runner_check_results_retention_days:
-        Days the clean-up job keeps raw runner result rows while
-        ``RUNNER_CHECKS_ENABLED`` is on (default 7; ``0`` keeps them). With
-        the switch off, the job deletes none. Env
-        ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+        Days the clean-up job keeps raw runner result rows (default 7;
+        ``0`` keeps them). Env ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     """
 
     # Checks per-tick evidence retention (#2756, Initiative #2780) -- the
@@ -507,25 +498,13 @@ class RuntimeSettings(BaseModel):
     # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
     checks_investigator_agent: str = "checks-investigator"
     checks_investigation_poll_timeout_seconds: int = Field(default=600, ge=1, le=86400)
-    # #6180 (Initiative #6179): with this switch on, a confirmed Sensor change
-    # and a Dashboard change are written to the event outbox
-    # (``check.sensor.changed`` / ``check.dashboard.changed``), so event
-    # triggers can match them. Off by default: nothing is written and nothing
-    # else changes. Set via ``CHECKS_AGENT_EVENTS``.
-    checks_agent_events: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     # With this switch on, the stored result of a check run whose call failed
     # also names the HTTP status of the call, or the phase when no HTTP
     # answer came. Off by default: the result is as before. Set via
     # ``CHECKS_FAILED_CALL_DETAILS``.
     checks_failed_call_details: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # With this switch on, the results of a runner count like the results of a
-    # central check: they set the state of the check, show on the dashboard,
-    # send mails and can start the investigator. Off by default: results are
-    # only stored. Set via ``RUNNER_CHECKS_ENABLED``.
-    runner_checks_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # Days the clean-up job keeps raw ``runner_check_results`` rows while
-    # ``RUNNER_CHECKS_ENABLED`` is on. ``0``, or the switch off, keeps them for
-    # ever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    # Days the clean-up job keeps raw ``runner_check_results`` rows.
+    # ``0`` keeps them forever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     runner_check_results_retention_days: int = Field(default=7, ge=0, le=3650)
     # #2717 (Initiative #2716) — mail.* typed connector: one deployment-level
     # SMTP block shared by the agent-callable ``mail.send`` op and the checks
@@ -584,9 +563,6 @@ class RuntimeSettings(BaseModel):
     # Keycloak secret to Vault at ``scheduler_agent_vault_path_pattern``
     # (see :meth:`AgentPrincipalService.register`) and the scheduler reads
     # it straight back.
-    scheduler_agent_secret_env_pattern: str = Field(
-        default="MEHO_AGENT_SECRET_{tenant_id}_{client_id}"
-    )
     # The Vault KV-v2 *API* path (mount + ``data/`` infix + logical path)
     # where agent ``client_credentials`` secrets live. Registration writes
     # here; the scheduler reads here -- both via ``vault_path_for_client_id``,
@@ -627,52 +603,6 @@ class RuntimeSettings(BaseModel):
         if value not in AGENT_MODEL_BACKENDS:
             allowed = ", ".join(AGENT_MODEL_BACKENDS)
             raise ValueError(f"AGENT_MODEL_BACKEND must be one of: {allowed}. Got: {value!r}")
-        return value
-
-    @field_validator("scheduler_agent_secret_env_pattern")
-    @classmethod
-    def _scheduler_secret_pattern_must_substitute_placeholders(cls, value: str) -> str:
-        """Reject env-var patterns missing ``{tenant_id}`` or ``{client_id}``.
-
-        Pulled up to :class:`Settings` construction so these otherwise-
-        silent failure shapes surface at pod startup rather than at
-        first scheduled fire:
-
-        * **Pattern lacks ``{client_id}``** (typo / copy-paste error):
-          ``str.format`` returns the literal pattern, every agent
-          resolves to the same env-var key, all scheduled runs share
-          one secret.
-        * **Pattern lacks ``{tenant_id}``** (S10 #298): two principals
-          with name-variants that hex-encode distinctly still stay
-          per-tenant only if the tenant is in the key; without it the
-          env fallback loses the per-tenant isolation the Vault path has.
-        * **Pattern uses positional ``{0}`` instead of a named
-          placeholder**: ``str.format(...)`` raises :class:`KeyError` on
-          first fire. The precondition gate logs
-          ``scheduler_credentials_unresolved`` and skips forever.
-        * **Pattern has unbalanced braces**: ``str.format`` raises
-          :class:`ValueError` on first fire. Same skip-forever path.
-
-        Same fail-closed-at-startup discipline as
-        :meth:`_broadcast_url_must_use_supported_scheme` and
-        :meth:`_database_url_must_be_async` -- a misconfigured env var
-        should fail the import chain immediately with an actionable
-        message, not days later under load.
-        """
-        for placeholder in ("{tenant_id}", "{client_id}"):
-            if placeholder not in value:
-                raise ValueError(
-                    f"SCHEDULER_AGENT_SECRET_ENV_PATTERN must include "
-                    f"'{placeholder}' so each agent resolves to its own "
-                    f"per-tenant env var; got: {value!r}"
-                )
-        try:
-            value.format(tenant_id="TEST_TENANT_ID", client_id="TEST_CLIENT_ID")
-        except (IndexError, KeyError, ValueError) as exc:
-            raise ValueError(
-                f"SCHEDULER_AGENT_SECRET_ENV_PATTERN must be a valid "
-                f"str.format pattern; got: {value!r}"
-            ) from exc
         return value
 
     @field_validator("scheduler_agent_vault_path_pattern")
@@ -879,9 +809,7 @@ def runtime_env() -> dict[str, Any]:
         checks_investigation_poll_timeout_seconds=int(
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
-        checks_agent_events=parse_bool_env(os.environ.get("CHECKS_AGENT_EVENTS", "false")),
         checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
-        runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
         runner_check_results_retention_days=int(
             os.environ.get("RUNNER_CHECK_RESULTS_RETENTION_DAYS", "7"),
         ),
@@ -895,10 +823,6 @@ def runtime_env() -> dict[str, Any]:
         mail_smtp_password=os.environ.get("MAIL_SMTP_PASSWORD", "").strip(),
         mail_from=os.environ.get("MAIL_FROM", "").strip(),
         mail_recipient_allowlist=os.environ.get("MAIL_RECIPIENT_ALLOWLIST", ""),
-        scheduler_agent_secret_env_pattern=os.environ.get(
-            "SCHEDULER_AGENT_SECRET_ENV_PATTERN",
-            "MEHO_AGENT_SECRET_{tenant_id}_{client_id}",
-        ),
         scheduler_agent_vault_path_pattern=os.environ.get(
             "SCHEDULER_AGENT_VAULT_PATH_PATTERN",
             "secret/data/agents/{tenant_id}_{client_id}/credentials",

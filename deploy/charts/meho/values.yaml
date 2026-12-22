@@ -552,7 +552,6 @@ config:
   # service-account JSON key is ever used. Rendered as `GSM_IMPERSONATE_SA`.
   gsmImpersonateSa: ""
   databasePoolSize: "10"
-  databasePoolTimeout: "30.0"
   # MCP audience binding (G0.8-T4 #633). The `/mcp` router is mounted
   # unconditionally; every `/mcp` Bearer token must carry
   # `aud == MCP_RESOURCE_URI`. Leave both blank for the common
@@ -777,12 +776,6 @@ config:
   # `{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}`. Empty
   # means none. A bad value stops the start. See `docs/codebase/mcp.md`.
   mcpConnectorProfiles: ""
-  # -- `mcpClientPerToolKind` is rendered into `MCP_CLIENT_PER_TOOL_KIND`.
-  # When `"true"`, Claude Code and Claude Desktop sign in with their own
-  # login client (`meho-mcp-code`, `meho-mcp-desktop`). MEHO lists a client
-  # only when it finds it in Keycloak, through the admin client. See
-  # `docs-site/install/keycloak-realm.md`.
-  mcpClientPerToolKind: "false"
   # -- Tenants whose knowledge entries marked `shared` every tenant on
   # this instance can read. Comma-separated tenant ids. Rendered into
   # `KB_SHARED_TENANT_IDS`. Empty (the default): no tenant may share, and
@@ -839,12 +832,6 @@ config:
     region: ""
     # -- Days a tenant's sessions are kept when the tenant set no period (`90`).
     retentionDaysDefault: ""
-    # -- Largest compressed archive in bytes (`26214400`, 25 MiB).
-    maxUploadBytes: ""
-    # -- Largest unpacked archive in bytes (`268435456`, 256 MiB).
-    maxUnpackedBytes: ""
-    # -- Most entries (files and folders) in one archive (`2000`).
-    maxFiles: ""
     # -- `"true"` or `"false"`: run the cleanup job (`true`).
     cleanupEnabled: ""
     # -- Seconds between cleanup runs, at least 60 (`3600`).

@@ -625,7 +625,7 @@ meho approvals show <id> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--json` — emit raw JSON instead of the human-readable view
-- `--script-page` — print this page (from 1) of the script of a linux.script.run request
+- `--script-page` — print this page (from 1) of the script of a script-run request
 
 ### `meho approvals withdraw`
 
@@ -967,7 +967,7 @@ meho audit replay <session-id> [flags]
 
 Fetch a single audit row by id
 
-The summary prints `secret_read_as` when the row has it. It is the id of the login that the secret store accepted when the secret this call used was read. That read can be in this call, or in an earlier call when the call used a login MEHO kept in memory. So a value does not prove that this call read the store again. It can also be one of three fixed texts: `meho` (the store saw MEHO's own identity), `check-runner` (the check runner read it, and its login has no id), or `kept-login:reader-unknown` (the call used a login MEHO kept in memory, and it is not known whose login read it). The line is missing when no login read a secret for this call. The backplane sends the field only while the switch `AUDIT_SECRET_READ_AS` is on (on by default).
+The summary prints `secret_read_as` when the row has it. It is the id of the login that the secret store accepted when the secret this call used was read. That read can be in this call, or in an earlier call when the call used a login MEHO kept in memory. So a value does not prove that this call read the store again. It can also be one of three fixed texts: `meho` (the store saw MEHO's own identity), `check-runner` (the check runner read it, and its login has no id), or `kept-login:reader-unknown` (the call used a login MEHO kept in memory, and it is not known whose login read it). The line is missing when no login read a secret for this call.
 
 ```
 meho audit show <audit-id> [flags]
@@ -1092,6 +1092,7 @@ Apply a views fragment + zonefile tree (atomic; rollback on failure)
 meho bind9 config apply-views <local-views.conf> <zones-dir> [flags]
 ```
 
+- `--allow-removal` — let the call remove a view or an ACL that the server has now
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--primary-path` — which staged file's content the audit row captures (defaults to first key sorted)
@@ -3978,7 +3979,7 @@ meho operation groups <connector_id> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--cursor` — the next_cursor of the previous page, to list the next page
 - `--group` — list only this group (matters only while the backplane switch GROUP_LISTING_OPERATIONS is on)
-- `--include-raw` — also count raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
+- `--include-raw` — also count raw operations made from the vendor API description
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 
 ### `meho operation preview`
@@ -4036,7 +4037,7 @@ meho operation search <connector_id> [query] [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--group` — narrow the search to one group_key within the connector
-- `--include-raw` — also show raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
+- `--include-raw` — also show raw operations made from the vendor API description
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max hits to return (1..50, clamped by the API at 50)
 - `--op-id` — show this one operation's call contract instead of ranked hits
@@ -5025,7 +5026,7 @@ meho sensor create [flags]
 - `--params` — optional op-params JSON object (inline JSON, @<path>, or @-)
 - `--retry-backoff-seconds` — accelerated re-check spacing in seconds while a state change is pending, 5..300 (omitted when unset; the server then applies its default of 15)
 - `--retry-times` — consecutive confirming re-checks required before a state change commits, 0..5 (default 0 = off)
-- `--runner` — name of a runner that runs the check at its site (needs RUNNER_CHECKS_ENABLED)
+- `--runner` — name of a runner that runs the check at its site
 - `--severity` — worst rollup state a failing assertion drives: degraded | critical (default critical)
 - `--target` — optional dispatch-target JSON object (inline JSON, @<path>, or @-)
 - `--tenant` — target tenant UUID (platform_admin cross-tenant create)
@@ -5496,6 +5497,7 @@ meho targets list [flags]
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max targets per page (1..500, server default 100 when omitted)
 - `--product`, `-p` — filter by product slug (exact match)
+- `--unsafe-names` — list only targets whose name, aliases, or secret_ref hold characters outside the safe set
 
 ### `meho targets mark-high-risk`
 

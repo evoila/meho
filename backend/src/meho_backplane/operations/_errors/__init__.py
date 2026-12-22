@@ -126,6 +126,7 @@ from meho_backplane.operations._errors.lookup import (
     result_ambiguous_connector,
     result_ambiguous_target,
     result_connector_package_not_installed,
+    result_handler_invalid_params,
     result_handler_unreachable,
     result_if_left_out,
     result_invalid_op_schema,
@@ -160,9 +161,11 @@ from meho_backplane.operations._errors.tls import (
     result_connector_tls_verify_failed,
 )
 from meho_backplane.operations._errors.upstream_http import (
+    K8S_CLASSIFIED_HTTP_STATUSES,
     result_connector_http_403,
     result_connector_http_410,
     result_connector_http_422,
+    result_connector_k8s_http_error,
 )
 from meho_backplane.operations._errors.vault_access import (
     result_connector_vault_forbidden,
@@ -171,6 +174,7 @@ from meho_backplane.operations._errors.vault_access import (
 )
 
 __all__ = [
+    "K8S_CLASSIFIED_HTTP_STATUSES",
     "MESSAGE_SOURCE_KEY",
     "MESSAGE_SOURCE_MEHO",
     "READ_SCOPE_DENIED_CODE",
@@ -196,6 +200,7 @@ __all__ = [
     "result_connector_http_403",
     "result_connector_http_410",
     "result_connector_http_422",
+    "result_connector_k8s_http_error",
     "result_connector_not_found",
     "result_connector_package_not_installed",
     "result_connector_path_not_allowed",
@@ -206,6 +211,7 @@ __all__ = [
     "result_connector_vault_forbidden",
     "result_connector_vault_write_forbidden",
     "result_denied",
+    "result_handler_invalid_params",
     "result_handler_unreachable",
     "result_idempotency_key_conflict",
     "result_if_left_out",

@@ -24,7 +24,7 @@ import (
 const scriptShownBelow = "(shown below under \"Script to run\")"
 
 // scriptPreview returns the preview of a request whose preview carries a
-// script (linux.script.run), or nil.
+// script (linux.script.run or linux.script.run_as_root), or nil.
 func scriptPreview(effect map[string]interface{}) map[string]interface{} {
 	preview, ok := effect["preview"].(map[string]interface{})
 	if !ok {

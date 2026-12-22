@@ -159,8 +159,8 @@ dispatch path's `JsonFluxReducer` wraps set-shaped results.
 | `linux.about` | `system` | — | `{vendor, product, version, kernel, os_pretty, hostname, init_system, uptime_seconds, load_1m, load_5m, load_15m}` |
 | `linux.file.read` | `file` | `path`, `max_bytes?` | `{path, content, truncated, size_bytes, exists, zero_length}` |
 | `linux.log.tail` | `log` | `path`, `lines?` | `{rows, total, path}` |
-| `linux.service.status` | `service` | `unit` | `{unit, active, enabled, sub_state}` |
-| `linux.sysctl.read` | `system` | `key` | `{key, value}` |
+| `linux.service.status` | `service` | `unit` | `{unit, active, enabled, sub_state}`; a probe that exits non-zero, gives no exit code, or gets no `active` or `sub_state` from `systemctl` is an error |
+| `linux.sysctl.read` | `system` | `key` | `{key, value}`; `value` is `null` only when `sysctl` itself says the key does not exist; any other failure (a missing `sysctl` with exit 126 / 127, no read right) or a missing exit code is an error |
 | `linux.dns.lookup` | `network` | `name` | `{name, found, addresses, exit_code}` |
 | `linux.firewall.show` | `firewall` | — | `{rows, total, backend}` |
 | `linux.mount.list` | `storage` | — | `{rows, total}` (each row `kind` = `mount` / `export`) |
@@ -471,8 +471,9 @@ user and vendor data (`*user-data*`, `*vendor-data*`, the combined
 files), the nslcd LDAP client config `/etc/nslcd.conf` (bind password),
 the Vault config under `/etc/vault.d` and its data under `/var/lib/vault`,
 the MySQL maintenance login `/etc/mysql/debian.cnf`, the container
-`config.json` files under `/run/containerd/io.containerd.runtime.v2.task`
-and `/run/k3s/containerd` (container environment), the APT repository
+`config.json` files under `/run/containerd/io.containerd.runtime.v2.task`,
+`/run/k3s/containerd` and `/run/docker/containerd/daemon/io.containerd.runtime.v2.task`
+(the containerd that dockerd starts itself; container environment), the APT repository
 logins `/etc/apt/auth.conf` and under `/etc/apt/auth.conf.d`, the systemd
 credentials under `/etc/credstore` and `/run/credstore`, the RabbitMQ `/var/lib/rabbitmq/.erlang.cookie`, the
 kubelet registry logins `/var/lib/kubelet/config.json`, every backup of
@@ -482,9 +483,14 @@ case. Public files next to them (`/etc/passwd`, `*.pub`, `/etc/ssl/certs`,
 `/etc/ceph/ceph.conf`, `/var/log/secure`, RKE2 agent logs, pod logs under
 `/var/log/pods`, Docker container logs) stay readable. A Ceph key inside a
 readable file (`/etc/ceph/ceph.conf`, a log) is hidden by the `ceph_key`
-redaction rule of the default policy (`redaction.md`). A `bindpw` or
-`rootpw` line in a readable file (for example a copy of an LDAP client
-config) has its value hidden by the `api_key` rule.
+redaction rule of the default policy (`redaction.md`). A `bindpw`,
+`rootpw` or `olcRootPW:` line and a netrc `password` in a readable file
+(for example a copy of an LDAP client config) have their value hidden by
+the `api_key` rule, also after a byte order mark at the start of the file
+and in a file with a carriage return alone at each line end.
+`linux.log.tail` splits its rows at each new line only, as `tail` counts
+lines, so a value with a form feed or another line mark in it stays in
+one row.
 
 The check runs twice:
 
@@ -575,7 +581,8 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 |---|---|---|---|---|
 | `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back}` |
 | `linux.service.control` | `service` | `dangerous` + approval | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
-| `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `use_sudo?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` |
+| `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` (`used_sudo` is always `false`) |
+| `linux.script.run_as_root` | `exec` | `destructive` + approval | the same as `linux.script.run` | the same; `used_sudo` is always `true` |
 | `linux.sysctl.write` | `system` | `dangerous` + approval | `key`, `value` | `{key, value, applied, dropin_path}` |
 | `linux.firewall.load` | `firewall` | `dangerous` + approval | `ruleset`, `backend?`, `rollback_after_seconds?` | `{applied, backend, validated}`, plus `{rollback_id, rollback_due_at}` with the timer |
 | `linux.firewall.confirm` | `firewall` | `dangerous` + approval | `rollback_id`, `install_path?` | `{confirmed, rollback_id, installed, install_path}` |
@@ -594,6 +601,33 @@ blast-radius builder gate (which refuses to park a `destructive` op without
 a bound blast-radius preview) does not apply here — `file.write` is
 `dangerous`, not `destructive`. The package upgrade is `destructive`; see
 "OS patching".
+
+**A script run as root is its own operation.** `linux.script.run` runs the
+script as the SSH login, never as root. `linux.script.run_as_root` runs the
+same script as root through `sudo`, with the sudo password from the
+target's Vault secret (#3551). The policy model never lets a fact or a
+level depend on a parameter, so the old `use_sudo` parameter is gone:
+
+- Both ops declare the same nine facts. "Cannot be undone" makes the table
+  give `destructive` to both. `linux.script.run` stays `dangerous` with every
+  call waiting for a person (its entry in `NO_BLAST_RADIUS_PREVIEW_YET`).
+  `linux.script.run_as_root` registers at `destructive`: a person approves
+  each call, and no standing grant or run approval covers it.
+- Only `linux.script.run_as_root` carries the root-shell mark
+  (`declare_root_shell`).
+- Its preview (`_linux_script_run_as_root_preview`) is the script card plus a
+  `blast_radius` block: the object is `{target, runs_as: "root"}`, no
+  children, `irreversibility: "permanent"`. The script can change anything
+  on the host, so the card names the whole host.
+- A call needs the `preview_hash` of a preview of the same call, as every
+  `destructive` call does. With the `PREVIEW_TYPED_WRITES` switch off or on,
+  that preview comes from the card only: `redacted_body` is `null`, so the
+  script text is never copied into it, and a caller whom the policy refuses
+  gets no preview.
+- A grant names one op id, so it can allow one and refuse the other.
+- `linux.script.run` refuses a set `use_sudo` (a request that waited from
+  before the split) before it reads Vault or opens SSH. The message names
+  both ops. A request that waits with `use_sudo` must be asked again.
 
 `sysctl.write` of a key or a value that can make the kernel run a program
 or write a file is a credential call: it counts at least as `dangerous`. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
@@ -617,7 +651,18 @@ governed by approval, not an interactive shell. It exists so the aborted
 first-boot script can be re-run (or a multi-step fix applied) *through* the
 backplane rather than around it. It returns `stdout` as a list of lines so
 a large output spills to a `result_query` handle through the JSONFlux
-reducer rather than flooding agent context; `stderr` is capped inline.
+reducer rather than flooding agent context; `stderr` is capped inline. If
+the SSH connection drops or the remote process ends by a signal without an
+integer exit code, `script.run` fails closed (`LinuxWriteOwnMessageError`
+marked `execution_outcome: uncertain`, never `status: ok` with
+`exit_code: null`), and pooled SSH connections send keepalives every 30 s
+so long silent scripts up to `timeout_seconds` stay open.
+
+`linux.log.tail` and `linux.logs.read` open the target file first using the
+same error-classifying command as `linux.file.read`, so a file the login
+cannot read or a file under an unsearchable folder raises a
+`permission_denied` error instead of returning empty rows or reporting the
+file as missing.
 When an agent starts `linux.script.run` over MCP with `async: true` and a
 person approves it, polling `call_operation` again with the same `run_id`
 returns the approved run's redacted output or `result_query` handle without
@@ -884,10 +929,21 @@ bytes — `head -c <N>` consumes exactly the script, so `sudo -S` reads only
 the password line and it never lands in the remote `argv`, the shell
 history, `ApprovalRequest.params`, the audit row, a broadcast event, or a
 log line. A `sudo_password` containing a control character (`\n` / `\r` /
-`\x00`) is rejected **before** the connection opens. The password resolves
-from the target's Vault secret (`sudo_password`, then `password`); the
-copied sudo path records no flight-recorder span (it logs lengths + exit
-code only).
+`\x00`) is rejected **before** the connection opens. The password resolves from the target's Vault secret (`sudo_password`, then
+`password`); the copied sudo path records no flight-recorder span (it logs
+lengths + exit code only). Every always-root Linux write (`linux.file.write`,
+`linux.service.control`, `linux.sysctl.write`, `linux.firewall.load`,
+`linux.firewall.confirm`, `linux.power.reboot`, `linux.packages.upgrade`) and
+`linux.script.run` with `use_sudo=true` also checks before waiting for approval
+(`_refuse_missing_sudo_credential`) whether the target's secret carries a
+non-empty `sudo_password` or `password`: a key-only target is refused at once
+with `refused_before_approval` so no human spends an approval on a doomed root
+run. If the secret store cannot be reached at park time, the pre-approval check
+fails soft and runtime execution still fails closed — raising MEHO's own fixed
+`LinuxWriteOwnMessageError` (`ConnectorOwnMessage`) when the secret lacks a
+sudo credential (so the caller sees the reason instead of
+`<vendor text withheld>`), or failing closed with a store read error if the
+secret-store outage persists at run time.
 
 ### Split preview posture
 
@@ -935,9 +991,10 @@ the approver reads it. `linux/script_preview.py` builds these preview fields:
 The hiding pass runs in a worker thread (`asyncio.to_thread`), so the backend
 keeps answering other requests while it works. In `preview_operation`
 with the `PREVIEW_TYPED_WRITES` switch on, the preview builder of a credential
-write runs only for a caller whom the policy does not refuse.
+write runs only for a caller whom the policy does not refuse. For the
+destructive `linux.script.run_as_root` this holds with the switch off too.
 
-Next to the script fields, `ops_write.py` (`_linux_script_run_preview`) adds:
+Next to the script fields, `ops_write.py` (`_script_preview`, for both script ops) adds:
 
 | Field | What it holds |
 |---|---|
@@ -1124,9 +1181,16 @@ host), exactly the un-governed footgun this connector exists to retire.
   The dispatcher checks the schema before the policy gate, so a bad or
   reserved name or too many entries fail at once with `invalid_params`, and
   no approval is asked for. The pattern ends with `(?![\s\S])`, not `$`, so a
-  name with a trailing newline also fails here. The handler
-  (`_validate_secret_env`) still checks every rule at run time. The clash
-  with `env` and the reference shape are checked only there.
+  name with a trailing newline also fails here. Before the call waits for
+  approval, `_refuse_unreadable_secret_env` also validates the reference shape
+  and `env` clash, checks tenant scope (`check_param_secret_ref`) and KV-v2
+  API-path shape, and runs one batched Vault `sys/capabilities-self` read
+  capability check (`vault_capabilities_preflight`, reading zero secret values).
+  An out-of-scope, API-path-shaped, or policy-denied `secret_env` path is
+  refused at once with `refused_before_approval`, naming the `secret_env` key
+  and `<vault-path>#<field>` reference so no human approves a call that will
+  fail at run time. The handler (`_validate_secret_env` and
+  `_resolve_secret_env`) still enforces every rule at run time.
 - **Resolution at execution time only.** The value is resolved when the handler
   runs — the `_approved=True` resume path (or a non-parking dispatch) — never at
   park time. Each field is read through the connector's single Vault seam
@@ -1142,9 +1206,13 @@ host), exactly the un-governed footgun this connector exists to retire.
   mapping (a non-secret pointer) so the reviewer can see *which* credential each
   env var will receive, but no value exists at park to leak.
 - **Fail closed.** A missing field, a forbidden / API-path-shaped path, or any
-  Vault resolution error raises a structured error **before** any remote
-  command is built or run (no partial execution). The error names the `ENV`
-  and the `<vault-path>#<field>` reference — never a resolved value.
+  Vault resolution error raises `LinuxWriteOwnMessageError`
+  (`ConnectorOwnMessage`) **before** any remote command is built or run (no
+  partial execution). Because the message is MEHO's own fixed text (never raw
+  store error text or a secret value), the dispatcher preserves it instead of
+  replacing it with `<vendor text withheld>`. The error names the `ENV` and
+  the `<vault-path>#<field>` reference — never a resolved value or the
+  target's own `secret_ref`.
 
 `secret_env` is `script.run`-scoped; the connector has no `command.run` verb
 to extend it to.
@@ -1295,8 +1363,9 @@ approval never covers them.
 - `ops_packages_write.py` — `linux.packages.upgrade` and its preview
   builder; `ops_power.py` — `linux.power.reboot`.
 - `_sudo.py` — `run_remote_bash_with_sudo`, the root-elevation primitive.
-- `op_classes.py` — declares `linux.file.write` and `linux.script.run` as
-  `credential_write` for the broadcast classifier.
+- `op_classes.py` — declares `linux.file.write`, `linux.script.run` and
+  `linux.script.run_as_root` as `credential_write` for the broadcast
+  classifier, and marks the root writes with `declare_root_shell`.
 
 ## Control flow
 

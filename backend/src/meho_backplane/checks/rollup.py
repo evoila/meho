@@ -97,6 +97,7 @@ __all__ = [
     "NoAnswerState",
     "evaluate_member",
     "fold",
+    "is_overdue",
     "rollup",
 ]
 
@@ -182,6 +183,13 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
+def is_overdue(next_fire_at: datetime | None, now: datetime) -> bool:
+    """``True`` when a Sensor is more than the grace time past its due instant."""
+    if next_fire_at is None:
+        return False
+    return _as_utc(now) > _as_utc(next_fire_at) + timedelta(seconds=_STALE_GRACE_SECONDS)
+
+
 def _cap(state: str, severity: str) -> CheckState:
     """Clamp *state* to *severity* under ``ok < degraded < critical``.
 
@@ -200,10 +208,8 @@ def _derive_raw(state: MemberState, now: datetime, no_answer_state: NoAnswerStat
         return "unknown" if _paused_by_meho(state, no_answer_state) else "skip"
     if state.last_evaluated_at is None:
         return "unknown"
-    if state.next_fire_at is not None:
-        overdue_after = _as_utc(state.next_fire_at) + timedelta(seconds=_STALE_GRACE_SECONDS)
-        if _as_utc(now) > overdue_after:
-            return "unknown"
+    if is_overdue(state.next_fire_at, now):
+        return "unknown"
     return state.last_state
 
 

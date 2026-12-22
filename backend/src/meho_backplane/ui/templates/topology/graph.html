@@ -264,7 +264,7 @@
   </form>
 
   {# ---------- Operational Lens Bar + Live Health + Controls ---------- #}
-  {% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
+  {% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unmonitored": 0, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
   <div class="rounded-box border border-base-300 bg-base-100 px-3.5 py-2.5 shadow-sm space-y-2">
     <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
       {# Instant client-side lens buttons #}

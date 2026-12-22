@@ -17002,6 +17002,79 @@
         }
       }
     },
+    "/ui/topology/api/status": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Status",
+        "description": "Health, discovery freshness and sensor gaps of the tenant and the named nodes.",
+        "operationId": "ui_topology_status_ui_topology_api_status_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 100,
+              "title": "Node"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  {
+                    "const": "unassigned",
+                    "type": "string"
+                  }
+                ]
+              },
+              "maxItems": 50,
+              "title": "Group"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyStatus"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. No status is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/edges/annotate": {
       "get": {
         "tags": [
@@ -37733,6 +37806,82 @@
         "title": "DiscardTemplateResponse",
         "description": "Response for ``meho_runbook_discard_template`` -- the discarded draft's coordinates.\n\n``status`` is the synthetic terminal marker ``\"discarded\"`` -- unlike\nthe other lifecycle verbs it is **not** a stored\n:class:`~meho_backplane.db.models.RunbookTemplate` status (the row is\ndeleted, not transitioned), it signals to the caller that the draft\nwas removed. Only unpublished drafts are discardable; published /\ndeprecated versions are retired via ``deprecate`` (preserving history),\nnever discarded."
       },
+      "DiscoveryCounts": {
+        "properties": {
+          "targets": {
+            "type": "integer",
+            "title": "Targets"
+          },
+          "fresh": {
+            "type": "integer",
+            "title": "Fresh"
+          },
+          "stale": {
+            "type": "integer",
+            "title": "Stale"
+          },
+          "never": {
+            "type": "integer",
+            "title": "Never"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          },
+          "oldest_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Oldest Success At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "targets",
+          "fresh",
+          "stale",
+          "never",
+          "skipped",
+          "oldest_success_at"
+        ],
+        "title": "DiscoveryCounts",
+        "description": "The tenant's targets (without deleted ones) by discovery state."
+      },
+      "DiscoveryStatus": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "never",
+              "skipped",
+              "removed",
+              "not_applicable"
+            ],
+            "title": "State"
+          },
+          "last_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Success At",
+            "description": "Not set for ``never`` and ``skipped``."
+          },
+          "last_run_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Run At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "DiscoveryStatus",
+        "description": "When MEHO last read one target."
+      },
       "DocCollection": {
         "properties": {
           "id": {
@@ -38654,6 +38803,27 @@
         ],
         "title": "EqualsCompare",
         "description": "Strict-equality comparator: ``ok`` on match, ``critical`` otherwise.\n\nEquality is type-strict for booleans -- ``True`` never equals ``1`` -- so\nthe ``value`` operand keeps whatever JSON scalar type it was given (Pydantic\nsmart-union preserves it) and the evaluator compares with matching strictness."
+      },
+      "EstateStatus": {
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "sensors": {
+            "$ref": "#/components/schemas/SensorCounts"
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/DiscoveryCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "health",
+          "sensors",
+          "discovery"
+        ],
+        "title": "EstateStatus",
+        "description": "The whole tenant."
       },
       "EventIngestResponse": {
         "properties": {
@@ -39714,6 +39884,37 @@
         "title": "GroupSafetyDistribution",
         "description": "Risk levels of the enabled ops in one group (#3671).\n\nCounts only ops with ``is_enabled=True``. One count per value of the\nclosed ``safety_level`` set, plus how many of those ops need approval\nand how many ops are enabled in total. Disabled ops are not counted."
       },
+      "GroupStatus": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Id"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/DiscoveryStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "health",
+          "discovery"
+        ],
+        "title": "GroupStatus",
+        "description": "One group the caller asked for."
+      },
       "GroupSummaryModel": {
         "properties": {
           "group_key": {
@@ -39818,6 +40019,63 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthCounts": {
+        "properties": {
+          "nodes": {
+            "type": "integer",
+            "title": "Nodes"
+          },
+          "critical": {
+            "type": "integer",
+            "title": "Critical"
+          },
+          "warning": {
+            "type": "integer",
+            "title": "Warning"
+          },
+          "unknown": {
+            "type": "integer",
+            "title": "Unknown"
+          },
+          "healthy": {
+            "type": "integer",
+            "title": "Healthy"
+          },
+          "unmonitored": {
+            "type": "integer",
+            "title": "Unmonitored"
+          },
+          "impacted_critical": {
+            "type": "integer",
+            "title": "Impacted Critical",
+            "description": "Nodes with no failure of their own that depend on a critical node."
+          },
+          "impacted_warning": {
+            "type": "integer",
+            "title": "Impacted Warning",
+            "description": "Nodes with no failure of their own that depend on a node with a warning."
+          },
+          "old_observations": {
+            "type": "integer",
+            "title": "Old Observations",
+            "description": "Discovered nodes MEHO last saw more than two refresh cycles ago."
+          }
+        },
+        "type": "object",
+        "required": [
+          "nodes",
+          "critical",
+          "warning",
+          "unknown",
+          "healthy",
+          "unmonitored",
+          "impacted_critical",
+          "impacted_warning",
+          "old_observations"
+        ],
+        "title": "HealthCounts",
+        "description": "Live nodes by what their own sensors say; the five states add up to ``nodes``."
       },
       "HealthResponse": {
         "properties": {
@@ -41874,6 +42132,79 @@
         ],
         "title": "NextStepRequest",
         "description": "Request body for ``meho_runbook_next`` -- advance the run.\n\n:attr:`last_verified` is the caller's *claim* that the previous\nstep's verify gate was satisfied. It is **informational only**:\nthe substrate (engine, G12.3-T2) is the verify oracle, and a\nrequest from a caller whose previous-step state is not\n``verified`` returns 400 *regardless* of what\n:attr:`last_verified` says. The field exists so the wire log\ncaptures the caller's belief alongside the substrate's decision\n-- useful for diagnosing a client that thinks it advanced when\nthe substrate did not.\n\n:attr:`verify_response` carries the operator's answer for a\n``confirm`` step or the engine's captured result for an\n``operation_call`` step. ``None`` is valid only on the very first\n``meho_runbook_next`` call (when no prior step exists to verify).\n\n:attr:`retry` ``= True`` asks MEHO to run the check of a ``failed``\ncurrent step again. Without it, a ``failed`` step refuses to\nadvance, as before. On a step that is not ``failed`` the flag has\nno effect."
+      },
+      "NodeStatus": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "unknown",
+              "healthy",
+              "unmonitored"
+            ],
+            "title": "Status"
+          },
+          "impact": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning"
+            ],
+            "nullable": true,
+            "title": "Impact",
+            "description": "The worst failure that reaches the node from what it depends on."
+          },
+          "impact_from": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Impact From"
+          },
+          "sensor_count": {
+            "type": "integer",
+            "title": "Sensor Count"
+          },
+          "failing_count": {
+            "type": "integer",
+            "title": "Failing Count"
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "old_observation",
+              "stale",
+              "asserted"
+            ],
+            "title": "Freshness"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Seen"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "impact",
+          "impact_from",
+          "sensor_count",
+          "failing_count",
+          "freshness",
+          "last_seen"
+        ],
+        "title": "NodeStatus",
+        "description": "One node the caller asked for."
       },
       "OpAllowlistEntry": {
         "properties": {
@@ -46802,6 +47133,49 @@
         "title": "SensorConnectorFit",
         "description": "How a Sensor's connector fits its target, checked each time it is read.\n\nMEHO reads the target's detected product and version (the last probe,\nelse the version an operator set) and checks it against the version\nrange the connector declares, with the same match the dispatcher uses\nto pick a connector for a target. ``warning`` is ``None`` when the\nconnector fits, or when MEHO cannot tell (no known product or version,\nor a connector MEHO does not know). Otherwise it says in plain words\nwhat does not match, and ``matching_connector_id`` names the connector\nthat fits the target, when there is one."
       },
+      "SensorCounts": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "no_answer": {
+            "type": "integer",
+            "title": "No Answer",
+            "description": "The last result is unknown, and the sensor is not late."
+          },
+          "late": {
+            "type": "integer",
+            "title": "Late",
+            "description": "The next run is overdue."
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "description": "The last run was skipped."
+          },
+          "paused": {
+            "type": "integer",
+            "title": "Paused"
+          },
+          "not_on_map": {
+            "type": "integer",
+            "title": "Not On Map",
+            "description": "On no live node, so no node shows their state."
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "no_answer",
+          "late",
+          "skipped",
+          "paused",
+          "not_on_map"
+        ],
+        "title": "SensorCounts",
+        "description": "Every sensor of the tenant, and how many give no usable answer."
+      },
       "SensorCreate": {
         "properties": {
           "name": {
@@ -50551,6 +50925,69 @@
         ],
         "title": "TopologyPath",
         "description": "An ordered shortest path between two nodes.\n\n``nodes`` runs from the ``from`` node (``depth == 0``) to the\n``to`` node (``depth == total_hops``) inclusive. ``total_hops`` is\nthe number of edges traversed, i.e. ``len(nodes) - 1``. v0.2 is\nunweighted: every edge costs one hop. ``direction`` (#3760) is the\nedge direction the search applied."
+      },
+      "TopologyStatus": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "estate": {
+            "$ref": "#/components/schemas/EstateStatus"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GroupStatus"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeStatus"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "missing_groups": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "string",
+                  "const": "unassigned"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Missing Groups",
+            "description": "Asked for, but not a group of this tenant."
+          },
+          "missing_nodes": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Missing Nodes",
+            "description": "Asked for, but not a live node of this tenant."
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "estate",
+          "groups",
+          "nodes",
+          "missing_groups",
+          "missing_nodes"
+        ],
+        "title": "TopologyStatus",
+        "description": "The answer of ``GET /ui/topology/api/status``."
       },
       "TopologyTimelineEntry": {
         "properties": {

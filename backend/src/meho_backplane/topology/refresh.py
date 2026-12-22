@@ -1053,6 +1053,10 @@ async def _write_audit(
                 "op_id": _REFRESH_OP_ID,
                 "op_class": _REFRESH_OP_CLASS,
                 "target_id": str(target_id),
+                # ``False``: the refresh asked the target nothing (no discovery
+                # for the product, or the switch holds it). The estate status
+                # must not count it as a successful discovery.
+                "target_read": result.no_populator_for_product is None,
                 **counts,
                 **tenant_role_source_payload(operator),
             },

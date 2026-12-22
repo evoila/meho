@@ -232,7 +232,7 @@ realm, or any client that can start a local command:
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote@0.1.38",
+        "mcp-remote@0.1.39",
         "https://meho.example.com/mcp",
         "8456",
         "--static-oauth-client-info", "{\"client_id\": \"meho-mcp\"}",

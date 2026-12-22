@@ -337,8 +337,8 @@ six default scopes, and `offline_access`, `mcp:read`, `mcp:execute` and
 
 ## Configure `claude_desktop_config.json`
 
-Add a **local stdio server** that runs the shim. This is the exact
-shape proven in the smoke test (`mcp-remote@0.1.38`):
+Add a **local stdio server** that runs the shim. It is the version of the
+shim that the MEHO plugin and the Desktop bundle use:
 
 ```json
 {
@@ -346,7 +346,7 @@ shape proven in the smoke test (`mcp-remote@0.1.38`):
     "meho": {
       "command": "npx",
       "args": [
-        "-y", "mcp-remote@0.1.38",
+        "-y", "mcp-remote@0.1.39",
         "https://meho.example.com/mcp",
         "8456",
         "--static-oauth-client-info", "{\"client_id\": \"meho-mcp\"}",

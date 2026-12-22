@@ -618,7 +618,10 @@ class RealAptTests(UpdateTestCase):
 
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn("[FAIL] apt could not read the OS-package file", result.stderr)
-        self.assertIn("NO_PUBKEY", result.stderr)
+        # apt 2 (gpgv) says NO_PUBKEY, apt 3 (sqv) says Missing key. Both name
+        # the reason, so another failure of apt does not pass this test.
+        self.assertRegex(result.stderr, r"NO_PUBKEY|Missing key")
+        self.assertRegex(result.stderr, r"E: The repository '.*' is not signed\.")
 
     def test_apt_settings_cannot_allow_an_unsigned_repository(self) -> None:
         # install.sh itself sets Acquire::AllowInsecureRepositories=false, so

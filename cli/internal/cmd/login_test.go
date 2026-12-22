@@ -270,6 +270,44 @@ func TestStdoutPrompterShowsCodeLifetime(t *testing.T) {
 	}
 }
 
+// TestStdoutPrompterShowsTheAddressWithTheCode: when the login server
+// sends an address with the code in it, that address comes first, and the
+// short address and the code stay. Without one, only the short address and
+// the code are printed.
+func TestStdoutPrompterShowsTheAddressWithTheCode(t *testing.T) {
+	const short = "https://kc.example/device"
+	const full = short + "?user_code=ABCD-EFGH"
+	cases := []struct {
+		name string
+		full string
+		want string
+	}{
+		{"with the full address", full,
+			"\nTo sign in, open this address. It has the code in it:\n  " + full +
+				"\n\nOr open the short address on any device:\n  " + short +
+				"\n\nAnd enter the code:\n  ABCD-EFGH\n\nWaiting for authorisation…\n"},
+		{"without the full address", "",
+			"\nTo authenticate, open the following address:\n  " + short +
+				"\n\nAnd enter the code:\n  ABCD-EFGH\n\nWaiting for authorisation…\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := stdoutPrompter(&buf)(context.Background(), &oauth2.DeviceAuthResponse{
+				UserCode:                "ABCD-EFGH",
+				VerificationURI:         short,
+				VerificationURIComplete: c.full,
+			})
+			if err != nil {
+				t.Fatalf("prompter: %v", err)
+			}
+			if got := buf.String(); got != c.want {
+				t.Errorf("prompt = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // TestLoginPrintTokenEmitsExactlyTheToken pins the --print-token stdout
 // contract (#2782 AC #1 / #3): on the print path stdout must carry the
 // access token and nothing else, so `TOKEN=$(meho login --print-token

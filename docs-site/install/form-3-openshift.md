@@ -774,7 +774,8 @@ meho login https://$MEHO_HOST
 
 The command prints an address and a short code. Open the address in a
 **normal** browser window on any device, enter the code and sign in as
-`admin` with its temporary password. No browser opens on the machine
+`admin` with its temporary password.
+If the page asks you to grant access, click Yes. No browser opens on the machine
 where the CLI runs, and nothing comes back to it from the browser: the
 CLI sees the login by itself. Then you should see
 `Logged in to https://meho.apps...`.

@@ -78,8 +78,9 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-#: The nine agent-facing switches that are on when nothing sets them.
-#: Every other agent-facing switch is off.
+#: The ten agent-facing switches that are on when nothing sets them.
+#: ``topology_estate_graph`` is on by default per owner decision (6 Dec 2026);
+#: every other agent-facing switch is off.
 ON_BY_DEFAULT: frozenset[str] = frozenset(
     {
         "approval_retry_own_audit_row",
@@ -91,6 +92,7 @@ ON_BY_DEFAULT: frozenset[str] = frozenset(
         "kb_search_word_hint",
         "kb_wiki_filtered_search",
         "kb_wiki_interleave",
+        "topology_estate_graph",
     }
 )
 
@@ -160,8 +162,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "dispatch_max_concurrent_ops_overrides",
         "dispatch_rate_limit_per_minute",
         "dispatch_rate_limit_per_minute_overrides",
-        "event_drain_enabled",
-        "event_drain_tick_interval_seconds",
         "events_ingest_rate_per_minute",
         "feed_stream_max_seconds",
         "flight_recorder_enabled",
@@ -214,7 +214,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "keycloak_issuer_url",
         "keycloak_jwks_cache_ttl_seconds",
         "keycloak_jwt_leeway_seconds",
-        "knowledge_upkeep_interval_seconds",
         "mail_from",
         "mail_recipient_allowlist",
         "mail_smtp_ca_bundle",
@@ -271,19 +270,14 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "satellite_write_signing_key",
         "satellite_write_verify_key",
         "scheduler_agent_vault_path_pattern",
-        "scheduler_enabled",
-        "scheduler_tick_interval_seconds",
         "sensor_auth_failure_park_threshold",
-        "sensor_runner_enabled",
         "sensor_runner_stall_after_ticks",
-        "sensor_runner_tick_interval_seconds",
         "shutdown_drain_seconds",
         "spaces_enabled",
         "test_fail_start_after_registration",
         "topology_history_prune_enabled",
         "topology_history_prune_interval_seconds",
         "topology_history_retention_days",
-        "topology_refresh_interval_seconds",
         "ui_keycloak_approve_client_id",
         "ui_keycloak_client_id",
         "ui_keycloak_client_secret",
@@ -393,7 +387,7 @@ def test_version_lists_each_switch_at_its_default(
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 9
+    assert len(ON_BY_DEFAULT) == 10
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 

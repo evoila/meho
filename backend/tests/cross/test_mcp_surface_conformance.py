@@ -129,9 +129,10 @@ _DOCS_CAP_GATED: frozenset[str] = _DOCS_WORKING_TOOLS | {
 #: carried the family.
 _AUTOMATION_GATED_TOOLS: frozenset[str] = frozenset({"meho_automation_list"})
 
-#: Tools gated behind ``TOPOLOGY_ESTATE_GRAPH=true`` (off by default). Absent
-#: from both default surfaces while off, completing the registry partition.
-_ESTATE_GRAPH_GATED_TOOLS: frozenset[str] = frozenset({"meho_topology_refresh"})
+#: Tools gated behind ``TOPOLOGY_ESTATE_GRAPH`` when off. Since
+#: ``TOPOLOGY_ESTATE_GRAPH`` is now on by default (#7930),
+#: ``meho_topology_refresh`` sits on ``OPERATOR_SURFACE_SORTED`` by default.
+_ESTATE_GRAPH_GATED_TOOLS: frozenset[str] = frozenset()
 
 # The broadcast working surface has a one-to-one operator CLI counterpart.
 # Keep this explicit manifest beside the MCP listing pin so a broadcast tool
@@ -329,6 +330,7 @@ OPERATOR_SURFACE_SORTED: tuple[str, ...] = (
     "meho_topology_bulk_import",
     "meho_topology_create_node",
     "meho_topology_delete_node",
+    "meho_topology_refresh",
     "meho_topology_unannotate",
     "query_audit",
     "update_doc_collections",

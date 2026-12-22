@@ -361,30 +361,48 @@ def _ok_result(payload: dict[str, Any]) -> OperationResult:
 # --------------------------------------------------------------------------- #
 
 
-def test_sensor_runner_disabled_setting_resolves_false(
+def test_sensor_runner_fixed_tick_interval_and_no_removed_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """SENSOR_RUNNER_ENABLED=false reads through to the settings flag.
+    """The runner tick interval is fixed at 10 s and removed env vars are ignored."""
+    from meho_backplane.checks import runner as checks_runner
 
-    The lifespan gate is ``if settings.sensor_runner_enabled:
-    start_sensor_runner()``; a false flag means no task is created.
-    """
     monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
-    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
-    get_settings.cache_clear()
-    assert get_settings().sensor_runner_enabled is False
-    get_settings.cache_clear()
-
-
-def test_sensor_runner_enabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The runner is on by default (the shipped in-process evaluator)."""
-    monkeypatch.delenv("SENSOR_RUNNER_ENABLED", raising=False)
+    monkeypatch.setenv("SENSOR_RUNNER_TICK_INTERVAL_SECONDS", "99")
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     get_settings.cache_clear()
     settings = get_settings()
-    assert settings.sensor_runner_enabled is True
-    assert settings.sensor_runner_tick_interval_seconds == 10
+    assert not hasattr(settings, "sensor_runner_enabled")
+    assert not hasattr(settings, "sensor_runner_tick_interval_seconds")
+    assert checks_runner.TICK_INTERVAL_SECONDS == 10
     get_settings.cache_clear()
+
+
+def test_guard_no_file_under_backend_src_names_removed_work_loop_vars() -> None:
+    """None of the eight removed work-loop env vars may appear under ``backend/src/``."""
+    from pathlib import Path
+
+    removed = (
+        "SCHEDULER_ENABLED",
+        "SCHEDULER_TICK_INTERVAL_SECONDS",
+        "SENSOR_RUNNER_ENABLED",
+        "SENSOR_RUNNER_TICK_INTERVAL_SECONDS",
+        "EVENT_DRAIN_ENABLED",
+        "EVENT_DRAIN_TICK_INTERVAL_SECONDS",
+        "TOPOLOGY_REFRESH_INTERVAL_SECONDS",
+        "KNOWLEDGE_UPKEEP_INTERVAL_SECONDS",
+    )
+    backend_dir = Path(__file__).resolve().parents[1]
+    src_root = backend_dir / "src"
+    hits: list[tuple[str, str]] = []
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for var in removed:
+            if var in text:
+                hits.append((str(path.relative_to(backend_dir)), var))
+    assert hits == []
 
 
 def test_advisory_lock_key_differs_from_scheduler() -> None:

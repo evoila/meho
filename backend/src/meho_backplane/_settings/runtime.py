@@ -458,33 +458,14 @@ class RuntimeSettings(BaseModel):
     vcf_paif_oidc_scope: str = ""
     # G11.3-T2 #823 — cron + one-off trigger scheduler. ``tick_interval``
     # bounds how often the loop scans for due triggers; the default
-    # (30 s) is the consumer-doc-accepted granularity for cron triggers
-    # (one minute is the finest cron-expression boundary, so a 30 s
-    # tick guarantees the trigger fires inside its minute window). The
-    # ``enabled`` flag mirrors the MEMORY_EXPIRY / TOPOLOGY_HISTORY_PRUNE
-    # shape so operators using an external scheduler can opt out.
-    scheduler_tick_interval_seconds: int = Field(default=30, ge=1, le=3600)
-    scheduler_enabled: bool = True
-    # Initiative #2416 (#2505) — deterministic sensor check-runner. The
-    # lifespan-owned interval-tick loop scans for due Sensor rows and evaluates
-    # each (dispatch → assertion → projection) with no LLM in the path.
-    # ``tick_interval`` bounds how often it scans; the default (10 s) supports
-    # the sub-minute interval cadence a Sensor may carry (sub-tick cadences
-    # quantize to this grid, documented on the runner module). ``enabled``
-    # mirrors the SCHEDULER_ENABLED shape so an operator running an external
-    # evaluator (or the test path without a runner) can opt out.
-    sensor_runner_enabled: bool = True
-    sensor_runner_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
     # A Sensor whose target refuses the login this many times in a row is
     # paused, so a stale credential is not tried on every tick.
     sensor_auth_failure_park_threshold: int = Field(default=3, ge=1, le=1000)
     # #2763 — evaluation-loop watchdog. A stall is "no completed runner tick
-    # for stall_after_ticks x tick_interval_seconds" (default 6 x 10 s = 60 s);
-    # the threshold scales with the tick grid so a deployment that slows the
-    # cadence widens the stall window with it. Floor of 2: a threshold at or
-    # below one tick interval would flag every ordinary sleep-then-tick gap.
-    # The watchdog itself has no enable flag -- it starts and stops with
-    # SENSOR_RUNNER_ENABLED (a watchdog with its own kill switch is how the
+    # for stall_after_ticks x tick interval" (default 6 x 10 s = 60 s).
+    # Floor of 2: a threshold at or below one tick interval would flag every
+    # ordinary sleep-then-tick gap. The watchdog always starts alongside the
+    # checks runner (a watchdog with its own kill switch is how the
     # silent-stall class stays invisible).
     sensor_runner_stall_after_ticks: int = Field(default=6, ge=2, le=1000)
     # Initiative #2416 (#2507) — tiered-triage investigator wiring. A Dashboard
@@ -583,14 +564,6 @@ class RuntimeSettings(BaseModel):
     scheduler_agent_vault_path_pattern: str = Field(
         default="secret/data/agents/{tenant_id}_{client_id}/credentials"
     )
-    # G11.3-T3 #824 — event-outbox drain loop cadence. 10 s default
-    # mirrors the consumer doc's accepted-latency target (the
-    # LISTEN/NOTIFY wake hint drops the typical latency to sub-second;
-    # this is the polled fall-back when no listener is connected).
-    # ``enabled`` mirrors SCHEDULER_ENABLED so operators using an
-    # external orchestrator (or running tests without the drain) opt out.
-    event_drain_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
-    event_drain_enabled: bool = True
 
     @field_validator("agent_model_backend")
     @classmethod
@@ -786,20 +759,8 @@ def runtime_env() -> dict[str, Any]:
             os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip()
         ),
         vcf_paif_oidc_scope=os.environ.get("VCF_PAIF_OIDC_SCOPE", "").strip(),
-        scheduler_tick_interval_seconds=int(
-            os.environ.get("SCHEDULER_TICK_INTERVAL_SECONDS", "30"),
-        ),
-        scheduler_enabled=parse_bool_env(
-            os.environ.get("SCHEDULER_ENABLED", "true"),
-        ),
-        sensor_runner_tick_interval_seconds=int(
-            os.environ.get("SENSOR_RUNNER_TICK_INTERVAL_SECONDS", "10"),
-        ),
         sensor_auth_failure_park_threshold=int(
             os.environ.get("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3"),
-        ),
-        sensor_runner_enabled=parse_bool_env(
-            os.environ.get("SENSOR_RUNNER_ENABLED", "true"),
         ),
         sensor_runner_stall_after_ticks=int(
             os.environ.get("SENSOR_RUNNER_STALL_AFTER_TICKS", "6"),
@@ -828,11 +789,5 @@ def runtime_env() -> dict[str, Any]:
         scheduler_agent_vault_path_pattern=os.environ.get(
             "SCHEDULER_AGENT_VAULT_PATH_PATTERN",
             "secret/data/agents/{tenant_id}_{client_id}/credentials",
-        ),
-        event_drain_tick_interval_seconds=int(
-            os.environ.get("EVENT_DRAIN_TICK_INTERVAL_SECONDS", "10"),
-        ),
-        event_drain_enabled=parse_bool_env(
-            os.environ.get("EVENT_DRAIN_ENABLED", "true"),
         ),
     )

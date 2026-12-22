@@ -1197,15 +1197,66 @@ async def test_start_and_stop_scheduler_lifecycle_clean() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_scheduler_disabled_setting_resolves_false(
+def test_scheduler_disabled_env_var_is_ignored_and_loop_starts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """SCHEDULER_ENABLED=false reads through to the settings flag."""
+    """Removed ``SCHEDULER_ENABLED``, ``SENSOR_RUNNER_ENABLED``, and ``EVENT_DRAIN_ENABLED``."""
+    from unittest.mock import MagicMock
+
+    from meho_backplane import main as main_module
+
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
+    monkeypatch.setenv("EVENT_DRAIN_ENABLED", "false")
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     get_settings.cache_clear()
-    settings = get_settings()
-    assert settings.scheduler_enabled is False
+
+    started_names: list[str] = []
+
+    def _spy(name: str) -> Any:
+        def _start() -> Any:
+            started_names.append(name)
+            return MagicMock()
+
+        return _start
+
+    for attr in (
+        "start_topology_refresh_scheduler",
+        "start_memory_expiry_sweeper",
+        "start_knowledge_upkeep",
+        "start_topology_history_retention_sweeper",
+        "start_announcement_retention_sweeper",
+        "start_evidence_retention_sweeper",
+        "start_request_usage_retention_sweeper",
+        "start_session_store_cleanup",
+        "start_audit_raw_payload_reaper",
+        "start_stored_answer_retention",
+        "start_grant_expiry_sweeper",
+        "start_approval_expiry_sweeper",
+        "start_presence_challenge_cleanup",
+        "start_scheduler",
+        "start_sensor_runner",
+        "start_checks_watchdog",
+        "start_agent_run_reaper",
+        "start_operation_run_reaper",
+        "start_flight_recorder_reaper",
+        "start_event_drain",
+        "start_gateway_deadman_sweeper",
+        "start_gateway_unreported_mint_sweeper",
+    ):
+        monkeypatch.setattr(main_module, attr, _spy(attr))
+
+    tasks = main_module._start_background_tasks([])
+    assert tasks.scheduler is not None
+    assert tasks.sensor_runner is not None
+    assert tasks.sensor_watchdog is not None
+    assert tasks.event_drain is not None
+    assert {
+        "start_scheduler",
+        "start_sensor_runner",
+        "start_checks_watchdog",
+        "start_event_drain",
+    } <= set(started_names)
     get_settings.cache_clear()
 
 

@@ -532,13 +532,29 @@ def _group_membership_preview(action: str) -> Any:
     """
 
     async def _builder(ctx: PreviewContext) -> dict[str, Any] | None:
+        group_id = _opt_str(ctx.params.get("group_id"))
+        group_name = _opt_str(ctx.params.get("group_name"))
+        if action == "remove" and group_id is None and group_name is not None:
+            connector = _live_keycloak_connector(ctx)
+            if connector is not None:
+                realm = resolve_realm_config(ctx.target).managed_realm
+                parent_id = _opt_str(ctx.params.get("parent_id"))
+                try:
+                    row = await connector._find_group(
+                        ctx.target, realm, group_name, parent_id, operator=ctx.operator
+                    )
+                    resolved = _opt_str(row.get("id")) if isinstance(row, dict) else None
+                    if resolved is not None:
+                        group_id = resolved
+                except Exception:
+                    pass
         return {
             "resource": "group_membership",
             "action": action,
             "user_id": _opt_str(ctx.params.get("user_id")),
             "username": _opt_str(ctx.params.get("username")),
-            "group_id": _opt_str(ctx.params.get("group_id")),
-            "group_name": _opt_str(ctx.params.get("group_name")),
+            "group_id": group_id,
+            "group_name": group_name,
             "realm": _managed_realm(ctx),
         }
 

@@ -56,19 +56,16 @@ _IDENTITY_SUB_MAX_LENGTH = 256
 
 #: Shared wire-description fragment naming the scheduler's tick-quantization
 #: latency contract, surfaced on the timestamp fields so REST / MCP / CLI
-#: consumers can plan SLAs against the grid. The loop scans on a fixed cadence
-#: every ``SCHEDULER_TICK_INTERVAL_SECONDS`` and claims rows whose
-#: ``next_fire_at`` is at or before the tick instant
-#: (:func:`~meho_backplane.scheduler.repository.claim_due_triggers`), so a
-#: requested time is a floor, not an exact dispatch instant: a fire lands on the
-#: first tick at or after it, worst-case one whole interval later. See
-#: ``docs/codebase/scheduler.md``.
+#: consumers can plan SLAs against the grid. The loop scans on a fixed 30 s
+#: cadence and claims rows whose ``next_fire_at`` is at or before the tick
+#: instant (:func:`~meho_backplane.scheduler.repository.claim_due_triggers`),
+#: so a requested time is a floor, not an exact dispatch instant: a fire
+#: lands on the first tick at or after it, worst-case one whole interval
+#: later. See ``docs/codebase/scheduler.md``.
 _TICK_LATENCY_NOTE = (
-    "The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS "
-    "(default 30 s, env-tunable 1-3600 s) and fires on the first tick at or "
-    "after this time -- so it is a floor, not an exact dispatch instant, and "
-    "actual dispatch can trail it by up to one tick interval. SLA-sensitive "
-    "deployments lower the tick interval (floor 1 s) per deployment."
+    "The scheduler scans on a fixed 30 s grid and fires on the first tick at "
+    "or after this time -- so it is a floor, not an exact dispatch instant, "
+    "and actual dispatch can trail it by up to one 30 s tick interval."
 )
 
 
@@ -335,10 +332,9 @@ class ScheduledTriggerRead(BaseModel):
                 "Timestamp of the most recent fire (UTC), stamped with the "
                 "scheduler tick that claimed the row -- not the trigger's fire_at "
                 "/ next_fire_at. Because fires are tick-aligned, successive "
-                "last_fired_at values sit on the tick grid and can trail the "
-                "requested time by up to one tick interval "
-                "(SCHEDULER_TICK_INTERVAL_SECONDS, default 30 s); null until the "
-                "first fire."
+                "last_fired_at values sit on the fixed 30 s tick grid and can "
+                "trail the requested time by up to one tick interval; null "
+                "until the first fire."
             ),
         ),
     ]

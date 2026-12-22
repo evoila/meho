@@ -48883,6 +48883,12 @@
             "type": "object",
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
+          },
           "extras": {
             "additionalProperties": true,
             "type": "object",
@@ -49086,6 +49092,11 @@
             "type": "object",
             "maxProperties": 50,
             "title": "Secret Field Map"
+          },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref"
           },
           "extras": {
             "additionalProperties": true,
@@ -49372,6 +49383,12 @@
             "type": "object",
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
+          },
           "fingerprint": {
             "additionalProperties": true,
             "type": "object",
@@ -49523,6 +49540,11 @@
             "nullable": true,
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref"
+          },
           "extras": {
             "additionalProperties": true,
             "type": "object",
@@ -49642,6 +49664,12 @@
             },
             "type": "object",
             "title": "Secret Field Map"
+          },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
           },
           "extras": {
             "additionalProperties": true,

@@ -561,6 +561,11 @@ the policy needs `read` on `secret/data/tenants/+/event-sources/*` (and
 the matching `secret/metadata/...` path). Without it, every event source
 with a secret answers 503 and the sender keeps retrying.
 
+**The hourly topology refresh uses the same role** for a target with a
+`background_secret_ref`. Give the runner's policy `read` on those paths only,
+for example `secret/data/tenants/+/background/*`. Do not give it the paths of
+the targets' main logins for this.
+
 Role `meho-mcp` above accepts a token that carries
 `aud=<keycloak-audience>` from the addresses MEHO uses, and its policy is
 the per-tenant policy of surface 3. `check_runner_jwt()` mints the
@@ -617,7 +622,8 @@ set `VAULT_CHECK_RUNNER_ROLE=meho-check-runner` on the backplane (the runner
 already stores its service-account `sub` next to its secret, ready for the
 `bound_subject` line above). The backplane resolves this role **only** for
 the logins that present the runner's token: the in-process check-runner's
-background dispatch (#2757) and the inbound event intake's secret read.
+background dispatch (#2757), the inbound event intake's secret read, and the
+topology refresh of a target with a background login (#7447).
 Interactive and operator logins keep `VAULT_OIDC_ROLE` (`meho-mcp`)
 untouched. That removes
 the old single-role tradeoff — the shared role never sees the runner, and the

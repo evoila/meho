@@ -24,8 +24,8 @@ params schema is `TARGETS_REGISTER_PARAMETER_SCHEMA`
 optional `aliases`, `version`, `port`, `fqdn`, `secret_ref`,
 `auth_model`, `verify_tls`, `tls_ca_pin`, `tls_server_name`,
 `vpn_required`, `extras`, `notes`, `preferred_impl_id`,
-`secret_field_map`, `flight_recorder_capture`. Any other field
-is refused.
+`secret_field_map`, `background_secret_ref`, `flight_recorder_capture`.
+Any other field is refused.
 
 **Making a target always waits for a person**, like changing one
 (`targets.update`). `targets.register` is `dangerous` with
@@ -310,7 +310,7 @@ fields. A call made with a token waits for approval as `targets.update`
 `(tenant_id, id)`, and a change does not alter that key. So when the
 PATCH sends a field that changes how MEHO reaches or logs in to the
 target (`_CONNECTION_FIELDS`: `product`, `version`, `preferred_impl_id`, `host`,
-`port`, `fqdn`, `secret_ref`, `secret_field_map`, `auth_model`, `verify_tls`, `tls_ca_pin`,
+`port`, `fqdn`, `secret_ref`, `secret_field_map`, `background_secret_ref`, `auth_model`, `verify_tls`, `tls_ca_pin`,
 `tls_server_name`, `extras`), the route calls `forget_target_in_connectors(target)`
 (`operations/_handler_resolve.py`, through
 `_drop_kept_logins_on_connection_change`).
@@ -942,6 +942,42 @@ from Vault there.
   `machine_secret_ref_refusal` in
   `connectors/targets/register_secret_ref.py`; the tests are in
   `tests/test_targets_register_machine_secret_ref.py`.
+
+## The background login (`background_secret_ref`, #7447)
+
+A target can have a second, optional login that only the hourly topology
+refresh uses. `background_secret_ref` is its path in the credential store,
+in the same form as `secret_ref`; it is never a value. How the refresh uses
+it, and what an operator sets up, is in
+[topology.md](topology.md#background-login-of-a-target-7447).
+
+- **The account must be read-only in the vendor system. MEHO cannot check
+  that.** The refresh only calls `discover_topology`, but it logs in every
+  hour with whatever rights the account has.
+- **Nothing else uses it.** A call by a person or an agent, a preview, a
+  sensor and a satellite runner always use `secret_ref`. A test
+  (`tests/test_target_background_login.py`) fails when another module names
+  the field.
+- **How to set it.** Send `background_secret_ref` on `POST` or
+  `PATCH /api/v1/targets`, `targets.register` or `targets.update`, or put it
+  in a targets file or settings file. `null` removes it. The CLI has no flag
+  for it yet, and the console form has no field. The rules for who may
+  change a target stay as they are.
+- **Path checks.** The value passes the checks of `secret_ref`: the safe
+  characters, the tenant's folder, and for Google Secret Manager the allowed
+  projects. A refusal is a 422 whose `field` is `background_secret_ref`.
+- **It must be a separate secret.** MEHO refuses a path that reads the same
+  stored secret as `secret_ref`, also when it is written another way (a
+  `vault:` prefix, extra slashes, a `#field`, a Google version). The 422 has
+  the kind `background_secret_ref_same_as_secret_ref`. A change of
+  `secret_ref` gets the same check. MEHO does not compare it with the logins
+  of other targets.
+- **Agents do not see the path**, the same as for `secret_ref`. A machine
+  login cannot set it on a new target unless a person approves the call.
+
+The rules are in `targets/background_login.py` and
+`_enforce_separate_background_secret` in `api/v1/targets.py`. The column is
+added by migration `0216`.
 
 ## Name and host rules for new and changed targets
 

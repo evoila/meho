@@ -155,6 +155,19 @@
       "$ref": "#/$defs/AuthModel",
       "default": "shared_service_account"
     },
+    "background_secret_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A path in the credential store: a second, read-only login that only the hourly topology refresh uses. Not the secret of secret_ref.",
+      "title": "Background Secret Ref"
+    },
     "extras": {
       "additionalProperties": true,
       "title": "Extras",

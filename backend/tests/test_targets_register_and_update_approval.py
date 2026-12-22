@@ -316,6 +316,19 @@ async def test_the_card_shows_a_given_secret_ref_as_sent() -> None:
     assert request.proposed_effect["preview"]["secret_ref_derived"] is False
 
 
+async def test_the_card_shows_the_background_login_path() -> None:
+    """The approver sees the path the hourly topology refresh would use (#7447)."""
+    ref = tenant_secret_ref(_TENANT_ID, "background-login")
+
+    params = _new_target("background-ref", background_secret_ref=ref)
+    result = await _register(_operator("person-token"), params)
+
+    assert result.status == "awaiting_approval", result
+    (request,) = await _requests()
+    assert request.proposed_effect is not None
+    assert request.proposed_effect["preview"]["target"]["background_secret_ref"] == ref
+
+
 async def test_the_card_hides_a_secret_like_extras_value() -> None:
     params = _new_target(
         "with-secret", extras={"file_hosts": ["files.example"], "password": _SECRET}

@@ -100,8 +100,11 @@ register_card_warnings(TARGETS_UPDATE_OP_ID, targets_update_card_warnings)
 register_card_view(TARGETS_REGISTER_OP_ID, targets_register_card_as_read)
 register_card_view(TARGETS_UPDATE_OP_ID, targets_update_card_as_read)
 # Every register call waits for a person (the address marker on host and fqdn).
-# This rule also makes a register that sets one of these two fields wait.
-declare_wait_when_set(TARGETS_REGISTER_OP_ID, ("secret_field_map", "flight_recorder_capture"))
+# This rule also makes a register that sets one of these fields wait.
+declare_wait_when_set(
+    TARGETS_REGISTER_OP_ID,
+    ("secret_field_map", "flight_recorder_capture", "background_secret_ref"),
+)
 
 __all__ = [
     "register_targets_high_risk_operations",

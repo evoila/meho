@@ -51,7 +51,7 @@ still inside its backoff window.
 Expected refusals (#4952)
 -------------------------
 
-Two failures are expected outcomes, not crashes, and are not logged with
+Three failures are expected outcomes, not crashes, and are not logged with
 a stack trace:
 
 * The target's sign-in needs a person. The scheduled run carries
@@ -61,7 +61,8 @@ a stack trace:
   Both raise
   :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`
   (#7435). A connector package should raise this type for the same
-  case. For now the scheduler also counts the parent type
+  case. A target with a background login never counts as this case. For
+  now the scheduler also counts the parent type
   :class:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialsReadError`
   as this case when the target's ``secret_ref`` points at Vault, for
   packages that still raise the older type: a call without a person's
@@ -69,16 +70,30 @@ a stack trace:
   Every other error stays an error, also the parent type for a secret
   in another store and a target with no ``secret_ref`` (for a call
   without a person's token, the guards check the reference first).
+* The target has a background login, but it cannot be used (#7447): the
+  check runner's service login is not set up, or the path is the same
+  secret as ``secret_ref``
+  (:class:`~meho_backplane.targets.background_login.BackgroundLoginUnavailableError`).
 * No connector supports the target's product
   (:class:`~meho_backplane.connectors.resolver.NoMatchingConnector`).
   That is a problem in the target record, not in the code.
 
-Both still go on backoff. They count under their own metric outcome
+All still go on backoff. They count under their own metric outcome
 (``skipped_no_credentials`` / ``no_connector``), and each refused
 refresh logs one ``warning`` line without a stack trace. A sweep that
 skips the target because it still waits for its retry delay logs
 nothing. Any other failure, including a credential store that cannot be
 reached, still counts as ``error`` and logs the stack trace every time.
+
+Background login (#7447)
+------------------------
+
+A target with a ``background_secret_ref`` is refreshed with that login and
+nothing else. The secret is read with the check runner's service login, and
+the refresh gets a copy of the target that carries the background login
+(:mod:`meho_backplane.targets.background_login`). There is no fallback to
+``secret_ref``: when the background login cannot be used, the target is
+skipped.
 """
 
 from __future__ import annotations
@@ -95,6 +110,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.runner_identity import check_runner_jwt
 from meho_backplane.connectors._shared.credential_backend import parse_credential_scheme
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
@@ -105,6 +121,10 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target, Tenant
 from meho_backplane.metrics import TOPOLOGY_REFRESH_TOTAL, note_loop_tick
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.background_login import (
+    BackgroundLoginUnavailableError,
+    with_background_login,
+)
 from meho_backplane.topology.refresh import refresh_target_topology
 
 __all__ = [
@@ -132,6 +152,11 @@ _NEEDS_A_PERSON: tuple[str, str] = (
     "the scheduled refresh runs without a person's token, and MEHO reads the "
     "target's credentials only for a logged-in person, so run "
     "'meho topology refresh <target>' as a logged-in operator",
+)
+_NO_BACKGROUND_LOGIN: tuple[str, str] = (
+    "skipped_no_credentials",
+    "the scheduled refresh cannot use the target's background login, and it never "
+    "uses the main login instead; the detail names what to fix",
 )
 _NO_CONNECTOR: tuple[str, str] = (
     "no_connector",
@@ -195,6 +220,49 @@ def _system_operator(tenant_id: uuid.UUID) -> Operator:
     )
 
 
+async def _background_operator(tenant_id: uuid.UUID) -> Operator:
+    """Build the operator that reads a background login: the check runner's token.
+
+    The same rule as for the check runner holds: on a Vault install the
+    service login needs a Vault role of its own, so the read never runs under
+    the shared, wider role. ``check_runner_dispatch`` picks that role and
+    keeps each Vault read inside the tenant's folder.
+
+    Raises :class:`BackgroundLoginUnavailableError` naming the setting to fix.
+    """
+    # Imported here: the check runner pulls in the dispatcher.
+    from meho_backplane.checks.runner import sensor_runner_refusal
+
+    settings = get_settings()
+    if not (settings.check_runner_client_id and settings.check_runner_client_secret):
+        raise BackgroundLoginUnavailableError(
+            "the check runner's service login is not set; set CHECK_RUNNER_CLIENT_ID "
+            "and CHECK_RUNNER_CLIENT_SECRET"
+        )
+    refusal = sensor_runner_refusal()
+    if refusal is not None:
+        raise BackgroundLoginUnavailableError(refusal)
+    token = await check_runner_jwt()
+    if not token:
+        raise BackgroundLoginUnavailableError(
+            "the login server gave no token for the check runner's service login "
+            "(CHECK_RUNNER_CLIENT_ID); see the log line check_runner_token_failed"
+        )
+    return _system_operator(tenant_id).model_copy(
+        update={"raw_jwt": token, "check_runner_dispatch": True}
+    )
+
+
+async def _refresh(target: Target) -> None:
+    """Refresh *target* with its background login when it has one, else as before."""
+    if not target.background_secret_ref:
+        await refresh_target_topology(target, _system_operator(target.tenant_id))
+        return
+    background_target = with_background_login(target)
+    operator = await _background_operator(target.tenant_id)
+    await refresh_target_topology(background_target, operator, login="background")
+
+
 async def _try_advisory_lock(session: AsyncSession, key: int) -> bool:
     """Acquire a session-level PG advisory lock; ``True`` on non-PG.
 
@@ -248,7 +316,7 @@ async def _refresh_one_target(
             )
             return
         try:
-            await refresh_target_topology(target, _system_operator(tenant_id))
+            await _refresh(target)
             TOPOLOGY_REFRESH_TOTAL.labels(outcome="ok").inc()
             state.backoff.pop(target_id, None)
         except Exception as exc:
@@ -289,7 +357,10 @@ def _needs_a_person(exc: Exception, target: Target) -> bool:
 
 def _classify_expected_refusal(exc: Exception, target: Target) -> tuple[str, str] | None:
     """Return ``(outcome, reason)`` when *exc* is an expected refusal, else ``None``."""
-    if _needs_a_person(exc, target):
+    if isinstance(exc, BackgroundLoginUnavailableError):
+        return _NO_BACKGROUND_LOGIN
+    # A refresh with a background login has a token: its errors are real ones.
+    if not target.background_secret_ref and _needs_a_person(exc, target):
         return _NEEDS_A_PERSON
     if isinstance(exc, NoMatchingConnector):
         return _NO_CONNECTOR

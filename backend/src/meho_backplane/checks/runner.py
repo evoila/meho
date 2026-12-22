@@ -343,8 +343,10 @@ async def _sensor_operator(snap: _SensorSnapshot) -> Operator:
     bounded role; unset, that marker is a no-op and the login keeps
     ``vault_oidc_role``. The inbound event intake
     (:func:`~meho_backplane.events.ingest.service._build_ingest_operator`)
-    is the only other site that sets the marker: it presents the same
-    runner token, so it must log in under the same role.
+    and the topology refresh of a target with a background login
+    (:func:`~meho_backplane.topology.scheduler._background_operator`) are the
+    only other sites that set the marker: they present the same runner
+    token, so they must log in under the same role.
     """
     return Operator(
         sub=snap.identity_sub,

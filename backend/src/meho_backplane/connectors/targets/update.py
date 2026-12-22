@@ -196,6 +196,16 @@ TARGETS_UPDATE_PARAMETER_SCHEMA: dict[str, Any] = {
                 "whole map clears it."
             ),
         },
+        "background_secret_ref": {
+            "type": _NULLABLE_STRING,
+            "description": (
+                "New Vault path of a second, read-only login that only the "
+                "hourly topology refresh uses. Must lie within the tenant's "
+                "secret path and must not be the secret of `secret_ref`. The account "
+                "must be read-only in the vendor system; MEHO cannot check that. "
+                "`null` removes the background login."
+            ),
+        },
         "extras": {
             "type": "object",
             "description": "New connector-specific metadata. Replaces the stored map.",

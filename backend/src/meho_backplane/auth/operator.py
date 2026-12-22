@@ -97,9 +97,11 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
 * ``check_runner_dispatch`` — internal-only marker that this operator is the
   in-process check-runner's synthetic *background-dispatch* identity
   (#2757). Set to ``True`` by
-  :func:`~meho_backplane.checks.runner._sensor_operator` and by the inbound
+  :func:`~meho_backplane.checks.runner._sensor_operator`, by the inbound
   event intake's :func:`~meho_backplane.events.ingest.service._build_ingest_operator`
-  (both present the check runner's token, so both log in under its role);
+  and by the topology refresh with a background login
+  (:func:`~meho_backplane.topology.scheduler._background_operator`)
+  (all present the check runner's token, so all log in under its role);
   defaults ``False`` for every other construction site (fail-closed). It
   selects the dedicated
   :attr:`~meho_backplane.settings.Settings.vault_check_runner_role`, when one

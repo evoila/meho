@@ -20,6 +20,10 @@ path needs a person to approve this one call: the call then runs with
 the verdict ``needs-approval`` in
 :data:`~meho_backplane.operations._audit.policy_decision_var`, and the
 check lets it pass.
+
+Such a call may not set ``background_secret_ref`` at all (#7447): the
+hourly topology refresh would send the login at that path to the target's
+``host`` with no person involved.
 """
 
 from __future__ import annotations
@@ -89,6 +93,12 @@ async def machine_secret_ref_refusal(
     """
     if _person_decides(operator):
         return None
+    if body.background_secret_ref is not None:
+        return (
+            "background_secret_ref: a machine login cannot set it unless a person "
+            "approves the call (background_secret_ref_needs_person). Leave it out, or "
+            "ask a person to register the target."
+        )
     own = tenant_secret_ref(operator.tenant_id, body.name)
     ref = body.secret_ref if "secret_ref" in body.model_fields_set else own
     if ref is None:

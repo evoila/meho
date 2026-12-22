@@ -13,6 +13,7 @@ __all__ = [
     "UNPARSEABLE_ADDRESS",
     "UNREADABLE_LOCATION_ERRORS",
     "UNREADABLE_LOCATION_MESSAGE",
+    "error_text",
     "followed_redirect_status_text",
     "host_for_log",
     "is_redirect_status",
@@ -164,6 +165,16 @@ def followed_redirect_status_text(exc: BaseException) -> str | None:
         f"{kind} '{status}' from {host_for_log(exc.request.url)}, "
         "after a redirect on the same host."
     )
+
+
+def error_text(exc: BaseException) -> str:
+    """Return the text of *exc*; an answer to a redirect names host names only.
+
+    A 3xx answer gets :func:`redirect_status_text`, and an error answer after
+    a followed redirect gets :func:`followed_redirect_status_text`. Any other
+    error keeps its own text.
+    """
+    return redirect_status_text(exc) or followed_redirect_status_text(exc) or str(exc)
 
 
 def unreadable_location_error(exc: Exception, request: httpx.Request) -> Exception:

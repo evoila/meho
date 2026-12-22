@@ -112,7 +112,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   GSM_WIF_SERVICE_ACCOUNT: {{ .Values.gsm.workloadIdentityFederation.serviceAccount | quote }}
   GSM_WIF_SUBJECT_TOKEN_TYPE: {{ .Values.gsm.workloadIdentityFederation.subjectTokenType | quote }}
   DATABASE_POOL_SIZE: {{ .Values.config.databasePoolSize | quote }}
-  DATABASE_POOL_TIMEOUT: {{ .Values.config.databasePoolTimeout | quote }}
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -241,8 +240,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: {{ .Values.config.mcpProfileConnectorLists | quote }}
   MCP_CONNECTOR_PROFILES: {{ .Values.config.mcpConnectorProfiles | quote }}
-  # Claude Code and Claude Desktop sign in with their own login client.
-  MCP_CLIENT_PER_TOOL_KIND: {{ .Values.config.mcpClientPerToolKind | quote }}
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).
@@ -341,15 +338,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   {{- end }}
   {{- with .retentionDaysDefault }}
   SESSION_STORE_RETENTION_DAYS_DEFAULT: {{ . | quote }}
-  {{- end }}
-  {{- with .maxUploadBytes }}
-  SESSION_STORE_MAX_UPLOAD_BYTES: {{ . | quote }}
-  {{- end }}
-  {{- with .maxUnpackedBytes }}
-  SESSION_STORE_MAX_UNPACKED_BYTES: {{ . | quote }}
-  {{- end }}
-  {{- with .maxFiles }}
-  SESSION_STORE_MAX_FILES: {{ . | quote }}
   {{- end }}
   {{- with .cleanupEnabled }}
   SESSION_STORE_CLEANUP_ENABLED: {{ . | quote }}

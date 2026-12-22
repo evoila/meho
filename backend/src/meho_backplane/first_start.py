@@ -366,6 +366,10 @@ _INSTALL_OWN_CERTIFICATE = (
     "sudo meho-host certificate --cert <chain.pem> --key <key.pem>"
 )
 
+#: Mount path suffix used by Form 3's ``deployment.yaml`` for the chart-made
+#: ``<release>-core-ca`` ConfigMap (``/var/run/meho/core-ca/ca.crt``, #8181).
+_FORM3_CORE_CA_SUFFIX = "/core-ca/ca.crt"
+
 
 def _trust_context() -> ssl.SSLContext:
     """TLS client context with the system trust bundle (``SSL_CERT_FILE`` is honoured).
@@ -422,7 +426,8 @@ def _cert_verify_failure(host: str, exc: ssl.SSLCertVerificationError) -> str:
             f"The certificate does not match the host name {host}. "
             "Use a certificate that lists this name, or fix BACKPLANE_URL."
         )
-    if get_settings().console_ca_file:
+    ca_file = get_settings().console_ca_file
+    if ca_file and not ca_file.endswith(_FORM3_CORE_CA_SUFFIX):
         return f"The certificate of {host} is not trusted. {_INSTALL_OWN_CERTIFICATE}"
     return (
         f"The certificate of {host} is not trusted. "

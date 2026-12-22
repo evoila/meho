@@ -33,7 +33,7 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. Five named patterns, ``bind_key_secret``,
+operator-facing signal. Six named patterns, ``api_key``, ``bind_key_secret``,
 ``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
 ``command_line_secret``, are not a regex: each is a :class:`SecretFinder`.
 ``bind_key_secret`` (see :mod:`.bind_secret`)
@@ -151,7 +151,8 @@ _JWT = re.compile(
 #   ``secret(?:[_-]?(?:key|id))?``, ``private[_-]?key``,
 #   ``password``, ``passwd``, ``pwd``, ``pw`` (``pw: ...``, ``DB_PW=...``),
 #   ``client[_-]?secret``,
-#   and ``bindpw`` / ``rootpw`` as the first word of a line (see below)
+#   and ``bindpw`` / ``rootpw`` / ``olcRootPW:`` and the netrc
+#   ``password`` as the first word of a line (see below)
 #
 # More-specific ``*_token`` / ``secret[_-]?id`` / ``private[_-]?key``
 # members are listed before the broad bare ``token`` member so that the
@@ -196,18 +197,43 @@ _NOT_A_PLACEHOLDER: Final[str] = r"(?!\[REDACTED:[^\]\s'\"]+\](?!" + _VALUE_CHAR
 # that is mask characters to its end is skipped: ``****abc123`` goes on
 # after the masks and is redacted whole.
 _NOT_A_MASK: Final[str] = r"(?![" + MASK_CHARS + "]+(?!" + _VALUE_CHARS + "))"
-# A second form has no ``=`` or ``:``: the nslcd ``bindpw`` and the slapd
-# ``rootpw`` settings write the label, a space and the value. Only a line
-# whose first word (after spaces) is one of these labels matches, and the
-# rest of the line is the value, so a value with a space is hidden whole.
+# A second form is read by line. The nslcd ``bindpw`` and the slapd
+# ``rootpw`` settings write the label, a space and the value; the slapd
+# LDIF config writes ``olcRootPW:`` (``olcRootPW::`` for a base64 value)
+# and the value. Only a line whose first word (after spaces) is one of
+# these labels matches, and the rest of the line is the value, so a value
+# with a space is hidden whole. An ``olcRootPW`` value goes on over the
+# lines after it that start with one space (an LDIF line that is too long
+# is folded that way). A line starts at the start of the text, after a
+# byte order mark there, and after a new line or a carriage return alone.
 # The label in the middle of a sentence does not match. A value that is a
 # placeholder or only mask characters to the end of the line is left
 # alone, like above.
+#
+# A netrc file (``machine <host> login <user> password <value>``, also
+# over more lines) writes the label ``password``, a space and the value.
+# A line that starts with ``machine``, ``default``, ``login``, ``account``
+# or ``password`` and holds the word ``password`` hides the word after it,
+# or the quoted text after it, also right after the first word
+# (``default password ...``). These netrc words are lower case.
+_LINE_START: Final[str] = r"(?<![^\n\r\ufeff])[ \t]*"
+_LINE_END: Final[str] = r"[ \t]*(?=[\r\n]|\Z)"
+_NOT_HIDDEN_YET: Final[str] = (
+    r"(?!\[REDACTED:[^\]\s'\"]+\]" + _LINE_END + ")"
+    r"(?![" + MASK_CHARS + r"]+" + _LINE_END + ")"
+)
 _LINE_LABEL_SECRET: Final[str] = (
-    r"(?m:^)[ \t]*(?:bindpw|rootpw)[ \t]+"
-    r"(?!\[REDACTED:[^\]\s'\"]+\][ \t]*\r?(?m:$))"
-    r"(?![" + MASK_CHARS + r"]+[ \t]*\r?(?m:$))"
-    r"\S[^\r\n]*"
+    _LINE_START
+    + r"(?:(?:bindpw|rootpw)[ \t]+"
+    + _NOT_HIDDEN_YET
+    + r"\S[^\r\n]*"
+    + r"|olcRootPW::?[ \t]*"
+    + _NOT_HIDDEN_YET
+    + r"\S[^\r\n]*(?:\r?\n [^\r\n]*)*"
+    + r"|(?-i:(?:(?:machine|default|login|account)[ \t](?:[^\r\n]*?[ \t])?password[ \t]+"
+    + r"|password[ \t]+(?![=:])))"
+    + _NOT_HIDDEN_YET
+    + r"""(?:"[^"\r\n]*"?|[^\s"]\S*))"""
 )
 _API_KEY = re.compile(
     r"(?<![A-Za-z0-9])(?:"
@@ -222,17 +248,120 @@ _API_KEY = re.compile(
     r"|client[_-]?secret"
     r"|token"
     r")"
-    r"\s*[=:]\s*['\"]?"
+    r"(?P<sep>\s*[=:]\s*)(?P<quote>['\"]?)"
     + _NOT_A_PLACEHOLDER
     + _NOT_A_MASK
     + _VALUE_CHARS
-    + "{8,"
-    + str(_VALUE_MAX)
-    + r"}['\"]?"
+    + r"{8,}['\"]?"
     + "|"
     + _LINE_LABEL_SECRET,
     re.IGNORECASE,
 )
+
+#: The text in front of a label that is the key of its line: an indent,
+#: a list dash, comment marks, ``export``, an opening quote and the first
+#: words of a longer key (``DB_`` of ``DB_PASSWORD``).
+_LINE_KEY_START: Final = re.compile(
+    r"[ \t]*+(?:-[ \t]++)?(?:[#;][ \t]*+)*+(?:export[ \t]++)?['\"]?"
+    r"(?:[A-Za-z0-9_][A-Za-z0-9_.\-]*+)?",
+    re.IGNORECASE,
+)
+
+#: A line break.
+_LINE_BREAK: Final = re.compile(r"[\r\n]")
+
+#: The rest of a quoted value up to its closing quote. In double quotes,
+#: ``\\`` keeps the next character, so an escaped quote (``\\"``) does not
+#: close it. In single quotes a ``\\`` is a plain character, as in a shell
+#: and in YAML, so ``'...\\'`` closes at the ``'``.
+_CLOSING_QUOTE: Final = {
+    '"': re.compile(r'(?:[^"\\]|\\.)*+"'),
+    "'": re.compile(r"[^']*+'"),
+}
+
+#: A quoted part glued to a value. A quote followed by a space, ``,``,
+#: ``:``, ``}``, ``]`` or the end of the line ends a JSON or Python string
+#: around the value; it is not the start of a part. A part with no closing
+#: quote runs to the end of the line.
+_GLUED_QUOTE: Final[str] = r"""(?:"(?![\s,:}\]]|$)(?:[^"\\]|\\.)*+"?|'(?![\s,:}\]]|$)[^']*+'?)"""
+
+#: The value as one shell word: plain, escaped and quoted parts glued
+#: together (``"first"second``, ``first\\ second``, ``first'second'``). A
+#: space, ``;``, ``|`` or ``&`` ends it, and so does an escaped line break
+#: (``\\n``, ``\\r``) of a JSON text after the first part.
+_SHELL_WORD: Final = re.compile(
+    r"""(?:"(?:[^"\\]|\\.)*+"|'[^']*+'|\\.|[^\s"'\\;|&])"""
+    + r"""(?:"""
+    + _GLUED_QUOTE
+    + r"""|\\[^nr]|[^\s"'\\;|&])*+"""
+)
+
+
+class _LabelledSecret:
+    """Rule ``api_key``: a secret-like label, ``=`` or ``:``, and its value.
+
+    The value ends at white space or a quote, with two wider cases:
+
+    * When the label is the key of its line and a ``:`` or a space stands
+      between it and the value (a YAML field, an INI setting), the rest of
+      the line is the value. So ``password: longishvalue123 4567 tail`` is
+      hidden whole, not only up to its first space.
+    * A value in quotes runs to its closing quote on the same line, or to
+      the end of the line when the quote is not closed. An escaped quote
+      (``\\"``) does not close a double-quoted value.
+
+    Else the value is one shell word: quoted, escaped and plain parts glued
+    together are one value (``"first"second``), so no part of it is left
+    after the marker. ``KEY=value`` with no space keeps the one-word value
+    of a shell, so the command words after it stay readable
+    (``PGPASSWORD=... pg_dump app``), and so does the label later in a
+    sentence.
+    """
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the span of each labelled value, widened as the class says."""
+        spans: list[tuple[int, int]] = []
+        # The start of the line at *searched*; each part of the text is
+        # searched for a line break once. *stop* is the first line break
+        # after *searched*, and *checked* the line whose start was read:
+        # only the first label of a line can be its key, because a later
+        # label has the ``=`` or ``:`` of the first in front of it. So a
+        # line with many labels is read once, not once per label.
+        line_start = searched = 0
+        stop = checked = -1
+        for match in _API_KEY.finditer(text):
+            start, end = match.span()
+            if start < searched:
+                continue
+            line_start = _line_start(text, line_start, searched, start)
+            sep, quote = match["sep"], match["quote"]
+            if sep is not None:
+                if stop < end:
+                    line_end = _LINE_BREAK.search(text, end)
+                    stop = line_end.start() if line_end else len(text)
+                key_of_line = (
+                    sep != "="
+                    and checked != line_start
+                    and bool(_LINE_KEY_START.fullmatch(text, line_start, start))
+                )
+                checked = line_start
+                closed = not quote or _CLOSING_QUOTE[quote].match(text, match.end("quote"), stop)
+                if key_of_line or not closed:
+                    end = stop
+                else:
+                    word = _SHELL_WORD.match(text, match.start("quote"), stop)
+                    end = max(end, word.end()) if word else end
+            spans.append((start, end))
+            line_start, searched = _line_start(text, line_start, start, end), end
+        return spans
+
+
+def _line_start(text: str, line_start: int, start: int, end: int) -> int:
+    """The start of the line at *end*, when *line_start* is the one at *start*."""
+    return max(line_start, text.rfind("\n", start, end) + 1, text.rfind("\r", start, end) + 1)
+
+
+_LABELLED_SECRET = _LabelledSecret()
 
 # Vendor access tokens with a clear prefix. The prefix says what the text
 # is, so the token is hidden alone and inside a sentence, with no label in
@@ -501,7 +630,7 @@ NAMED_PATTERNS: Final[dict[str, re.Pattern[str] | SecretFinder]] = {
     "authorization_header": _AUTHORIZATION_HEADER,
     "bearer_token": _BEARER_TOKEN,
     "jwt": _JWT,
-    "api_key": _API_KEY,
+    "api_key": _LABELLED_SECRET,
     "vendor_token": _VENDOR_TOKEN,
     "command_line_secret": COMMAND_SECRET,
     "kubeconfig": _KUBECONFIG,
@@ -542,7 +671,9 @@ def get_pattern(name: str) -> re.Pattern[str] | SecretFinder:
 def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tuple[int, int]]:
     """Return the spans *pattern* finds in *text*, left to right, never overlapping.
 
-    A regex reports its whole matches. A :class:`SecretFinder`
+    A regex reports its whole matches. ``api_key`` reports its whole
+    matches too, each to the end of its line when the label is the key of
+    the line. A :class:`SecretFinder`
     (``bind_key_secret``, ``url_secret``, ``pem_private_key``,
     ``pem_private_key_tail``, ``command_line_secret``) reports only the
     secret part, so the text around it stays readable.

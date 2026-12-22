@@ -765,7 +765,7 @@ async def test_closed_loop_writes_policy_to_memory(
             "should not re-escalate."
         ),
         "evidence": [
-            "vault_audit token=hvs.xxx ttl=600s",
+            "vault_audit token=<token> ttl=600s",
             "operator: oncall-rotation@example.com (verified via PIM)",
         ],
         "recommended_action": None,

@@ -264,16 +264,6 @@ class IdentitySettings(BaseModel):
     keycloak_admin_client_secret:
         Client secret for :attr:`keycloak_admin_client_id`. Default
         ``""`` (unset). Never logged; never surfaced in API responses.
-    enable_rbac_test_route:
-        When ``True``, mounts the ``/api/v1/rbac-test/*`` stub routes
-        from :mod:`meho_backplane.api.v1.rbac_test` for end-to-end
-        verification of :func:`~meho_backplane.auth.rbac.require_role`.
-        Default ``False``: production deploys leave the routes
-        unmounted (404). CI integration jobs flip the env var
-        ``MEHO_ENABLE_RBAC_TEST_ROUTE=1`` for the RBAC pipeline only.
-        The flag is read at FastAPI app construction time; flipping it
-        after import has no effect — every test that needs the routes
-        builds its own :class:`~fastapi.FastAPI` with the flag set.
     backplane_url:
         Canonical externally-visible URL of this backplane, e.g.
         ``https://meho.example.test``. Used to construct the MCP server's
@@ -408,33 +398,6 @@ class IdentitySettings(BaseModel):
         not make the sign-in newer; see
         :mod:`meho_backplane.auth.fresh_sign_in`. Default ``300`` (five
         minutes). Set via ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS``.
-    mcp_require_session_id:
-        Whether ``POST /mcp`` rejects requests that omit the
-        ``Mcp-Session-Id`` header (G8.2-T2 #1010 + G0.14-T6 #1147).
-        **Strictly gates enforcement, not capture.** Capture is
-        unconditional: any request that includes a parseable
-        ``Mcp-Session-Id`` header has the value bound to the structlog
-        contextvar and lands on
-        ``audit_log.agent_session_id`` regardless of this knob (so
-        G8.2 audit-replay lights up automatically on default deploys
-        for any client that sends the header — Claude Code does, by
-        default). Default ``False``: a missing or malformed header is
-        accepted, the audit row's ``agent_session_id`` lands as NULL,
-        and the call proceeds. Flip ``MCP_REQUIRE_SESSION_ID=true`` in
-        deployments that mandate every agent call carry a session id
-        (compliance environments); a missing/empty header then returns
-        a JSON-RPC ``-32600`` Invalid Request before dispatch, so no
-        audit row is written for the rejected call. A
-        present-but-malformed header is **not** a rejection — the
-        client did send a session id (just an unparseable one), so the
-        require contract is satisfied at the transport layer; the row
-        gets a NULL ``agent_session_id`` and structlog logs the
-        malformation as a warning so the misbehaving client is
-        observable. The current value is reported as
-        ``"enforced"`` / ``"always"`` on ``GET /api/v1/health`` via
-        :func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`
-        so operators can confirm the deploy's audit-replay capture
-        state without diffing env vars.
     """
 
     keycloak_issuer_url: HttpUrl
@@ -461,7 +424,6 @@ class IdentitySettings(BaseModel):
     keycloak_admin_url: str = ""
     keycloak_admin_client_id: str = ""
     keycloak_admin_client_secret: str = Field(default="", repr=False)
-    enable_rbac_test_route: bool = False
     backplane_url: str = ""
     #: A PEM file with the CA of the console certificate, which the
     #: first-start list trusts in addition to the system trust bundle when
@@ -537,7 +499,6 @@ class IdentitySettings(BaseModel):
     # block of ``/ready`` to every caller. Off by default. The chart sets it
     # only for ``metricsAuth.enabled: false``. Ignored when a token is set.
     metrics_allow_unauthenticated: bool = Field(default=False)
-    mcp_require_session_id: bool = False
 
     @property
     def keycloak_discovery_base(self) -> str:
@@ -612,9 +573,6 @@ def identity_env() -> dict[str, Any]:
         keycloak_admin_url=os.environ.get("KEYCLOAK_ADMIN_URL", "").strip(),
         keycloak_admin_client_id=os.environ.get("KEYCLOAK_ADMIN_CLIENT_ID", "").strip(),
         keycloak_admin_client_secret=os.environ.get("KEYCLOAK_ADMIN_CLIENT_SECRET", "").strip(),
-        enable_rbac_test_route=parse_bool_env(
-            os.environ.get("MEHO_ENABLE_RBAC_TEST_ROUTE"),
-        ),
         backplane_url=os.environ.get("BACKPLANE_URL", ""),
         console_ca_file=os.environ.get("CONSOLE_CA_FILE", "").strip(),
         mcp_resource_uri=os.environ.get("MCP_RESOURCE_URI", ""),
@@ -643,8 +601,5 @@ def identity_env() -> dict[str, Any]:
         metrics_auth_token=os.environ.get("METRICS_AUTH_TOKEN", "").strip(),
         metrics_allow_unauthenticated=parse_bool_env(
             os.environ.get("METRICS_ALLOW_UNAUTHENTICATED", "false"),
-        ),
-        mcp_require_session_id=parse_bool_env(
-            os.environ.get("MCP_REQUIRE_SESSION_ID"),
         ),
     )

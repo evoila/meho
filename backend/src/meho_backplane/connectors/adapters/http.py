@@ -97,11 +97,12 @@ import contextlib
 import contextvars
 import functools
 import hashlib
+import math
 import os
 import ssl
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any, ClassVar, cast
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from typing import Any, ClassVar, Final, cast
 
 import anyio
 import httpx
@@ -119,6 +120,10 @@ from meho_backplane.connectors._shared.cache_key import (
 )
 from meho_backplane.connectors._shared.call_headers import request_headers
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
+from meho_backplane.connectors._shared.http_client import (
+    _PRE_SEND_TRANSPORT_ERRORS,
+    _TrackedHttpClient,
+)
 from meho_backplane.connectors._shared.log_host import (
     UNPARSEABLE_ADDRESS,
     UNREADABLE_LOCATION_ERRORS,
@@ -130,6 +135,10 @@ from meho_backplane.connectors._shared.login_mark import (
     in_login_request,
     login_request,
     mark_as_login,
+    mark_operation_sent,
+)
+from meho_backplane.connectors._shared.login_mark import (
+    is_login as _is_login_request,
 )
 from meho_backplane.connectors._shared.pinned_transport import build_port_pinned_async_transport
 from meho_backplane.connectors.base import Connector
@@ -140,6 +149,81 @@ from meho_backplane.targets.ssrf_guard import (
 )
 
 logger = structlog.get_logger(__name__)
+
+_DEFAULT_CONNECT_TIMEOUT_S: Final[float] = 5.0
+_DEFAULT_READ_TIMEOUT_S: Final[float] = 30.0
+_DEFAULT_WRITE_TIMEOUT_S: Final[float] = 30.0
+_DEFAULT_POOL_TIMEOUT_S: Final[float] = 5.0
+
+#: Default HTTP read timeout (seconds) used for background ``--async`` runs
+#: where no synchronous caller is blocked waiting on the HTTP response (#8168).
+#: Connect and pool timeouts stay at 5s so unreachable targets still fail fast.
+DEFAULT_ASYNC_HTTP_READ_TIMEOUT_SECONDS: Final[float] = 120.0
+
+#: Hard upper bound (seconds) for any per-operation or async HTTP read timeout.
+MAX_OP_READ_TIMEOUT_SECONDS: Final[float] = 1800.0
+
+#: Set by :class:`~meho_backplane.operations.operation_run_service.OperationRunService`
+#: while executing a background ``--async`` run so slow vendor reads can outlast
+#: the 30s synchronous default without raising the global client timeout.
+async_operation_read_timeout_var: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "async_operation_read_timeout",
+    default=None,
+)
+
+
+def _clamp_phase(value: float | None, *, default: float, maximum: float) -> float:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    ):
+        return max(1.0, min(float(value), maximum))
+    return default
+
+
+def _normalize_op_timeout(raw: httpx.Timeout) -> httpx.Timeout:
+    """Enforce the shared connect/pool (<=5s) and read/write (<=1800s) bounds on class overrides."""
+    return httpx.Timeout(
+        connect=_clamp_phase(
+            raw.connect, default=_DEFAULT_CONNECT_TIMEOUT_S, maximum=_DEFAULT_CONNECT_TIMEOUT_S
+        ),
+        read=_clamp_phase(
+            raw.read, default=_DEFAULT_READ_TIMEOUT_S, maximum=MAX_OP_READ_TIMEOUT_SECONDS
+        ),
+        write=_clamp_phase(
+            raw.write, default=_DEFAULT_WRITE_TIMEOUT_S, maximum=MAX_OP_READ_TIMEOUT_SECONDS
+        ),
+        pool=_clamp_phase(
+            raw.pool, default=_DEFAULT_POOL_TIMEOUT_S, maximum=_DEFAULT_POOL_TIMEOUT_S
+        ),
+    )
+
+
+def _read_timeout(seconds: float) -> httpx.Timeout:
+    """Build an ``httpx.Timeout`` raising only the read phase to *seconds*."""
+    clamped = max(1.0, min(float(seconds), MAX_OP_READ_TIMEOUT_SECONDS))
+    return httpx.Timeout(
+        connect=_DEFAULT_CONNECT_TIMEOUT_S,
+        read=clamped,
+        write=_DEFAULT_WRITE_TIMEOUT_S,
+        pool=_DEFAULT_POOL_TIMEOUT_S,
+    )
+
+
+def _effective_request_timeout(timeout: Any) -> Any:
+    """Resolve per-request timeout: explicit override > async run read timeout > client default."""
+    if timeout is not httpx.USE_CLIENT_DEFAULT:
+        return timeout
+    async_read = async_operation_read_timeout_var.get()
+    if (
+        isinstance(async_read, (int, float))
+        and math.isfinite(async_read)
+        and async_read > _DEFAULT_READ_TIMEOUT_S
+    ):
+        return _read_timeout(async_read)
+    return httpx.USE_CLIENT_DEFAULT
 
 
 class SsrfBlockedError(httpx.ConnectError):
@@ -651,6 +735,7 @@ async def _stream_capped_json_response(
     extensions: dict[str, Any] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
     content: bytes | None = None,
+    follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> httpx.Response:
     """Issue the request with a streamed, byte-capped read of the response.
 
@@ -699,42 +784,53 @@ async def _stream_capped_json_response(
     # The check right before the request goes out, also for a client that has
     # no request hook (a connector that builds its own client).
     await check_before_send()
-    async with client.stream(
-        method,
-        path,
-        params=params,
-        json=json,
-        data=data,
-        content=content,
-        headers=headers,
-        extensions=extensions,
-        timeout=timeout,
-    ) as resp:
-        # A HEAD answer has no body: its Content-Length is the size of the
-        # resource (for example a large file), not of anything read here.
-        codings = _content_codings(resp)
-        if method.upper() != "HEAD":
-            _reject_oversize_content_length(resp)
-            _reject_stacked_content_codings(codings)
-        if not isinstance(resp.stream, httpx.AsyncByteStream):
-            raise RuntimeError("an async client returned a sync response stream")
-        resp.stream = _WireCappedStream(resp.stream)
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in resp.aiter_bytes():
-            total += len(chunk)
-            if total > _MAX_RESPONSE_BYTES:
-                raise _body_over_cap_error("decoded bytes")
-            chunks.append(chunk)
-        rebuilt = httpx.Response(
-            status_code=resp.status_code,
-            headers=_rebuilt_headers(resp, codings, total),
-            content=b"".join(chunks),
-            request=resp.request,
-            extensions=resp.extensions,
-        )
-        rebuilt.history = resp.history
-        return rebuilt
+    is_op_request = not (in_login_request() and not _operation_request.get())
+    try:
+        async with client.stream(
+            method,
+            path,
+            params=params,
+            json=json,
+            data=data,
+            content=content,
+            headers=headers,
+            extensions=extensions,
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+        ) as resp:
+            if is_op_request:
+                mark_operation_sent()
+            # A HEAD answer has no body: its Content-Length is the size of the
+            # resource (for example a large file), not of anything read here.
+            codings = _content_codings(resp)
+            if method.upper() != "HEAD":
+                _reject_oversize_content_length(resp)
+                _reject_stacked_content_codings(codings)
+            if not isinstance(resp.stream, httpx.AsyncByteStream):
+                raise RuntimeError("an async client returned a sync response stream")
+            resp.stream = _WireCappedStream(resp.stream)
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > _MAX_RESPONSE_BYTES:
+                    raise _body_over_cap_error("decoded bytes")
+                chunks.append(chunk)
+            rebuilt = httpx.Response(
+                status_code=resp.status_code,
+                headers=_rebuilt_headers(resp, codings, total),
+                content=b"".join(chunks),
+                request=resp.request,
+                extensions=resp.extensions,
+            )
+            rebuilt.history = resp.history
+            return rebuilt
+    except _PRE_SEND_TRANSPORT_ERRORS:
+        raise
+    except httpx.HTTPError:
+        if is_op_request and not isinstance(client, _TrackedHttpClient):
+            mark_operation_sent()
+        raise
 
 
 async def _read_capped_json_response(
@@ -749,6 +845,7 @@ async def _read_capped_json_response(
     extensions: dict[str, Any] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
     content: bytes | None = None,
+    follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> httpx.Response:
     """Issue the request with a streamed, byte-capped read (see the worker).
 
@@ -770,6 +867,7 @@ async def _read_capped_json_response(
             extensions=extensions,
             timeout=timeout,
             content=content,
+            follow_redirects=follow_redirects,
         )
     )
 
@@ -1019,7 +1117,7 @@ def _change_may_be_sent_again(
     )
 
 
-class _SameOriginRedirectClient(httpx.AsyncClient):
+class _SameOriginRedirectClient(_TrackedHttpClient):
     """An ``AsyncClient`` that follows redirects **only within one origin**.
 
     The shared pooled client must not transparently follow ``httpx``'s
@@ -1108,6 +1206,16 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         from meho_backplane.settings import get_settings
 
         return get_settings().redirect_on_change_result
+
+    def _is_login_for_send_tracking(self, request: httpx.Request) -> bool:
+        """Use the per-request login mark set in :meth:`_send_same_origin`.
+
+        ``_send_same_origin`` already resolves ``in_login_request() and not
+        _operation_request.get()`` onto the request before calling
+        ``super().send(...)``, so an explicit operation request nested inside a
+        login block is still recorded as sent.
+        """
+        return _is_login_request(request)
 
     def _build_redirect_request(
         self, request: httpx.Request, response: httpx.Response
@@ -1630,6 +1738,29 @@ class HttpConnector(Connector):
             raise SsrfBlockedError(str(exc), refusal=exc) from exc
         return self._build_http_client(target)
 
+    #: Optional per-operation timeout overrides keyed by ``op_id`` for known
+    #: slow ingested calls (#8168). Keeps the 30s default for ordinary calls.
+    op_timeouts: ClassVar[Mapping[str, httpx.Timeout]] = {}
+
+    def op_timeout(self, op_id: str) -> httpx.Timeout | None:
+        """Return a per-operation :class:`httpx.Timeout` for *op_id*, or ``None``.
+
+        Checks ``self.op_timeouts`` first, then a declarative
+        ``profile.op_read_timeouts`` map when present on a profiled connector.
+        Returns ``None`` to keep the pooled client's 30s default (or the
+        background-run read timeout when executing under ``--async``).
+        """
+        explicit = self.op_timeouts.get(op_id)
+        if explicit is not None:
+            return _normalize_op_timeout(explicit)
+        profile = getattr(self, "profile", None)
+        profile_timeouts = getattr(profile, "op_read_timeouts", None)
+        if isinstance(profile_timeouts, Mapping):
+            seconds = profile_timeouts.get(op_id)
+            if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds > 0:
+                return _read_timeout(float(seconds))
+        return None
+
     async def mount_op_path(self, target: Target, path: str, operator: Operator) -> str:
         """Map an ingested-descriptor *path* onto the wire path for *target*.
 
@@ -1770,6 +1901,7 @@ class HttpConnector(Connector):
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> dict[str, Any]:
         """Retryable JSON request. Only idempotent verbs (GET, HEAD, OPTIONS).
 
@@ -1817,6 +1949,7 @@ class HttpConnector(Connector):
                         json=json,
                         headers=headers,
                         extensions=self._request_extensions(target),
+                        timeout=_effective_request_timeout(timeout),
                     )
                 except httpx.TransportError as exc:
                     flight_recorder_capture.record_vendor_call_error(
@@ -1838,6 +1971,58 @@ class HttpConnector(Connector):
                 )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
+
+    async def _single_get_json_no_redirect(
+        self,
+        target: Target,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        not_found_ok: bool = False,
+    ) -> Any:
+        """Send strictly one GET request (no retries, no redirect following) and parse JSON.
+
+        Used by post-redirect read-back hooks so a single read-back can never
+        issue multiple HTTP requests via retries, reauth loops, or redirects.
+        Returns ``None`` only when *not_found_ok* is ``True`` and the target
+        answers HTTP 404.
+        """
+        async with self._lease_http_client(target) as client:
+            headers = request_headers(await self.auth_headers(target, operator), None)
+            with flight_recorder_capture.request_body_values(None, path):
+                _fr_start = flight_recorder_capture.span_start()
+                trace_hops = _operation_request.set(True)
+                try:
+                    resp = await _read_capped_json_response(
+                        client,
+                        "GET",
+                        path,
+                        params=params,
+                        headers=headers,
+                        extensions=self._request_extensions(target),
+                        follow_redirects=False,
+                    )
+                except httpx.TransportError as exc:
+                    flight_recorder_capture.record_vendor_call_error(
+                        _fr_start, method=_failed_method(exc, "GET"), exc=exc
+                    )
+                    raise
+                finally:
+                    _operation_request.reset(trace_hops)
+                flight_recorder_capture.record_vendor_call(
+                    _fr_start,
+                    method=resp.request.method,
+                    request_headers=headers,
+                    response=resp,
+                    request_body=None,
+                    request_content_type=None,
+                    response_body=self._trace_response_body(_fr_start, resp),
+                )
+        if resp.status_code == 404 and not_found_ok:
+            return None
+        resp.raise_for_status()
+        return resp.json()
 
     async def _get_json(
         self,
@@ -1894,15 +2079,15 @@ class HttpConnector(Connector):
         :meth:`_request_json` tenacity wrapper.
 
         ``timeout`` overrides the pooled client's default timeout for this
-        one request only. It defaults to :data:`httpx.USE_CLIENT_DEFAULT`,
-        so every caller that omits it keeps the connector's 30s client
-        default byte-identically (httpx merges the sentinel to the client
-        timeout in ``build_request``). A caller passes an explicit
-        :class:`httpx.Timeout` only for a *synchronous* long-running POST
-        whose body transfer legitimately outlasts 30s -- the vCenter
-        library-item deploys, whose connection is held open for the whole
-        multi-GB disk copy (#3076). The global client default is left
-        untouched so ordinary reads/writes still fail fast on a dead target.
+        one request only. Precedence is: explicit per-request / per-operation
+        ``timeout`` -> background ``--async`` HTTP read inactivity timeout
+        (120 s when ``async_operation_read_timeout_var`` is set) -> the
+        pooled client's 30 s default (connect/pool stay at 5 s). A caller
+        passes an explicit :class:`httpx.Timeout` only for a *synchronous*
+        long-running request whose body transfer legitimately outlasts 30s
+        -- such as vCenter library-item deploys (#3076) or declared slow
+        ingested calls (#8168). The global client default is left untouched
+        so ordinary synchronous calls still fail fast on a dead target.
 
         A ``204 No Content`` — or any empty-body — response returns ``{}``
         instead of raising from the JSON parse (#3082): vCenter power
@@ -1939,7 +2124,7 @@ class HttpConnector(Connector):
                         data=data,
                         headers=headers,
                         extensions=self._request_extensions(target),
-                        timeout=timeout,
+                        timeout=_effective_request_timeout(timeout),
                     )
                 except httpx.TransportError as exc:
                     flight_recorder_capture.record_vendor_call_error(
@@ -1971,6 +2156,7 @@ class HttpConnector(Connector):
         data: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         extensions: dict[str, Any] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
         """Send one operation request through *client* and put it into the trace.
 
@@ -1998,6 +2184,7 @@ class HttpConnector(Connector):
                     params=params,
                     headers=headers,
                     extensions=extensions,
+                    timeout=_effective_request_timeout(timeout),
                 )
             except httpx.TransportError as exc:
                 flight_recorder_capture.record_vendor_call_error(

@@ -261,7 +261,7 @@ async def assert_connector_declarations_valid(
     still stops the start.
 
     ``allow_missing_rows`` is for the test-only registrar snapshot
-    (``MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS``): a snapshot replay runs no
+    (``typed_register.AMORTIZE_REGISTRARS``): a snapshot replay runs no
     registrar, so *code_levels* is empty. A test read with no code level or
     with no row is then not an error. A row that exists is still checked.
     Production never sets it.

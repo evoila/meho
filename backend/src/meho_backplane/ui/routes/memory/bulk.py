@@ -67,6 +67,10 @@ from meho_backplane.memory import (
     PermissionDeniedError,
 )
 from meho_backplane.memory._internal import MEMORY_SOURCE
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 
 __all__ = [
     "BULK_ACTIONS",
@@ -379,6 +383,18 @@ async def _bulk_extend_one(
             expires_at=new_expires_at,
             target_name=entry.target_name,
         )
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="memory.remember",
+            policy_rule="secret_check:memory",
+            surface="console_bulk",
+            error=exc,
+            identifier=entry.slug,
+            method="POST",
+        )
+        return False
     except PermissionDeniedError:
         return False
     return True

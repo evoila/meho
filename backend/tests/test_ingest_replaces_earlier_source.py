@@ -779,12 +779,15 @@ def test_the_mcp_import_tool_refuses_a_replaces_key() -> None:
     async def _verified() -> Operator:
         return operator
 
+    from meho_backplane.mcp.session_binding import issue_session_id
+
     backplane_app.dependency_overrides[verify_mcp_jwt_and_bind] = _verified
     try:
         answer = (
             TestClient(backplane_app)
             .post(
                 "/mcp",
+                headers={"Mcp-Session-Id": str(issue_session_id(operator))},
                 json={
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -813,7 +816,10 @@ def test_the_console_form_sends_the_field_through_its_route(
     operator = _person()
     sent: list[IngestRequest] = []
 
-    async def _ingest(*, body: IngestRequest, operator: Operator) -> JSONResponse:
+    async def _ingest(
+        *, body: IngestRequest, operator: Operator, llm_client_factory: Any = None
+    ) -> JSONResponse:
+        _ = llm_client_factory
         sent.append(body)
         counts = IngestionResultModel(
             connector_id="widgets-rest-1.0",

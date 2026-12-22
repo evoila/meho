@@ -121,8 +121,7 @@ from meho_backplane.topology.bulk_import import (
 )
 from meho_backplane.topology.refresh import refresh_target_topology
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.routes.topology.batch_parse import (
     BULK_MAX_ROWS,

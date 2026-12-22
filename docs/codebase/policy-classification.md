@@ -570,8 +570,10 @@ so no level changes because of it.
 - `facts_of` reads the seven stored attributes of an imported row like
   those of a typed row; its credential kind and "address from the caller"
   come from its op class and its parameter schema (below). An imported row
-  whose group nobody confirmed has empty attributes, so the table gives
-  `destructive` for it.
+  that nobody confirmed and no pack declared has empty attributes, so the
+  table gives `destructive` for it. In a group that a pack declares only
+  in part, the declared rows get the level of their attributes; only the
+  rest give `destructive`.
 
 | Rule | When it fits | Level |
 |---|---|---|

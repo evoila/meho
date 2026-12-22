@@ -58,10 +58,12 @@ from meho_backplane.connectors.adapters.http import (
     _read_capped_json_response,
     change_sent_once_before,
 )
+from meho_backplane.connectors.phpipam._common import as_int, is_strict_false
 from meho_backplane.connectors.phpipam._errors import (
     AUTH_REMEDIATION,
     PhpipamApiError,
     auth_error,
+    body_message,
     phpipam_message,
 )
 from meho_backplane.connectors.phpipam._paths import _USER_PATH, api_path
@@ -77,6 +79,7 @@ from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
     ProbeResult,
+    TopologyHints,
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
@@ -174,6 +177,7 @@ class PhpipamConnector(HttpConnector):
         ),
     )
     test_operation = "phpipam.subnet.list"
+    topology_requires_estate_graph_switch = True
 
     def __init__(self, *, credentials_loader: PhpipamCredentialsLoader | None = None) -> None:
         super().__init__()
@@ -328,6 +332,8 @@ class PhpipamConnector(HttpConnector):
         *,
         json: dict[str, Any] | None = None,
         not_found_ok: bool = False,
+        not_found_messages: frozenset[str] | None = None,
+        strict_envelope: bool = False,
     ) -> dict[str, Any] | None:
         """Send one call to phpIPAM and return its answer (``{code, success, data, ...}``).
 
@@ -386,13 +392,44 @@ class PhpipamConnector(HttpConnector):
                         response, target=target, stage="call", after_relogin=attempt == 2
                     ) from exc
                 if status == 404 and not_found_ok:
-                    return None
+                    if not_found_messages is None:
+                        return None
+                    try:
+                        err_body: Any = response.json()
+                    except ValueError:
+                        err_body = None
+                    if (
+                        isinstance(err_body, dict)
+                        and as_int(err_body.get("code")) == 404
+                        and "success" in err_body
+                        and is_strict_false(err_body.get("success"))
+                        and ("data" not in err_body or err_body["data"] in (None, [], {}))
+                        and isinstance(err_body.get("message"), str)
+                        and err_body["message"].strip().lower() in not_found_messages
+                    ):
+                        return None
                 raise PhpipamApiError(
                     f"phpIPAM answered HTTP {status} to {method} {template}",
                     http_status=status,
                     upstream_message=phpipam_message(response),
                 ) from exc
-            return body if isinstance(body, dict) else {}
+            del strict_envelope
+            if not isinstance(body, dict) or body.get("success") is not True:
+                # A 2xx answer without phpIPAM's success flag (an empty body,
+                # a proxy page, or ``success: false``) is not an answer MEHO
+                # can trust: an empty list read from it would look complete.
+                message = f"phpIPAM gave no successful answer to {method} {template}"
+                if is_change:
+                    message += (
+                        ". The change may or may not have been made: read the address "
+                        "before you try again"
+                    )
+                raise PhpipamApiError(
+                    message,
+                    http_status=502,
+                    upstream_message=body_message(body),
+                )
+            return body
         raise AssertionError("unreachable")  # pragma: no cover
 
     # ------------------------------------------------------------------
@@ -514,3 +551,16 @@ class PhpipamConnector(HttpConnector):
         from meho_backplane.connectors.phpipam.writes import release_impl
 
         return await release_impl(self, operator, target, params)
+
+    async def discover_topology(
+        self,
+        target: PhpipamTargetLike,
+        *,
+        operator: Operator | None = None,
+    ) -> TopologyHints:
+        """Discover phpIPAM subnets and allocated IP/hostname/MAC entries."""
+        from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
+        from meho_backplane.connectors.phpipam._topology import discover_phpipam_topology
+
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+        return await discover_phpipam_topology(self, eff_operator, target)

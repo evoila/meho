@@ -9,9 +9,8 @@ This example starts an agent when a check Dashboard gets worse. The agent
 finds the cause and answers with a short finding. MEHO stores the finding and
 mails it to the Dashboard's mail address.
 
-It needs `CHECKS_AGENT_EVENTS=true` (off by default). You can change the agent,
-copy it for another Dashboard, or turn the trigger off. Nothing here is fixed
-in MEHO.
+You can change the agent, copy it for another Dashboard, or turn the trigger
+off. Nothing here is fixed in MEHO.
 
 ## Files
 

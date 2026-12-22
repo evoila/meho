@@ -67,6 +67,7 @@ _HEALTH_FIELDS = {
     "sensor_runner",
     "server_time",
     "surface_summary",
+    "unsafe_target_names_count",
     "vault",
     "yolo_mode",
 }

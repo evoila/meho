@@ -32,6 +32,7 @@ from meho_backplane.connectors.schemas import (
     NodeHint,
     TopologyHints,
 )
+from meho_backplane.topology.identity import _extract_endpoint_host
 from meho_backplane.topology.observe import (
     ensure_target_root_hint,
     register_read_projector,
@@ -119,7 +120,20 @@ def extract_path(obj: Any, path: str) -> Any:
     return vals[0] if vals else None
 
 
-def _render_template(template: str, item: Mapping[str, Any], target_name: str) -> str | None:
+def _as_scalar_text(val: Any) -> str | None:
+    """Convert a non-bool scalar value to stripped text, rejecting containers and bools."""
+    if val is None or isinstance(val, bool) or not isinstance(val, (str, int, float)):
+        return None
+    text = str(val).strip()
+    return text if text else None
+
+
+def _render_template(
+    template: str,
+    item: Mapping[str, Any],
+    target_name: str,
+    root_payload: Any = None,
+) -> str | None:
     missing = False
 
     def _replace(match: re.Match[str]) -> str:
@@ -127,11 +141,15 @@ def _render_template(template: str, item: Mapping[str, Any], target_name: str) -
         token = match.group(1).strip()
         if token == "$target":
             return target_name
-        val = extract_path(item, token)
-        if val is None or str(val).strip() == "":
+        if token.startswith("$root."):
+            val = extract_path(root_payload, token[len("$root.") :])
+        else:
+            val = extract_path(item, token)
+        text = _as_scalar_text(val)
+        if text is None:
             missing = True
             return ""
-        return str(val).strip()
+        return text
 
     rendered = _TEMPLATE_TOKEN_RE.sub(_replace, template).strip()
     if missing or not rendered:
@@ -139,7 +157,73 @@ def _render_template(template: str, item: Mapping[str, Any], target_name: str) -
     return rendered
 
 
-def _resolve_items(payload: Any, items_path: str) -> list[Mapping[str, Any]]:
+def _render_template_many(
+    template: str,
+    item: Mapping[str, Any],
+    target_name: str,
+    root_payload: Any = None,
+    *,
+    fallback_path: str | None = None,
+) -> list[str]:
+    """Render *template*, expanding any ``[*]`` wildcard token across scalar values.
+
+    When *fallback_path* shares the same ``[*].`` list prefix as the wildcard token
+    (e.g. ``{data_disks[*].id}`` with fallback ``data_disks[*].name``), each element
+    is resolved independently so mixed lists never drop elements lacking the primary field.
+    """
+    wildcard_tokens = [
+        m.group(1).strip() for m in _TEMPLATE_TOKEN_RE.finditer(template) if "[*]" in m.group(1)
+    ]
+    if not wildcard_tokens:
+        single = _render_template(template, item, target_name, root_payload)
+        return [single] if single else []
+    wild = wildcard_tokens[0]
+    src = root_payload if wild.startswith("$root.") else item
+    path = wild[len("$root.") :] if wild.startswith("$root.") else wild
+    if fallback_path and "[*]." in path and "[*]." in fallback_path:
+        list_prefix, sub_path = path.split("[*].", 1)
+        fb_prefix, fb_sub_path = fallback_path.split("[*].", 1)
+        if list_prefix == fb_prefix and not wild.startswith("$root."):
+            containers = extract_values(item, list_prefix)
+            expanded_fb: list[str] = []
+            for container in containers:
+                if not isinstance(container, list):
+                    continue
+                for elem in container:
+                    if not isinstance(elem, Mapping):
+                        continue
+                    primary = _as_scalar_text(extract_path(elem, sub_path))
+                    if primary is not None:
+                        sub_template = template.replace(f"{{{wild}}}", primary)
+                        rendered = _render_template(sub_template, item, target_name, root_payload)
+                        if rendered:
+                            expanded_fb.append(rendered)
+                        continue
+                    fallback = _as_scalar_text(extract_path(elem, fb_sub_path))
+                    if fallback is not None:
+                        expanded_fb.append(fallback)
+            return expanded_fb
+    raw_vals = extract_values(src, path)
+    expanded: list[str] = []
+    for raw in raw_vals:
+        candidates = raw if isinstance(raw, list) else [raw]
+        for cand in candidates:
+            scalar = _as_scalar_text(cand)
+            if scalar is None:
+                continue
+            sub_template = template.replace(f"{{{wild}}}", scalar)
+            rendered = _render_template(sub_template, item, target_name, root_payload)
+            if rendered:
+                expanded.append(rendered)
+    return expanded
+
+
+def _resolve_items(
+    payload: Any,
+    items_path: str,
+    *,
+    map_key_field: str | None = None,
+) -> list[Mapping[str, Any]]:
     if payload is None:
         return []
     if items_path:
@@ -149,11 +233,22 @@ def _resolve_items(payload: Any, items_path: str) -> list[Mapping[str, Any]]:
             if isinstance(val, list):
                 items.extend(elem for elem in val if isinstance(elem, Mapping))
             elif isinstance(val, Mapping):
-                items.append(val)
+                if map_key_field:
+                    for key, entry in val.items():
+                        if isinstance(entry, Mapping):
+                            items.append({**entry, map_key_field: str(key)})
+                else:
+                    items.append(val)
         return items
     if isinstance(payload, list):
         return [elem for elem in payload if isinstance(elem, Mapping)]
     if isinstance(payload, Mapping):
+        if map_key_field:
+            return [
+                {**entry, map_key_field: str(key)}
+                for key, entry in payload.items()
+                if isinstance(entry, Mapping)
+            ]
         # Common REST envelope auto-unwrap when items_path is omitted
         for key in ("results", "elements", "items", "value", "data", "servers", "hosts"):
             candidate = payload.get(key)
@@ -170,6 +265,7 @@ class IdentityProjectionSpec(BaseModel):
 
     key_type: str = Field(min_length=1, max_length=64, pattern=_SLUG_PATTERN)
     path: str = Field(min_length=1, max_length=256)
+    exclude_values: tuple[str, ...] = ()
 
 
 class EdgeProjectionSpec(BaseModel):
@@ -201,17 +297,19 @@ class NodeProjectionSpec(BaseModel):
 
     kind: str = Field(min_length=1, max_length=64, pattern=_SLUG_PATTERN)
     name_path: str | None = Field(default=None, max_length=256)
+    name_paths: tuple[str, ...] = ()
     name_template: str | None = Field(default=None, max_length=256)
     properties: dict[str, str] = Field(default_factory=dict)
     static_properties: dict[str, Any] = Field(default_factory=dict)
     identities: tuple[IdentityProjectionSpec, ...] = ()
     edges: tuple[EdgeProjectionSpec, ...] = ()
     skip_if_truthy: str | None = Field(default=None, max_length=256)
+    exclude_values: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_name(self) -> NodeProjectionSpec:
-        if not self.name_path and not self.name_template:
-            raise ValueError("NodeProjectionSpec requires name_path or name_template")
+        if not self.name_path and not self.name_paths and not self.name_template:
+            raise ValueError("NodeProjectionSpec requires name_path, name_paths, or name_template")
         return self
 
 
@@ -223,6 +321,7 @@ class DeclarativeProjectionRule(BaseModel):
     product: str = Field(min_length=1, max_length=64)
     op_id_prefix: str = Field(min_length=1, max_length=128)
     items_path: str = Field(default="", max_length=256)
+    map_key_field: str | None = Field(default=None, min_length=1, max_length=64)
     node: NodeProjectionSpec
     include_target_root: bool = True
     seed_in_refresh: bool = False
@@ -238,6 +337,69 @@ def _extract_scalar_or_list(val: Any) -> Any:
     return None
 
 
+def _item_excluded(item: Mapping[str, Any], exclude_values: Mapping[str, tuple[str, ...]]) -> bool:
+    for field_path, forbidden in exclude_values.items():
+        val = extract_path(item, field_path)
+        if val is None or isinstance(val, (dict, list, tuple, set)):
+            continue
+        sval = str(val).strip().lower()
+        if any(sval == f.strip().lower() for f in forbidden):
+            return True
+    return False
+
+
+def _resolve_node_name(
+    spec: NodeProjectionSpec,
+    item: Mapping[str, Any],
+    target_name: str,
+    root_payload: Any,
+) -> str | None:
+    if spec.name_template:
+        rendered = _render_template(spec.name_template, item, target_name, root_payload)
+        if rendered:
+            return rendered
+    candidate_paths: list[str] = []
+    if spec.name_path:
+        candidate_paths.append(spec.name_path)
+    candidate_paths.extend(spec.name_paths)
+    for path in candidate_paths:
+        text = _as_scalar_text(extract_path(item, path))
+        if text is not None:
+            return text
+    return None
+
+
+def _extract_identities(
+    spec: NodeProjectionSpec,
+    item: Mapping[str, Any],
+) -> list[IdentityHint]:
+    idents: list[IdentityHint] = []
+    seen_idents: set[tuple[str, str]] = set()
+    for ident_spec in spec.identities:
+        excluded = {v.strip().rstrip(".").lower() for v in ident_spec.exclude_values}
+        for raw_val in extract_values(item, ident_spec.path):
+            candidates = raw_val if isinstance(raw_val, list) else [raw_val]
+            for cand in candidates:
+                if isinstance(cand, bool) or not isinstance(cand, (str, int)):
+                    continue
+                sval = str(cand).strip()
+                if not sval or len(sval) > 255:
+                    continue
+                if excluded and (
+                    sval.rstrip(".").lower() in excluded
+                    or (
+                        ident_spec.key_type in ("fqdn", "hostname", "ip")
+                        and _extract_endpoint_host(sval).rstrip(".") in excluded
+                    )
+                ):
+                    continue
+                pair = (ident_spec.key_type, sval)
+                if pair not in seen_idents:
+                    seen_idents.add(pair)
+                    idents.append(IdentityHint(key_type=ident_spec.key_type, key_value=sval))
+    return idents
+
+
 def project_payload_with_rule(
     rule: DeclarativeProjectionRule,
     target: Any,
@@ -246,7 +408,7 @@ def project_payload_with_rule(
     discovered_at: datetime | None = None,
 ) -> TopologyHints | None:
     """Apply *rule* to *payload* and return :class:`TopologyHints`, or ``None`` if empty."""
-    items = _resolve_items(payload, rule.items_path)
+    items = _resolve_items(payload, rule.items_path, map_key_field=rule.map_key_field)
     if not items:
         return None
 
@@ -259,12 +421,10 @@ def project_payload_with_rule(
     for item in items:
         if spec.skip_if_truthy and extract_path(item, spec.skip_if_truthy):
             continue
+        if spec.exclude_values and _item_excluded(item, spec.exclude_values):
+            continue
 
-        if spec.name_template:
-            node_name = _render_template(spec.name_template, item, target_name)
-        else:
-            raw_name = extract_path(item, spec.name_path or "")
-            node_name = str(raw_name).strip() if raw_name is not None else None
+        node_name = _resolve_node_name(spec, item, target_name, payload)
         if not node_name:
             continue
 
@@ -278,21 +438,7 @@ def project_payload_with_rule(
             if cleaned is not None and cleaned != "":
                 props[prop_key] = cleaned
 
-        idents: list[IdentityHint] = []
-        seen_idents: set[tuple[str, str]] = set()
-        for ident_spec in spec.identities:
-            for raw_val in extract_values(item, ident_spec.path):
-                candidates = raw_val if isinstance(raw_val, list) else [raw_val]
-                for cand in candidates:
-                    if not isinstance(cand, (str, int)):
-                        continue
-                    sval = str(cand).strip()
-                    if not sval or len(sval) > 255:
-                        continue
-                    pair = (ident_spec.key_type, sval)
-                    if pair not in seen_idents:
-                        seen_idents.add(pair)
-                        idents.append(IdentityHint(key_type=ident_spec.key_type, key_value=sval))
+        idents = _extract_identities(spec, item)
 
         nkey = (spec.kind, node_name)
         existing = nodes_by_key.get(nkey)
@@ -322,22 +468,30 @@ def project_payload_with_rule(
             if edge_spec.to_target_root:
                 peer_names = [target_name] if target_name else []
                 peer_kind = "target"
-            elif edge_spec.to_name_template:
-                rendered = _render_template(edge_spec.to_name_template, item, target_name)
-                peer_names = [rendered] if rendered else []
-                peer_kind = edge_spec.to_kind
             else:
-                raw_peers = extract_values(item, edge_spec.to_name_path or "")
-                peer_names = []
-                for rp in raw_peers:
-                    if isinstance(rp, list):
-                        peer_names.extend(
-                            str(x).strip()
-                            for x in rp
-                            if isinstance(x, (str, int)) and str(x).strip()
-                        )
-                    elif isinstance(rp, (str, int)) and str(rp).strip():
-                        peer_names.append(str(rp).strip())
+                peer_names = (
+                    _render_template_many(
+                        edge_spec.to_name_template,
+                        item,
+                        target_name,
+                        payload,
+                        fallback_path=edge_spec.to_name_path,
+                    )
+                    if edge_spec.to_name_template
+                    else []
+                )
+                if not peer_names and edge_spec.to_name_path:
+                    raw_peers = extract_values(item, edge_spec.to_name_path)
+                    for rp in raw_peers:
+                        if isinstance(rp, list):
+                            for elem in rp:
+                                text = _as_scalar_text(elem)
+                                if text is not None:
+                                    peer_names.append(text)
+                        else:
+                            text = _as_scalar_text(rp)
+                            if text is not None:
+                                peer_names.append(text)
                 peer_kind = edge_spec.to_kind
 
             for peer_name in peer_names:

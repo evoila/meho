@@ -19,13 +19,12 @@ The other values have defaults:
 * ``SESSION_STORE_REGION`` (``us-east-1``).
 * ``SESSION_STORE_RETENTION_DAYS_DEFAULT`` (``90``) -- the retention
   period of a tenant that did not set its own.
-* ``SESSION_STORE_MAX_UPLOAD_BYTES`` (25 MiB) -- the largest compressed
-  archive MEHO takes.
-* ``SESSION_STORE_MAX_UNPACKED_BYTES`` (64 MiB) and
-  ``SESSION_STORE_MAX_FILES`` (2000) -- the limits of one unpacked
-  archive.
 * ``SESSION_STORE_CLEANUP_ENABLED`` (``true``) and
   ``SESSION_STORE_CLEANUP_INTERVAL_SECONDS`` (3600) -- the cleanup job.
+
+Upload archive limits are fixed in code: 25 MiB compressed
+(:data:`MAX_UPLOAD_BYTES`), 64 MiB unpacked (:data:`MAX_UNPACKED_BYTES`),
+and 2000 archive entries (:data:`MAX_FILES`).
 
 The values live here, not in :mod:`meho_backplane.settings`, so this
 feature adds a file instead of lines to a shared one.
@@ -39,9 +38,18 @@ from typing import Final
 
 from meho_backplane.settings import parse_bool_env
 
-__all__ = ["SessionStoreConfig", "load_config"]
+__all__ = [
+    "MAX_FILES",
+    "MAX_UNPACKED_BYTES",
+    "MAX_UPLOAD_BYTES",
+    "SessionStoreConfig",
+    "load_config",
+]
 
 _MIB: Final[int] = 1024 * 1024
+MAX_UPLOAD_BYTES: Final[int] = 25 * _MIB
+MAX_UNPACKED_BYTES: Final[int] = 64 * _MIB
+MAX_FILES: Final[int] = 2000
 
 
 @dataclass(frozen=True)
@@ -81,9 +89,9 @@ def load_config() -> SessionStoreConfig:
         credentials_vault_path=os.environ.get("SESSION_STORE_CREDENTIALS_VAULT_PATH", "").strip(),
         region=os.environ.get("SESSION_STORE_REGION", "").strip() or "us-east-1",
         retention_days_default=_int("SESSION_STORE_RETENTION_DAYS_DEFAULT", 90),
-        max_upload_bytes=_int("SESSION_STORE_MAX_UPLOAD_BYTES", 25 * _MIB),
-        max_unpacked_bytes=_int("SESSION_STORE_MAX_UNPACKED_BYTES", 64 * _MIB),
-        max_files=_int("SESSION_STORE_MAX_FILES", 2000),
+        max_upload_bytes=MAX_UPLOAD_BYTES,
+        max_unpacked_bytes=MAX_UNPACKED_BYTES,
+        max_files=MAX_FILES,
         cleanup_enabled=parse_bool_env(os.environ.get("SESSION_STORE_CLEANUP_ENABLED", "true")),
         cleanup_interval_seconds=_int("SESSION_STORE_CLEANUP_INTERVAL_SECONDS", 3600, minimum=60),
     )

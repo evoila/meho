@@ -312,7 +312,7 @@ class OperationSearchRecord(Base):
     * ``op_ids`` -- the returned operation ids, in rank order.
     * ``query_hash`` -- SHA-256 of the query text; ``NULL`` in exact mode.
     * ``query_text`` -- the query itself, only when
-      ``OPERATION_SEARCH_STORE_QUERY_TEXT`` is on. Otherwise ``NULL``.
+      ``KEEP_SEARCH_QUESTION_TEXT`` is on. Otherwise ``NULL``.
     """
 
     __tablename__ = "operation_search_record"

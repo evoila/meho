@@ -78,11 +78,9 @@ from meho_backplane.scheduler.repository import (
     create_one_off_trigger,
 )
 from meho_backplane.scheduler.schemas import (
-    CHECK_EVENTS_OFF_NOTICE,
     ScheduledTriggerCreate,
     ScheduledTriggerRead,
 )
-from meho_backplane.settings import get_settings
 from meho_backplane.work_ref import work_ref_filter_values
 
 __all__ = [
@@ -279,10 +277,7 @@ class SchedulerAdminService:
                     payload.agent_definition_id,
                 ) from exc
             await session.refresh(row)
-            created = _row_to_read(row)
-            if payload.check_source is not None and not get_settings().checks_agent_events:
-                created = created.model_copy(update={"notice": CHECK_EVENTS_OFF_NOTICE})
-            return created
+            return _row_to_read(row)
 
     async def list_(
         self,

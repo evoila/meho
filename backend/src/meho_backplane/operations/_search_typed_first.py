@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Typed and multi-step operations first in discovery, behind a switch (#4712).
+"""Typed and multi-step operations first in discovery (#4712).
 
 A connector can hold two kinds of operations in the same groups:
 
@@ -15,10 +15,7 @@ On a big connector the raw operations outnumber the typed ones many times,
 so a search often finds a raw call first, even when a safer typed or
 multi-step operation exists.
 
-The switch ``SEARCH_TYPED_FIRST``
-(:attr:`~meho_backplane.settings.Settings.search_typed_first`, off by
-default) changes what ``search_operations`` and ``list_operation_groups``
-show:
+``search_operations`` and ``list_operation_groups`` therefore show:
 
 * By default, only typed and multi-step operations. The caller asks for
   raw operations with ``include_raw``.
@@ -29,8 +26,7 @@ show:
 
 Only what discovery shows changes. Exact-op mode (``op_id``), calling,
 policy and approval are the same: a raw operation can still be called by
-its id. With the switch off, both tools answer as before, and
-``include_raw`` changes nothing.
+its id.
 """
 
 from __future__ import annotations
@@ -48,7 +44,6 @@ from meho_backplane.operations._lookup import (
     installed_owner_clause,
     visible_scope_clause,
 )
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "INCLUDE_RAW_LINE",
@@ -58,29 +53,22 @@ __all__ = [
     "groups_raw_block",
     "raw_op_count",
     "search_raw_block",
-    "search_typed_first",
     "typed_only_for_caller",
 ]
 
-#: The ``source_kind`` values search shows by default while the switch is on.
+#: The ``source_kind`` values search shows by default.
 TYPED_KINDS: Final[tuple[str, ...]] = ("typed", "composite")
 
 #: The line the two tool descriptions end with. It names the flag.
 INCLUDE_RAW_LINE: Final[str] = (
-    " By default you see only typed and multi-step operations; set "
-    "`include_raw: true` to also see raw operations made from the vendor "
-    "API description."
+    " By default only typed/multi-step ops show; pass `include_raw: true` "
+    "to also see raw vendor API ops."
 )
 
 _NO_TYPED_NOTE: Final[str] = (
     "This connector has no typed or multi-step operations, so raw operations "
     "(made from the vendor API description) are shown."
 )
-
-
-def search_typed_first() -> bool:
-    """Return the state of the ``SEARCH_TYPED_FIRST`` switch."""
-    return get_settings().search_typed_first
 
 
 def _typed_row_clause(tenant_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
@@ -133,16 +121,13 @@ async def typed_only_for_caller(
     version: str,
     impl_id: str,
     include_raw: bool,
-) -> tuple[bool, bool] | None:
-    """Return ``(typed_only, has_typed)`` for one discovery call, or ``None``.
+) -> tuple[bool, bool]:
+    """Return ``(typed_only, has_typed)`` for one discovery call.
 
-    ``None`` while the switch is off: the call runs as before. Else
     *typed_only* is ``True`` when raw operations are left out: the caller
     did not set *include_raw*, and the connector has a typed operation
     (*has_typed*).
     """
-    if not search_typed_first():
-        return None
     has_typed = await connector_has_typed_operations(
         session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
     )

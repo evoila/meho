@@ -45,11 +45,15 @@ User docs: `docs-site/install/first-start-checks.md`.
    - the system trust bundle of the container (`ssl.create_default_context`,
      which honours `SSL_CERT_FILE`);
    - plus the CA in `CONSOLE_CA_FILE` (`settings.console_ca_file`) when
-     the setting names a file (#6698). Form 2 sets it in
+     the setting names a file (#6698, #8181). Form 2 sets it in
      `values-single-node.yaml` to the optional ConfigMap
      `meho-console-trust`, which `meho-host certificate` writes
      ([linux-server-meho-host.md](linux-server-meho-host.md),
-     `certificate`). The CA is added with `load_verify_locations(cafile=)`,
+     `certificate`). Form 3 sets it in `deployment.yaml` to
+     `/var/run/meho/core-ca/ca.crt` from the optional ConfigMap
+     `<release>-core-ca` whenever the chart makes its own TLS Secret
+     (`meho.core.publishesCa`) and `extraEnv` does not already set
+     `CONSOLE_CA_FILE`. The CA is added with `load_verify_locations(cafile=)`,
      and `VERIFY_X509_STRICT` is cleared then, as in
      `connectors/net/http_probe_trust.py`. Python 3.13 and newer set that
      flag by default, and it refuses a private CA without key identifiers
@@ -59,7 +63,8 @@ User docs: `docs-site/install/first-start-checks.md`.
      only. A missing file (a fresh form-2 install, where the ConfigMap
      does not exist) gives the system trust bundle only.
 
-   With `CONSOLE_CA_FILE` set, the "not trusted" sentence names
+   With `CONSOLE_CA_FILE` set to a form-2 trust path (anything other than
+   the form-3 `/core-ca/ca.crt` mount), the "not trusted" sentence names
    `sudo meho-host certificate --cert <chain.pem> --key <key.pem>` in place
    of "the trust bundle of MEHO", which a form-2 customer cannot reach.
 3. `check_network` (skipped when the DNS line is red) resolves the host again

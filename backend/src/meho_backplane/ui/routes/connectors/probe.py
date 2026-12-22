@@ -74,7 +74,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1.targets import PROBE_SETTINGS_CHANGED, finish_probe, probe_facts
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
 from meho_backplane.connectors._shared.fingerprint import (
     CaughtSecretReadError,
@@ -94,7 +93,7 @@ from meho_backplane.operations._errors_target_secret import target_secret_error_
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.targets.secret_field_map import check_secret_field_map_sources
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.detail import _project_target
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
 from meho_backplane.ui.templating import get_templates
@@ -184,7 +183,6 @@ async def _probe(
     raise failed  # outside the handler, so it has no link to the store's error
 
 
-@logs_without_store_text  # the whole re-probe: no log line holds store text
 async def _do_probe(
     request: Request,
     *,
@@ -309,14 +307,7 @@ async def _do_probe(
         "connectors/_fingerprint_card.html",
         context,
     )
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

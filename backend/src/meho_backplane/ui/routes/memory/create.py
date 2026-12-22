@@ -50,15 +50,18 @@ from fastapi.responses import HTMLResponse
 from meho_backplane.auth.operator import Operator
 from meho_backplane.memory import MemoryScope, MemoryService, PermissionDeniedError
 from meho_backplane.memory.schemas import TARGET_SCOPED
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.memory._modal_shared import (
     TAGS_MAX_LENGTH,
     TARGET_NAME_MAX_LENGTH,
     build_common_template_context,
     parse_tags,
     scope_label,
-    set_csrf_cookie,
     writable_scopes_for,
 )
 from meho_backplane.ui.routes.memory.render import render_markdown
@@ -232,6 +235,21 @@ async def _persist_create(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"permission_denied: {exc.reason}",
+        ) from exc
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="memory.remember",
+            policy_rule="secret_check:memory",
+            surface="console",
+            error=exc,
+            identifier=slug,
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
         ) from exc
     except ValueError as exc:
         raise HTTPException(

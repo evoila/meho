@@ -407,8 +407,15 @@ vault token create -policy=meho-scheduler -period=768h -field=token
 Substitute the path prefix if you set a non-default
 `SCHEDULER_AGENT_VAULT_PATH_PATTERN`. Unset `VAULT_SCHEDULER_TOKEN`
 disables the Vault path entirely — the scheduler then falls back to the
-`SCHEDULER_AGENT_SECRET_ENV_PATTERN` env-var convention (an *unset*
-token is not an error; an *under-scoped* one is).
+fixed `MEHO_AGENT_SECRET_{tenant_id}_{client_id}` env-var convention (an *unset*
+token is not an error for the scheduler; an *under-scoped* one is).
+The register of a new agent login needs the token: without it the
+register answers `503 agent_secret_store_not_set` (REST and console;
+the same text over MCP) and makes nothing in Keycloak, because a login
+whose secret is stored nowhere could never sign in. Its audit row says
+`secret_stored: false`; a register that worked says `secret_stored: true`.
+It also says `true` when the secret reached Vault and a later step failed
+(for example the database insert), because the secret is then in Vault.
 
 #### Token renewal — the periodic-token fuse (#2328)
 

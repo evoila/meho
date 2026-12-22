@@ -47,6 +47,7 @@ from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.operations._audit import policy_decision_var
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
+    _McpSessionTestClient,
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
@@ -109,7 +110,7 @@ def _service_client() -> Iterator[TestClient]:
 
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
-        with TestClient(app) as client:
+        with _McpSessionTestClient(app, _service_operator()) as client:
             yield client
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
@@ -162,8 +163,8 @@ async def _set_ref(name: str, secret_ref: str, *, removed: bool) -> None:
 
 @pytest.mark.parametrize(
     "secret_ref",
-    [_OTHER_REF, f"/{_OTHER_REF}/", f"tenants/{OPERATOR_TENANT_ID}/other-name"],
-    ids=["other-target", "other-target-with-slashes", "not-own-path"],
+    [_OTHER_REF, f"/{_OTHER_REF}", f"tenants/{OPERATOR_TENANT_ID}/other-name"],
+    ids=["other-target", "other-target-with-leading-slash", "not-own-path"],
 )
 async def test_unapproved_machine_call_with_another_path_is_refused(
     _seeded: None, secret_ref: str
@@ -175,6 +176,20 @@ async def test_unapproved_machine_call_with_another_path_is_refused(
                 "product": "vault",
                 "host": "vault-c.example",
                 "secret_ref": secret_ref,
+            }
+        )
+
+    assert await _stored_ref("new-vc") == []
+
+
+async def test_unapproved_machine_call_with_trailing_slash_is_refused(_seeded: None) -> None:
+    with pytest.raises(ValueError, match="secret_ref"):
+        await _run_unapproved(
+            {
+                "name": "new-vc",
+                "product": "vault",
+                "host": "vault-c.example",
+                "secret_ref": f"/{_OTHER_REF}/",
             }
         )
 

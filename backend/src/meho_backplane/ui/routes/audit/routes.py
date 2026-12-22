@@ -119,14 +119,13 @@ from meho_backplane.db.engine import get_raw_session, get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, Tenant
 from meho_backplane.flight_recorder import load_trace
 from meho_backplane.operations._audit import payload_session_from_client
-from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
     require_ui_session,
 )
 from meho_backplane.ui.auth.session_ref import session_ref
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import resolve_audit_references
 from meho_backplane.ui.roles import is_ui_tenant_admin
 from meho_backplane.ui.routes.audit.op_class_badges import (
@@ -650,10 +649,10 @@ async def _build_drawer_context(
         # ops are aggregate-only without a second hard-coded list.
         "gated_op_classes": sorted(AGGREGATE_ONLY_OP_CLASSES),
         "references": references,
-        # The login client and channel of the row (AUDIT_CLIENT_IDENTITY).
+        # The login client and channel of the row.
         "via_label": via_label(row.payload),
-        # The login the secret store accepted (AUDIT_SECRET_READ_AS).
-        "secret_read_as": row.secret_read_as if get_settings().audit_secret_read_as else None,
+        # The login the secret store accepted.
+        "secret_read_as": row.secret_read_as,
         "stored_session": await stored_session_context(db_session, row, may_read=may_read_sessions),
     }
 
@@ -1086,14 +1085,7 @@ async def _page_handler(
         db_session, session=session, audit_id=audit_id
     )
     response = get_templates().TemplateResponse(request, "audit/index.html", context)
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     if work_ref_error is not None:
         mark_work_ref_refused(response)
     return response
@@ -1188,14 +1180,7 @@ async def _replay_handler(
     context["active_surface"] = "audit"
     context["csrf_token"] = csrf_token
     response = get_templates().TemplateResponse(request, "audit/replay.html", context)
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

@@ -543,6 +543,13 @@ class HardenTests(unittest.TestCase):
         )
         self.assertEqual(0o644, self.vm.host_path("/etc/sysstat/sysstat").stat().st_mode & 0o777)
 
+    def test_no_daily_automatic_update_from_the_ubuntu_archive(self) -> None:
+        result = self.vm.run()
+
+        self.assert_succeeds(result)
+        self.assertIn("systemctl mask --now apt-daily.timer apt-daily-upgrade.timer", self.vm.calls())
+        self.assertIn("[ok]   no daily automatic update from the Ubuntu archive", result.stdout)
+
     def test_a_sysstat_file_without_umask_stops_the_hardening(self) -> None:
         self.vm.host_file("/etc/sysstat/sysstat", "HISTORY=7\n")
 

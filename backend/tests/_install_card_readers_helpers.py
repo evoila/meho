@@ -26,6 +26,7 @@ from meho_backplane.db.models import ApprovalRequest, TenantPolicy
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
@@ -76,18 +77,33 @@ def switches_fixture(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
+_CURRENT_READER: list[Operator | None] = [None]
+
+
+def mcp_session_headers() -> dict[str, str]:
+    who = _CURRENT_READER[0]
+    if who is None:
+        return {}
+    return {"Mcp-Session-Id": str(issue_session_id(who))}
+
+
 @pytest.fixture(name="as_reader")
 def as_reader_fixture() -> Iterator[Any]:
     """Set who calls REST and MCP for the next requests."""
 
     def _set(who: Operator) -> None:
+        _CURRENT_READER[0] = who
+
         async def _verify() -> Operator:
             return who
 
         app.dependency_overrides[verify_jwt_and_bind] = _verify
         app.dependency_overrides[verify_mcp_jwt_and_bind] = _verify
 
-    yield _set
+    try:
+        yield _set
+    finally:
+        _CURRENT_READER[0] = None
     app.dependency_overrides.pop(verify_jwt_and_bind, None)
     app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
 
@@ -165,7 +181,7 @@ def _mcp(client: TestClient, name: str, arguments: dict[str, Any]) -> dict[str, 
         "method": "tools/call",
         "params": {"name": name, "arguments": arguments},
     }
-    answer = client.post("/mcp", json=body).json()
+    answer = client.post("/mcp", json=body, headers=mcp_session_headers()).json()
     if "error" in answer:
         return {"error": answer["error"]}
     result = answer["result"]

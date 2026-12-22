@@ -306,6 +306,7 @@ from typing import Any, Final, Literal, NamedTuple
 import httpx
 import hvac.exceptions
 import structlog
+from kubernetes_asyncio.client.exceptions import ApiException
 from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.auth.agent_admission import is_agent_caller
@@ -336,6 +337,7 @@ from meho_backplane.connectors import (
     resolve_connector_or_label,
     resolve_target_version,
 )
+from meho_backplane.connectors._shared.login_mark import track_operation_send
 from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
@@ -346,6 +348,7 @@ from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
 from meho_backplane.connectors.base import (
     Connector,
+    ConnectorInvalidParamsError,
     ConnectorPathNotAllowedError,
     ConnectorResourceNotFoundError,
     shim_kind,
@@ -400,6 +403,7 @@ from meho_backplane.operations._dispatch.terminal_error import (
     _terminal_error_inline_fields,
 )
 from meho_backplane.operations._errors import (
+    K8S_CLASSIFIED_HTTP_STATUSES,
     MESSAGE_SOURCE_KEY,
     is_auth_failed_status,
     is_probe_pool_busy,
@@ -419,6 +423,7 @@ from meho_backplane.operations._errors import (
     result_connector_http_403,
     result_connector_http_410,
     result_connector_http_422,
+    result_connector_k8s_http_error,
     result_connector_not_found,
     result_connector_path_not_allowed,
     result_connector_probe_refused,
@@ -429,6 +434,7 @@ from meho_backplane.operations._errors import (
     result_connector_vault_forbidden,
     result_connector_vault_write_forbidden,
     result_denied,
+    result_handler_invalid_params,
     result_handler_unreachable,
     result_idempotency_key_conflict,
     result_invalid_op_schema,
@@ -441,6 +447,8 @@ from meho_backplane.operations._errors import (
     result_probe_pool_busy,
     result_rate_limited,
     result_target_required,
+    result_unknown_connector,
+    result_unknown_op,
     result_vault_credentials_read_error,
     result_write_capability_denied,
     wrap_ok_result,
@@ -473,6 +481,11 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations._op_miss import op_miss_result
 from meho_backplane.operations._park_check import park_check_refusal
+from meho_backplane.operations._pre_policy_audit import (
+    audit_pre_policy_refusal,
+    bound_refusal_text,
+    is_db_safe_identifier,
+)
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
     PreviewContext,
@@ -634,6 +647,7 @@ from meho_backplane.redaction import (
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
 )
+from meho_backplane.redaction.call_secrets import call_secrets_scope
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
@@ -1198,6 +1212,7 @@ async def _execute_and_audit(
         # A multi-step run keeps a log of its steps, so its error result is
         # stored as uncertain when a step ended uncertain (_composite_steps).
         with (
+            call_secrets_scope(params),
             track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"),
             # What this operation sent, and the step the block list refused.
             tracking_run(
@@ -1987,6 +2002,25 @@ async def _run_branch_with_error_handling(
             audit_id=audit_id,
             started=started,
         )
+    except ApiException as k8s_exc:
+        duration_ms = _elapsed_ms(started)
+        note_failed_call(k8s_exc)
+        k8s_status = k8s_exc.status if isinstance(k8s_exc.status, int) else 0
+        k8s_result = (
+            result_connector_k8s_http_error(op_id, k8s_exc, duration_ms)
+            if k8s_status in K8S_CLASSIFIED_HTTP_STATUSES
+            else result_connector_error(op_id, k8s_exc, duration_ms)
+        )
+        return await _audit_error_and_return(
+            k8s_result,
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
     except httpx.ConnectError as conn_exc:
         # #1782: a TLS-verify failure gets ``connector_tls_verify_failed``
         # (see :func:`_connect_error_result`); this arm sits ahead of the
@@ -2115,6 +2149,8 @@ async def _run_branch_with_error_handling(
                 target,
                 duration_ms,
                 expected_secret_ref=expected_secret_ref,
+                check_runner=bool(operator.check_runner_dispatch),
+                tenant_id=operator.tenant_id,
                 hide_secret_ref=_hide_secret_ref(operator),
             )
         return await _audit_error_and_return(
@@ -2232,6 +2268,20 @@ async def _run_branch_with_error_handling(
             operator=operator,
             descriptor=descriptor,
             target=None,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except ConnectorInvalidParamsError as input_exc:
+        # The handler found that the input does not fit before it sent
+        # anything: the same error code as a call the params check refuses.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_handler_invalid_params(op_id, input_exc, duration_ms),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
             params=params,
             params_hash=params_hash,
             duration_ms=duration_ms,
@@ -2778,10 +2828,10 @@ async def _handle_http_status_error(
                 started=started,
             )
         if is_auth_failure:
-            mark_session_relogin(status_code, resent=True)
             return await _retry_after_session_invalidation(
                 invalidate_session=invalidate_session,
                 rejected=http_exc.request,
+                rejected_status=status_code,
                 descriptor=descriptor,
                 connector_instance=connector_instance,
                 operator=operator,
@@ -2807,6 +2857,69 @@ async def _handle_http_status_error(
         )
 
     duration_ms = _elapsed_ms(started)
+    if redirect_on_change and status_code in (301, 302, 303):
+        from meho_backplane.operations._redirect_outcome import resolve_redirect_on_change
+
+        try:
+            resolution = await resolve_redirect_on_change(
+                http_exc=http_exc,
+                op_id=op_id,
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+                duration_ms=duration_ms,
+                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
+            )
+        except Exception as exc:
+            _log.warning(
+                "redirect_resolution_failed",
+                op_id=op_id,
+                status_code=status_code,
+                error_type=type(exc).__name__,
+            )
+            resolution = None
+        if resolution is not None:
+            audit_keys = tuple(resolution.audit_extras.keys())
+            if audit_keys:
+                structlog.contextvars.bind_contextvars(**resolution.audit_extras)
+            try:
+                if resolution.result.status == "ok":
+                    try:
+                        receipt = await audit_safe(
+                            audit_id=audit_id,
+                            event_class=AuditEventClass.OPERATION_EXECUTION,
+                            operator=operator,
+                            descriptor=descriptor,
+                            target=target,
+                            params_hash=params_hash,
+                            result_status="ok",
+                            duration_ms=duration_ms,
+                            raw_payload=resolution.raw_payload,
+                            require_audit=True,
+                        )
+                    except AuditCommitError:
+                        return result_audit_commit_failed(op_id, duration_ms)
+                    return resolution.result.model_copy(update={"audit_id": receipt})
+                return await _audit_error_and_return(
+                    resolution.result,
+                    audit_id=audit_id,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                    change_may_have_run=(
+                        resolution.result.extras.get("execution_outcome") == UNCERTAIN_OUTCOME
+                    ),
+                )
+            finally:
+                if audit_keys:
+                    structlog.contextvars.unbind_contextvars(*audit_keys)
+
     return await _audit_error_and_return(
         _classify_http_status_error(
             http_exc=http_exc,
@@ -2957,12 +3070,12 @@ async def _retry_after_expired_session_answer(
     Any other answer to the repeated call is classified as it would be on
     its own, so a real 403 still reads as "insufficient permission".
     """
+    rejected_status = rejected_exc.response.status_code
     await invalidate_session(target, rejected=rejected_exc.request)
-    mark_session_relogin(rejected_exc.response.status_code, resent=True)
     may_have_run = False
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -2972,6 +3085,7 @@ async def _retry_after_expired_session_answer(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -2986,6 +3100,11 @@ async def _retry_after_expired_session_answer(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(
+            rejected_status,
+            resent=op_sent[0],
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
             note_failed_call(retry_exc)
@@ -3011,8 +3130,9 @@ async def _retry_after_expired_session_answer(
                 hide_secret_ref=_hide_secret_ref(operator),
             )
     except ConnectorAuthError as retry_exc:
-        # The fresh sign-in was refused. Drop the kept credential too, so a
-        # restage is read on the next call.
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
+        # The fresh sign-in was refused, so the read was never sent again. Drop
+        # the kept credential too, so a restage is read on the next call.
         await _evict_connector_credentials(connector_instance, target)
         result = result_connector_auth_failed(
             op_id,
@@ -3023,12 +3143,15 @@ async def _retry_after_expired_session_answer(
             hide_secret_ref=_hide_secret_ref(operator),
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = await _connect_error_result(
             op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -3056,6 +3179,7 @@ async def _retry_after_session_invalidation(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
     rejected: httpx.Request,
+    rejected_status: int,
     descriptor: EndpointDescriptor,
     connector_instance: Connector | None,
     operator: Operator,
@@ -3095,7 +3219,7 @@ async def _retry_after_session_invalidation(
     await invalidate_session(target, rejected=rejected)
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -3105,6 +3229,7 @@ async def _retry_after_session_invalidation(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -3119,6 +3244,11 @@ async def _retry_after_session_invalidation(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(
+            rejected_status,
+            resent=op_sent[0],
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         # #2400: the re-login SUCCEEDED (invalidate_session ran, the re-dispatch
         # re-established a fresh session) yet the fresh session was still
@@ -3145,6 +3275,7 @@ async def _retry_after_session_invalidation(
             change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # #2329 convergence with #2067: the one-shot re-dispatch forces a
         # cold-cache re-establish; if that re-login is itself rejected with a
         # 401/403, the establish site raises ``ConnectorAuthError``. Classify
@@ -3180,6 +3311,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
@@ -3192,6 +3324,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_connector_error(op_id, retry_exc, duration_ms),
@@ -3204,6 +3337,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     else:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -4303,10 +4437,21 @@ async def _handle_needs_approval(
         )
         # Fall back to denied so the caller gets a structured result
         # and the dispatcher's "never raises" contract is preserved.
-        return result_denied(
-            op_id,
-            "requires_approval is True; approval queue unavailable",
-            duration_ms,
+        return await audit_pre_policy_refusal(
+            result_denied(
+                op_id,
+                "requires_approval is True; approval queue unavailable",
+                duration_ms,
+                reason_code="approval_queue_unavailable",
+            ),
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            target=target,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            refusal_code="approval_queue_unavailable",
+            rate_limit_checked=True,
         )
     # The request is saved. The note is read last, outside the ``try`` above,
     # so it can never turn a stored request into a "denied" answer.
@@ -4493,7 +4638,23 @@ async def _audited_stop(
             duration_ms=result.duration_ms,
         )
         return with_audit_receipt(result, receipt)
-    if stop.kind != "params" or not approved:
+    if stop.kind == "audit_row" or (stop.kind == "params" and not approved):
+        conn_id = (
+            f"{descriptor.impl_id}-{descriptor.version}"
+            if descriptor.version
+            else descriptor.impl_id
+        )
+        return await audit_pre_policy_refusal(
+            result,
+            operator=operator,
+            connector_id=conn_id,
+            op_id=descriptor.op_id,
+            target=target,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            approved=approved,
+        )
+    if stop.kind != "params":
         return result
     decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
     try:
@@ -4599,7 +4760,14 @@ async def dispatch(
                         op_id=op_id,
                         operator_sub=operator.sub,
                     )
-                    return blocked_step
+                    return await audit_pre_policy_refusal(
+                        blocked_step,
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        approved=_approved,
+                    )
                 return await _dispatch_now(
                     operator=operator,
                     connector_id=connector_id,
@@ -4612,7 +4780,14 @@ async def dispatch(
                 )
             not_started = await new_call_refusal(op_id, operator, approved=_approved)
             if not_started is not None:
-                return not_started
+                return await audit_pre_policy_refusal(
+                    not_started,
+                    operator=operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target=target,
+                    approved=_approved,
+                )
             caller_payload: dict[str, Any] = {}
             audit_query = is_audit_query_op(op_id)
             apply_caller_block(caller_payload, operator, audit_query=audit_query)
@@ -4672,6 +4847,32 @@ async def _dispatch_now(
     # secret-named values left out. A parked approval stores the full
     # approval hash instead (``_handle_needs_approval``).
     params_hash = compute_audit_params_hash(params)
+    # Reject NUL-containing or non-UTF-8 identifiers before querying PostgreSQL
+    # so malformed caller text never crashes descriptor lookup before refusal auditing.
+    if not is_db_safe_identifier(connector_id) or not is_db_safe_identifier(op_id):
+        safe_conn = bound_refusal_text(connector_id) or "unknown"
+        safe_op = bound_refusal_text(op_id) or "unknown"
+        if not is_db_safe_identifier(connector_id):
+            miss = result_unknown_connector(safe_conn, safe_op, _elapsed_ms(started))
+            code = "unknown_connector"
+        else:
+            miss = result_unknown_op(
+                safe_op,
+                0,
+                _elapsed_ms(started),
+                connector_id=safe_conn,
+            )
+            code = "unknown_op"
+        return await audit_pre_policy_refusal(
+            miss,
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            target=target,
+            params_hash=params_hash,
+            approved=_approved,
+            refusal_code=code,
+        )
     product, version, impl_id = parse_connector_id(connector_id)
 
     # --- Step 2: descriptor lookup ----------------------------------------
@@ -4692,7 +4893,15 @@ async def _dispatch_now(
             target=target,
         )
         if miss.extras.get("error_code") != LICENSE_READ_OFF:
-            return miss
+            return await audit_pre_policy_refusal(
+                miss,
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                target=target,
+                params_hash=params_hash,
+                approved=_approved,
+            )
         # #5791: the refused licence read gets its own audit row.
         return await audit_license_read_off(
             miss,
@@ -4726,7 +4935,15 @@ async def _dispatch_now(
     # bound to a connector) and got none fails here with one clear line,
     # before the catalog guard, the policy gate or a wait for approval.
     if target is None and descriptor_requires_target(descriptor):
-        return result_target_required(op_id, _elapsed_ms(started))
+        return await audit_pre_policy_refusal(
+            result_target_required(op_id, _elapsed_ms(started)),
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            approved=_approved,
+        )
     # A hosted agent with a connector list may use only targets whose
     # connector is in the list. Refused here, before the policy gate. This
     # check comes first, so its answer (which names only the listed
@@ -4810,7 +5027,16 @@ async def _dispatch_now(
     if declared_target_param(op_id) is not None:
         target, no_target = await declared_target(operator, op_id, carried_target, params)
         if no_target is not None:
-            return no_target.model_copy(update={"duration_ms": _elapsed_ms(started)})
+            return await audit_pre_policy_refusal(
+                no_target.model_copy(update={"duration_ms": _elapsed_ms(started)}),
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                descriptor=descriptor,
+                target_raw=carried_target,
+                params_hash=params_hash,
+                approved=_approved,
+            )
     # --- Steps 3, 3.4, 3.5 and the reveal refusal: the checks before the gate.
     # One function, shared with the preview of a ``reveal_secret`` call. The
     # refusal of a reveal gets its row below, with the reveal choice bound.

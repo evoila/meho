@@ -3,9 +3,9 @@
 
 """The login clients of the AI tools, and the check that they exist.
 
-With the ``MCP_CLIENT_PER_TOOL_KIND`` switch on, ``GET /api/v1/auth-config``
-lists one login client per AI tool kind (``mcp_clients``). The Claude Code
-plugin and the Claude Desktop extension then sign in with that client. A
+``GET /api/v1/auth-config`` lists one login client per AI tool kind
+(``mcp_clients``). The Claude Code plugin and the Claude Desktop extension
+then sign in with that client. A
 client that is missing in Keycloak would stop that tool from signing in.
 
 So before MEHO lists a client, it asks Keycloak whether the client exists,
@@ -131,25 +131,26 @@ async def check_tool_clients(settings: Settings) -> ToolClientCheck:
         return _last
 
 
-async def listed_tool_clients(settings: Settings) -> dict[str, str]:
+async def listed_tool_clients(settings: Settings) -> dict[str, str] | None:
     """The ``mcp_clients`` of ``/auth-config``: the clients that exist.
 
-    Empty with the switch off, and empty when the check could not run.
+    Returns ``None`` when the Keycloak check failed (caller must expose
+    ``unknown`` rather than an empty dict). Returns ``{}`` only when
+    Keycloak answered cleanly and none of the per-tool clients exist.
     """
-    if not settings.mcp_client_per_tool_kind:
-        return {}
-    return dict((await check_tool_clients(settings)).present)
+    check = await check_tool_clients(settings)
+    if check.error is not None:
+        return None
+    return dict(check.present)
 
 
-def tool_clients_report(settings: Settings) -> dict[str, Any] | None:
-    """The ``tool_clients`` entry of ``/ready``, or ``None`` with the switch off.
+def tool_clients_report(settings: Settings) -> dict[str, Any]:
+    """The ``tool_clients`` entry of ``/ready``.
 
     Does not wait for Keycloak: it shows the last answer and, when that is
     missing or too old, starts a check in the background.
     """
     global _refresh
-    if not settings.mcp_client_per_tool_kind:
-        return None
     last = _last
     if not _is_fresh(last) and (_refresh is None or _refresh.done()):
         _refresh = asyncio.get_running_loop().create_task(check_tool_clients(settings))

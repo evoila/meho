@@ -119,7 +119,7 @@ from meho_backplane.ui.auth.refresh import (
 )
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.tenant import TenantChangedError, TenantRemovedError
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.query_filters import EMPTY_STR_TO_NONE
 from meho_backplane.ui.routes.kb.render import pygments_css, render_markdown
 from meho_backplane.ui.routes.runbooks.driver import register_driver_routes
@@ -275,23 +275,6 @@ def _render_steps(template: ShowTemplateResponse) -> list[dict[str, object]]:
     ]
 
 
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the JS-readable CSRF cookie on *response* (shared posture).
-
-    Mirrors the kb / dashboard surfaces: not ``HttpOnly`` (HTMX must read
-    it to echo ``X-CSRF-Token`` on any future state-changing request),
-    ``Secure`` + ``SameSite=Strict``, scoped to ``/ui``.
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-
-
 async def _list_summaries(
     tenant_id: object,
     status: _StatusFilter | None,
@@ -334,7 +317,7 @@ async def _render_index(
     if request.headers.get("HX-Request") == "true":
         return get_templates().TemplateResponse(request, "runbooks/_list.html", context)
     response = get_templates().TemplateResponse(request, "runbooks/index.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -354,7 +337,7 @@ async def _render_list_fragment(
     403s the action. Filter swaps and the post-action ``runbooks-refresh``
     reload both re-render via this path, so a missing cookie refresh breaks the
     catalog row action on the second interaction. Mirrors the cookie posture of
-    :func:`_render_index` / :func:`_render_detail` (mint -> ``_set_csrf_cookie``).
+    :func:`_render_index` / :func:`_render_detail` (mint -> ``set_csrf_cookie``).
     """
     summaries = await _list_summaries(session.tenant_id, status, target_kind)
     csrf_token = mint_csrf_token(str(session.session_id))
@@ -368,7 +351,7 @@ async def _render_list_fragment(
         "active_surface": "runbooks",
     }
     response = get_templates().TemplateResponse(request, "runbooks/_list.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -431,7 +414,7 @@ async def _render_detail(
         "page_title": f"{detail.template.slug} · Runbooks",
     }
     response = get_templates().TemplateResponse(request, "runbooks/detail.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

@@ -42,6 +42,7 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Text
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy import select
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.invocation import (
     AgentDisabledError,
     AgentInvocationError,
@@ -334,6 +335,17 @@ async def test_sync_run_blocks_and_returns_final_output() -> None:
     assert view.provider == "anthropic"
 
 
+async def test_old_sync_timeout_variable_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With an old ``AGENT_SYNC_TIMEOUT_SECONDS`` near zero, a short run still answers at once."""
+    monkeypatch.setenv("AGENT_SYNC_TIMEOUT_SECONDS", "0.0000001")
+    get_settings.cache_clear()
+    await _seed_definition()
+
+    outcome = await _invoker_with(_final_text("done")).run(_make_operator(), "reader", "go")
+
+    assert (outcome.status, outcome.converted_to_async) == (AgentRunStatus.SUCCEEDED, False)
+
+
 async def test_long_sync_run_converts_to_async(monkeypatch: pytest.MonkeyPatch) -> None:
     """A sync run past the server-side timeout returns a still-running handle."""
     await _seed_definition()
@@ -342,8 +354,7 @@ async def test_long_sync_run_converts_to_async(monkeypatch: pytest.MonkeyPatch) 
     # Drive the timeout near zero so the wait abandons before the background
     # task is scheduled — exercising the converted-to-async path
     # deterministically without a real long-running loop.
-    monkeypatch.setenv("AGENT_SYNC_TIMEOUT_SECONDS", "0.0000001")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "SYNC_TIMEOUT_SECONDS", 0.0000001)
 
     outcome = await invoker.run(_make_operator(), "reader", "go")
 
@@ -1140,9 +1151,8 @@ async def test_invoker_composition_persists_child_run_with_lineage() -> None:
 
 async def test_invoker_composition_depth_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     """A self-invoking cascade through the live surface is bounded by
-    ``agent_invoke_max_depth`` — the over-depth call never reaches the recorder."""
-    monkeypatch.setenv("AGENT_INVOKE_MAX_DEPTH", "2")
-    get_settings.cache_clear()
+    ``limits.INVOKE_MAX_DEPTH`` — the over-depth call never reaches the recorder."""
+    monkeypatch.setattr(limits, "INVOKE_MAX_DEPTH", 2)
     await _seed_definition(name="loop", toolset={"meta_tools": ["invoke_agent"]})
     invoker = _composing_invoker_with(_always_invoke_model("loop"))
 
@@ -1160,8 +1170,7 @@ async def test_invoker_composition_depth_capped(monkeypatch: pytest.MonkeyPatch)
 async def test_invoker_composition_budget_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     """With a high depth cap, the shared turn budget terminates the cascade — the
     run fails and the cascade stops well before the depth cap."""
-    monkeypatch.setenv("AGENT_INVOKE_MAX_DEPTH", "8")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "INVOKE_MAX_DEPTH", 8)
     await _seed_definition(name="loop", toolset={"meta_tools": ["invoke_agent"]}, turn_budget=1)
     invoker = _composing_invoker_with(_always_invoke_model("loop"))
 
@@ -1481,8 +1490,7 @@ async def test_run_scheduled_bounds_wait_and_converts_to_async(
 
     # Drive the bound near zero so the wait abandons deterministically while the
     # background loop is still parked on the gate — no real long-running call.
-    monkeypatch.setenv("AGENT_SYNC_TIMEOUT_SECONDS", "0.05")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "SYNC_TIMEOUT_SECONDS", 0.05)
 
     try:
         outcome = await asyncio.wait_for(
@@ -2066,8 +2074,7 @@ async def test_child_run_cannot_spend_past_the_parent_turn_limit(
     parent's count and is capped at the parent's limit. So the whole run
     makes at most 3 model requests and fails on the turn limit.
     """
-    monkeypatch.setenv("AGENT_INVOKE_MAX_DEPTH", "8")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "INVOKE_MAX_DEPTH", 8)
     await _seed_definition(
         name="parent",
         toolset={"meta_tools": ["invoke_agent"]},

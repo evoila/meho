@@ -91,18 +91,6 @@ class IdentitySettings(BaseModel):
         check keeps ``keycloak_issuer_url``, because tokens carry the
         public address. Empty (the default) means the issuer URL, as
         before (#4591).
-    keycloak_jwks_cache_ttl_seconds:
-        Maximum age of a cached JWKS document before it must be
-        refetched. The cache also refreshes on a kid-miss (key
-        rotation), so this TTL is a *safety net* against silent rotation
-        of the same kid — a low-probability but high-impact attack
-        surface — rather than the primary refresh trigger. Default 300
-        (5 minutes) follows the OIDC ecosystem norm.
-    keycloak_jwt_leeway_seconds:
-        Clock-skew tolerance applied to ``exp`` and ``nbf`` claim
-        validation. Real-world deployments routinely drift a few seconds
-        between Keycloak and backplane hosts; default 30s absorbs that
-        without giving meaningful runway to a stolen-token replay.
     jwt_role_groups:
         Names of the login groups that give a person their tenant and
         role (``docs/decisions/login-role-groups.md``). Default: the
@@ -282,8 +270,6 @@ class IdentitySettings(BaseModel):
     keycloak_cli_client_id: str = ""
     keycloak_cli_approve_client_id: str = "meho-cli-approve"
     keycloak_discovery_url: HttpUrl | None = None
-    keycloak_jwks_cache_ttl_seconds: int = Field(default=300, gt=0)
-    keycloak_jwt_leeway_seconds: int = Field(default=30, ge=0)
     jwt_role_groups: tuple[str, ...] = _DEFAULT_JWT_ROLE_GROUPS
     jwt_platform_admin_role_name: str | None = None
     keycloak_admin_url: str = ""
@@ -383,12 +369,6 @@ def identity_env() -> dict[str, Any]:
             "KEYCLOAK_CLI_APPROVE_CLIENT_ID", "meho-cli-approve"
         ),
         keycloak_discovery_url=os.environ.get("KEYCLOAK_DISCOVERY_URL") or None,
-        keycloak_jwks_cache_ttl_seconds=int(
-            os.environ.get("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300"),
-        ),
-        keycloak_jwt_leeway_seconds=int(
-            os.environ.get("KEYCLOAK_JWT_LEEWAY_SECONDS", "30"),
-        ),
         jwt_role_groups=_parse_jwt_role_groups(os.environ.get("JWT_ROLE_GROUPS", "")),
         jwt_platform_admin_role_name=(
             os.environ.get("JWT_PLATFORM_ADMIN_ROLE_NAME", "").strip() or None

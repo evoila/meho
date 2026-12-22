@@ -83,6 +83,8 @@ from uuid import UUID
 import httpx
 import structlog
 
+from meho_backplane.agent import limits
+
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
@@ -560,7 +562,7 @@ def anthropic_backend_builder() -> Model:
     return AnthropicModel(
         model_name,
         provider=provider,
-        settings=AnthropicModelSettings(max_tokens=settings.agent_max_output_tokens),
+        settings=AnthropicModelSettings(max_tokens=limits.MAX_OUTPUT_TOKENS),
     )
 
 

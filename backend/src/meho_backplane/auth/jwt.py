@@ -137,6 +137,8 @@ from meho_backplane.settings import Settings, get_settings
 
 __all__ = [
     "AUDIENCE_NOT_CONFIGURED_REMEDIATION",
+    "JWKS_CACHE_TTL_SECONDS",
+    "JWT_LEEWAY_SECONDS",
     "OLD_SA_OPERATORS_GROUP",
     "clear_jwks_cache",
     "keycloak_readiness_probe",
@@ -153,6 +155,16 @@ __all__ = [
 #: tight: a hung Keycloak should fail-closed quickly rather than
 #: starving request capacity.
 _HTTP_TIMEOUT_SECONDS: float = 5.0
+
+#: How long MEHO keeps the signing keys of the login server. A token with an
+#: unknown key id also loads them again, so this limit is for a key that
+#: changed under the same id. The console keeps the login server's discovery
+#: document for the same time.
+JWKS_CACHE_TTL_SECONDS: Final[int] = 300
+
+#: How much the clocks of MEHO and the login server may differ when MEHO
+#: checks ``exp`` and ``nbf`` of a token.
+JWT_LEEWAY_SECONDS: Final[int] = 30
 
 #: Operator-facing remediation appended to the ``audience_not_configured``
 #: 401. The bare ``audience_not_configured`` token told an operator *that*
@@ -283,7 +295,7 @@ async def _fetch_jwks(*, force_refresh: bool = False) -> dict[str, Any]:
     global _jwks_cache, _jwks_fetched_at
 
     settings = get_settings()
-    ttl = settings.keycloak_jwks_cache_ttl_seconds
+    ttl = JWKS_CACHE_TTL_SECONDS
 
     if (
         not force_refresh
@@ -384,7 +396,7 @@ def _decode_with_jwks(
                 "exp": {"essential": True},
             },
         )
-        claims.validate(leeway=settings.keycloak_jwt_leeway_seconds)
+        claims.validate(leeway=JWT_LEEWAY_SECONDS)
         return claims
 
 

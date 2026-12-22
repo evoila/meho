@@ -55,6 +55,10 @@ def _fixed_claim(name: str) -> str:
     return f"the claim is always {name}; the login server must send it"
 
 
+def _fixed_value(value: str) -> str:
+    return f"the value is always {value}"
+
+
 #: Each removed variable, with what replaces it.
 REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "CUSTOM_POLICY": (
@@ -125,6 +129,17 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "JWT_PLATFORM_ADMIN_CLAIM_NAME": _fixed_claim("platform_admin"),
     "JWT_RUNNER_ID_CLAIM_NAME": _fixed_claim("runner_id"),
     "MCP_RESOURCE_URI": "the MCP audience is always BACKPLANE_URL + /mcp",
+    "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": _fixed_value("300 seconds"),
+    "KEYCLOAK_JWT_LEEWAY_SECONDS": _fixed_value("30 seconds"),
+    "FEED_STREAM_MAX_SECONDS": _fixed_value("3600 seconds"),
+    "VAULT_TIMEOUT_SECONDS": _fixed_value("10 seconds"),
+    "CORPUS_TIMEOUT_SECONDS": _fixed_value("10 seconds"),
+    "CORPUS_ANSWER_TIMEOUT_SECONDS": _fixed_value("60 seconds"),
+    "AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS": _fixed_value("1800 seconds"),
+    "AGENT_BUDGET_DEGRADE_THRESHOLD": _fixed_value("0.8"),
+    "AGENT_INVOKE_MAX_DEPTH": _fixed_value("4"),
+    "AGENT_MAX_OUTPUT_TOKENS": _fixed_value("4096"),
+    "AGENT_SYNC_TIMEOUT_SECONDS": _fixed_value("30 seconds"),
 }
 
 #: The names that stop the start when set to a true value, with what

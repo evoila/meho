@@ -58,6 +58,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy import select
 from structlog.tracebacks import ExceptionDictTransformer
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.invocation import AgentInvoker
 from meho_backplane.agent.run import (
     SCHEDULED_RUN_NO_INPUT_CLASS,
@@ -1627,7 +1628,7 @@ async def test_blocking_run_does_not_stall_later_triggers_in_same_tick(
     serial ``for row in rows`` loop — and the advisory lock — until the run
     returned (in the realistic case, an approval wait of up to 30 min) or a
     pod restart. With ``run_scheduled``'s wait bounded by
-    ``AGENT_SYNC_TIMEOUT_SECONDS``, the first run is abandoned to the
+    ``limits.SYNC_TIMEOUT_SECONDS``, the first run is abandoned to the
     background and the tick proceeds to fire the second trigger, then returns
     promptly so the lock is freed each cadence.
     """
@@ -1644,10 +1645,7 @@ async def test_blocking_run_does_not_stall_later_triggers_in_same_tick(
 
     # Bound the per-run wait low; the tick must return well under the ceiling
     # even though the first run is still parked on the (never-set-in-tick) gate.
-    # ``run_scheduled`` reads ``get_settings()`` itself, so set the env var and
-    # clear the lru cache (mirrors test_long_sync_run_converts_to_async).
-    monkeypatch.setenv("AGENT_SYNC_TIMEOUT_SECONDS", "0.05")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "SYNC_TIMEOUT_SECONDS", 0.05)
 
     try:
         # The whole tick must finish quickly — a regression (bare await) would

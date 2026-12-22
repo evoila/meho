@@ -202,6 +202,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_test_only_hooks_leave_product.py",
     # Every remediation hint putting a stored value into a meho command uses _cli_hint.
     "tests/cross/test_cli_hint_quoting_guard.py",
+    # Every declared free-text field of an operation is wrapped on every agent read path.
+    "tests/cross/test_untrusted_text_conformance.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

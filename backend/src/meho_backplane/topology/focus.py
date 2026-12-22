@@ -28,8 +28,9 @@ the nearest ones, by name within one hop, never a sample from the middle.
 
 **Left out:** rows of another tenant, ``legacy:`` nodes, nodes and edges the
 latest refresh no longer reported, edges an operator replaced
-(``superseded_by``), and, with ``TOPOLOGY_ESTATE_GRAPH`` off, the edges the
-stitcher made.
+(``superseded_by``), targets hidden by the bound target view or a service
+login's read scope (and unassigned nodes when the view or read scope hides
+them), and, with ``TOPOLOGY_ESTATE_GRAPH`` off, the edges the stitcher made.
 
 **Fields.** The models below are the full list of what leaves MEHO. The
 ``properties`` of a node or an edge are never read into an answer.
@@ -39,9 +40,10 @@ A failed read raises. It never gives an empty or a shorter answer.
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
@@ -51,13 +53,19 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import GraphEdge, GraphNode
+from meho_backplane.db.models import GraphEdge, GraphNode, Target
+from meho_backplane.operations.service_read_scopes import read_scope_denial
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import rows_in_view, view_hides_rows
 from meho_backplane.topology.evidence import RelationClass, relation_class_for
-from meho_backplane.topology.grouping import load_target_labels
 from meho_backplane.topology.identity_mode import NOT_LEGACY_SCOPE
-from meho_backplane.topology.query import _ONE_SNAPSHOT_SQL, _execute_within_deadline
+from meho_backplane.topology.query import (
+    _ONE_SNAPSHOT_SQL,
+    _SET_STATEMENT_TIMEOUT_SQL,
+    _execute_within_deadline,
+)
 from meho_backplane.topology.stitch import STITCH_DISCOVERED_BY
 
 __all__ = [
@@ -215,8 +223,27 @@ class _Walk:
     limit: FocusLimit | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _Visibility:
+    """Targets this caller may see, and whether unassigned nodes are shown."""
+
+    labels: Mapping[uuid.UUID, str]
+    hidden: frozenset[uuid.UUID]
+    allow_unassigned: bool
+
+    def node_condition(self) -> sa.ColumnElement[bool] | None:
+        """Extra ``WHERE`` filter on :class:`GraphNode`, or ``None`` when all are visible."""
+        if self.allow_unassigned:
+            if not self.hidden:
+                return None
+            return sa.or_(GraphNode.target_id.is_(None), GraphNode.target_id.not_in(self.hidden))
+        if not self.labels:
+            return sa.false()
+        return GraphNode.target_id.in_(self.labels)
+
+
 async def read_focus(
-    tenant_id: uuid.UUID,
+    operator: Operator,
     node_id: uuid.UUID,
     *,
     mode: FocusMode,
@@ -226,9 +253,11 @@ async def read_focus(
 ) -> TopologyFocus:
     """Walk the live graph around *node_id*, up to *hops* edges far.
 
-    *relations* keeps the walk on edges of these kinds. Raises
-    :class:`FocusNodeNotFoundError` when the node is not live in this tenant,
-    also when it is another tenant's.
+    *relations* keeps the walk on edges of these kinds. Only targets inside the
+    bound target view and *operator*'s service read scope are visible; raises
+    :class:`~meho_backplane.targets.caller_view.NoTargetViewError` when no view
+    is bound, and :class:`FocusNodeNotFoundError` when the node is not live and
+    visible to *operator* (including another tenant's or a hidden target's).
     """
     if not 1 <= hops <= MAX_FOCUS_HOPS:
         raise ValueError(f"hops must be 1 to {MAX_FOCUS_HOPS}")
@@ -236,19 +265,31 @@ async def read_focus(
     if kinds == []:
         raise ValueError("relations must name at least one edge kind")
     direction = direction or _DEFAULT_DIRECTION[mode]
+    tenant_id = operator.tenant_id
+    limited = view_hides_rows()
+    deadline = time.monotonic() + FOCUS_TIME_BUDGET_MS / 1000
 
     async with get_sessionmaker()() as session:
         if session.get_bind().dialect.name == "postgresql":
             await session.execute(_ONE_SNAPSHOT_SQL)
-        root = await _load_root(session, tenant_id, node_id)
-        labels = await load_target_labels(session, tenant_id)
-        deadline = time.monotonic() + FOCUS_TIME_BUDGET_MS / 1000
+        await _set_pg_timeout(session, deadline)
+        targets = await _load_targets(session, tenant_id, whole_rows=limited)
+        visibility = await _resolve_visibility(operator, targets, limited=limited)
+        await _set_pg_timeout(session, deadline)
+        root = await _load_root(session, tenant_id, node_id, visibility)
         sides: tuple[_Side, ...] = ("upstream", "downstream")
-        walks = {
-            side: await _walk(session, tenant_id, root, side, hops, kinds, deadline)
-            for side in sides
-            if direction in (side, "both")
-        }
+        walks: dict[_Side, _Walk] = {}
+        timed_out = False
+        for side in sides:
+            if direction not in (side, "both"):
+                continue
+            if timed_out:
+                walks[side] = _Walk({root.id: root}, limit="time_limit")
+                continue
+            walk = await _walk(session, tenant_id, root, side, hops, kinds, visibility, deadline)
+            walks[side] = walk
+            if walk.limit == "time_limit":
+                timed_out = True
 
     return TopologyFocus(
         root_id=root.id,
@@ -259,7 +300,7 @@ async def read_focus(
         root_in_loop=any(walk.root_in_loop for walk in walks.values()),
         upstream=_side(walks.get("upstream")),
         downstream=_side(walks.get("downstream")),
-        nodes=_nodes(root, walks, labels),
+        nodes=_nodes(root, walks, visibility.labels),
         edges=sorted(
             {edge.id: edge for walk in walks.values() for edge in walk.edges.values()}.values(),
             key=lambda edge: edge.id,
@@ -267,11 +308,57 @@ async def read_focus(
     )
 
 
-async def _load_root(session: AsyncSession, tenant_id: uuid.UUID, node_id: uuid.UUID) -> _Found:
+async def _set_pg_timeout(session: AsyncSession, deadline: float) -> None:
+    """Cap a setup read on PostgreSQL to the remaining walk budget."""
+    if session.get_bind().dialect.name == "postgresql" and FOCUS_TIME_BUDGET_MS > 0:
+        remaining_ms = max(1, math.ceil((deadline - time.monotonic()) * 1000))
+        await session.execute(_SET_STATEMENT_TIMEOUT_SQL, {"timeout_ms": str(remaining_ms)})
+
+
+async def _load_targets(
+    session: AsyncSession, tenant_id: uuid.UUID, *, whole_rows: bool
+) -> Sequence[Any]:
+    """Every target of the tenant, deleted ones too.
+
+    A view that hides targets needs the whole row to find the connector.
+    """
+    if whole_rows:
+        whole = await session.scalars(sa.select(Target).where(Target.tenant_id == tenant_id))
+        return whole.all()
+    rows = await session.execute(
+        sa.select(Target.id, Target.name, Target.product).where(Target.tenant_id == tenant_id)
+    )
+    return rows.all()
+
+
+async def _resolve_visibility(
+    operator: Operator, targets: Sequence[Any], *, limited: bool
+) -> _Visibility:
+    in_view = await rows_in_view(targets)
+    if operator.principal_kind is PrincipalKind.SERVICE:
+        kept = [
+            target
+            for target in in_view
+            if await read_scope_denial(operator=operator, target=target) is None
+        ]
+        allow_unassigned = (not limited) and (
+            await read_scope_denial(operator=operator, target=None) is None
+        )
+    else:
+        kept = in_view
+        allow_unassigned = not limited
+    labels = {target.id: target.name for target in kept}
+    hidden = frozenset(target.id for target in targets if target.id not in labels)
+    return _Visibility(labels=labels, hidden=hidden, allow_unassigned=allow_unassigned)
+
+
+async def _load_root(
+    session: AsyncSession, tenant_id: uuid.UUID, node_id: uuid.UUID, visibility: _Visibility
+) -> _Found:
     row = (
         await session.execute(
             sa.select(GraphNode.id, GraphNode.kind, GraphNode.name, GraphNode.target_id).where(
-                GraphNode.id == node_id, *_live_node(tenant_id)
+                GraphNode.id == node_id, *_live_node(tenant_id, visibility)
             )
         )
     ).one_or_none()
@@ -287,6 +374,7 @@ async def _walk(
     side: _Side,
     hops: int,
     kinds: Collection[str] | None,
+    visibility: _Visibility,
     deadline: float,
 ) -> _Walk:
     """Walk one side, one statement for each hop.
@@ -299,7 +387,17 @@ async def _walk(
     frontier: list[uuid.UUID] = [root.id]
     for hop in range(1, hops + 2):
         rows = await _read(
-            session, _step(tenant_id, side, frontier, walk.nodes.keys(), kinds), deadline
+            session,
+            _step(
+                tenant_id,
+                side,
+                frontier,
+                walk.nodes.keys(),
+                walk.edges.keys(),
+                kinds,
+                visibility,
+            ),
+            deadline,
         )
         if rows is None:
             walk.limit = "time_limit"
@@ -326,7 +424,9 @@ def _step(
     side: _Side,
     frontier: Collection[uuid.UUID],
     listed: Collection[uuid.UUID],
+    seen_edges: Collection[uuid.UUID],
     kinds: Collection[str] | None,
+    visibility: _Visibility,
 ) -> sa.Select[Any]:
     """Select the edges from the *frontier* one hop further, with the node at the far end.
 
@@ -335,6 +435,7 @@ def _step(
     """
     start, end = GraphEdge.from_node_id, GraphEdge.to_node_id
     near, far = (start, end) if side == "upstream" else (end, start)
+    unseen = [GraphEdge.id.not_in(seen_edges)] if seen_edges else []
 
     def leg(near: _IdColumn, far: _IdColumn, *only: sa.ColumnElement[bool]) -> sa.Select[Any]:
         return sa.select(
@@ -344,16 +445,16 @@ def _step(
             GraphEdge.to_node_id,
             near.label("near_id"),
             far.label("far_id"),
-        ).where(*_live_edge(tenant_id), near.in_(frontier), *only)
+        ).where(*_live_edge(tenant_id), near.in_(frontier), *unseen, *only)
 
     legs = [leg(near, far, *([GraphEdge.kind.in_(kinds)] if kinds is not None else []))]
     if kinds is None or _SAME_AS in kinds:
-        legs.append(leg(far, near, GraphEdge.kind == _SAME_AS))
+        legs.append(leg(far, near, GraphEdge.kind == _SAME_AS, near.not_in(frontier)))
     steps = sa.union_all(*legs).subquery()
     return (
         sa.select(steps, GraphNode.kind, GraphNode.name, GraphNode.target_id)
         .join(GraphNode, GraphNode.id == steps.c.far_id)
-        .where(*_live_node(tenant_id))
+        .where(*_live_node(tenant_id, visibility))
         .order_by(
             sa.case((GraphNode.id.in_(listed), 0), else_=1),
             GraphNode.name,
@@ -365,8 +466,16 @@ def _step(
     )
 
 
-def _live_node(tenant_id: uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
-    return (GraphNode.tenant_id == tenant_id, GraphNode.last_seen.is_not(None), NOT_LEGACY_SCOPE)
+def _live_node(tenant_id: uuid.UUID, visibility: _Visibility) -> tuple[sa.ColumnElement[bool], ...]:
+    conditions: list[sa.ColumnElement[bool]] = [
+        GraphNode.tenant_id == tenant_id,
+        GraphNode.last_seen.is_not(None),
+        NOT_LEGACY_SCOPE,
+    ]
+    scope_filter = visibility.node_condition()
+    if scope_filter is not None:
+        conditions.append(scope_filter)
+    return tuple(conditions)
 
 
 def _live_edge(tenant_id: uuid.UUID) -> list[sa.ColumnElement[bool]]:

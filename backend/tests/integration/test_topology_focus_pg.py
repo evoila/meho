@@ -20,8 +20,10 @@ from typing import Any
 import pytest
 from sqlalchemy import event, text, update
 
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_engine, get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphNode
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.topology import focus
 from meho_backplane.topology.explore import _bfs_closure
 from meho_backplane.topology.focus import MAX_FOCUS_NODES, FocusSide, read_focus
@@ -34,6 +36,18 @@ pytestmark = pytest.mark.skipif(not DOCKER_AVAILABLE, reason=SKIP_REASON)
 _TENANT_A = uuid.UUID("a1111111-1111-1111-1111-111111111111")
 _TENANT_B = uuid.UUID("b2222222-2222-2222-2222-222222222222")
 _DB_TIME_LIMIT_MS = 500.0
+_OP_A = Operator(
+    sub="pg-focus-test",
+    raw_jwt="header.payload.signature",
+    tenant_id=_TENANT_A,
+    tenant_role=TenantRole.OPERATOR,
+)
+
+
+@pytest.fixture(autouse=True)
+def _console_view() -> Iterator[None]:
+    with bound_target_view(WHOLE_TENANT):
+        yield
 
 
 @pytest.fixture
@@ -90,7 +104,7 @@ async def test_the_walk_over_a_10k_estate(
     checked = set()
     for name in roots:
         answer = await read_focus(
-            _TENANT_A, by_name[name], mode="blast_radius", direction="both", hops=2
+            _OP_A, by_name[name], mode="blast_radius", direction="both", hops=2
         )
         assert {node.id for node in answer.nodes} <= live
         for side, old_name in (("upstream", "dependencies"), ("downstream", "dependents")):
@@ -111,7 +125,7 @@ async def test_the_walk_over_a_10k_estate(
 
     # The busiest shape there is reads its edges by index.
     statements.clear()
-    await read_focus(_TENANT_A, by_name["host-02-1"], mode="blast_radius", direction="both", hops=3)
+    await read_focus(_OP_A, by_name["host-02-1"], mode="blast_radius", direction="both", hops=3)
     ran = list(statements)
     assert 2 <= len(ran) <= 8
     async with get_engine().connect() as conn:
@@ -125,7 +139,7 @@ async def test_the_walk_over_a_10k_estate(
 
     # A refresh that commits between two hops does not mix in.
     ring = by_name["cycle-ring-0"]
-    whole = await read_focus(_TENANT_A, ring, mode="dependencies", hops=3)
+    whole = await read_focus(_OP_A, ring, mode="dependencies", hops=3)
     real_read = focus._read
 
     async def _read_then_refresh(*args: Any) -> Any:
@@ -139,16 +153,16 @@ async def test_the_walk_over_a_10k_estate(
         return rows
 
     monkeypatch.setattr(focus, "_read", _read_then_refresh)
-    during = await read_focus(_TENANT_A, ring, mode="dependencies", hops=3)
+    during = await read_focus(_OP_A, ring, mode="dependencies", hops=3)
     monkeypatch.undo()
     assert during == whole
-    after = await read_focus(_TENANT_A, ring, mode="dependencies", hops=3)
+    after = await read_focus(_OP_A, ring, mode="dependencies", hops=3)
     assert [node.name for node in after.nodes] == ["cycle-ring-0", "cycle-ring-1"]
 
     # A database that does not answer in time is a limit, not "nothing there".
     monkeypatch.setattr(focus, "FOCUS_TIME_BUDGET_MS", 300)
     async with get_engine().connect() as blocker, blocker.begin():
         await blocker.execute(text("LOCK TABLE graph_edge IN ACCESS EXCLUSIVE MODE"))
-        slow = await read_focus(_TENANT_A, ring, mode="dependencies", direction="both")
+        slow = await read_focus(_OP_A, ring, mode="dependencies", direction="both")
     late = FocusSide(returned_count=0, complete=False, limit_reason="time_limit")
     assert (slow.upstream, slow.downstream) == (late, late)

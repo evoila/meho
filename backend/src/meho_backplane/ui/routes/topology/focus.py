@@ -28,6 +28,7 @@ from meho_backplane.db.models.topology import (
     KIND_SLUG_PATTERN,
 )
 from meho_backplane.no_store import set_no_store
+from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.topology.focus import (
     DEFAULT_FOCUS_HOPS,
     MAX_FOCUS_HOPS,
@@ -38,6 +39,7 @@ from meho_backplane.topology.focus import (
     read_focus,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.roles import lift_ui_operator
 
 __all__ = ["build_focus_router"]
 
@@ -86,8 +88,10 @@ def build_focus_router() -> APIRouter:
     ) -> TopologyFocus:
         """What a node depends on, what depends on it, and why."""
         try:
+            # The full login: a service login may have a read scope.
+            operator = await lift_ui_operator(session_ctx)
             focus = await read_focus(
-                session_ctx.tenant_id,
+                operator,
                 node,
                 mode=mode,
                 direction=direction,
@@ -96,7 +100,7 @@ def build_focus_router() -> APIRouter:
             )
         except FocusNodeNotFoundError as exc:
             raise HTTPException(status_code=404, detail="topology_node_not_found") from exc
-        except (SQLAlchemyError, OSError) as exc:
+        except (NoTargetViewError, SQLAlchemyError, OSError) as exc:
             _log.warning(
                 "ui_topology_focus_unavailable",
                 tenant_id=str(session_ctx.tenant_id),

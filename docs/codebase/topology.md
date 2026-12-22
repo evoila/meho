@@ -1325,13 +1325,16 @@ edges of that kind; repeat it for more, up to 20.
 
 - **Edges:** those the walk followed. An edge between a node that is only
   upstream and one that is only downstream is not listed.
-- **Left out:** the same rows as in `topology/grouping.py`. So an edge to a
-  node that the latest refresh no longer reported is not followed.
+- **Left out:** the same rows as in `topology/grouping.py`, plus targets
+  hidden by the bound target view or a service login's read scope (and
+  unassigned nodes when the view or read scope hides them). Edges never cross
+  into a hidden target, and a hidden node gives 404 as the start.
 - **Fields:** only those of the models in `topology/focus.py`. `properties`
   never leave.
-- **Errors:** 404 for a node that is not live in this tenant (another tenant's
-  looks the same), 422 for wrong parameters, 503 when the database cannot
-  answer.
+- **Errors:** 404 for a node that is not live and visible to the caller in
+  this tenant (another tenant's or a hidden target's looks the same), 422 for
+  wrong parameters, 503 when the database cannot answer or no target view is
+  bound.
 
 All hops of one answer see one database snapshot. Each hop is one statement
 that reads edges by index. On PostgreSQL 16 with two tenants of 10,000 nodes

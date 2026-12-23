@@ -2342,8 +2342,10 @@ are: a `client.update` of a sign-in client, or one that sets the
 `clientId` of one on another client; a `client.create` with the
 `clientId` of a sign-in client; a `client.delete` of a sign-in client; a
 `protocol_mapper.create` on a sign-in client or of a sign-in claim; a
-scope mapper update of a sign-in claim; and a `realm.update` of other keys
-than names, mail, events and languages. The sign-in clients are the CLI
+scope mapper update of a sign-in claim; a `realm.update` of other keys
+than names, mail, events and languages; and every
+`authflow.ensure_approval_flow` and `authflow.ensure_approval_touch`, at
+the first set-up and later. The sign-in clients are the CLI
 and web approval clients, the console login client and the client of the
 Keycloak admin API (`KEYCLOAK_ADMIN_CLIENT_ID`), compared without letter
 case. The key

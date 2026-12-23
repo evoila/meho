@@ -7,7 +7,8 @@ MEHO accepts an approve on a token of its approval sign-in: the token's
 client, its sign-in level (``acr``, ``amr``) and its sign-in time
 (``auth_time``) (:mod:`meho_backplane.auth.approval_sign_in`). In MEHO's
 own login realm these requests can change that sign-in, so they never run
-alone in the web console and the login that asked never approves them
+alone in the web console: they wait, and a platform admin approves them,
+who may be the one who asked
 (:mod:`meho_backplane.operations.approval_sign_in_writes`):
 
 * ``keycloak.client.update`` of a sign-in client
@@ -24,7 +25,11 @@ alone in the web console and the login that asked never approves them
 * ``keycloak.client_scope.protocol_mapper.update`` of such a mapper, or one
   that would become such a mapper;
 * ``keycloak.realm.update`` that sets a key outside :data:`HARMLESS_REALM_KEYS`
-  (the realm holds the level map and the login flows).
+  (the realm holds the level map and the login flows);
+* every ``keycloak.authflow.ensure_approval_flow`` and
+  ``keycloak.authflow.ensure_approval_touch``, at the first set-up and at
+  a later run. An install with one platform admin can run them: that
+  person asks and then approves.
 
 The checks read the params and the approval card. When neither says which
 client, mapper or keys the write changes, the check passes. The card names
@@ -182,6 +187,10 @@ def _realm_update(request: ApprovalRequest) -> bool:
     return not representation or not set(representation) <= HARMLESS_REALM_KEYS
 
 
+def _always(_request: ApprovalRequest) -> bool:
+    return True
+
+
 def register_approval_sign_in_checks() -> None:
     """Register the check of each Keycloak write that can change the approval sign-in."""
     for op_id, check in (
@@ -191,5 +200,7 @@ def register_approval_sign_in_checks() -> None:
         ("keycloak.protocol_mapper.create", _protocol_mapper_create),
         ("keycloak.client_scope.protocol_mapper.update", _scope_mapper_update),
         ("keycloak.realm.update", _realm_update),
+        ("keycloak.authflow.ensure_approval_flow", _always),
+        ("keycloak.authflow.ensure_approval_touch", _always),
     ):
         register_approval_sign_in_check(op_id, check)

@@ -489,8 +489,19 @@ a total order the trend query's keyset cursor rides with no tiebreaker.
   trend surface is own-tenant-only on all three transports (no platform-admin
   `tenant_filter`).
 
-**Delete** is a hard `DELETE` (no tombstone) — a sensor carries no
-fire-history the audit trail needs post-delete.
+**Delete** (`checks/sensor_delete.py`, REST and MCP) runs at once, for a
+person with `tenant_admin` only. It removes the row, its result history and
+its Dashboard memberships. In the same transaction MEHO writes one audit
+row, `op_id` `sensor.delete`, with the sensor's id and its settings under
+`deleted_sensor` (name, connector, operation, target, params, check,
+cadence, severity and the like). So a person can read later what was
+deleted and create it again; when the audit row cannot be written, the
+sensor stays. The copy holds no last value, no evidence and no result, and
+secrets in it (secret-named values including numbers, and inline secret
+patterns such as credential URLs or bearer tokens) are hidden. It lies in
+the tenant of the sensor,
+also when a platform admin of another tenant deletes it, and stays as long
+as the audit log. The audit row of the request itself comes on top.
 
 Surfaces: REST (`api/v1/sensors.py`, registered in `main.py`), MCP
 (`mcp/tools/sensors.py`, auto-loaded), Go CLI (`cli/internal/cmd/sensor/`).

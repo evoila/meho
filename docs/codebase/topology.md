@@ -1198,7 +1198,6 @@ about 32 ms, of which 25 ms is database time. Loading the graph with
 edges were measured too. They saved about 5 ms, so there are none.
 `tests/integration/test_topology_overview_pg.py` checks that both ways give
 the same numbers.
-
 ### Open a group or a node (`topology/expand.py`)
 
 `GET /ui/topology/api/expand` (console sign-in, role `operator`) lists what is
@@ -1240,6 +1239,46 @@ no clear difference: one of three shapes got faster, two got slower, all within
 the noise. `tests/integration/test_topology_expand_pg.py` fails when a page
 reads the whole edge table.
 
+### Find a node and open the tree to it (`topology/search.py`)
+
+An expand page lists at most 250 nodes, so nobody can page to machine 8,000 of
+10,000. Two JSON routes for the console (sign-in, role `operator`) go straight
+to it:
+
+- `GET /ui/topology/api/search?q=<text>` finds nodes in the whole estate. Each
+  match has its id, kind, name, group and `ancestors`: the nodes it is inside
+  of, outermost first.
+- `GET /ui/topology/api/branch?node=<node id>` gives the `branch` from the top
+  of the group down to one node. A view can draw it without the pages before
+  it, and then open any step with `/ui/topology/api/expand?parent=<id>`. The
+  nodes beside the branch are not counted, because there can be 10,000.
+
+**What matches,** best first (`matched_on`): `exact` is the whole name, node id
+or identity (IP, MAC, FQDN, BIOS UUID ..., however it is written), `name` is a
+name that contains the text, and `identity` an identity that contains it. `%`
+and `_` are plain characters. This is the order of `search_nodes`, with two
+differences: an exact identity does not hide the other matches, and the
+`properties` are not searched. They can hold a value that should not be there,
+and a match would tell the caller that it is.
+
+**The same name on many targets** gives one match for each. Tell them apart by
+`group`, and open the branch by id.
+
+**Is it all?** 25 matches on a page, or `?limit=` up to 100, with `total_count`,
+`returned_count`, `complete`, `limit_reason` and `next_cursor`. The cursor is
+the id of the last match. An id that does not match the text gets 400. A node
+under more than 50 others shows the nearest 50, and `ancestors_complete` or
+`branch_complete` is false.
+
+**Who sees what.** The bound view of the targets and the read scope of a
+service login both apply. A hidden node, a node of another tenant and one that
+is not live get the same 404. A database error gives 503, never an empty list.
+
+**No new index.** On PostgreSQL 16 with two tenants of 20,000 nodes and 30,000
+identities each, 95 of 100 searches take less than 170 ms, whatever the text
+(up to 280 ms while other tests use the machine), and a branch takes 3 ms. So
+there is no index for substrings.
+`tests/integration/test_topology_search_pg.py` fails when that goes over 500 ms.
 ### Cycle safety
 
 The `CYCLE` clause makes PostgreSQL track the visited-node set per

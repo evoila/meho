@@ -17730,6 +17730,136 @@
         }
       }
     },
+    "/ui/topology/api/search": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Search",
+        "description": "The nodes of the whole estate that match a text, and where each one is.",
+        "operationId": "ui_topology_search_ui_topology_api_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "A name, IP, MAC, FQDN, UUID or node id, or a part of one.",
+              "title": "Q"
+            },
+            "description": "A name, IP, MAC, FQDN, UUID or node id, or a part of one."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "`next_cursor` of the page before.",
+              "title": "Cursor"
+            },
+            "description": "`next_cursor` of the page before."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologySearchPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor is not a match of this search. Start again."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/api/branch": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Branch",
+        "description": "The branch from the top of a group down to one node.",
+        "operationId": "ui_topology_branch_ui_topology_api_branch_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The id of the node to open the tree to.",
+              "title": "Node"
+            },
+            "description": "The id of the node to open the tree to."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyBranch"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The node is not in the live graph this caller may see."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/status": {
       "get": {
         "tags": [
@@ -35266,6 +35396,45 @@
         "title": "BoolCompare",
         "description": "Boolean comparator: the value must be strictly ``bool``.\n\nA non-boolean observed value is ``unknown`` (no truthiness coercion);\na boolean that does not match :attr:`expect` is ``critical``."
       },
+      "BranchStep": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "parent_state": {
+            "type": "string",
+            "enum": [
+              "one",
+              "none",
+              "many",
+              "loop",
+              "missing"
+            ],
+            "title": "Parent State",
+            "description": "Why the node is where it is in the tree."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "parent_state"
+        ],
+        "title": "BranchStep",
+        "description": "One node on the way down to the wanted one."
+      },
       "BroadcastAnnounceRequest": {
         "properties": {
           "activity": {
@@ -48790,6 +48959,32 @@
         "title": "ScheduledTriggerStatus",
         "description": "Closed lifecycle status of a :class:`ScheduledTrigger`.\n\nInitiative #804 (G11.3 Scheduler), Task #822 (T1). The admin\nsurface (T5 #826) walks triggers through this state machine; the\ndispatcher (T2/T3) only fires rows with :attr:`ACTIVE`.\n\nMembers:\n\n* :attr:`ACTIVE` -- the trigger is eligible for dispatch.\n* :attr:`PAUSED` -- the trigger is temporarily disabled by an\n  operator. ``next_fire_at`` is preserved so resuming reactivates\n  without recomputing.\n* :attr:`CANCELLED` -- terminal. The trigger row is retained for\n  audit purposes but never fires again.\n* :attr:`FIRED` -- terminal one-off state. Migration ``0025`` (T2\n  #823) widened the enum so a one-off trigger transitions\n  ``ACTIVE -> FIRED`` after its single dispatch instead of going\n  to ``CANCELLED`` (which carries operator-intent semantics).\n  :class:`ScheduledTrigger` rows in this state are retained for\n  audit (last-fired-at + identity_sub) but never re-dispatched."
       },
+      "SearchAncestor": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name"
+        ],
+        "title": "SearchAncestor",
+        "description": "A node that a match is inside of."
+      },
       "SearchDocsRequest": {
         "properties": {
           "query": {
@@ -48868,6 +49063,90 @@
         ],
         "title": "SearchDocsResponse",
         "description": "Successful response shape for ``/api/v1/search_docs``.\n\n``chunks`` is the corpus's ranked cited-chunk list (best first),\nprojected into MEHO's :class:`~meho_backplane.docs_search.DocsChunk`\nsurface so the wire contract is decoupled from the corpus's. Frozen\nso an accidental post-construction mutation surfaces as a pydantic\nerror rather than a silently-altered response.\n\n``grounded`` is the **out-of-corpus discipline signal** (#133): ``True``\nwhen retrieval returned at least one chunk to ground on, ``False`` when it\nreturned none. A consumer must treat ``grounded=False`` as *\"the corpus\nhas no answer\"* and **not** fall back to ungrounded generation \u2014 the\nfeature's contract (*empty/low-score = not in the corpus; do not silently\nfall back to training data*). The verdict is computed server-side by the\nshared :func:`~meho_backplane.docs_search.retrieval_is_grounded` seam \u2014\nthe **same** determination ``ask_docs`` uses to short-circuit to its \"no\ngrounded answer\" reply, so the two surfaces never diverge.\n\n**Score scale + limits of this signal.** Each chunk's ``score`` is the\ncorpus's raw relevance score \u2014 an **opaque, backend-defined scale** MEHO\ndoes not normalise or threshold; do not compare it across collections or\nagainst a fixed cutoff. ``grounded`` is therefore **presence-based**, not\nrelevance-judged: a query that retrieves topically-irrelevant chunks at\nhigh scores still reports ``grounded=True``. Distinguishing that case\nneeds a calibrated per-collection score floor, deferred as the Option-A\nfollow-on; it will refine\n``retrieval_is_grounded`` in one place for both surfaces."
+      },
+      "SearchMatch": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "matched_on": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "name",
+              "identity"
+            ],
+            "title": "Matched On",
+            "description": "`exact` is the whole name, identity or id. `name` and `identity` contain the text."
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "parent_state": {
+            "type": "string",
+            "enum": [
+              "one",
+              "none",
+              "many",
+              "loop",
+              "missing"
+            ],
+            "title": "Parent State",
+            "description": "Why the node is where it is in the tree."
+          },
+          "ancestors": {
+            "items": {
+              "$ref": "#/components/schemas/SearchAncestor"
+            },
+            "type": "array",
+            "title": "Ancestors",
+            "description": "The nodes it is inside of, outermost first. Empty at the top of the group."
+          },
+          "ancestors_complete": {
+            "type": "boolean",
+            "title": "Ancestors Complete",
+            "description": "False when it is nested so deep that the outermost ones were left out."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "matched_on",
+          "group",
+          "group_label",
+          "parent_state",
+          "ancestors",
+          "ancestors_complete"
+        ],
+        "title": "SearchMatch",
+        "description": "One node that matches, and where it is in the tree."
       },
       "SelectSpec": {
         "properties": {
@@ -52602,6 +52881,56 @@
         "title": "ThresholdCompare",
         "description": "Numeric-bound comparator: ``ok`` / ``degraded`` / ``critical``.\n\nThe observed value is tested ``value <op> bound``. ``critical`` is checked\nbefore ``degraded``, so the more-severe band wins. At least one bound is\nrequired; when both are set they must be ordered by severity for the\noperator direction (``gt``/``gte``: ``degraded <= critical``; ``lt``/``lte``:\n``degraded >= critical``). Non-numeric (or boolean) input is ``unknown``."
       },
+      "TopologyBranch": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Node Id"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "branch": {
+            "items": {
+              "$ref": "#/components/schemas/BranchStep"
+            },
+            "type": "array",
+            "title": "Branch",
+            "description": "Outermost first; the last one is the node itself. Each is directly inside the one before it. Open a step to list the other nodes in it."
+          },
+          "branch_complete": {
+            "type": "boolean",
+            "title": "Branch Complete",
+            "description": "False when it is nested so deep that the outermost ones were left out."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_id",
+          "group",
+          "group_label",
+          "branch",
+          "branch_complete"
+        ],
+        "title": "TopologyBranch",
+        "description": "The way from the top of a group down to one node."
+      },
       "TopologyDiffEntry": {
         "properties": {
           "change_kind": {
@@ -53216,6 +53545,57 @@
         ],
         "title": "TopologyPath",
         "description": "An ordered shortest path between two nodes.\n\n``nodes`` runs from the ``from`` node (``depth == 0``) to the\n``to`` node (``depth == total_hops``) inclusive. ``total_hops`` is\nthe number of edges traversed, i.e. ``len(nodes) - 1``. v0.2 is\nunweighted: every edge costs one hop. ``direction`` (#3760) is the\nedge direction the search applied."
+      },
+      "TopologySearchPage": {
+        "properties": {
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/SearchMatch"
+            },
+            "type": "array",
+            "title": "Matches"
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count"
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Matches on all pages together. Exact."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "False when more matches follow this page."
+          },
+          "limit_reason": {
+            "type": "string",
+            "const": "page_limit",
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          },
+          "next_cursor": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Gets the next page of the same search. Null when complete."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "matches",
+          "returned_count",
+          "total_count",
+          "complete",
+          "limit_reason",
+          "next_cursor"
+        ],
+        "title": "TopologySearchPage",
+        "description": "One page of the nodes that match, best match first."
       },
       "TopologyStatus": {
         "properties": {

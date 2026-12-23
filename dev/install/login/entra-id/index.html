@@ -3485,8 +3485,13 @@
 <p>Use this when your people log in with Microsoft Entra ID. Keycloak
 sends them to Entra. Entra checks who they are and sends back their
 groups. Keycloak puts each person into the matching MEHO group.</p>
-<p>You set this up with Helm values (<code>coreKeycloak.companyLogin</code>), not by
-hand in the Keycloak admin console. The install sets it up again at
+<p><strong>On a Linux server (install form 2) or the VMware appliance (form 1)</strong> you
+set this up with one command, <code>sudo meho-host company-login on</code>. Do steps 1
+and 2 here. Then go to
+<a href="../../form-2-linux-server/#connect-entra-id-or-authentik">Connect Entra ID or authentik</a>
+in place of steps 3 and 4.</p>
+<p><strong>On your own Kubernetes</strong> you set this up with Helm values
+(<code>coreKeycloak.companyLogin</code>), not by hand in the Keycloak admin console. The install sets it up again at
 every <code>helm upgrade</code>. The page
 <a href="../../company-login-authentik/">Company login with authentik</a> explains
 the same values in more detail.</p>
@@ -3498,8 +3503,8 @@ the same values in more detail.</p>
 <li>You know the address of your MEHO, for example
   <code>https://meho.example.com</code>. This page writes it as <code>&lt;meho-host&gt;</code>.</li>
 </ul>
-<p>The Helm values use the alias <code>company</code> by default. The alias is part
-of the redirect URI:</p>
+<p>The Helm values use the alias <code>company</code> by default, and the <code>meho-host</code>
+command always does. The alias is part of the redirect URI:</p>
 <div class="highlight"><pre><span></span><code>https://&lt;meho-host&gt;/auth/realms/meho/broker/company/endpoint
 </code></pre></div>
 <h2 id="1-make-the-entra-groups">1. Make the Entra groups<a class="headerlink" href="#1-make-the-entra-groups" title="Permanent link">&para;</a></h2>
@@ -3544,6 +3549,7 @@ of the redirect URI:</p>
 step 2, and assign the MEHO groups to the app under <strong>Enterprise
 applications → MEHO Keycloak → Users and groups</strong>.</p>
 <h2 id="3-store-the-client-secret">3. Store the client secret<a class="headerlink" href="#3-store-the-client-secret" title="Permanent link">&para;</a></h2>
+<p>Steps 3 and 4 are for your own Kubernetes only.</p>
 <p>Put the Entra client secret into a Kubernetes Secret in MEHO's
 namespace. The chart reads it by name and never prints it.</p>
 <div class="highlight"><pre><span></span><code><span class="o">{</span>

@@ -3860,8 +3860,12 @@ add-ons) stay in Keycloak and do not use authentik.</p>
      v
  MEHO
 </code></pre></div>
-<p>There are two ways to run Keycloak, and this page covers both:</p>
+<p>There are three ways to run MEHO's Keycloak, and this page covers all:</p>
 <ul>
+<li><strong>A Linux server (install form 2) or the VMware appliance (form 1).</strong>
+  You set up the broker with one command. Follow
+  <a href="#part-1-authentik">Part 1</a>, and then
+  <a href="../form-2-linux-server/#connect-entra-id-or-authentik">Connect Entra ID or authentik</a>.</li>
 <li><strong>The built-in Keycloak</strong> that the MEHO Helm chart installs
   (<code>coreKeycloak.enabled: true</code>). You set up the broker with a few Helm
   values. Follow <a href="#part-1-authentik">Part 1</a> and
@@ -4008,7 +4012,10 @@ authenticator set up. To make every person set one up:</p>
 <li>Click <strong>Update</strong>.</li>
 </ol>
 <h2 id="part-2-meho-built-in-keycloak">Part 2: MEHO (built-in Keycloak)<a class="headerlink" href="#part-2-meho-built-in-keycloak" title="Permanent link">&para;</a></h2>
-<p>This part is for an install with <code>coreKeycloak.enabled: true</code>. The keys
+<p>This part is for an install with Helm and <code>coreKeycloak.enabled: true</code>. On
+a Linux server or the appliance, use
+<a href="../form-2-linux-server/#connect-entra-id-or-authentik">the <code>meho-host</code> command</a>
+instead. The keys
 of the built-in Keycloak are described in the chart's
 <a href="https://github.com/evoila/meho/blob/main/deploy/charts/meho/values.yaml"><code>values.yaml</code></a>
 under <code>coreKeycloak</code>.</p>

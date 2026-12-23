@@ -3484,7 +3484,7 @@ token and gives no tenant or role. Only the first admin needs it.</p>
 </tr>
 <tr>
 <td>authentik</td>
-<td><a href="../company-login-authentik/">Company login with authentik</a>: set up with Helm values.</td>
+<td><a href="../company-login-authentik/">Company login with authentik</a>: Keycloak sends people to authentik.</td>
 </tr>
 <tr>
 <td>Your own Keycloak</td>
@@ -3495,7 +3495,9 @@ token and gives no tenant or role. Only the first admin needs it.</p>
 <p>Entra ID, authentik and your own Keycloak connect through OpenID
 Connect. You set them up with the Helm values
 <code>coreKeycloak.companyLogin</code>, not by hand in the Keycloak admin
-console. Okta or ADFS work the same way. We have not tested them.</p>
+console. On a Linux server or the VMware appliance, you set them up with
+<a href="../form-2-linux-server/#connect-entra-id-or-authentik"><code>sudo meho-host company-login on</code></a>.
+Okta or ADFS work the same way. We have not tested them.</p>
 <p>Active Directory / LDAP is not OpenID Connect. The Helm values cannot
 set it up, so that recipe uses the Keycloak admin console.</p>
 <h2 id="the-rules">The rules<a class="headerlink" href="#the-rules" title="Permanent link">&para;</a></h2>

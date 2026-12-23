@@ -5681,6 +5681,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Install forms 1 and 2 (the VMware appliance and the Linux server) have a new command: <code>sudo meho-host company-login on</code>. It connects Entra ID, authentik or another OpenID Connect login to MEHO. Nothing restarts, and an update keeps the setting. <code>status</code> shows it, <code>redirect on</code> and <code>redirect off</code> skip or show the password form, and <code>off</code> turns it off. A new install gives the Keycloak client <code>meho-admin</code> the role <code>manage-identity-providers</code> for this, through the new chart value <code>coreKeycloak.companyLogin.allowLater</code>. The value is off for other installs. See https://evoila.github.io/meho/latest/install/form-2-linux-server/#connect-entra-id-or-authentik.</td>
+<td>None. To use the command on an install made before this version, give <code>meho-admin</code> the role once. The section above has the steps.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A token that names a client (<code>azp</code> or <code>client_id</code>) and has no <code>principal_kind</code> claim counts as a person only when it has the sign-in time (<code>auth_time</code>, a positive whole number). A session id (<code>sid</code> or <code>session_state</code>) alone no longer makes it a person; such a token now counts as a service login, so person-only pages and tools refuse it. Keycloak puts <code>auth_time</code> in every token of a person through its <code>basic</code> client scope.</td>
 <td>None with the shipped Keycloak realm. With another sign-in system, or a realm whose person sign-in clients lack the <code>basic</code> scope, make sure a person's access token has <code>auth_time</code>.</td>
 </tr>

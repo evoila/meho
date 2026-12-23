@@ -1212,6 +1212,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#connect-entra-id-or-authentik" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connect Entra ID or authentik
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3970,6 +3981,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#connect-entra-id-or-authentik" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connect Entra ID or authentik
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4866,15 +4888,129 @@ opens the console without the file, and says so. Make a console admin
 once by hand, as
 <a href="../keycloak-realm/#console-admin-on-an-older-install">Console admin on an older install</a>
 says.</p>
-<p>Two more changes of the login need more than the console:</p>
-<ul>
-<li>A company login through <a href="../login/entra-id/">Entra ID</a> or
-  <a href="../company-login-authentik/">authentik</a> uses Helm values. This form
-  has no command that changes them. Ask evoila when you need one.</li>
-<li><a href="../../guides/tenant-bootstrap/">Add a tenant</a> works through MEHO's own
-  Keycloak as a target, with a Keycloak admin login. The install of this
-  form registers no such target.</li>
-</ul>
+<p>One more change of the login needs more than the console:
+<a href="../../guides/tenant-bootstrap/">Add a tenant</a> works through MEHO's own
+Keycloak as a target, with a Keycloak admin login. The install of this
+form registers no such target.</p>
+<h3 id="connect-entra-id-or-authentik">Connect Entra ID or authentik<a class="headerlink" href="#connect-entra-id-or-authentik" title="Permanent link">&para;</a></h3>
+<p>People can log in to MEHO with the login of your company. This section is
+for Entra ID, authentik and other systems that speak OpenID Connect. For
+AD or LDAP, see <a href="#add-more-people">Add more people</a>. The command is there
+from v0.53.0. It restarts nothing, and people can log in the whole time.</p>
+<ol>
+<li>
+<p>Print the redirect address. Your login system needs it:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>meho-host<span class="w"> </span>company-login<span class="w"> </span>status
+</code></pre></div>
+<p>It is <code>https://meho.example.com/auth/realms/meho/broker/company/endpoint</code>,
+with your host name.</p>
+</li>
+<li>
+<p>Set up your login system. For Entra ID, follow steps 1 and 2 of
+   <a href="../login/entra-id/#1-make-the-entra-groups">Microsoft Entra ID</a>. For
+   authentik, follow
+   <a href="../company-login-authentik/#part-1-authentik">Part 1 of the authentik page</a>.
+   You then have a discovery address, a client ID, a client secret and one
+   company group for each MEHO group.</p>
+</li>
+<li>
+<p>Turn the login on. Give one <code>--group</code> for each company group, as
+   <code>&lt;company group&gt;=&lt;MEHO group&gt;</code>. The command asks for the client secret
+   and does not show it.</p>
+<p>For <strong>Entra ID</strong>, the company group is the <strong>Object ID</strong> of the group:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>meho-host<span class="w"> </span>company-login<span class="w"> </span>on<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--discovery-url<span class="w"> </span>https://login.microsoftonline.com/&lt;tenant-id&gt;/v2.0/.well-known/openid-configuration<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--client-id<span class="w"> </span>&lt;application-client-id&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group<span class="w"> </span>&lt;object-id-of-readers&gt;<span class="o">=</span>MEHO-Readers<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group<span class="w"> </span>&lt;object-id-of-operators&gt;<span class="o">=</span>MEHO-Operators<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group<span class="w"> </span>&lt;object-id-of-admins&gt;<span class="o">=</span>MEHO-Admins
+</code></pre></div>
+<p>For <strong>authentik</strong>, the company group is the <strong>name</strong> of the group:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>meho-host<span class="w"> </span>company-login<span class="w"> </span>on<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--discovery-url<span class="w"> </span>https://authentik.example.com/application/o/meho/.well-known/openid-configuration<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--client-id<span class="w"> </span>&lt;authentik-client-id&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group<span class="w"> </span>MEHO-Readers<span class="o">=</span>MEHO-Readers<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group<span class="w"> </span>MEHO-Operators<span class="o">=</span>MEHO-Operators<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--group<span class="w"> </span>MEHO-Admins<span class="o">=</span>MEHO-Admins
+</code></pre></div>
+<p>When the address does not answer, or a MEHO group does not exist, the
+command stops and changes nothing.</p>
+</li>
+<li>
+<p>Test it with a person who is not an admin. Run
+   <code>meho login https://meho.example.com</code> and click <strong>Company account</strong> on
+   the login page. <code>meho status</code> then shows the right tenant and role. Log
+   in to <code>https://meho.example.com/ui/</code> the same way.</p>
+</li>
+</ol>
+<p>The first admin and every other local account still log in with their
+password on the same page, also when the company login is down.</p>
+<table>
+<thead>
+<tr>
+<th>You want to</th>
+<th>Do this</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Change a group, or give a new client secret</td>
+<td>Run <code>company-login on</code> again with <strong>all</strong> options. A <code>--group</code> that you leave out is removed, and its people lose that MEHO group.</td>
+</tr>
+<tr>
+<td>Send everyone straight to the company login</td>
+<td><code>sudo meho-host company-login redirect on</code>. Do this only after a person from your company login is in <code>MEHO-Admins</code>.</td>
+</tr>
+<tr>
+<td>See the password form again, for example when the company login is down</td>
+<td><code>sudo meho-host company-login redirect off</code></td>
+</tr>
+<tr>
+<td>See the settings</td>
+<td><code>sudo meho-host company-login status</code></td>
+</tr>
+<tr>
+<td>Turn the login off</td>
+<td><code>sudo meho-host company-login off</code></td>
+</tr>
+</tbody>
+</table>
+<p>More options of <code>on</code>: <code>--client-secret-file &lt;file&gt;</code> reads the client
+secret from a file, <code>--groups-claim &lt;name&gt;</code> names the token field with the
+groups (default <code>groups</code>), and <code>--name &lt;text&gt;</code> is the text of the button.</p>
+<p><strong>What <code>off</code> does.</strong> Nobody can log in with the company login any more.
+The people who came in through it lose the MEHO groups it gave, so a login
+that still runs loses its access within a few minutes. Their accounts and
+the settings of the login stay in Keycloak, turned off. When you turn the
+login on again, the same people come back. A person who also has a Keycloak
+password keeps the MEHO groups, so a local admin is not locked out. If the
+command stops and says that the client secret could not be deleted, run it
+again.</p>
+<p><strong>The MEHO audit</strong> has a row for each <code>on</code>, <code>redirect</code> and <code>off</code>, with your
+Linux user (the one behind <code>sudo</code>), this server and the time, and never the
+client secret. An admin of a tenant whose groups the login gives finds it
+with <code>meho audit query --op-id meho-host.company-login</code>. When the command
+cannot write the row, it does not report success. Run it again.</p>
+<p>An update of MEHO keeps the login as it is. The settings are in
+<code>/etc/meho/values-company-login.json</code>, without the client secret. The
+client secret is in the built-in Kubernetes and in Keycloak.</p>
+<p><strong>Your login system has a certificate from a private CA.</strong> The command
+does not support this yet. Keycloak then cannot read the discovery address,
+and the command stops.</p>
+<p><strong>An install made before v0.53.0</strong> must be updated first. The Keycloak
+client <code>meho-admin</code> of such an install lacks one role, and the command
+stops with a line that names <code>manage-identity-providers</code>. Give the role
+once:</p>
+<ol>
+<li>Open the Keycloak admin console as in
+   <a href="#add-more-people">Add more people</a>, and pick the realm <code>meho</code>.</li>
+<li>Open <strong>Clients → meho-admin → Service accounts roles → Assign role</strong>,
+   and choose the client roles.</li>
+<li>Pick <code>manage-identity-providers</code> of <code>realm-management</code>, and click
+   <strong>Assign</strong>.</li>
+<li>Close the console: <code>sudo meho-host keycloak-console off</code>. Then run
+   <code>sudo meho-host company-login on</code> again.</li>
+</ol>
 <p><strong>MEHO is now ready for work.</strong>
 <a href="../../guides/first-operations/">Run your first operations</a> and the
 other guides in <a href="../../guides/">Do real work</a> show what comes next.

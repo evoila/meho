@@ -224,8 +224,8 @@ async def test_a_preview_gets_the_refusal_of_the_call(
 @_DOORS
 @_KINDS
 @pytest.mark.parametrize(
-    ("op_id", "params", "field"),
-    [(READ_OP, {}, "path"), (PLAIN_OP, {"not_a_param": 1}, "not_a_param")],
+    ("op_id", "params", "problem"),
+    [(READ_OP, {}, "path"), (PLAIN_OP, {"not_a_param": 1}, "undeclared property: <key>")],
     ids=["missing-param", "unknown-param"],
 )
 @pytest.mark.usefixtures("reads")
@@ -235,7 +235,7 @@ async def test_wrong_params_come_first_in_the_preview_and_in_the_call(
     kind: PrincipalKind,
     op_id: str,
     params: dict[str, Any],
-    field: str,
+    problem: str,
 ) -> None:
     """The call checks the params before it refuses the reveal. The preview does too."""
     _Caller.operator = _as(kind)
@@ -247,7 +247,8 @@ async def test_wrong_params_come_first_in_the_preview_and_in_the_call(
     assert (preview["status"], call["status"]) == ("error", "error")
     assert preview["extras"]["error_code"] == call["extras"]["error_code"] == "invalid_params"
     for answer in (preview, call):
-        assert field in str(answer["extras"]["validation_errors"])
+        assert problem in str(answer["extras"]["validation_errors"])
+        assert "not_a_param" not in str(answer)
         assert "reason_code" not in answer["extras"]
         assert "reveal_secret" not in str(answer["extras"]["validation_errors"])
     # The call with good params is refused, and the preview says so.
@@ -394,7 +395,9 @@ async def test_an_undeclared_param_of_an_imported_operation_comes_first_in_both(
 
     assert preview["extras"]["error_code"] == "invalid_params", preview
     assert call.extras["error_code"] == "invalid_params", call
-    assert "not_declared" in str(preview["extras"]["validation_errors"])
+    for errors in (preview["extras"]["validation_errors"], call.extras["validation_errors"]):
+        assert "undeclared property: <key>" in str(errors)
+        assert "not_declared" not in str(errors)
     _assert_refused_preview(refused, agent=False)
 
 

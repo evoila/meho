@@ -17337,6 +17337,69 @@
         }
       }
     },
+    "/ui/topology/api/overview": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Overview",
+        "description": "Exact totals per target, and the links between targets.",
+        "operationId": "ui_topology_overview_ui_topology_api_overview_get",
+        "parameters": [
+          {
+            "name": "groups_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "nullable": true,
+              "description": "`groups.next_cursor` of the answer before.",
+              "title": "Groups Cursor"
+            },
+            "description": "`groups.next_cursor` of the answer before."
+          },
+          {
+            "name": "links_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unassigned)$",
+              "nullable": true,
+              "description": "`links.next_cursor` of the answer before.",
+              "title": "Links Cursor"
+            },
+            "description": "`links.next_cursor` of the answer before."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyOverview"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. No total is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/status": {
       "get": {
         "tags": [
@@ -42203,6 +42266,36 @@
         "title": "LearningMetrics",
         "description": "The four numbers that show whether stored lessons help.\n\nFor one tenant and window. Each ratio comes with its count and its\nbase, and is ``null`` when the base is 0. The median time is in\nseconds. The flat hit rate and precision count every retrieval;\n``search`` counts search hits only, and ``recall`` only the entries\nMEHO showed before an operation."
       },
+      "LinkRelation": {
+        "properties": {
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          },
+          "a_to_b": {
+            "type": "integer",
+            "title": "A To B"
+          },
+          "b_to_a": {
+            "type": "integer",
+            "title": "B To A"
+          }
+        },
+        "type": "object",
+        "required": [
+          "relation_class",
+          "a_to_b",
+          "b_to_a"
+        ],
+        "title": "LinkRelation",
+        "description": "The edges of one relation class in a link, by direction."
+      },
       "LiveGrant": {
         "properties": {
           "id": {
@@ -43818,6 +43911,246 @@
         ],
         "title": "OutsideTenantFolderList",
         "description": "The targets outside the folder; ``all_tenants`` says how far the list goes."
+      },
+      "OverviewGroup": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed",
+            "description": "The target was deleted, but its nodes are still there."
+          },
+          "node_count": {
+            "type": "integer",
+            "title": "Node Count"
+          },
+          "asset_count": {
+            "type": "integer",
+            "title": "Asset Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "removed",
+          "node_count",
+          "asset_count"
+        ],
+        "title": "OverviewGroup",
+        "description": "One target, or the nodes without a target."
+      },
+      "OverviewGroups": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of",
+            "description": "When MEHO read the graph for this page."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "False when more rows follow this page."
+          },
+          "limit_reason": {
+            "type": "string",
+            "const": "page_limit",
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why rows are missing after this page; null when complete."
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Rows on all pages together. Exact."
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Send it back unchanged to get the next page; null when complete."
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewGroup"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "complete",
+          "limit_reason",
+          "total_count",
+          "returned_count",
+          "next_cursor",
+          "items"
+        ],
+        "title": "OverviewGroups",
+        "description": "One page of the groups, sorted by id."
+      },
+      "OverviewLink": {
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "A"
+          },
+          "b": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "B"
+          },
+          "link_count": {
+            "type": "integer",
+            "title": "Link Count",
+            "description": "All edges between the two groups."
+          },
+          "same_asset_count": {
+            "type": "integer",
+            "title": "Same Asset Count",
+            "description": "Node pairs that are one asset (`same-as`); a pair stated both ways is one."
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/LinkRelation"
+            },
+            "type": "array",
+            "title": "Relations",
+            "description": "The other edges."
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b",
+          "link_count",
+          "same_asset_count",
+          "relations"
+        ],
+        "title": "OverviewLink",
+        "description": "Everything that joins two groups. Two groups have at most one link."
+      },
+      "OverviewLinks": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of",
+            "description": "When MEHO read the graph for this page."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "False when more rows follow this page."
+          },
+          "limit_reason": {
+            "type": "string",
+            "const": "page_limit",
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why rows are missing after this page; null when complete."
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Rows on all pages together. Exact."
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Send it back unchanged to get the next page; null when complete."
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewLink"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "complete",
+          "limit_reason",
+          "total_count",
+          "returned_count",
+          "next_cursor",
+          "items"
+        ],
+        "title": "OverviewLinks",
+        "description": "One page of the links, sorted by the ids of the two groups."
+      },
+      "OverviewTotals": {
+        "properties": {
+          "targets": {
+            "type": "integer",
+            "title": "Targets",
+            "description": "Targets, without deleted ones."
+          },
+          "nodes": {
+            "type": "integer",
+            "title": "Nodes"
+          },
+          "assets": {
+            "type": "integer",
+            "title": "Assets",
+            "description": "Nodes, with those joined by `same-as` counted once."
+          }
+        },
+        "type": "object",
+        "required": [
+          "targets",
+          "nodes",
+          "assets"
+        ],
+        "title": "OverviewTotals",
+        "description": "Exact counts of everything the caller may see, on whatever page."
       },
       "PairAddonRequest": {
         "properties": {
@@ -51483,6 +51816,33 @@
         ],
         "title": "TopologyNode",
         "description": "One ``graph_node`` row reached during a traversal.\n\n``depth`` is the distance from the query root: the root itself is\ndepth ``0``, its immediate dependents/dependencies are depth ``1``,\ntransitive ones depth ``2``, and so on. ``via_edge_kind`` is the\n``graph_edge.kind`` of the edge used to reach this node, or\n``None`` for the root (which is reached by no edge). ``source``\nis ``'auto'`` (probe-derived) or ``'curated'`` (operator-seeded /\npromoted; #2536) \u2014 mirrors :attr:`TopologyEdge.source`.\n\n``parent_node_id`` / ``via_edge_id`` (#2538) are the chain\nprovenance: the ``graph_node.id`` the walk stepped from and the\n``graph_edge.id`` it walked to reach this node, both ``None`` on\nthe root row. They let a caller reconstruct the exact dependency\nchain from the flat closure list without follow-up edge lookups \u2014\nevery ``parent_node_id`` in a closure result is itself a row of\nthat result. Additive with ``None`` defaults so pre-#2538\nconstructors and payloads stay valid.\n\n``source_scope`` (#3739) is the stored ``graph_node.source_scope``:\n``global``, ``target:<uuid>``, ``legacy:<uuid>`` or ``None``.\n``scope_status`` is derived from it. ``unresolved`` means the row\nhas no scope yet and the reader does not know which source the\nname belongs to; it never falls back to the last target that saw\nthe row.\n\n``last_seen`` (#3760) is MEHO's own time, not the vendor's: the last\nrefresh that reported an ``auto`` node, or when an operator entered\na ``curated`` node (a later refresh that also observes it moves it\nforward). ``None`` means the latest refresh no longer reported the\nrow. ``via_edge_source`` / ``via_edge_last_seen``\nare the same facts for the edge walked to reach the node, and\n``via_relation_class`` is that edge's relation class (see\n:mod:`meho_backplane.topology.evidence`). All are ``None`` on the\nroot row."
+      },
+      "TopologyOverview": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/OverviewTotals"
+          },
+          "groups": {
+            "$ref": "#/components/schemas/OverviewGroups"
+          },
+          "links": {
+            "$ref": "#/components/schemas/OverviewLinks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "totals",
+          "groups",
+          "links"
+        ],
+        "title": "TopologyOverview",
+        "description": "The answer of ``GET /ui/topology/api/overview``."
       },
       "TopologyPath": {
         "properties": {

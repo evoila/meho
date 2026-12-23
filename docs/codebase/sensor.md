@@ -497,7 +497,9 @@ row, `op_id` `sensor.delete`, with the sensor's id and its settings under
 cadence, severity and the like). So a person can read later what was
 deleted and create it again; when the audit row cannot be written, the
 sensor stays. The copy holds no last value, no evidence and no result, and
-secret-named values in it are hidden. It lies in the tenant of the sensor,
+secrets in it (secret-named values including numbers, and inline secret
+patterns such as credential URLs or bearer tokens) are hidden. It lies in
+the tenant of the sensor,
 also when a platform admin of another tenant deletes it, and stays as long
 as the audit log. The audit row of the request itself comes on top.
 

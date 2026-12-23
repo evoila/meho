@@ -11,9 +11,10 @@ deleted and create it again. When the audit row cannot be written, the
 Sensor stays.
 
 The copy holds settings only: no last value, no evidence and no result.
-Secret-named values in it are replaced by a mark, as in the audit row of
-an edit. The row is written in the tenant of the Sensor, also when a
-platform admin of another tenant deletes it.
+Secrets in it — secret-named values (including numeric secrets) and inline
+secret patterns such as credential URLs or bearer tokens — are redacted
+before the row is written. The row is written in the tenant of the Sensor,
+also when a platform admin of another tenant deletes it.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor
 from meho_backplane.operations._audit import resolve_audit_session_id
+from meho_backplane.redaction.engine import redact
+from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
 from meho_backplane.session_store.audit import add_audit_row
 
@@ -57,10 +60,13 @@ _SETTINGS: Final[tuple[str, ...]] = (
 
 
 def _settings_of(row: Sensor) -> dict[str, Any]:
-    """The settings of *row* as JSON values, with secret-named values hidden."""
+    """The settings of *row* as JSON values, with secrets hidden."""
     settings: dict[str, Any] = {name: getattr(row, name) for name in _SETTINGS}
     settings["graph_node_id"] = str(row.graph_node_id) if row.graph_node_id else None
-    hidden: dict[str, Any] = scrub_secret_fields(settings)
+    scrubbed = scrub_secret_fields(settings, hide_numbers=True)
+    hidden = redact(scrubbed, get_default_policy()).redacted
+    if not isinstance(hidden, dict):
+        raise TypeError("redacted sensor settings must be a dict")
     return hidden
 
 

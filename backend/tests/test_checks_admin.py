@@ -21,6 +21,7 @@ middleware chain is exercised via :class:`fastapi.testclient.TestClient`.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -708,7 +709,20 @@ async def test_rest_delete_keeps_the_settings_in_the_audit_log(client: TestClien
 @pytest.mark.asyncio
 async def test_the_copy_of_a_deleted_sensor_hides_a_secret_value(client: TestClient) -> None:
     secret = "made-up-secret-4711"
-    sensor_id = await _seed_sensor_with_a_result(params={"password": secret, "folder": "a"})
+    numeric_password = 471199
+    nested_pin = 883321
+    dsn_secret = "dsn-secret-998877"
+    bearer_secret = "made-up-bearer-4711"
+    sensor_id = await _seed_sensor_with_a_result(
+        params={
+            "password": secret,
+            "api_key": numeric_password,
+            "nested": {"pin": nested_pin},
+            "url": f"https://admin:{dsn_secret}@db.example.com:5432/app",
+            "note": f"Bearer {bearer_secret}",
+            "folder": "a",
+        }
+    )
     key = make_rsa_keypair("kid-delete-secret")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
@@ -719,7 +733,17 @@ async def test_the_copy_of_a_deleted_sensor_hides_a_secret_value(client: TestCli
     assert row.payload["deleted_sensor"]["params"]["folder"] == "a"
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(AuditLog))).scalars().all()
-    assert all(secret not in str(audit.payload) for audit in rows)
+    forbidden = (
+        secret,
+        str(numeric_password),
+        str(nested_pin),
+        dsn_secret,
+        bearer_secret,
+    )
+    for audit in rows:
+        serialized = json.dumps(audit.payload)
+        for leak in forbidden:
+            assert leak not in serialized, f"leaked {leak!r} in {serialized}"
 
 
 @pytest.mark.asyncio
@@ -736,6 +760,52 @@ async def test_a_sensor_stays_when_its_copy_cannot_be_written(
     with pytest.raises(RuntimeError, match="cannot be written"):
         await delete_sensor(_person(_TENANT_A), _TENANT_A, sensor_id, route=_DELETE_ROUTE)
 
+    assert await SensorAdminService().get(_TENANT_A, sensor_id) is not None
+    assert await _deleted_copies() == []
+
+
+@pytest.mark.asyncio
+async def test_a_sensor_stays_when_the_delete_commit_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sensor_id = await _seed_sensor_with_a_result()
+    real_sessionmaker = get_sessionmaker()
+    executed_delete = False
+
+    class _FailingCommitSession:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        async def __aenter__(self) -> _FailingCommitSession:
+            await self._inner.__aenter__()
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+            return await self._inner.__aexit__(exc_type, exc, tb)
+
+        def add(self, instance: Any) -> None:
+            self._inner.add(instance)
+
+        async def scalar(self, statement: Any) -> Any:
+            return await self._inner.scalar(statement)
+
+        async def execute(self, statement: Any) -> Any:
+            nonlocal executed_delete
+            executed_delete = True
+            return await self._inner.execute(statement)
+
+        async def commit(self) -> None:
+            raise RuntimeError("commit failed after delete")
+
+    monkeypatch.setattr(
+        "meho_backplane.checks.sensor_delete.get_sessionmaker",
+        lambda: lambda: _FailingCommitSession(real_sessionmaker()),
+    )
+
+    with pytest.raises(RuntimeError, match="commit failed after delete"):
+        await delete_sensor(_person(_TENANT_A), _TENANT_A, sensor_id, route=_DELETE_ROUTE)
+
+    assert executed_delete
     assert await SensorAdminService().get(_TENANT_A, sensor_id) is not None
     assert await _deleted_copies() == []
 

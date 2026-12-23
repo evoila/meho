@@ -569,9 +569,10 @@ Do not turn on the emergency switch for this.
   admin, when another person asks for it.
 - Some operations need the Admin role from the person who runs them and
   from the person who approves them, for example registering or changing a
-  target, the topology writes, the space writes, the policy changes and
-  signing out a tool. A person with a lower role is refused when they run
-  one and when they approve one, also with break-glass on.
+  target, the topology writes, the space writes, the policy changes,
+  signing out a tool and changing an add-on's access to operations. A person
+  with a lower role is refused when they run one and when they approve one,
+  also with break-glass on.
 - In MEHO's own login realm, a change that can change the sign-in MEHO asks
   for before an approval never runs alone, also not for a platform admin
   with a fresh sign-in. It waits, and a platform admin approves it; that

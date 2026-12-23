@@ -5703,6 +5703,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>When MEHO refuses the params of a call, the answer no longer repeats a key name that the operation's schema does not declare. It shows the fixed mark <code>&lt;key&gt;</code> in its place, for example <code>undeclared property: &lt;key&gt;</code> or <code>$.labels.&lt;key&gt;</code>. A declared name still shows, also a nested one. The hint still lists the declared params.</td>
+<td>None. A script that read the refused key name from <code>validation_errors</code> compares the params it sent with the operation's schema now.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td><code>JWT_APPROVER_CLAIM_NAME</code>, <code>JWT_SELF_APPROVER_GROUP</code> and <code>CORPUS_REQUIRE_FILTERS</code> are gone. MEHO never read the first, and nothing read the last any more: a docs search always needs a collection. The old login group that MEHO reads as Operators is always <code>MEHO-SA-Operators</code>. A person's role comes from their login token, as before.</td>
 <td>Remove these variables from <code>extraEnv</code> if you set them.</td>
 </tr>

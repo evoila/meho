@@ -462,6 +462,16 @@ class AuditLog(Base):
             "tenant_id",
             postgresql_using="btree",
         ),
+        # The newest topology refresh of each target (estate status).
+        Index(
+            "audit_log_topology_refresh_idx",
+            "tenant_id",
+            "target_id",
+            "occurred_at",
+            postgresql_using="btree",
+            postgresql_where=sa.text("path = 'topology.refresh'"),
+            sqlite_where=sa.text("path = 'topology.refresh'"),
+        ),
         Index(
             "audit_log_target_id_idx",
             "target_id",

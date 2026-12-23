@@ -14,9 +14,9 @@ ships the umbrella :func:`build_router` that aggregates:
   detail + edit-in-place + delete, ``/ui/memory/tags`` autocomplete.
 * :mod:`~meho_backplane.ui.routes.connectors` -- the connectors
   surface (G10.3-T1 #873): ``/ui/connectors`` targets list
-  (sortable / filterable), ``/ui/connectors/<name>`` per-target
+  (sortable / filterable), ``/ui/connectors/target/<name>`` per-target
   detail (full row + fingerprint card + recent-ops SSE-live +
-  available-operations matrix), ``POST /ui/connectors/<name>/probe``
+  available-operations matrix), ``POST /ui/connectors/target/<name>/probe``
   tenant_admin re-probe.
 * :mod:`~meho_backplane.ui.routes.agents` -- the agents console
   surface (G10.8-T1 #1825): ``GET /ui/agents`` definitions list,
@@ -195,8 +195,8 @@ def build_router() -> APIRouter:
     sub-path; broadcast lands ``/ui/broadcast`` + ``/ui/broadcast/stream``,
     topology lands ``/ui/topology`` + ``/ui/topology/node/{id}``,
     memory lands ``/ui/memory`` + ``/ui/memory/{scope}/{slug}``,
-    connectors lands ``/ui/connectors`` + ``/ui/connectors/{name}`` +
-    ``POST /ui/connectors/{name}/probe``, kb lands ``/ui/kb`` +
+    connectors lands ``/ui/connectors`` + ``/ui/connectors/target/{name}`` +
+    ``POST /ui/connectors/target/{name}/probe``, kb lands ``/ui/kb`` +
     ``/ui/kb/{slug}`` (+ search / preview), and runbooks lands
     ``/ui/runbooks`` + ``/ui/runbooks/list`` + ``/ui/runbooks/{slug}``
     -- each owning its path. ``/ui/runbooks/list`` is registered before

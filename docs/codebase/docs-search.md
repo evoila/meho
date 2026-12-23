@@ -111,7 +111,7 @@ The transport. An async `httpx` client that screens the corpus URL
 (`https` + a public, allowlist-aware host) and then POSTs a search
 request to it carrying the deployment-configured corpus service
 credential (`settings.corpus_service_token`), bounded by
-`settings.corpus_timeout_seconds`. The URL and RFC 8707 audience are
+`CORPUS_CALL_TIMEOUT_SECONDS` (10 s, fixed in `auth/corpus.py`). The URL and RFC 8707 audience are
 optional overrides (`corpus_url=` / `audience=`); `None` falls back to
 the global `settings.corpus_url` / `settings.corpus_audience` — the
 seam the `corpus-http` backend uses to pass a per-collection endpoint
@@ -228,9 +228,8 @@ for search's `metadata_filters`). Each key is omitted when there is nothing
 to send, so with both gates off the body is exactly `{query, top_k}` (plus
 `audience`), the body the answer call sent before the gates were wired. Its
 own bound is
-`CORPUS_ANSWER_TIMEOUT_SECONDS` (default **60**; the search bound stays
-`CORPUS_TIMEOUT_SECONDS`, default 10), kept below any proxy read timeout in
-front of the corpus.
+`CORPUS_ANSWER_CALL_TIMEOUT_SECONDS` (**60 s**, fixed; the search bound is
+10 s). Keep the read timeout of any proxy in front of the corpus above it.
 
 Every corpus answer (search, answer, read, probe) is read within 8 MiB, on
 the wire and again after decoding. MEHO asks for `gzip` only and decodes
@@ -266,7 +265,7 @@ backend's read endpoint (`backend.ref["read"] = "upstream"`). It POSTs
 request keys, so there is no `audience` and no `scope` on a read. Same
 posture as `search_corpus`: the `https` + destination screen, the
 deployment's corpus service credential (never the operator JWT), the
-`CORPUS_TIMEOUT_SECONDS` bound, and the response body never echoed.
+10 s bound, and the response body never echoed.
 
 - **Caller header.** Every read carries `X-Meho-Caller` (`READ_CALLER_HEADER`)
   with `read_caller_id(operator)`: HMAC-SHA256 of the operator's subject,
@@ -1464,8 +1463,7 @@ read.
   contextvars into the `audit_log` row.
 - `meho_backplane.settings` — `corpus_url` / `corpus_audience` /
   `corpus_service_token` / `corpus_allowed_hosts` /
-  `corpus_timeout_seconds` (default 10) / `corpus_answer_timeout_seconds`
-  (default 60) / `keep_search_question_text`, and
+  `keep_search_question_text`, and
   `ui_session_encryption_key` for reads (`CORPUS_*` env vars, plus
   `KEEP_SEARCH_QUESTION_TEXT` and `UI_SESSION_ENCRYPTION_KEY`).
 

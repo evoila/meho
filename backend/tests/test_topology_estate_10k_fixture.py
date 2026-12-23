@@ -21,8 +21,8 @@ from sqlalchemy.exc import IntegrityError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphNode, is_valid_kind_slug
 from meho_backplane.settings import get_settings
+from meho_backplane.topology.health import load_estate_health
 from meho_backplane.topology.query import list_nodes
-from meho_backplane.ui.routes.topology.graph import _load_tenant_health_map
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 from tests.fixtures import topology_estate_10k as fixture
 
@@ -124,7 +124,7 @@ async def test_seeded_tenants_stay_apart_and_show_mixed_health(estate: fixture.E
         assert {n.id for n in listed} == {n["id"] for n in estate.named("default")}
         assert await list_nodes(session, _TENANT_A, name_contains="retired-host-") == []
 
-        health = await _load_tenant_health_map(session, _TENANT_A)
+        health = (await load_estate_health(session, _TENANT_A)).by_node
         assert set(health) <= {node["id"] for node in estate.nodes}
         states = Counter(h.effective_state for h in health.values())
         assert {"critical", "warning", "ok", "unknown", "none"} <= set(states)

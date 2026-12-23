@@ -386,9 +386,13 @@ first registers the full operations catalog and builds the search data,
 before it starts listening. A Pod that is `Running` but not `Ready` for
 some minutes is normal. Later starts take about 20 seconds.
 
-The install notes (`helm status meho -n meho`) print the Secret with
-OpenBao's unseal key, `meho-core-vault-unseal`. Copy the key to your own
-key store now. See [OpenBao unseal key](openbao-unseal-key.md).
+OpenBao keeps its unseal key in the Secret `meho-core-vault-unseal` and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy).
 
 ## Step 5: Check that it works
 
@@ -630,6 +634,7 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 
 **You now have a running MEHO and a logged-in operator.** Go on with
 [the setup page and the settings file](setup-page.md).
+Then [add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Notes for your platform
 

@@ -272,8 +272,6 @@ data:
   # (`503 ui_oauth_not_configured`) without touching `/api/*` or the CLI's
   # `KEYCLOAK_CLI_CLIENT_ID` device-code flow.
   UI_KEYCLOAK_CLIENT_ID: ""
-  KEYCLOAK_JWKS_CACHE_TTL_SECONDS: "300"
-  KEYCLOAK_JWT_LEEWAY_SECONDS: "30"
   # Emitted only for a Vault-backend install (Initiative #2227). A
   # GCP-native (`config.credentialBackend: gsm`) deploy leaves
   # `config.vaultAddr` empty and runs no Vault, so the key is omitted
@@ -282,7 +280,6 @@ data:
   VAULT_ADDR: "https://vault.test"
   VAULT_OIDC_ROLE: "meho-mcp"
   VAULT_OIDC_MOUNT_PATH: "jwt"
-  VAULT_TIMEOUT_SECONDS: "10.0"
   # Credential backend surface (Initiative #2227). `CREDENTIAL_BACKEND`
   # names the store a schemeless target `secret_ref` and the
   # `/api/v1/health` federation proof resolve through (`vault` default,
@@ -438,9 +435,6 @@ data:
   # the backplane does not start, so the render stops here. For a bring-up
   # before ingress and DNS exist, set a placeholder `config.backplaneUrl`.
   BACKPLANE_URL: "https://meho.test"
-  # #3997 — most output tokens the agent asks the model for in one answer.
-  # Rendered always; it only matters when the agent runtime is in use.
-  AGENT_MAX_OUTPUT_TOKENS: "4096"
   # G5.2-T1 (#623) — memory layer knobs. `userDefaultTtlDays` is consumed
   # by G5.2-T2 (#624) on `POST /api/v1/memory`; `expiryTickIntervalSeconds`
   # + `expiryEnabled` gate the in-process memory-expiry sweeper started
@@ -687,7 +681,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 55161c116e063917ef50b878c8b0e7b3d32fcb5b9982036fc8c9ee9e612d2a63
+        checksum/config: 1cf888e60256133ea93600bd34e35b910ba370a9476d147d218b2e64e97b9ccb
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -944,8 +938,6 @@ data:
   # (`503 ui_oauth_not_configured`) without touching `/api/*` or the CLI's
   # `KEYCLOAK_CLI_CLIENT_ID` device-code flow.
   UI_KEYCLOAK_CLIENT_ID: ""
-  KEYCLOAK_JWKS_CACHE_TTL_SECONDS: "300"
-  KEYCLOAK_JWT_LEEWAY_SECONDS: "30"
   # Emitted only for a Vault-backend install (Initiative #2227). A
   # GCP-native (`config.credentialBackend: gsm`) deploy leaves
   # `config.vaultAddr` empty and runs no Vault, so the key is omitted
@@ -954,7 +946,6 @@ data:
   VAULT_ADDR: "https://vault.test"
   VAULT_OIDC_ROLE: "meho-mcp"
   VAULT_OIDC_MOUNT_PATH: "jwt"
-  VAULT_TIMEOUT_SECONDS: "10.0"
   # Credential backend surface (Initiative #2227). `CREDENTIAL_BACKEND`
   # names the store a schemeless target `secret_ref` and the
   # `/api/v1/health` federation proof resolve through (`vault` default,
@@ -1110,9 +1101,6 @@ data:
   # the backplane does not start, so the render stops here. For a bring-up
   # before ingress and DNS exist, set a placeholder `config.backplaneUrl`.
   BACKPLANE_URL: "https://meho.test"
-  # #3997 — most output tokens the agent asks the model for in one answer.
-  # Rendered always; it only matters when the agent runtime is in use.
-  AGENT_MAX_OUTPUT_TOKENS: "4096"
   # G5.2-T1 (#623) — memory layer knobs. `userDefaultTtlDays` is consumed
   # by G5.2-T2 (#624) on `POST /api/v1/memory`; `expiryTickIntervalSeconds`
   # + `expiryEnabled` gate the in-process memory-expiry sweeper started

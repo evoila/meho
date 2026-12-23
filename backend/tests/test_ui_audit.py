@@ -118,12 +118,9 @@ def _ui_env(
     monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -252,8 +249,8 @@ def _client_with_session(session_id: uuid.UUID) -> TestClient:
         ("/ui/broadcast", "broadcast"),
         ("/ui/broadcast/event/abc", "broadcast"),
         ("/ui/connectors", "connectors"),
-        ("/ui/connectors/example-vault", "connectors"),
-        ("/ui/connectors/example-vault/probe", "connectors"),
+        ("/ui/connectors/target/example-vault", "connectors"),
+        ("/ui/connectors/target/example-vault/probe", "connectors"),
         ("/ui/kb", "kb"),
         ("/ui/kb/my-slug", "kb"),
         ("/ui/kb/my-slug/preview", "kb"),

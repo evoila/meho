@@ -24,18 +24,18 @@ re-probe); this module layers the **write** surface on top:
   list with the new row); a Pydantic ``ValidationError`` (port out of
   1-65535, empty name, ...) re-renders the modal with per-field error
   messages and HTTP 422.
-* **``GET /ui/connectors/{name}/edit``** -- HTMX-loaded edit modal,
+* **``GET /ui/connectors/target/{name}/edit``** -- HTMX-loaded edit modal,
   fields pre-populated server-side from the resolved target.
-* **``PATCH /ui/connectors/{name}``** -- submit handler. Builds a
+* **``PATCH /ui/connectors/target/{name}``** -- submit handler. Builds a
   :class:`~meho_backplane.targets.schemas.TargetUpdate` and delegates
   to :func:`~meho_backplane.api.v1.targets.update_target`.
-* **``GET /ui/connectors/{name}/delete``** -- HTMX-loaded delete-confirm
+* **``GET /ui/connectors/target/{name}/delete``** -- HTMX-loaded delete-confirm
   modal (G0.15-T10 #1218). Pre-checks the ``graph_node.target_id``
   cascade count so the modal surfaces the impact before the operator
   confirms. The same count drives the modal's submit URL to pre-set
   ``?force=true`` (mirroring the REST 409+``?force=true`` flow on
   :func:`~meho_backplane.api.v1.targets.delete_target`).
-* **``POST /ui/connectors/{name}/delete``** -- submit handler. Calls
+* **``POST /ui/connectors/target/{name}/delete``** -- submit handler. Calls
   :func:`~meho_backplane.api.v1.targets.delete_target` in-process so
   the UI delete and the REST delete share one cascade-count + soft-
   delete + audit code path. Success -> 204 + ``HX-Redirect: /ui/connectors``.
@@ -234,7 +234,7 @@ async def render_edit_modal(
 ) -> HTMLResponse:
     """Render the edit modal pre-populated from the resolved target.
 
-    Called by ``GET /ui/connectors/{name}/edit`` (tenant_admin-gated).
+    Called by ``GET /ui/connectors/target/{name}/edit`` (tenant_admin-gated).
     Resolves the target tenant-scoped via
     :func:`~meho_backplane.targets.resolver.resolve_target` (404 on a
     cross-tenant or unknown name, so an admin in tenant B can never
@@ -318,7 +318,7 @@ def _redirect_to_list() -> HTMLResponse:
 
 def target_page_path(name: str) -> str:
     """The web address of one target's own page; the name is one path segment."""
-    return f"/ui/connectors/{quote(name, safe='')}"
+    return f"/ui/connectors/target/{quote(name, safe='')}"
 
 
 def _redirect_to_target(path: str) -> HTMLResponse:
@@ -693,7 +693,7 @@ async def render_delete_modal(
 ) -> HTMLResponse:
     """Render the delete-confirm modal pre-checked against the cascade count.
 
-    G0.15-T10 #1218. Called by ``GET /ui/connectors/{name}/delete``
+    G0.15-T10 #1218. Called by ``GET /ui/connectors/target/{name}/delete``
     (tenant_admin-gated server-side). Resolves the target tenant-scoped
     via :func:`~meho_backplane.targets.resolver.resolve_target` (404 on
     cross-tenant / unknown -- the same gate the REST delete handler

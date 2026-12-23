@@ -28,7 +28,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.topology.explore import analyze_impact, inspect_node, search_nodes
-from meho_backplane.topology.health import compute_propagated_health, load_tenant_node_health
+from meho_backplane.topology.health import load_estate_health
 from meho_backplane.topology.identity import extract_node_identities, normalize_identity
 from meho_backplane.topology.observe import (
     clear_read_projectors_for_testing,
@@ -333,13 +333,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
             .scalars()
             .all()
         )
-        all_edges = list(
-            (await session.execute(select(GraphEdge).where(GraphEdge.tenant_id == tenant_id)))
-            .scalars()
-            .all()
-        )
-        hmap = await load_tenant_node_health(session, tenant_id, nodes=all_nodes)
-        compute_propagated_health(hmap, all_edges, {n.id: n.name for n in all_nodes})
+        hmap = (await load_estate_health(session, tenant_id)).by_node
         pay_node = next(n for n in all_nodes if n.name == "payments-db-01 (vm-501)")
         assert hmap[pay_node.id].propagated_state == "critical"
         assert "ds-nvme-01 (datastore-10)" in hmap[pay_node.id].propagated_from

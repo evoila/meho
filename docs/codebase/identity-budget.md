@@ -310,9 +310,11 @@ pre-check) that produces a `BudgetDecision`:
 
 ### Knobs
 
+The ratio at which a window flips to "downgrade tier" is 0.8
+(`BUDGET_DEGRADE_THRESHOLD` in `agent/limits.py`). It has no setting.
+
 | Setting | Default | Role |
 |---|---|---|
-| `AGENT_BUDGET_DEGRADE_THRESHOLD` | `0.8` | Ratio at which a window flips to "downgrade tier" |
 | `AGENT_RUNS_DISABLED_GLOBAL` | `false` | Hard global kill switch (refuse every run) |
 | `AGENT_RUNS_DISABLED_TENANTS` | `""` | Comma-separated tenant UUIDs refused |
 

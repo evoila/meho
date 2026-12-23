@@ -14,8 +14,8 @@ is stored. The caller gets ``invalid_params`` with one entry per bad spot.
 The answer holds the first ten entries and says how many it left out
 (``validation_errors_suppressed``). The preview of the call gives the same
 entries and the same count. An entry names the param by its path.
-It never holds the text itself, and a key name that holds the character is
-named by its place (``<key 2>``), so the answer can always be sent and
+It never holds the text itself, and a key name that the schema does not
+declare is one fixed mark (``<key>``), so the answer can always be sent and
 stored.
 
 Every other control character (a newline, a tab) passes: the database
@@ -24,12 +24,11 @@ stores them.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Final
 
-from meho_backplane.input_refusal import key_place
 from meho_backplane.operations._errors import _MAX_VALIDATION_ERRORS, _sanitize_free_text
-from meho_backplane.operations._param_errors import _key_step
+from meho_backplane.operations._param_errors import schema_path
 
 __all__ = [
     "MAX_ENTRIES",
@@ -92,7 +91,7 @@ def _bad_spots(params: object) -> Iterator[tuple[_Steps, bool]]:
         elif isinstance(node, Mapping):
             children: list[tuple[_Steps, object]] = []
             for key, item in node.items():
-                child = (*steps, key)
+                child = (*steps, str(key))
                 if isinstance(key, str) and _NUL in key:
                     children.append((child, _KEY_NAME))
                 children.append((child, item))
@@ -101,31 +100,9 @@ def _bad_spots(params: object) -> Iterator[tuple[_Steps, bool]]:
             stack.extend(reversed([((*steps, index), item) for index, item in enumerate(node)]))
 
 
-def _path(steps: _Steps, params: object, *, stored: bool, fields: Collection[str]) -> str:
-    """The JSON path of one spot (``$.spec.names[0]``), built like a schema error's path.
-
-    A key name with a NUL character is named by its place in its map. With
-    *stored* (the entries are stored), every key the caller sent is named
-    by its place, except a top-level name in *fields*.
-    """
-    path = "$"
-    node: Any = params
-    for depth, step in enumerate(steps):
-        if isinstance(node, Mapping):
-            key = str(step)
-            by_text = _NUL not in key and (not stored or (depth == 0 and key in fields))
-            path += _key_step(key) if by_text else "." + key_place(node, step)
-        else:
-            path += f"[{step}]"
-        node = node[step]
-    return path
-
-
 def nul_character_errors(
     params: object,
-    *,
-    stored: bool = False,
-    fields: Collection[str] = (),
+    schema: object = None,
 ) -> list[dict[str, Any]]:
     """The ``validation_errors`` entries for each NUL character in *params*; ``[]`` without one.
 
@@ -141,9 +118,9 @@ def nul_character_errors(
     ``validation_errors_suppressed``. The preview builds its answer with the
     same function (:func:`are_nul_character_errors` tells it when).
 
-    Pass *stored* and *fields* (the top-level names the schema declares)
-    as :func:`~meho_backplane.operations._validate.validate_params` gets
-    them, for entries that MEHO stores.
+    *schema* is the schema of the params. A key keeps its name only where
+    the schema declares it
+    (:func:`~meho_backplane.operations._param_errors.schema_path`).
     """
     entries: list[dict[str, Any]] = []
     counted = 0
@@ -154,7 +131,7 @@ def nul_character_errors(
         expected, remediation = _KEY_TEXT if is_key else _VALUE_TEXT
         entries.append(
             {
-                "path": _sanitize_free_text(_path(steps, params, stored=stored, fields=fields)),
+                "path": _sanitize_free_text(schema_path(steps, schema)),
                 "validator": NUL_CHARACTER_VALIDATOR,
                 "expected": expected,
                 "remediation": remediation,

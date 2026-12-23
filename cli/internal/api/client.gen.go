@@ -390,6 +390,16 @@ const (
 	DashboardUpdateNotifyMinStateDegraded DashboardUpdateNotifyMinState = "degraded"
 )
 
+// Defines values for DiscoveryStatusState.
+const (
+	DiscoveryStatusStateFresh         DiscoveryStatusState = "fresh"
+	DiscoveryStatusStateNever         DiscoveryStatusState = "never"
+	DiscoveryStatusStateNotApplicable DiscoveryStatusState = "not_applicable"
+	DiscoveryStatusStateRemoved       DiscoveryStatusState = "removed"
+	DiscoveryStatusStateSkipped       DiscoveryStatusState = "skipped"
+	DiscoveryStatusStateStale         DiscoveryStatusState = "stale"
+)
+
 // Defines values for DocsChunkScoreKind.
 const (
 	DocsChunkScoreKindDistance   DocsChunkScoreKind = "distance"
@@ -524,6 +534,22 @@ const (
 	FirstStartLineStatusOk      FirstStartLineStatus = "ok"
 	FirstStartLineStatusSkipped FirstStartLineStatus = "skipped"
 	FirstStartLineStatusWarn    FirstStartLineStatus = "warn"
+)
+
+// Defines values for FocusEdgeRelationClass.
+const (
+	FocusEdgeRelationClassContainment FocusEdgeRelationClass = "containment"
+	FocusEdgeRelationClassDependency  FocusEdgeRelationClass = "dependency"
+	FocusEdgeRelationClassPlacement   FocusEdgeRelationClass = "placement"
+	FocusEdgeRelationClassUnknown     FocusEdgeRelationClass = "unknown"
+)
+
+// Defines values for FocusSideLimitReason.
+const (
+	FocusSideLimitReasonEdgeLimit FocusSideLimitReason = "edge_limit"
+	FocusSideLimitReasonHopLimit  FocusSideLimitReason = "hop_limit"
+	FocusSideLimitReasonNodeLimit FocusSideLimitReason = "node_limit"
+	FocusSideLimitReasonTimeLimit FocusSideLimitReason = "time_limit"
 )
 
 // Defines values for GatewayResultBodyOutcome.
@@ -676,6 +702,29 @@ const (
 	MemoryScopeUser       MemoryScope = "user"
 	MemoryScopeUserTarget MemoryScope = "user-target"
 	MemoryScopeUserTenant MemoryScope = "user-tenant"
+)
+
+// Defines values for NodeStatusFreshness.
+const (
+	NodeStatusFreshnessAsserted       NodeStatusFreshness = "asserted"
+	NodeStatusFreshnessObserved       NodeStatusFreshness = "observed"
+	NodeStatusFreshnessOldObservation NodeStatusFreshness = "old_observation"
+	NodeStatusFreshnessStale          NodeStatusFreshness = "stale"
+)
+
+// Defines values for NodeStatusImpact.
+const (
+	NodeStatusImpactCritical NodeStatusImpact = "critical"
+	NodeStatusImpactWarning  NodeStatusImpact = "warning"
+)
+
+// Defines values for NodeStatusStatus.
+const (
+	NodeStatusStatusCritical    NodeStatusStatus = "critical"
+	NodeStatusStatusHealthy     NodeStatusStatus = "healthy"
+	NodeStatusStatusUnknown     NodeStatusStatus = "unknown"
+	NodeStatusStatusUnmonitored NodeStatusStatus = "unmonitored"
+	NodeStatusStatusWarning     NodeStatusStatus = "warning"
 )
 
 // Defines values for OperationAttributesAnswerCredential.
@@ -1137,6 +1186,19 @@ const (
 	TopologyExpansionLimitReasonPageLimit TopologyExpansionLimitReason = "page_limit"
 )
 
+// Defines values for TopologyFocusDirection.
+const (
+	TopologyFocusDirectionBoth       TopologyFocusDirection = "both"
+	TopologyFocusDirectionDownstream TopologyFocusDirection = "downstream"
+	TopologyFocusDirectionUpstream   TopologyFocusDirection = "upstream"
+)
+
+// Defines values for TopologyFocusMode.
+const (
+	TopologyFocusModeBlastRadius  TopologyFocusMode = "blast_radius"
+	TopologyFocusModeDependencies TopologyFocusMode = "dependencies"
+)
+
 // Defines values for TopologyNodeScopeStatus.
 const (
 	TopologyNodeScopeStatusGlobal     TopologyNodeScopeStatus = "global"
@@ -1432,6 +1494,19 @@ const (
 	RunbooksRunsUiRunbooksRunsGetParamsStatusAbandoned  RunbooksRunsUiRunbooksRunsGetParamsStatus = "abandoned"
 	RunbooksRunsUiRunbooksRunsGetParamsStatusCompleted  RunbooksRunsUiRunbooksRunsGetParamsStatus = "completed"
 	RunbooksRunsUiRunbooksRunsGetParamsStatusInProgress RunbooksRunsUiRunbooksRunsGetParamsStatus = "in_progress"
+)
+
+// Defines values for UiTopologyFocusUiTopologyApiFocusGetParamsMode.
+const (
+	UiTopologyFocusUiTopologyApiFocusGetParamsModeBlastRadius  UiTopologyFocusUiTopologyApiFocusGetParamsMode = "blast_radius"
+	UiTopologyFocusUiTopologyApiFocusGetParamsModeDependencies UiTopologyFocusUiTopologyApiFocusGetParamsMode = "dependencies"
+)
+
+// Defines values for UiTopologyFocusUiTopologyApiFocusGetParamsDirection.
+const (
+	UiTopologyFocusUiTopologyApiFocusGetParamsDirectionBoth       UiTopologyFocusUiTopologyApiFocusGetParamsDirection = "both"
+	UiTopologyFocusUiTopologyApiFocusGetParamsDirectionDownstream UiTopologyFocusUiTopologyApiFocusGetParamsDirection = "downstream"
+	UiTopologyFocusUiTopologyApiFocusGetParamsDirectionUpstream   UiTopologyFocusUiTopologyApiFocusGetParamsDirection = "upstream"
 )
 
 // AbortRunRequest Request body for “meho_runbook_abort“ -- terminate the run mid-flight.
@@ -3779,8 +3854,8 @@ type BodyUiConnectorsCreateSubmitUiConnectorsCreatePost struct {
 	VpnRequired *bool             `json:"vpn_required,omitempty"`
 }
 
-// BodyUiConnectorsEditSubmitUiConnectorsNamePatch defines model for Body_ui_connectors_edit_submit_ui_connectors__name__patch.
-type BodyUiConnectorsEditSubmitUiConnectorsNamePatch struct {
+// BodyUiConnectorsEditSubmitUiConnectorsTargetNamePatch defines model for Body_ui_connectors_edit_submit_ui_connectors_target__name__patch.
+type BodyUiConnectorsEditSubmitUiConnectorsTargetNamePatch struct {
 	Aliases         *string `json:"aliases"`
 	AuthModel       *string `json:"auth_model,omitempty"`
 	Host            *string `json:"host,omitempty"`
@@ -3820,8 +3895,8 @@ type BodyUiConnectorsEditSubmitUiConnectorsNamePatch struct {
 	VpnRequired *bool             `json:"vpn_required,omitempty"`
 }
 
-// BodyUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost defines model for Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post.
-type BodyUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost struct {
+// BodyUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPost defines model for Body_ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post.
+type BodyUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPost struct {
 	// SessionCtx Per-request session identity exposed on ``request.state``.
 	//
 	// Frozen so a route handler that stashes the context on a logger
@@ -3851,8 +3926,8 @@ type BodyUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost struct {
 	TargetId   *string           `json:"target_id,omitempty"`
 }
 
-// BodyUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost defines model for Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post.
-type BodyUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost struct {
+// BodyUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPost defines model for Body_ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post.
+type BodyUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPost struct {
 	Reason   *string `json:"reason,omitempty"`
 	TargetId *string `json:"target_id,omitempty"`
 }
@@ -4000,8 +4075,8 @@ type BodyUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdReviewOperatio
 	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
 }
 
-// BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost defines model for Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post.
-type BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost struct {
+// BodyUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPost defines model for Body_ui_connectors_test_connection_ui_connectors_target__name__test_connection_post.
+type BodyUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPost struct {
 	OpId *string `json:"op_id,omitempty"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
@@ -6371,6 +6446,28 @@ type DiscardTemplateResponse struct {
 	Version int    `json:"version"`
 }
 
+// DiscoveryCounts The tenant's targets (without deleted ones) by discovery state.
+type DiscoveryCounts struct {
+	Fresh           int        `json:"fresh"`
+	Never           int        `json:"never"`
+	OldestSuccessAt *time.Time `json:"oldest_success_at"`
+	Skipped         int        `json:"skipped"`
+	Stale           int        `json:"stale"`
+	Targets         int        `json:"targets"`
+}
+
+// DiscoveryStatus When MEHO last read one target.
+type DiscoveryStatus struct {
+	LastRunAt *time.Time `json:"last_run_at"`
+
+	// LastSuccessAt Not set for ``never`` and ``skipped``.
+	LastSuccessAt *time.Time           `json:"last_success_at"`
+	State         DiscoveryStatusState `json:"state"`
+}
+
+// DiscoveryStatusState defines model for DiscoveryStatus.State.
+type DiscoveryStatusState string
+
 // DocCollection Full read shape — maps 1:1 to the “doc_collections“ table.
 //
 // Frozen so callers can stash instances in request state or structured
@@ -6960,6 +7057,18 @@ type EqualsCompare_Value struct {
 	union json.RawMessage
 }
 
+// EstateStatus The whole tenant.
+type EstateStatus struct {
+	// Discovery The tenant's targets (without deleted ones) by discovery state.
+	Discovery DiscoveryCounts `json:"discovery"`
+
+	// Health Live nodes by what their own sensors say; the five states add up to ``nodes``.
+	Health HealthCounts `json:"health"`
+
+	// Sensors Every sensor of the tenant, and how many give no usable answer.
+	Sensors SensorCounts `json:"sensors"`
+}
+
 // EventIngestResponse Accepted (“202“) or deduplicated (“200“) acknowledgement.
 //
 // “event_id“ is the “event_outbox“ row id the delivery landed on (the
@@ -7383,6 +7492,62 @@ type FirstStartResponse struct {
 	Ok     bool             `json:"ok"`
 }
 
+// FocusEdge One live edge between two listed nodes. `from` depends on `to`.
+type FocusEdge struct {
+	FromNodeId    openapi_types.UUID     `json:"from_node_id"`
+	Id            openapi_types.UUID     `json:"id"`
+	Kind          string                 `json:"kind"`
+	RelationClass FocusEdgeRelationClass `json:"relation_class"`
+	ToNodeId      openapi_types.UUID     `json:"to_node_id"`
+}
+
+// FocusEdgeRelationClass defines model for FocusEdge.RelationClass.
+type FocusEdgeRelationClass string
+
+// FocusNode The root, or one node on one side or on both.
+type FocusNode struct {
+	// Downstream How the walk of one side came to a node.
+	Downstream FocusReach         `json:"downstream"`
+	Id         openapi_types.UUID `json:"id"`
+	Kind       string             `json:"kind"`
+	Name       string             `json:"name"`
+
+	// TargetId Null when the node is on no target.
+	TargetId   *openapi_types.UUID `json:"target_id"`
+	TargetName *string             `json:"target_name"`
+
+	// Upstream How the walk of one side came to a node.
+	Upstream FocusReach `json:"upstream"`
+}
+
+// FocusReach How the walk of one side came to a node.
+type FocusReach struct {
+	// Explanation The chain of edges between the root and this node, as a sentence. It says what the graph holds, not that a failure happened.
+	Explanation string `json:"explanation"`
+
+	// Hops The smallest number of edges from the root.
+	Hops      int                `json:"hops"`
+	ViaEdgeId openapi_types.UUID `json:"via_edge_id"`
+
+	// ViaNodeId The node one hop nearer to the root.
+	ViaNodeId openapi_types.UUID `json:"via_node_id"`
+}
+
+// FocusSide Whether one side is all there is.
+type FocusSide struct {
+	// Complete True when nothing is left out. With `returned_count` 0 it means that there is nothing on this side.
+	Complete bool `json:"complete"`
+
+	// LimitReason Why `complete` is false.
+	LimitReason *FocusSideLimitReason `json:"limit_reason"`
+
+	// ReturnedCount Nodes of this side in the answer.
+	ReturnedCount int `json:"returned_count"`
+}
+
+// FocusSideLimitReason Why `complete` is false.
+type FocusSideLimitReason string
+
 // ForkInfo Surfaced by “meho_runbook_edit_template“ when editing a published template forks.
 //
 // Editing a *published* template cannot mutate it in place (published
@@ -7509,6 +7674,27 @@ type GroupSafetyDistribution struct {
 	Safe                  *int `json:"safe,omitempty"`
 }
 
+// GroupStatus One group the caller asked for.
+type GroupStatus struct {
+	// Discovery When MEHO last read one target.
+	Discovery DiscoveryStatus `json:"discovery"`
+
+	// Health Live nodes by what their own sensors say; the five states add up to ``nodes``.
+	Health HealthCounts   `json:"health"`
+	Id     GroupStatus_Id `json:"id"`
+}
+
+// GroupStatusId0 defines model for .
+type GroupStatusId0 = openapi_types.UUID
+
+// GroupStatusId1 defines model for .
+type GroupStatusId1 = string
+
+// GroupStatus_Id defines model for GroupStatus.Id.
+type GroupStatus_Id struct {
+	union json.RawMessage
+}
+
 // GroupSummaryModel Pydantic projection of
 // :class:`~meho_backplane.operations.ingest.llm_groups.GroupSummary`.
 //
@@ -7547,6 +7733,25 @@ type GroupingResultModel struct {
 // HTTPValidationError defines model for HTTPValidationError.
 type HTTPValidationError struct {
 	Detail *[]ValidationError `json:"detail,omitempty"`
+}
+
+// HealthCounts Live nodes by what their own sensors say; the five states add up to “nodes“.
+type HealthCounts struct {
+	Critical int `json:"critical"`
+	Healthy  int `json:"healthy"`
+
+	// ImpactedCritical Nodes with no failure of their own that depend on a critical node.
+	ImpactedCritical int `json:"impacted_critical"`
+
+	// ImpactedWarning Nodes with no failure of their own that depend on a node with a warning.
+	ImpactedWarning int `json:"impacted_warning"`
+	Nodes           int `json:"nodes"`
+
+	// OldObservations Discovered nodes MEHO last saw more than two refresh cycles ago.
+	OldObservations int `json:"old_observations"`
+	Unknown         int `json:"unknown"`
+	Unmonitored     int `json:"unmonitored"`
+	Warning         int `json:"warning"`
 }
 
 // HealthResponse “GET /api/v1/health“ response body.
@@ -8991,6 +9196,29 @@ type NextStepRequest struct {
 type NextStepRequest_VerifyResponse struct {
 	union json.RawMessage
 }
+
+// NodeStatus One node the caller asked for.
+type NodeStatus struct {
+	FailingCount int                 `json:"failing_count"`
+	Freshness    NodeStatusFreshness `json:"freshness"`
+	Id           openapi_types.UUID  `json:"id"`
+
+	// Impact The worst failure that reaches the node from what it depends on.
+	Impact      *NodeStatusImpact `json:"impact"`
+	ImpactFrom  []string          `json:"impact_from"`
+	LastSeen    time.Time         `json:"last_seen"`
+	SensorCount int               `json:"sensor_count"`
+	Status      NodeStatusStatus  `json:"status"`
+}
+
+// NodeStatusFreshness defines model for NodeStatus.Freshness.
+type NodeStatusFreshness string
+
+// NodeStatusImpact The worst failure that reaches the node from what it depends on.
+type NodeStatusImpact string
+
+// NodeStatusStatus defines model for NodeStatus.Status.
+type NodeStatusStatus string
 
 // OpAllowlistEntry One “(method, path)“ an ingested connector's op set is closed to.
 //
@@ -11863,6 +12091,23 @@ type SensorConnectorFit struct {
 	Warning             *string `json:"warning"`
 }
 
+// SensorCounts Every sensor of the tenant, and how many give no usable answer.
+type SensorCounts struct {
+	// Late The next run is overdue.
+	Late int `json:"late"`
+
+	// NoAnswer The last result is unknown, and the sensor is not late.
+	NoAnswer int `json:"no_answer"`
+
+	// NotOnMap On no live node, so no node shows their state.
+	NotOnMap int `json:"not_on_map"`
+	Paused   int `json:"paused"`
+
+	// Skipped The last run was skipped.
+	Skipped int `json:"skipped"`
+	Total   int `json:"total"`
+}
+
 // SensorCreate Request body for “POST /api/v1/sensors“.
 //
 // Discriminated by *cadence_kind*: exactly one of “interval_seconds“
@@ -13611,6 +13856,36 @@ type TopologyExpansion_Group struct {
 // TopologyExpansionLimitReason Why `complete` is false.
 type TopologyExpansionLimitReason string
 
+// TopologyFocus The graph around one node, up to a number of hops.
+type TopologyFocus struct {
+	Direction TopologyFocusDirection `json:"direction"`
+
+	// Downstream Whether one side is all there is.
+	Downstream FocusSide         `json:"downstream"`
+	Edges      []FocusEdge       `json:"edges"`
+	Hops       int               `json:"hops"`
+	Mode       TopologyFocusMode `json:"mode"`
+
+	// Nodes The root first, then the nearest nodes.
+	Nodes []FocusNode `json:"nodes"`
+
+	// Relations Only edges of these kinds were followed. Null is every kind.
+	Relations *[]string          `json:"relations"`
+	RootId    openapi_types.UUID `json:"root_id"`
+
+	// RootInLoop The walk came back to the root: it depends on itself. False says so only for the part of the graph in this answer.
+	RootInLoop bool `json:"root_in_loop"`
+
+	// Upstream Whether one side is all there is.
+	Upstream FocusSide `json:"upstream"`
+}
+
+// TopologyFocusDirection defines model for TopologyFocus.Direction.
+type TopologyFocusDirection string
+
+// TopologyFocusMode defines model for TopologyFocus.Mode.
+type TopologyFocusMode string
+
 // TopologyHistoryEntry One row of the per-resource history walk (G9.3-T3).
 //
 // Task #859 ships the operator surface “meho topology history
@@ -13760,6 +14035,33 @@ type TopologyPath struct {
 
 // TopologyPathDirection defines model for TopologyPath.Direction.
 type TopologyPathDirection string
+
+// TopologyStatus The answer of “GET /ui/topology/api/status“.
+type TopologyStatus struct {
+	AsOf time.Time `json:"as_of"`
+
+	// Estate The whole tenant.
+	Estate EstateStatus  `json:"estate"`
+	Groups []GroupStatus `json:"groups"`
+
+	// MissingGroups Asked for, but not a group of this tenant.
+	MissingGroups []TopologyStatus_MissingGroups_Item `json:"missing_groups"`
+
+	// MissingNodes Asked for, but not a live node of this tenant.
+	MissingNodes []openapi_types.UUID `json:"missing_nodes"`
+	Nodes        []NodeStatus         `json:"nodes"`
+}
+
+// TopologyStatusMissingGroups0 defines model for .
+type TopologyStatusMissingGroups0 = openapi_types.UUID
+
+// TopologyStatusMissingGroups1 defines model for .
+type TopologyStatusMissingGroups1 = string
+
+// TopologyStatus_MissingGroups_Item defines model for TopologyStatus.missing_groups.Item.
+type TopologyStatus_MissingGroups_Item struct {
+	union json.RawMessage
+}
 
 // TopologyTimelineEntry One row of the topology timeline (G9.3-T5).
 //
@@ -15971,11 +16273,13 @@ type ApprovalsInOrderPlanUiApprovalsInOrderGetParams struct {
 
 // ApprovalsHistoryUiApprovalsListGetParams defines parameters for ApprovalsHistoryUiApprovalsListGet.
 type ApprovalsHistoryUiApprovalsListGetParams struct {
-	Tab     *string `form:"tab,omitempty" json:"tab,omitempty"`
-	WorkRef *string `form:"work_ref,omitempty" json:"work_ref,omitempty"`
-	Offset  *int    `form:"offset,omitempty" json:"offset,omitempty"`
-	Partial *string `form:"partial,omitempty" json:"partial,omitempty"`
-	Order   *string `form:"order,omitempty" json:"order,omitempty"`
+	Tab     *string    `form:"tab,omitempty" json:"tab,omitempty"`
+	WorkRef *string    `form:"work_ref,omitempty" json:"work_ref,omitempty"`
+	Offset  *int       `form:"offset,omitempty" json:"offset,omitempty"`
+	Partial *string    `form:"partial,omitempty" json:"partial,omitempty"`
+	Order   *string    `form:"order,omitempty" json:"order,omitempty"`
+	Shown   *int       `form:"shown,omitempty" json:"shown,omitempty"`
+	Since   *time.Time `form:"since,omitempty" json:"since,omitempty"`
 }
 
 // ApprovalScriptPageUiApprovalsRequestIdScriptGetParams defines parameters for ApprovalScriptPageUiApprovalsRequestIdScriptGet.
@@ -16180,14 +16484,14 @@ type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams struct 
 	DeclaredPort    *string `form:"declared_port,omitempty" json:"declared_port,omitempty"`
 }
 
-// UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams defines parameters for UiConnectorsCredentialCardUiConnectorsNameCredentialGet.
-type UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams struct {
+// UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetParams defines parameters for UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGet.
+type UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetParams struct {
 	Approval *string `form:"approval,omitempty" json:"approval,omitempty"`
 	Seen     *string `form:"seen,omitempty" json:"seen,omitempty"`
 }
 
-// UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams defines parameters for UiConnectorsDeleteSubmitUiConnectorsNameDeletePost.
-type UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams struct {
+// UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams defines parameters for UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePost.
+type UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams struct {
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 }
 
@@ -16418,6 +16722,28 @@ type UiTopologyExpandUiTopologyApiExpandGetParamsGroup0 = openapi_types.UUID
 // UiTopologyExpandUiTopologyApiExpandGetParamsGroup1 defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
 type UiTopologyExpandUiTopologyApiExpandGetParamsGroup1 = string
 
+// UiTopologyFocusUiTopologyApiFocusGetParams defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
+type UiTopologyFocusUiTopologyApiFocusGetParams struct {
+	// Node Id of the node to start at.
+	Node openapi_types.UUID `form:"node" json:"node"`
+
+	// Mode `blast_radius` looks downstream, `dependencies` upstream.
+	Mode UiTopologyFocusUiTopologyApiFocusGetParamsMode `form:"mode" json:"mode"`
+
+	// Direction Names the side itself, whatever the mode.
+	Direction *UiTopologyFocusUiTopologyApiFocusGetParamsDirection `form:"direction,omitempty" json:"direction,omitempty"`
+	Hops      *int                                                 `form:"hops,omitempty" json:"hops,omitempty"`
+
+	// Relation Follow only edges of this kind. Repeat it for more kinds.
+	Relation *[]string `form:"relation,omitempty" json:"relation,omitempty"`
+}
+
+// UiTopologyFocusUiTopologyApiFocusGetParamsMode defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
+type UiTopologyFocusUiTopologyApiFocusGetParamsMode string
+
+// UiTopologyFocusUiTopologyApiFocusGetParamsDirection defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
+type UiTopologyFocusUiTopologyApiFocusGetParamsDirection string
+
 // UiTopologyOverviewUiTopologyApiOverviewGetParams defines parameters for UiTopologyOverviewUiTopologyApiOverviewGet.
 type UiTopologyOverviewUiTopologyApiOverviewGetParams struct {
 	// GroupsCursor `groups.next_cursor` of the answer before.
@@ -16425,6 +16751,23 @@ type UiTopologyOverviewUiTopologyApiOverviewGetParams struct {
 
 	// LinksCursor `links.next_cursor` of the answer before.
 	LinksCursor *string `form:"links_cursor,omitempty" json:"links_cursor,omitempty"`
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetParams defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParams struct {
+	Node  *[]openapi_types.UUID                                      `form:"node,omitempty" json:"node,omitempty"`
+	Group *[]UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item `form:"group,omitempty" json:"group,omitempty"`
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetParamsGroup0 defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParamsGroup0 = openapi_types.UUID
+
+// UiTopologyStatusUiTopologyApiStatusGetParamsGroup1 defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParamsGroup1 = string
+
+// UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item struct {
+	union json.RawMessage
 }
 
 // DiffUiTopologyDiffGetParams defines parameters for DiffUiTopologyDiffGet.
@@ -16941,29 +17284,29 @@ type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBod
 // UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody defines body for UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet for application/json ContentType.
 type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody = UISessionContext
 
-// UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody defines body for UiConnectorsEditSubmitUiConnectorsNamePatch for application/x-www-form-urlencoded ContentType.
-type UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody = BodyUiConnectorsEditSubmitUiConnectorsNamePatch
+// UiConnectorsEditSubmitUiConnectorsTargetNamePatchFormdataRequestBody defines body for UiConnectorsEditSubmitUiConnectorsTargetNamePatch for application/x-www-form-urlencoded ContentType.
+type UiConnectorsEditSubmitUiConnectorsTargetNamePatchFormdataRequestBody = BodyUiConnectorsEditSubmitUiConnectorsTargetNamePatch
 
-// UiConnectorsDeleteModalUiConnectorsNameDeleteGetJSONRequestBody defines body for UiConnectorsDeleteModalUiConnectorsNameDeleteGet for application/json ContentType.
-type UiConnectorsDeleteModalUiConnectorsNameDeleteGetJSONRequestBody = UISessionContext
+// UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetJSONRequestBody defines body for UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGet for application/json ContentType.
+type UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetJSONRequestBody = UISessionContext
 
-// UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody defines body for UiConnectorsDeleteSubmitUiConnectorsNameDeletePost for application/json ContentType.
-type UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody = UISessionContext
+// UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostJSONRequestBody defines body for UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePost for application/json ContentType.
+type UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostJSONRequestBody = UISessionContext
 
-// UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody defines body for UiConnectorsEditModalUiConnectorsNameEditGet for application/json ContentType.
-type UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody = UISessionContext
+// UiConnectorsEditModalUiConnectorsTargetNameEditGetJSONRequestBody defines body for UiConnectorsEditModalUiConnectorsTargetNameEditGet for application/json ContentType.
+type UiConnectorsEditModalUiConnectorsTargetNameEditGetJSONRequestBody = UISessionContext
 
-// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody defines body for UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost for application/x-www-form-urlencoded ContentType.
-type UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody = BodyUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost
+// UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostFormdataRequestBody defines body for UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPost for application/x-www-form-urlencoded ContentType.
+type UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostFormdataRequestBody = BodyUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPost
 
-// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody defines body for UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost for application/x-www-form-urlencoded ContentType.
-type UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody = BodyUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost
+// UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostFormdataRequestBody defines body for UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPost for application/x-www-form-urlencoded ContentType.
+type UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostFormdataRequestBody = BodyUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPost
 
-// UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody defines body for UiConnectorsReprobeUiConnectorsNameProbePost for application/json ContentType.
-type UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody = UISessionContext
+// UiConnectorsReprobeUiConnectorsTargetNameProbePostJSONRequestBody defines body for UiConnectorsReprobeUiConnectorsTargetNameProbePost for application/json ContentType.
+type UiConnectorsReprobeUiConnectorsTargetNameProbePostJSONRequestBody = UISessionContext
 
-// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody defines body for UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost for application/x-www-form-urlencoded ContentType.
-type UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody = BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost
+// UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostFormdataRequestBody defines body for UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPost for application/x-www-form-urlencoded ContentType.
+type UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostFormdataRequestBody = BodyUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPost
 
 // UiConventionsCreateSubmitUiConventionsCreatePostFormdataRequestBody defines body for UiConventionsCreateSubmitUiConventionsCreatePost for application/x-www-form-urlencoded ContentType.
 type UiConventionsCreateSubmitUiConventionsCreatePostFormdataRequestBody = BodyUiConventionsCreateSubmitUiConventionsCreatePost
@@ -18053,6 +18396,68 @@ func (t EqualsCompare_Value) MarshalJSON() ([]byte, error) {
 }
 
 func (t *EqualsCompare_Value) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsGroupStatusId0 returns the union data inside the GroupStatus_Id as a GroupStatusId0
+func (t GroupStatus_Id) AsGroupStatusId0() (GroupStatusId0, error) {
+	var body GroupStatusId0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupStatusId0 overwrites any union data inside the GroupStatus_Id as the provided GroupStatusId0
+func (t *GroupStatus_Id) FromGroupStatusId0(v GroupStatusId0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupStatusId0 performs a merge with any union data inside the GroupStatus_Id, using the provided GroupStatusId0
+func (t *GroupStatus_Id) MergeGroupStatusId0(v GroupStatusId0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsGroupStatusId1 returns the union data inside the GroupStatus_Id as a GroupStatusId1
+func (t GroupStatus_Id) AsGroupStatusId1() (GroupStatusId1, error) {
+	var body GroupStatusId1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupStatusId1 overwrites any union data inside the GroupStatus_Id as the provided GroupStatusId1
+func (t *GroupStatus_Id) FromGroupStatusId1(v GroupStatusId1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupStatusId1 performs a merge with any union data inside the GroupStatus_Id, using the provided GroupStatusId1
+func (t *GroupStatus_Id) MergeGroupStatusId1(v GroupStatusId1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t GroupStatus_Id) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *GroupStatus_Id) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -19320,6 +19725,68 @@ func (t TopologyExpansion_Group) MarshalJSON() ([]byte, error) {
 }
 
 func (t *TopologyExpansion_Group) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsTopologyStatusMissingGroups0 returns the union data inside the TopologyStatus_MissingGroups_Item as a TopologyStatusMissingGroups0
+func (t TopologyStatus_MissingGroups_Item) AsTopologyStatusMissingGroups0() (TopologyStatusMissingGroups0, error) {
+	var body TopologyStatusMissingGroups0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyStatusMissingGroups0 overwrites any union data inside the TopologyStatus_MissingGroups_Item as the provided TopologyStatusMissingGroups0
+func (t *TopologyStatus_MissingGroups_Item) FromTopologyStatusMissingGroups0(v TopologyStatusMissingGroups0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyStatusMissingGroups0 performs a merge with any union data inside the TopologyStatus_MissingGroups_Item, using the provided TopologyStatusMissingGroups0
+func (t *TopologyStatus_MissingGroups_Item) MergeTopologyStatusMissingGroups0(v TopologyStatusMissingGroups0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTopologyStatusMissingGroups1 returns the union data inside the TopologyStatus_MissingGroups_Item as a TopologyStatusMissingGroups1
+func (t TopologyStatus_MissingGroups_Item) AsTopologyStatusMissingGroups1() (TopologyStatusMissingGroups1, error) {
+	var body TopologyStatusMissingGroups1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyStatusMissingGroups1 overwrites any union data inside the TopologyStatus_MissingGroups_Item as the provided TopologyStatusMissingGroups1
+func (t *TopologyStatus_MissingGroups_Item) FromTopologyStatusMissingGroups1(v TopologyStatusMissingGroups1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyStatusMissingGroups1 performs a merge with any union data inside the TopologyStatus_MissingGroups_Item, using the provided TopologyStatusMissingGroups1
+func (t *TopologyStatus_MissingGroups_Item) MergeTopologyStatusMissingGroups1(v TopologyStatusMissingGroups1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t TopologyStatus_MissingGroups_Item) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *TopologyStatus_MissingGroups_Item) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -21004,57 +21471,60 @@ type ClientInterface interface {
 
 	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsDetailUiConnectorsNameGet request
-	UiConnectorsDetailUiConnectorsNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsDetailUiConnectorsTargetNameGet request
+	UiConnectorsDetailUiConnectorsTargetNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsEditSubmitUiConnectorsNamePatchWithBody request with any body
-	UiConnectorsEditSubmitUiConnectorsNamePatchWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBody request with any body
+	UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsTargetNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsCredentialCardUiConnectorsNameCredentialGet request
-	UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGet request
+	UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPost request
-	UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPost request
+	UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBody request with any body
-	UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBody request with any body
+	UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsDeleteModalUiConnectorsNameDeleteGet(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGet(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBody request with any body
-	UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBody(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBody request with any body
+	UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBody(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsDeleteSubmitUiConnectorsNameDeletePost(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePost(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsEditModalUiConnectorsNameEditGetWithBody request with any body
-	UiConnectorsEditModalUiConnectorsNameEditGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBody request with any body
+	UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsEditModalUiConnectorsNameEditGet(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsEditModalUiConnectorsTargetNameEditGet(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsTargetNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody request with any body
-	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBody request with any body
+	UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody request with any body
-	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBody request with any body
+	UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsReprobeUiConnectorsNameProbePostWithBody request with any body
-	UiConnectorsReprobeUiConnectorsNameProbePostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBody request with any body
+	UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsReprobeUiConnectorsNameProbePost(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsReprobeUiConnectorsTargetNameProbePost(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsTargetNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet request
-	UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGet request
+	UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody request with any body
-	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBody request with any body
+	UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsOldAddressUiConnectorsNameGet request
+	UiConnectorsOldAddressUiConnectorsNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsListUiConventionsGet request
 	UiConventionsListUiConventionsGet(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -21551,8 +22021,14 @@ type ClientInterface interface {
 	// UiTopologyExpandUiTopologyApiExpandGet request
 	UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UiTopologyFocusUiTopologyApiFocusGet request
+	UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiTopologyOverviewUiTopologyApiOverviewGet request
 	UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyStatusUiTopologyApiStatusGet request
+	UiTopologyStatusUiTopologyApiStatusGet(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DiffUiTopologyDiffGet request
 	DiffUiTopologyDiffGet(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -27706,8 +28182,8 @@ func (c *Client) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(c
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsDetailUiConnectorsNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsDetailUiConnectorsNameGetRequest(c.Server, name)
+func (c *Client) UiConnectorsDetailUiConnectorsTargetNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsDetailUiConnectorsTargetNameGetRequest(c.Server, name)
 	if err != nil {
 		return nil, err
 	}
@@ -27718,8 +28194,8 @@ func (c *Client) UiConnectorsDetailUiConnectorsNameGet(ctx context.Context, name
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(c.Server, name, contentType, body)
+func (c *Client) UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditSubmitUiConnectorsTargetNamePatchRequestWithBody(c.Server, name, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27730,8 +28206,8 @@ func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithBody(ctx context
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithFormdataBody(c.Server, name, body)
+func (c *Client) UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsTargetNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditSubmitUiConnectorsTargetNamePatchRequestWithFormdataBody(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27742,8 +28218,8 @@ func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(c.Server, name, params)
+func (c *Client) UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetRequest(c.Server, name, params)
 	if err != nil {
 		return nil, err
 	}
@@ -27754,8 +28230,8 @@ func (c *Client) UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx con
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest(c.Server, name)
+func (c *Client) UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostRequest(c.Server, name)
 	if err != nil {
 		return nil, err
 	}
@@ -27766,8 +28242,8 @@ func (c *Client) UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx c
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequestWithBody(c.Server, name, contentType, body)
+func (c *Client) UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetRequestWithBody(c.Server, name, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27778,8 +28254,8 @@ func (c *Client) UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBody(ctx co
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsDeleteModalUiConnectorsNameDeleteGet(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequest(c.Server, name, body)
+func (c *Client) UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGet(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetRequest(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27790,8 +28266,8 @@ func (c *Client) UiConnectorsDeleteModalUiConnectorsNameDeleteGet(ctx context.Co
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBody(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequestWithBody(c.Server, name, params, contentType, body)
+func (c *Client) UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBody(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostRequestWithBody(c.Server, name, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27802,8 +28278,8 @@ func (c *Client) UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBody(ctx 
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsDeleteSubmitUiConnectorsNameDeletePost(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequest(c.Server, name, params, body)
+func (c *Client) UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePost(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostRequest(c.Server, name, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27814,8 +28290,8 @@ func (c *Client) UiConnectorsDeleteSubmitUiConnectorsNameDeletePost(ctx context.
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsEditModalUiConnectorsNameEditGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsEditModalUiConnectorsNameEditGetRequestWithBody(c.Server, name, contentType, body)
+func (c *Client) UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditModalUiConnectorsTargetNameEditGetRequestWithBody(c.Server, name, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27826,8 +28302,8 @@ func (c *Client) UiConnectorsEditModalUiConnectorsNameEditGetWithBody(ctx contex
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsEditModalUiConnectorsNameEditGet(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsEditModalUiConnectorsNameEditGetRequest(c.Server, name, body)
+func (c *Client) UiConnectorsEditModalUiConnectorsTargetNameEditGet(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsTargetNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditModalUiConnectorsTargetNameEditGetRequest(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27838,8 +28314,8 @@ func (c *Client) UiConnectorsEditModalUiConnectorsNameEditGet(ctx context.Contex
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(c.Server, name, contentType, body)
+func (c *Client) UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostRequestWithBody(c.Server, name, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27850,8 +28326,8 @@ func (c *Client) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBod
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithFormdataBody(c.Server, name, body)
+func (c *Client) UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostRequestWithFormdataBody(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27862,8 +28338,8 @@ func (c *Client) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFor
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody(c.Server, name, contentType, body)
+func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostRequestWithBody(c.Server, name, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27874,8 +28350,8 @@ func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWit
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithFormdataBody(c.Server, name, body)
+func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostRequestWithFormdataBody(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27886,8 +28362,8 @@ func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWit
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsReprobeUiConnectorsNameProbePostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsReprobeUiConnectorsNameProbePostRequestWithBody(c.Server, name, contentType, body)
+func (c *Client) UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsReprobeUiConnectorsTargetNameProbePostRequestWithBody(c.Server, name, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27898,8 +28374,8 @@ func (c *Client) UiConnectorsReprobeUiConnectorsNameProbePostWithBody(ctx contex
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsReprobeUiConnectorsNameProbePost(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsReprobeUiConnectorsNameProbePostRequest(c.Server, name, body)
+func (c *Client) UiConnectorsReprobeUiConnectorsTargetNameProbePost(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsTargetNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsReprobeUiConnectorsTargetNameProbePostRequest(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27910,8 +28386,8 @@ func (c *Client) UiConnectorsReprobeUiConnectorsNameProbePost(ctx context.Contex
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRequest(c.Server, name)
+func (c *Client) UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetRequest(c.Server, name)
 	if err != nil {
 		return nil, err
 	}
@@ -27922,8 +28398,8 @@ func (c *Client) UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody(c.Server, name, contentType, body)
+func (c *Client) UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostRequestWithBody(c.Server, name, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27934,8 +28410,20 @@ func (c *Client) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWit
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithFormdataBody(c.Server, name, body)
+func (c *Client) UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostRequestWithFormdataBody(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsOldAddressUiConnectorsNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsOldAddressUiConnectorsNameGetRequest(c.Server, name)
 	if err != nil {
 		return nil, err
 	}
@@ -30178,8 +30666,32 @@ func (c *Client) UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, par
 	return c.Client.Do(req)
 }
 
+func (c *Client) UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyFocusUiTopologyApiFocusGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyStatusUiTopologyApiStatusGet(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyStatusUiTopologyApiStatusGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -49408,6 +49920,38 @@ func NewApprovalsHistoryUiApprovalsListGetRequest(server string, params *Approva
 
 		}
 
+		if params.Shown != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "shown", runtime.ParamLocationQuery, *params.Shown); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Since != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -52934,8 +53478,8 @@ func NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWith
 	return req, nil
 }
 
-// NewUiConnectorsDetailUiConnectorsNameGetRequest generates requests for UiConnectorsDetailUiConnectorsNameGet
-func NewUiConnectorsDetailUiConnectorsNameGetRequest(server string, name string) (*http.Request, error) {
+// NewUiConnectorsDetailUiConnectorsTargetNameGetRequest generates requests for UiConnectorsDetailUiConnectorsTargetNameGet
+func NewUiConnectorsDetailUiConnectorsTargetNameGetRequest(server string, name string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52950,7 +53494,7 @@ func NewUiConnectorsDetailUiConnectorsNameGetRequest(server string, name string)
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -52968,19 +53512,19 @@ func NewUiConnectorsDetailUiConnectorsNameGetRequest(server string, name string)
 	return req, nil
 }
 
-// NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithFormdataBody calls the generic UiConnectorsEditSubmitUiConnectorsNamePatch builder with application/x-www-form-urlencoded body
-func NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithFormdataBody(server string, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody) (*http.Request, error) {
+// NewUiConnectorsEditSubmitUiConnectorsTargetNamePatchRequestWithFormdataBody calls the generic UiConnectorsEditSubmitUiConnectorsTargetNamePatch builder with application/x-www-form-urlencoded body
+func NewUiConnectorsEditSubmitUiConnectorsTargetNamePatchRequestWithFormdataBody(server string, name string, body UiConnectorsEditSubmitUiConnectorsTargetNamePatchFormdataRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	bodyStr, err := runtime.MarshalForm(body, nil)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = strings.NewReader(bodyStr.Encode())
-	return NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
+	return NewUiConnectorsEditSubmitUiConnectorsTargetNamePatchRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
 }
 
-// NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody generates requests for UiConnectorsEditSubmitUiConnectorsNamePatch with any type of body
-func NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsEditSubmitUiConnectorsTargetNamePatchRequestWithBody generates requests for UiConnectorsEditSubmitUiConnectorsTargetNamePatch with any type of body
+func NewUiConnectorsEditSubmitUiConnectorsTargetNamePatchRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52995,7 +53539,7 @@ func NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(server string
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53015,8 +53559,8 @@ func NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(server string
 	return req, nil
 }
 
-// NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest generates requests for UiConnectorsCredentialCardUiConnectorsNameCredentialGet
-func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server string, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams) (*http.Request, error) {
+// NewUiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetRequest generates requests for UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGet
+func NewUiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetRequest(server string, name string, params *UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53031,7 +53575,7 @@ func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server st
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/credential", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/credential", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53087,8 +53631,8 @@ func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server st
 	return req, nil
 }
 
-// NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest generates requests for UiConnectorsCredentialStoreUiConnectorsNameCredentialPost
-func NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest(server string, name string) (*http.Request, error) {
+// NewUiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostRequest generates requests for UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPost
+func NewUiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostRequest(server string, name string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53103,7 +53647,7 @@ func NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest(server 
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/credential", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/credential", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53121,19 +53665,19 @@ func NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest(server 
 	return req, nil
 }
 
-// NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequest calls the generic UiConnectorsDeleteModalUiConnectorsNameDeleteGet builder with application/json body
-func NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequest(server string, name string, body UiConnectorsDeleteModalUiConnectorsNameDeleteGetJSONRequestBody) (*http.Request, error) {
+// NewUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetRequest calls the generic UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGet builder with application/json body
+func NewUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetRequest(server string, name string, body UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequestWithBody(server, name, "application/json", bodyReader)
+	return NewUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetRequestWithBody(server, name, "application/json", bodyReader)
 }
 
-// NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequestWithBody generates requests for UiConnectorsDeleteModalUiConnectorsNameDeleteGet with any type of body
-func NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetRequestWithBody generates requests for UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGet with any type of body
+func NewUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53148,7 +53692,7 @@ func NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequestWithBody(server s
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/delete", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/delete", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53168,19 +53712,19 @@ func NewUiConnectorsDeleteModalUiConnectorsNameDeleteGetRequestWithBody(server s
 	return req, nil
 }
 
-// NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequest calls the generic UiConnectorsDeleteSubmitUiConnectorsNameDeletePost builder with application/json body
-func NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequest(server string, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody) (*http.Request, error) {
+// NewUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostRequest calls the generic UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePost builder with application/json body
+func NewUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostRequest(server string, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequestWithBody(server, name, params, "application/json", bodyReader)
+	return NewUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostRequestWithBody(server, name, params, "application/json", bodyReader)
 }
 
-// NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequestWithBody generates requests for UiConnectorsDeleteSubmitUiConnectorsNameDeletePost with any type of body
-func NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequestWithBody(server string, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostRequestWithBody generates requests for UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePost with any type of body
+func NewUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostRequestWithBody(server string, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53195,7 +53739,7 @@ func NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequestWithBody(server
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/delete", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/delete", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53237,19 +53781,19 @@ func NewUiConnectorsDeleteSubmitUiConnectorsNameDeletePostRequestWithBody(server
 	return req, nil
 }
 
-// NewUiConnectorsEditModalUiConnectorsNameEditGetRequest calls the generic UiConnectorsEditModalUiConnectorsNameEditGet builder with application/json body
-func NewUiConnectorsEditModalUiConnectorsNameEditGetRequest(server string, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody) (*http.Request, error) {
+// NewUiConnectorsEditModalUiConnectorsTargetNameEditGetRequest calls the generic UiConnectorsEditModalUiConnectorsTargetNameEditGet builder with application/json body
+func NewUiConnectorsEditModalUiConnectorsTargetNameEditGetRequest(server string, name string, body UiConnectorsEditModalUiConnectorsTargetNameEditGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsEditModalUiConnectorsNameEditGetRequestWithBody(server, name, "application/json", bodyReader)
+	return NewUiConnectorsEditModalUiConnectorsTargetNameEditGetRequestWithBody(server, name, "application/json", bodyReader)
 }
 
-// NewUiConnectorsEditModalUiConnectorsNameEditGetRequestWithBody generates requests for UiConnectorsEditModalUiConnectorsNameEditGet with any type of body
-func NewUiConnectorsEditModalUiConnectorsNameEditGetRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsEditModalUiConnectorsTargetNameEditGetRequestWithBody generates requests for UiConnectorsEditModalUiConnectorsTargetNameEditGet with any type of body
+func NewUiConnectorsEditModalUiConnectorsTargetNameEditGetRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53264,7 +53808,7 @@ func NewUiConnectorsEditModalUiConnectorsNameEditGetRequestWithBody(server strin
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/edit", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/edit", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53284,19 +53828,19 @@ func NewUiConnectorsEditModalUiConnectorsNameEditGetRequestWithBody(server strin
 	return req, nil
 }
 
-// NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithFormdataBody calls the generic UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost builder with application/x-www-form-urlencoded body
-func NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithFormdataBody(server string, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody) (*http.Request, error) {
+// NewUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostRequestWithFormdataBody calls the generic UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPost builder with application/x-www-form-urlencoded body
+func NewUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostRequestWithFormdataBody(server string, name string, body UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostFormdataRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	bodyStr, err := runtime.MarshalForm(body, nil)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = strings.NewReader(bodyStr.Encode())
-	return NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
+	return NewUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
 }
 
-// NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody generates requests for UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost with any type of body
-func NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostRequestWithBody generates requests for UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPost with any type of body
+func NewUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53311,7 +53855,7 @@ func NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/high-risk/mark", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/high-risk/mark", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53331,19 +53875,19 @@ func NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(
 	return req, nil
 }
 
-// NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithFormdataBody calls the generic UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost builder with application/x-www-form-urlencoded body
-func NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithFormdataBody(server string, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody) (*http.Request, error) {
+// NewUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostRequestWithFormdataBody calls the generic UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPost builder with application/x-www-form-urlencoded body
+func NewUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostRequestWithFormdataBody(server string, name string, body UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostFormdataRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	bodyStr, err := runtime.MarshalForm(body, nil)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = strings.NewReader(bodyStr.Encode())
-	return NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
+	return NewUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
 }
 
-// NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody generates requests for UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost with any type of body
-func NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostRequestWithBody generates requests for UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPost with any type of body
+func NewUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53358,7 +53902,7 @@ func NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithB
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/high-risk/unmark", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/high-risk/unmark", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53378,19 +53922,19 @@ func NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithB
 	return req, nil
 }
 
-// NewUiConnectorsReprobeUiConnectorsNameProbePostRequest calls the generic UiConnectorsReprobeUiConnectorsNameProbePost builder with application/json body
-func NewUiConnectorsReprobeUiConnectorsNameProbePostRequest(server string, name string, body UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody) (*http.Request, error) {
+// NewUiConnectorsReprobeUiConnectorsTargetNameProbePostRequest calls the generic UiConnectorsReprobeUiConnectorsTargetNameProbePost builder with application/json body
+func NewUiConnectorsReprobeUiConnectorsTargetNameProbePostRequest(server string, name string, body UiConnectorsReprobeUiConnectorsTargetNameProbePostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsReprobeUiConnectorsNameProbePostRequestWithBody(server, name, "application/json", bodyReader)
+	return NewUiConnectorsReprobeUiConnectorsTargetNameProbePostRequestWithBody(server, name, "application/json", bodyReader)
 }
 
-// NewUiConnectorsReprobeUiConnectorsNameProbePostRequestWithBody generates requests for UiConnectorsReprobeUiConnectorsNameProbePost with any type of body
-func NewUiConnectorsReprobeUiConnectorsNameProbePostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsReprobeUiConnectorsTargetNameProbePostRequestWithBody generates requests for UiConnectorsReprobeUiConnectorsTargetNameProbePost with any type of body
+func NewUiConnectorsReprobeUiConnectorsTargetNameProbePostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53405,7 +53949,7 @@ func NewUiConnectorsReprobeUiConnectorsNameProbePostRequestWithBody(server strin
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/probe", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/probe", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53425,8 +53969,8 @@ func NewUiConnectorsReprobeUiConnectorsNameProbePostRequestWithBody(server strin
 	return req, nil
 }
 
-// NewUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRequest generates requests for UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet
-func NewUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRequest(server string, name string) (*http.Request, error) {
+// NewUiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetRequest generates requests for UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGet
+func NewUiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetRequest(server string, name string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53441,7 +53985,7 @@ func NewUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRequest(s
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/recent-operations", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/recent-operations", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53459,19 +54003,19 @@ func NewUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRequest(s
 	return req, nil
 }
 
-// NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithFormdataBody calls the generic UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost builder with application/x-www-form-urlencoded body
-func NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithFormdataBody(server string, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody) (*http.Request, error) {
+// NewUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostRequestWithFormdataBody calls the generic UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPost builder with application/x-www-form-urlencoded body
+func NewUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostRequestWithFormdataBody(server string, name string, body UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostFormdataRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	bodyStr, err := runtime.MarshalForm(body, nil)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = strings.NewReader(bodyStr.Encode())
-	return NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
+	return NewUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
 }
 
-// NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody generates requests for UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost with any type of body
-func NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostRequestWithBody generates requests for UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPost with any type of body
+func NewUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -53486,7 +54030,7 @@ func NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithB
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/%s/test-connection", pathParam0)
+	operationPath := fmt.Sprintf("/ui/connectors/target/%s/test-connection", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -53502,6 +54046,40 @@ func NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithB
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiConnectorsOldAddressUiConnectorsNameGetRequest generates requests for UiConnectorsOldAddressUiConnectorsNameGet
+func NewUiConnectorsOldAddressUiConnectorsNameGetRequest(server string, name string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -59319,6 +59897,111 @@ func NewUiTopologyExpandUiTopologyApiExpandGetRequest(server string, params *UiT
 	return req, nil
 }
 
+// NewUiTopologyFocusUiTopologyApiFocusGetRequest generates requests for UiTopologyFocusUiTopologyApiFocusGet
+func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTopologyFocusUiTopologyApiFocusGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/focus")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, params.Node); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "mode", runtime.ParamLocationQuery, params.Mode); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if params.Direction != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "direction", runtime.ParamLocationQuery, *params.Direction); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Hops != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "hops", runtime.ParamLocationQuery, *params.Hops); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Relation != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "relation", runtime.ParamLocationQuery, *params.Relation); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiTopologyOverviewUiTopologyApiOverviewGetRequest generates requests for UiTopologyOverviewUiTopologyApiOverviewGet
 func NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(server string, params *UiTopologyOverviewUiTopologyApiOverviewGetParams) (*http.Request, error) {
 	var err error
@@ -59360,6 +60043,71 @@ func NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(server string, params 
 		if params.LinksCursor != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "links_cursor", runtime.ParamLocationQuery, *params.LinksCursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiTopologyStatusUiTopologyApiStatusGetRequest generates requests for UiTopologyStatusUiTopologyApiStatusGet
+func NewUiTopologyStatusUiTopologyApiStatusGetRequest(server string, params *UiTopologyStatusUiTopologyApiStatusGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/status")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Node != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, *params.Node); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "group", runtime.ParamLocationQuery, *params.Group); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -61920,57 +62668,60 @@ type ClientWithResponsesInterface interface {
 
 	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error)
 
-	// UiConnectorsDetailUiConnectorsNameGetWithResponse request
-	UiConnectorsDetailUiConnectorsNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsDetailUiConnectorsNameGetResponse, error)
+	// UiConnectorsDetailUiConnectorsTargetNameGetWithResponse request
+	UiConnectorsDetailUiConnectorsTargetNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsDetailUiConnectorsTargetNameGetResponse, error)
 
-	// UiConnectorsEditSubmitUiConnectorsNamePatchWithBodyWithResponse request with any body
-	UiConnectorsEditSubmitUiConnectorsNamePatchWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error)
+	// UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBodyWithResponse request with any body
+	UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse, error)
 
-	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error)
+	UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsTargetNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse, error)
 
-	// UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request
-	UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error)
+	// UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetWithResponse request
+	UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse, error)
 
-	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse request
-	UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error)
+	// UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostWithResponse request
+	UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse, error)
 
-	// UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBodyWithResponse request with any body
-	UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse, error)
+	// UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBodyWithResponse request with any body
+	UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse, error)
 
-	UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithResponse(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse, error)
+	UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithResponse(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse, error)
 
-	// UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBodyWithResponse request with any body
-	UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse, error)
+	// UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBodyWithResponse request with any body
+	UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse, error)
 
-	UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse, error)
+	UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse, error)
 
-	// UiConnectorsEditModalUiConnectorsNameEditGetWithBodyWithResponse request with any body
-	UiConnectorsEditModalUiConnectorsNameEditGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsNameEditGetResponse, error)
+	// UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBodyWithResponse request with any body
+	UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse, error)
 
-	UiConnectorsEditModalUiConnectorsNameEditGetWithResponse(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsNameEditGetResponse, error)
+	UiConnectorsEditModalUiConnectorsTargetNameEditGetWithResponse(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsTargetNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse, error)
 
-	// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse request with any body
-	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error)
+	// UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBodyWithResponse request with any body
+	UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse, error)
 
-	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error)
+	UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse, error)
 
-	// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse request with any body
-	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error)
+	// UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBodyWithResponse request with any body
+	UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse, error)
 
-	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error)
+	UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse, error)
 
-	// UiConnectorsReprobeUiConnectorsNameProbePostWithBodyWithResponse request with any body
-	UiConnectorsReprobeUiConnectorsNameProbePostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsNameProbePostResponse, error)
+	// UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBodyWithResponse request with any body
+	UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse, error)
 
-	UiConnectorsReprobeUiConnectorsNameProbePostWithResponse(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsNameProbePostResponse, error)
+	UiConnectorsReprobeUiConnectorsTargetNameProbePostWithResponse(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsTargetNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse, error)
 
-	// UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetWithResponse request
-	UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse, error)
+	// UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetWithResponse request
+	UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse, error)
 
-	// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse request with any body
-	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error)
+	// UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBodyWithResponse request with any body
+	UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse, error)
 
-	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error)
+	UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse, error)
+
+	// UiConnectorsOldAddressUiConnectorsNameGetWithResponse request
+	UiConnectorsOldAddressUiConnectorsNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsOldAddressUiConnectorsNameGetResponse, error)
 
 	// UiConventionsListUiConventionsGetWithResponse request
 	UiConventionsListUiConventionsGetWithResponse(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*UiConventionsListUiConventionsGetResponse, error)
@@ -62467,8 +63218,14 @@ type ClientWithResponsesInterface interface {
 	// UiTopologyExpandUiTopologyApiExpandGetWithResponse request
 	UiTopologyExpandUiTopologyApiExpandGetWithResponse(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error)
 
+	// UiTopologyFocusUiTopologyApiFocusGetWithResponse request
+	UiTopologyFocusUiTopologyApiFocusGetWithResponse(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error)
+
 	// UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request
 	UiTopologyOverviewUiTopologyApiOverviewGetWithResponse(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error)
+
+	// UiTopologyStatusUiTopologyApiStatusGetWithResponse request
+	UiTopologyStatusUiTopologyApiStatusGetWithResponse(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error)
 
 	// DiffUiTopologyDiffGetWithResponse request
 	DiffUiTopologyDiffGetWithResponse(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*DiffUiTopologyDiffGetResponse, error)
@@ -70754,14 +71511,14 @@ func (r UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse) S
 	return 0
 }
 
-type UiConnectorsDetailUiConnectorsNameGetResponse struct {
+type UiConnectorsDetailUiConnectorsTargetNameGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsDetailUiConnectorsNameGetResponse) Status() string {
+func (r UiConnectorsDetailUiConnectorsTargetNameGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70769,21 +71526,21 @@ func (r UiConnectorsDetailUiConnectorsNameGetResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsDetailUiConnectorsNameGetResponse) StatusCode() int {
+func (r UiConnectorsDetailUiConnectorsTargetNameGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsEditSubmitUiConnectorsNamePatchResponse struct {
+type UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsEditSubmitUiConnectorsNamePatchResponse) Status() string {
+func (r UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70791,21 +71548,21 @@ func (r UiConnectorsEditSubmitUiConnectorsNamePatchResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsEditSubmitUiConnectorsNamePatchResponse) StatusCode() int {
+func (r UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse struct {
+type UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse) Status() string {
+func (r UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70813,21 +71570,21 @@ func (r UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse) Status(
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse) StatusCode() int {
+func (r UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse struct {
+type UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse) Status() string {
+func (r UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70835,21 +71592,21 @@ func (r UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse) Statu
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse) StatusCode() int {
+func (r UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse struct {
+type UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse) Status() string {
+func (r UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70857,21 +71614,21 @@ func (r UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse) Status() strin
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse) StatusCode() int {
+func (r UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse struct {
+type UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse) Status() string {
+func (r UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70879,21 +71636,21 @@ func (r UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse) Status() str
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse) StatusCode() int {
+func (r UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsEditModalUiConnectorsNameEditGetResponse struct {
+type UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsEditModalUiConnectorsNameEditGetResponse) Status() string {
+func (r UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70901,21 +71658,21 @@ func (r UiConnectorsEditModalUiConnectorsNameEditGetResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsEditModalUiConnectorsNameEditGetResponse) StatusCode() int {
+func (r UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse struct {
+type UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse) Status() string {
+func (r UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70923,21 +71680,21 @@ func (r UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse) Status
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse) StatusCode() int {
+func (r UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse struct {
+type UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse) Status() string {
+func (r UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70945,21 +71702,21 @@ func (r UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse) St
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse) StatusCode() int {
+func (r UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsReprobeUiConnectorsNameProbePostResponse struct {
+type UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsReprobeUiConnectorsNameProbePostResponse) Status() string {
+func (r UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70967,21 +71724,21 @@ func (r UiConnectorsReprobeUiConnectorsNameProbePostResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsReprobeUiConnectorsNameProbePostResponse) StatusCode() int {
+func (r UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse struct {
+type UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse) Status() string {
+func (r UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -70989,21 +71746,21 @@ func (r UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse)
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse) StatusCode() int {
+func (r UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse struct {
+type UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse) Status() string {
+func (r UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -71011,7 +71768,29 @@ func (r UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse) St
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse) StatusCode() int {
+func (r UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsOldAddressUiConnectorsNameGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsOldAddressUiConnectorsNameGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsOldAddressUiConnectorsNameGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -73712,6 +74491,29 @@ func (r UiTopologyExpandUiTopologyApiExpandGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyFocusUiTopologyApiFocusGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyFocus
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyFocusUiTopologyApiFocusGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyFocusUiTopologyApiFocusGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiTopologyOverviewUiTopologyApiOverviewGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -73729,6 +74531,29 @@ func (r UiTopologyOverviewUiTopologyApiOverviewGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UiTopologyOverviewUiTopologyApiOverviewGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiTopologyStatusUiTopologyApiStatusGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyStatus
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyStatusUiTopologyApiStatusGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyStatusUiTopologyApiStatusGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -78640,176 +79465,185 @@ func (c *ClientWithResponses) UiConnectorsEditFieldsUiConnectorsTargetFormEditNa
 	return ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(rsp)
 }
 
-// UiConnectorsDetailUiConnectorsNameGetWithResponse request returning *UiConnectorsDetailUiConnectorsNameGetResponse
-func (c *ClientWithResponses) UiConnectorsDetailUiConnectorsNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsDetailUiConnectorsNameGetResponse, error) {
-	rsp, err := c.UiConnectorsDetailUiConnectorsNameGet(ctx, name, reqEditors...)
+// UiConnectorsDetailUiConnectorsTargetNameGetWithResponse request returning *UiConnectorsDetailUiConnectorsTargetNameGetResponse
+func (c *ClientWithResponses) UiConnectorsDetailUiConnectorsTargetNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsDetailUiConnectorsTargetNameGetResponse, error) {
+	rsp, err := c.UiConnectorsDetailUiConnectorsTargetNameGet(ctx, name, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsDetailUiConnectorsNameGetResponse(rsp)
+	return ParseUiConnectorsDetailUiConnectorsTargetNameGetResponse(rsp)
 }
 
-// UiConnectorsEditSubmitUiConnectorsNamePatchWithBodyWithResponse request with arbitrary body returning *UiConnectorsEditSubmitUiConnectorsNamePatchResponse
-func (c *ClientWithResponses) UiConnectorsEditSubmitUiConnectorsNamePatchWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error) {
-	rsp, err := c.UiConnectorsEditSubmitUiConnectorsNamePatchWithBody(ctx, name, contentType, body, reqEditors...)
+// UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBodyWithResponse request with arbitrary body returning *UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse
+func (c *ClientWithResponses) UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse, error) {
+	rsp, err := c.UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithBody(ctx, name, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsEditSubmitUiConnectorsNamePatchResponse(rsp)
+	return ParseUiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error) {
-	rsp, err := c.UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx, name, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsTargetNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse, error) {
+	rsp, err := c.UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithFormdataBody(ctx, name, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsEditSubmitUiConnectorsNamePatchResponse(rsp)
+	return ParseUiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse(rsp)
 }
 
-// UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request returning *UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse
-func (c *ClientWithResponses) UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
-	rsp, err := c.UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx, name, params, reqEditors...)
+// UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetWithResponse request returning *UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse
+func (c *ClientWithResponses) UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse, error) {
+	rsp, err := c.UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGet(ctx, name, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse(rsp)
+	return ParseUiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse(rsp)
 }
 
-// UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse request returning *UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse
-func (c *ClientWithResponses) UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error) {
-	rsp, err := c.UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx, name, reqEditors...)
+// UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostWithResponse request returning *UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse
+func (c *ClientWithResponses) UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse, error) {
+	rsp, err := c.UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPost(ctx, name, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse(rsp)
+	return ParseUiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse(rsp)
 }
 
-// UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse
-func (c *ClientWithResponses) UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse, error) {
-	rsp, err := c.UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBody(ctx, name, contentType, body, reqEditors...)
+// UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse
+func (c *ClientWithResponses) UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse, error) {
+	rsp, err := c.UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithBody(ctx, name, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse(rsp)
+	return ParseUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithResponse(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse, error) {
-	rsp, err := c.UiConnectorsDeleteModalUiConnectorsNameDeleteGet(ctx, name, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithResponse(ctx context.Context, name string, body UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse, error) {
+	rsp, err := c.UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGet(ctx, name, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse(rsp)
+	return ParseUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse(rsp)
 }
 
-// UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBodyWithResponse request with arbitrary body returning *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse
-func (c *ClientWithResponses) UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse, error) {
-	rsp, err := c.UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithBody(ctx, name, params, contentType, body, reqEditors...)
+// UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBodyWithResponse request with arbitrary body returning *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse
+func (c *ClientWithResponses) UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse, error) {
+	rsp, err := c.UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithBody(ctx, name, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse(rsp)
+	return ParseUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse, error) {
-	rsp, err := c.UiConnectorsDeleteSubmitUiConnectorsNameDeletePost(ctx, name, params, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithResponse(ctx context.Context, name string, params *UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostParams, body UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse, error) {
+	rsp, err := c.UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePost(ctx, name, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse(rsp)
+	return ParseUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse(rsp)
 }
 
-// UiConnectorsEditModalUiConnectorsNameEditGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsEditModalUiConnectorsNameEditGetResponse
-func (c *ClientWithResponses) UiConnectorsEditModalUiConnectorsNameEditGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsNameEditGetResponse, error) {
-	rsp, err := c.UiConnectorsEditModalUiConnectorsNameEditGetWithBody(ctx, name, contentType, body, reqEditors...)
+// UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse
+func (c *ClientWithResponses) UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse, error) {
+	rsp, err := c.UiConnectorsEditModalUiConnectorsTargetNameEditGetWithBody(ctx, name, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsEditModalUiConnectorsNameEditGetResponse(rsp)
+	return ParseUiConnectorsEditModalUiConnectorsTargetNameEditGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsEditModalUiConnectorsNameEditGetWithResponse(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsNameEditGetResponse, error) {
-	rsp, err := c.UiConnectorsEditModalUiConnectorsNameEditGet(ctx, name, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsEditModalUiConnectorsTargetNameEditGetWithResponse(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsTargetNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse, error) {
+	rsp, err := c.UiConnectorsEditModalUiConnectorsTargetNameEditGet(ctx, name, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsEditModalUiConnectorsNameEditGetResponse(rsp)
+	return ParseUiConnectorsEditModalUiConnectorsTargetNameEditGetResponse(rsp)
 }
 
-// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse
-func (c *ClientWithResponses) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error) {
-	rsp, err := c.UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody(ctx, name, contentType, body, reqEditors...)
+// UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse
+func (c *ClientWithResponses) UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithBody(ctx, name, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse(rsp)
+	return ParseUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error) {
-	rsp, err := c.UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBody(ctx, name, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithFormdataBody(ctx, name, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse(rsp)
+	return ParseUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse(rsp)
 }
 
-// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse
-func (c *ClientWithResponses) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error) {
-	rsp, err := c.UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody(ctx, name, contentType, body, reqEditors...)
+// UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse
+func (c *ClientWithResponses) UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithBody(ctx, name, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse(rsp)
+	return ParseUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error) {
-	rsp, err := c.UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBody(ctx, name, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithFormdataBody(ctx, name, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse(rsp)
+	return ParseUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse(rsp)
 }
 
-// UiConnectorsReprobeUiConnectorsNameProbePostWithBodyWithResponse request with arbitrary body returning *UiConnectorsReprobeUiConnectorsNameProbePostResponse
-func (c *ClientWithResponses) UiConnectorsReprobeUiConnectorsNameProbePostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsNameProbePostResponse, error) {
-	rsp, err := c.UiConnectorsReprobeUiConnectorsNameProbePostWithBody(ctx, name, contentType, body, reqEditors...)
+// UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBodyWithResponse request with arbitrary body returning *UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse
+func (c *ClientWithResponses) UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse, error) {
+	rsp, err := c.UiConnectorsReprobeUiConnectorsTargetNameProbePostWithBody(ctx, name, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsReprobeUiConnectorsNameProbePostResponse(rsp)
+	return ParseUiConnectorsReprobeUiConnectorsTargetNameProbePostResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsReprobeUiConnectorsNameProbePostWithResponse(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsNameProbePostResponse, error) {
-	rsp, err := c.UiConnectorsReprobeUiConnectorsNameProbePost(ctx, name, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsReprobeUiConnectorsTargetNameProbePostWithResponse(ctx context.Context, name string, body UiConnectorsReprobeUiConnectorsTargetNameProbePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse, error) {
+	rsp, err := c.UiConnectorsReprobeUiConnectorsTargetNameProbePost(ctx, name, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsReprobeUiConnectorsNameProbePostResponse(rsp)
+	return ParseUiConnectorsReprobeUiConnectorsTargetNameProbePostResponse(rsp)
 }
 
-// UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetWithResponse request returning *UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse
-func (c *ClientWithResponses) UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse, error) {
-	rsp, err := c.UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet(ctx, name, reqEditors...)
+// UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetWithResponse request returning *UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse
+func (c *ClientWithResponses) UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse, error) {
+	rsp, err := c.UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGet(ctx, name, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse(rsp)
+	return ParseUiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse(rsp)
 }
 
-// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse
-func (c *ClientWithResponses) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error) {
-	rsp, err := c.UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody(ctx, name, contentType, body, reqEditors...)
+// UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse
+func (c *ClientWithResponses) UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse, error) {
+	rsp, err := c.UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithBody(ctx, name, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse(rsp)
+	return ParseUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error) {
-	rsp, err := c.UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBody(ctx, name, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse, error) {
+	rsp, err := c.UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithFormdataBody(ctx, name, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse(rsp)
+	return ParseUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse(rsp)
+}
+
+// UiConnectorsOldAddressUiConnectorsNameGetWithResponse request returning *UiConnectorsOldAddressUiConnectorsNameGetResponse
+func (c *ClientWithResponses) UiConnectorsOldAddressUiConnectorsNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsOldAddressUiConnectorsNameGetResponse, error) {
+	rsp, err := c.UiConnectorsOldAddressUiConnectorsNameGet(ctx, name, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsOldAddressUiConnectorsNameGetResponse(rsp)
 }
 
 // UiConventionsListUiConventionsGetWithResponse request returning *UiConventionsListUiConventionsGetResponse
@@ -80423,6 +81257,15 @@ func (c *ClientWithResponses) UiTopologyExpandUiTopologyApiExpandGetWithResponse
 	return ParseUiTopologyExpandUiTopologyApiExpandGetResponse(rsp)
 }
 
+// UiTopologyFocusUiTopologyApiFocusGetWithResponse request returning *UiTopologyFocusUiTopologyApiFocusGetResponse
+func (c *ClientWithResponses) UiTopologyFocusUiTopologyApiFocusGetWithResponse(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error) {
+	rsp, err := c.UiTopologyFocusUiTopologyApiFocusGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyFocusUiTopologyApiFocusGetResponse(rsp)
+}
+
 // UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request returning *UiTopologyOverviewUiTopologyApiOverviewGetResponse
 func (c *ClientWithResponses) UiTopologyOverviewUiTopologyApiOverviewGetWithResponse(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error) {
 	rsp, err := c.UiTopologyOverviewUiTopologyApiOverviewGet(ctx, params, reqEditors...)
@@ -80430,6 +81273,15 @@ func (c *ClientWithResponses) UiTopologyOverviewUiTopologyApiOverviewGetWithResp
 		return nil, err
 	}
 	return ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp)
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetWithResponse request returning *UiTopologyStatusUiTopologyApiStatusGetResponse
+func (c *ClientWithResponses) UiTopologyStatusUiTopologyApiStatusGetWithResponse(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error) {
+	rsp, err := c.UiTopologyStatusUiTopologyApiStatusGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyStatusUiTopologyApiStatusGetResponse(rsp)
 }
 
 // DiffUiTopologyDiffGetWithResponse request returning *DiffUiTopologyDiffGetResponse
@@ -91670,15 +92522,15 @@ func ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(
 	return response, nil
 }
 
-// ParseUiConnectorsDetailUiConnectorsNameGetResponse parses an HTTP response from a UiConnectorsDetailUiConnectorsNameGetWithResponse call
-func ParseUiConnectorsDetailUiConnectorsNameGetResponse(rsp *http.Response) (*UiConnectorsDetailUiConnectorsNameGetResponse, error) {
+// ParseUiConnectorsDetailUiConnectorsTargetNameGetResponse parses an HTTP response from a UiConnectorsDetailUiConnectorsTargetNameGetWithResponse call
+func ParseUiConnectorsDetailUiConnectorsTargetNameGetResponse(rsp *http.Response) (*UiConnectorsDetailUiConnectorsTargetNameGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsDetailUiConnectorsNameGetResponse{
+	response := &UiConnectorsDetailUiConnectorsTargetNameGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91696,15 +92548,15 @@ func ParseUiConnectorsDetailUiConnectorsNameGetResponse(rsp *http.Response) (*Ui
 	return response, nil
 }
 
-// ParseUiConnectorsEditSubmitUiConnectorsNamePatchResponse parses an HTTP response from a UiConnectorsEditSubmitUiConnectorsNamePatchWithResponse call
-func ParseUiConnectorsEditSubmitUiConnectorsNamePatchResponse(rsp *http.Response) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error) {
+// ParseUiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse parses an HTTP response from a UiConnectorsEditSubmitUiConnectorsTargetNamePatchWithResponse call
+func ParseUiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse(rsp *http.Response) (*UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsEditSubmitUiConnectorsNamePatchResponse{
+	response := &UiConnectorsEditSubmitUiConnectorsTargetNamePatchResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91722,15 +92574,15 @@ func ParseUiConnectorsEditSubmitUiConnectorsNamePatchResponse(rsp *http.Response
 	return response, nil
 }
 
-// ParseUiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse parses an HTTP response from a UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse call
-func ParseUiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse(rsp *http.Response) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
+// ParseUiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse parses an HTTP response from a UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetWithResponse call
+func ParseUiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse(rsp *http.Response) (*UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse{
+	response := &UiConnectorsCredentialCardUiConnectorsTargetNameCredentialGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91748,15 +92600,15 @@ func ParseUiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse(rsp *h
 	return response, nil
 }
 
-// ParseUiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse parses an HTTP response from a UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse call
-func ParseUiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse(rsp *http.Response) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error) {
+// ParseUiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse parses an HTTP response from a UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostWithResponse call
+func ParseUiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse(rsp *http.Response) (*UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse{
+	response := &UiConnectorsCredentialStoreUiConnectorsTargetNameCredentialPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91774,15 +92626,15 @@ func ParseUiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse(rsp 
 	return response, nil
 }
 
-// ParseUiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse parses an HTTP response from a UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithResponse call
-func ParseUiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse(rsp *http.Response) (*UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse, error) {
+// ParseUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse parses an HTTP response from a UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetWithResponse call
+func ParseUiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse(rsp *http.Response) (*UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse{
+	response := &UiConnectorsDeleteModalUiConnectorsTargetNameDeleteGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91800,15 +92652,15 @@ func ParseUiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse(rsp *http.Res
 	return response, nil
 }
 
-// ParseUiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse parses an HTTP response from a UiConnectorsDeleteSubmitUiConnectorsNameDeletePostWithResponse call
-func ParseUiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse(rsp *http.Response) (*UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse, error) {
+// ParseUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse parses an HTTP response from a UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostWithResponse call
+func ParseUiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse(rsp *http.Response) (*UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse{
+	response := &UiConnectorsDeleteSubmitUiConnectorsTargetNameDeletePostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91826,15 +92678,15 @@ func ParseUiConnectorsDeleteSubmitUiConnectorsNameDeletePostResponse(rsp *http.R
 	return response, nil
 }
 
-// ParseUiConnectorsEditModalUiConnectorsNameEditGetResponse parses an HTTP response from a UiConnectorsEditModalUiConnectorsNameEditGetWithResponse call
-func ParseUiConnectorsEditModalUiConnectorsNameEditGetResponse(rsp *http.Response) (*UiConnectorsEditModalUiConnectorsNameEditGetResponse, error) {
+// ParseUiConnectorsEditModalUiConnectorsTargetNameEditGetResponse parses an HTTP response from a UiConnectorsEditModalUiConnectorsTargetNameEditGetWithResponse call
+func ParseUiConnectorsEditModalUiConnectorsTargetNameEditGetResponse(rsp *http.Response) (*UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsEditModalUiConnectorsNameEditGetResponse{
+	response := &UiConnectorsEditModalUiConnectorsTargetNameEditGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91852,15 +92704,15 @@ func ParseUiConnectorsEditModalUiConnectorsNameEditGetResponse(rsp *http.Respons
 	return response, nil
 }
 
-// ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse parses an HTTP response from a UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithResponse call
-func ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse(rsp *http.Response) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error) {
+// ParseUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse parses an HTTP response from a UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostWithResponse call
+func ParseUiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse(rsp *http.Response) (*UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse{
+	response := &UiConnectorsHighRiskMarkUiConnectorsTargetNameHighRiskMarkPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91878,15 +92730,15 @@ func ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse(rsp *
 	return response, nil
 }
 
-// ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse parses an HTTP response from a UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithResponse call
-func ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse(rsp *http.Response) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error) {
+// ParseUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse parses an HTTP response from a UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostWithResponse call
+func ParseUiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse(rsp *http.Response) (*UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse{
+	response := &UiConnectorsHighRiskUnmarkUiConnectorsTargetNameHighRiskUnmarkPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91904,15 +92756,15 @@ func ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse(r
 	return response, nil
 }
 
-// ParseUiConnectorsReprobeUiConnectorsNameProbePostResponse parses an HTTP response from a UiConnectorsReprobeUiConnectorsNameProbePostWithResponse call
-func ParseUiConnectorsReprobeUiConnectorsNameProbePostResponse(rsp *http.Response) (*UiConnectorsReprobeUiConnectorsNameProbePostResponse, error) {
+// ParseUiConnectorsReprobeUiConnectorsTargetNameProbePostResponse parses an HTTP response from a UiConnectorsReprobeUiConnectorsTargetNameProbePostWithResponse call
+func ParseUiConnectorsReprobeUiConnectorsTargetNameProbePostResponse(rsp *http.Response) (*UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsReprobeUiConnectorsNameProbePostResponse{
+	response := &UiConnectorsReprobeUiConnectorsTargetNameProbePostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91930,15 +92782,15 @@ func ParseUiConnectorsReprobeUiConnectorsNameProbePostResponse(rsp *http.Respons
 	return response, nil
 }
 
-// ParseUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse parses an HTTP response from a UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetWithResponse call
-func ParseUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse(rsp *http.Response) (*UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse, error) {
+// ParseUiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse parses an HTTP response from a UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetWithResponse call
+func ParseUiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse(rsp *http.Response) (*UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse{
+	response := &UiConnectorsRecentOperationsUiConnectorsTargetNameRecentOperationsGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -91956,15 +92808,41 @@ func ParseUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRespons
 	return response, nil
 }
 
-// ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse parses an HTTP response from a UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithResponse call
-func ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse(rsp *http.Response) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error) {
+// ParseUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse parses an HTTP response from a UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostWithResponse call
+func ParseUiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse(rsp *http.Response) (*UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse{
+	response := &UiConnectorsTestConnectionUiConnectorsTargetNameTestConnectionPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsOldAddressUiConnectorsNameGetResponse parses an HTTP response from a UiConnectorsOldAddressUiConnectorsNameGetWithResponse call
+func ParseUiConnectorsOldAddressUiConnectorsNameGetResponse(rsp *http.Response) (*UiConnectorsOldAddressUiConnectorsNameGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsOldAddressUiConnectorsNameGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -95042,6 +95920,39 @@ func ParseUiTopologyExpandUiTopologyApiExpandGetResponse(rsp *http.Response) (*U
 	return response, nil
 }
 
+// ParseUiTopologyFocusUiTopologyApiFocusGetResponse parses an HTTP response from a UiTopologyFocusUiTopologyApiFocusGetWithResponse call
+func ParseUiTopologyFocusUiTopologyApiFocusGetResponse(rsp *http.Response) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyFocusUiTopologyApiFocusGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyFocus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse parses an HTTP response from a UiTopologyOverviewUiTopologyApiOverviewGetWithResponse call
 func ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp *http.Response) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -95058,6 +95969,39 @@ func ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp *http.Response)
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest TopologyOverview
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyStatusUiTopologyApiStatusGetResponse parses an HTTP response from a UiTopologyStatusUiTopologyApiStatusGetWithResponse call
+func ParseUiTopologyStatusUiTopologyApiStatusGetResponse(rsp *http.Response) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyStatusUiTopologyApiStatusGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

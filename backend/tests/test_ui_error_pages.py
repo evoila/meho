@@ -497,13 +497,13 @@ def test_the_page_never_quotes_the_address_back() -> None:
     app = FastAPI()
     app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
 
-    @app.get("/ui/connectors/{name}")
+    @app.get("/ui/connectors/target/{name}")
     async def detail_route(name: str) -> None:
         raise HTTPException(status_code=404, detail=f"target {name!r} not found")
 
     overlong = "a" * 400
     with TestClient(app) as client:
-        response = client.get(f"/ui/connectors/{overlong}", headers=_NAVIGATION)
+        response = client.get(f"/ui/connectors/target/{overlong}", headers=_NAVIGATION)
 
     assert response.status_code == 404
     assert 'data-error-page="404"' in response.text
@@ -633,12 +633,12 @@ def test_a_short_name_from_the_address_stays_off_the_page() -> None:
     app = FastAPI()
     app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
 
-    @app.get("/ui/connectors/{name}")
+    @app.get("/ui/connectors/target/{name}")
     async def connector(name: str) -> None:
         raise HTTPException(status_code=404, detail=f"connector {name!r} not found")
 
     with TestClient(app) as client:
-        response = client.get("/ui/connectors/xy", headers=_NAVIGATION)
+        response = client.get("/ui/connectors/target/xy", headers=_NAVIGATION)
 
     assert response.status_code == 404
     assert 'data-field="error-reason"' not in response.text
@@ -680,12 +680,12 @@ def test_a_long_name_stays_off_the_page_in_any_script(name: str, label: str) -> 
     app = FastAPI()
     app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
 
-    @app.get("/ui/connectors/{target}")
+    @app.get("/ui/connectors/target/{target}")
     async def connector(target: str) -> None:
         raise HTTPException(status_code=404, detail=f"target {target!r} not found")
 
     with TestClient(app) as client:
-        response = client.get(f"/ui/connectors/{name}", headers=_NAVIGATION)
+        response = client.get(f"/ui/connectors/target/{name}", headers=_NAVIGATION)
 
     assert response.status_code == 404, label
     assert 'data-error-page="404"' in response.text

@@ -3,7 +3,7 @@
 
 """Limits on approval steps per person (#6218).
 
-MEHO counts two kinds of approval steps for each person in each tenant:
+MEHO counts three kinds of approval steps for each person in each tenant:
 
 * **Started passkey touches** (:func:`count_touch_start`): at most
   ``APPROVAL_TOUCH_START_LIMIT`` (default 10) in
@@ -13,9 +13,13 @@ MEHO counts two kinds of approval steps for each person in each tenant:
 * **Decision calls** (:func:`count_decision`): approve, reject and decide,
   over REST and in the web console. At most ``APPROVAL_DECIDE_LIMIT``
   (default 60) in :data:`DECIDE_WINDOW_SECONDS` (60 seconds).
+* **Test messages to a chat channel** (:func:`count_channel_test`), over
+  REST and in the web console. At most :data:`CHANNEL_TEST_LIMIT` in
+  :data:`CHANNEL_TEST_WINDOW_SECONDS`. Both are fixed: no setting changes them.
 
 Over a limit the caller answers HTTP 429 with
-:data:`TOO_MANY_APPROVAL_STEPS`. Every refused call writes one
+:data:`TOO_MANY_APPROVAL_STEPS` (:data:`TOO_MANY_CHANNEL_TESTS` for a test
+message). Every refused call writes one
 ``approval.rate_limited`` audit row (:data:`RATE_LIMITED_PATH`), is
 counted in :data:`APPROVAL_RATE_LIMITED_TOTAL` and is logged. The row
 carries the session id of the request, as the other audit rows do.
@@ -25,7 +29,7 @@ is :class:`ApprovalRateLimitAuditError`. The caller answers HTTP 500 with
 :data:`AUDIT_WRITE_FAILED`, the answer of every failed audit write. MEHO
 never answers 429 for a refusal that has no audit row.
 
-Both limits count on every install. No other setting turns them on or
+The limits count on every install. No other setting turns them on or
 off: the decision limit counts whatever ``APPROVAL_PRESENCE_TOUCH`` says,
 and the touch limit counts wherever a touch starts. A limit of ``0`` turns
 that one limit off.
@@ -48,13 +52,14 @@ When Valkey cannot be reached
 * A touch start **does not start**: :func:`count_touch_start` raises
   :class:`ApprovalRateLimitUnavailableError`. No prompt goes out that MEHO
   could not count.
+* A test message **is not sent**, with the same error.
 * A decision call **goes on**, without a count. An approval must stay
   possible while Valkey is away: the limit only slows a person down, and
   the approve keeps every check of its own (the right to approve, the
   sign-in, the request state). The call waits for the short timeout of
   the Valkey client first.
 
-Both cases are logged as ``approval_rate_limit_unavailable``.
+All cases are logged as ``approval_rate_limit_unavailable``.
 """
 
 from __future__ import annotations
@@ -83,22 +88,28 @@ from meho_backplane.settings import get_settings
 __all__ = [
     "APPROVAL_RATE_LIMITED_TOTAL",
     "AUDIT_WRITE_FAILED",
+    "CHANNEL_TEST_LIMIT",
+    "CHANNEL_TEST_UNAVAILABLE",
+    "CHANNEL_TEST_WINDOW_SECONDS",
     "DECIDE_WINDOW_SECONDS",
     "RATE_LIMITED_PATH",
     "TOO_MANY_APPROVAL_STEPS",
+    "TOO_MANY_CHANNEL_TESTS",
     "TOUCH_LIMIT_UNAVAILABLE",
     "ApprovalRateLimitAuditError",
     "ApprovalRateLimitError",
     "ApprovalRateLimitUnavailableError",
     "ApprovalStepKind",
+    "count_channel_test",
     "count_decision",
     "count_touch_start",
 ]
 
 _log = structlog.get_logger(__name__)
 
-#: What is counted: a started passkey touch, or a decision call.
-ApprovalStepKind = Literal["touch_start", "decision"]
+#: What is counted: a started passkey touch, a decision call, or a test
+#: message to a chat channel.
+ApprovalStepKind = Literal["touch_start", "decision", "channel_test"]
 
 #: The one sentence a person reads when they are over a limit.
 TOO_MANY_APPROVAL_STEPS: Final[str] = "Too many approval steps in a short time. Wait a minute."
@@ -106,6 +117,14 @@ TOO_MANY_APPROVAL_STEPS: Final[str] = "Too many approval steps in a short time. 
 #: The one sentence a person reads when a touch start could not be counted.
 TOUCH_LIMIT_UNAVAILABLE: Final[str] = (
     "MEHO could not count this passkey touch, so it did not start. Try again in a moment."
+)
+
+#: The one sentence a person reads after too many test messages.
+TOO_MANY_CHANNEL_TESTS: Final[str] = "Too many test messages in a short time. Wait a minute."
+
+#: The one sentence a person reads when a test message could not be counted.
+CHANNEL_TEST_UNAVAILABLE: Final[str] = (
+    "MEHO could not count this test message, so it did not send it. Try again in a moment."
 )
 
 #: The ``detail`` of the HTTP 500 answer when the audit row of a refused
@@ -118,6 +137,10 @@ RATE_LIMITED_PATH: Final[str] = "approval.rate_limited"
 
 #: The fixed window of the decision limit, in seconds.
 DECIDE_WINDOW_SECONDS: Final[int] = 60
+
+#: Test messages to chat channels per person and tenant in one fixed window.
+CHANNEL_TEST_LIMIT: Final[int] = 5
+CHANNEL_TEST_WINDOW_SECONDS: Final[int] = 60
 
 #: Refused approval steps, by kind. The audit row and the log line name the
 #: person; this counter has no label for a person or a tenant.
@@ -139,7 +162,9 @@ class ApprovalRateLimitError(Exception):
         window_seconds: int,
         retry_after_seconds: int,
     ) -> None:
-        super().__init__(TOO_MANY_APPROVAL_STEPS)
+        super().__init__(
+            TOO_MANY_CHANNEL_TESTS if kind == "channel_test" else TOO_MANY_APPROVAL_STEPS
+        )
         self.kind: ApprovalStepKind = kind
         self.limit = limit
         self.window_seconds = window_seconds
@@ -147,10 +172,12 @@ class ApprovalRateLimitError(Exception):
 
 
 class ApprovalRateLimitUnavailableError(Exception):
-    """A touch start could not be counted, so it must not start."""
+    """A touch start or a test message could not be counted, so it must not go on."""
 
-    def __init__(self) -> None:
-        super().__init__(TOUCH_LIMIT_UNAVAILABLE)
+    def __init__(self, kind: ApprovalStepKind = "touch_start") -> None:
+        super().__init__(
+            CHANNEL_TEST_UNAVAILABLE if kind == "channel_test" else TOUCH_LIMIT_UNAVAILABLE
+        )
 
 
 class ApprovalRateLimitAuditError(Exception):
@@ -257,7 +284,7 @@ async def _enforce(
             step_refused=fail_closed,
         )
         if fail_closed:
-            raise ApprovalRateLimitUnavailableError from exc
+            raise ApprovalRateLimitUnavailableError(kind) from exc
         return
     if count <= limit:
         return
@@ -323,4 +350,20 @@ async def count_decision(operator: Operator) -> None:
         limit=get_settings().approval_decide_limit,
         window_seconds=DECIDE_WINDOW_SECONDS,
         fail_closed=False,
+    )
+
+
+async def count_channel_test(operator: Operator) -> None:
+    """Count one test message of *operator* to a chat channel.
+
+    Raises the errors of :func:`count_touch_start`: the message must not be
+    sent when the person is over :data:`CHANNEL_TEST_LIMIT`, and also not
+    when it could not be counted.
+    """
+    await _enforce(
+        operator,
+        kind="channel_test",
+        limit=CHANNEL_TEST_LIMIT,
+        window_seconds=CHANNEL_TEST_WINDOW_SECONDS,
+        fail_closed=True,
     )

@@ -31,6 +31,7 @@ from meho_backplane.chatops.channels import TEST_MESSAGE, webhook_rules
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalChatopsChannel, AuditLog
 from meho_backplane.main import app
+from meho_backplane.operations import approval_rate_limit as limits
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
@@ -551,3 +552,16 @@ def test_a_test_keeps_its_audit_rows_when_routine_rows_are_off(
     assert call("POST", f"/{channel}/test").status_code == 422
     deliveries = [payload.get("delivery") for *_, payload in _audit()]
     assert deliveries[-2:] == ["started", "refused"]
+
+
+def test_a_person_over_the_limit_sends_no_test(
+    call: _Call, chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(limits, "_now", lambda: 1_800_000_030)
+    channel = _create(call)
+    for _ in range(limits.CHANNEL_TEST_LIMIT):
+        assert call("POST", f"/{channel}/test").status_code == 200
+    answer = call("POST", f"/{channel}/test")
+    assert (answer.status_code, answer.json()) == (429, {"detail": limits.TOO_MANY_CHANNEL_TESTS})
+    assert answer.headers["Retry-After"] == "30"
+    assert len(chat.requests) == limits.CHANNEL_TEST_LIMIT

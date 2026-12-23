@@ -13867,7 +13867,7 @@
           "approvals"
         ],
         "summary": "Send Chatops Channel Test",
-        "description": "Send a fixed test message to a saved chat channel, also when it is off.\n\nThe request takes no address and no text. MEHO checks the saved address\nagain before it sends. 422 ``webhook_refused`` when it does not pass, 502\n``webhook_not_delivered`` when the chat service did not accept the\nmessage, 503 when the saved address cannot be read or the install has\nno ``BACKPLANE_URL``.",
+        "description": "Send a fixed test message to a saved chat channel, also when it is off.\n\nThe request takes no address and no text. MEHO checks the saved address\nagain before it sends. 422 ``webhook_refused`` when it does not pass, 502\n``webhook_not_delivered`` when the chat service did not accept the\nmessage, 503 when the saved address cannot be read or the install has\nno ``BACKPLANE_URL``. A person may send 5 tests in a minute: 429 with\n``Retry-After`` over that, 503 when MEHO cannot count the test.",
         "operationId": "send_chatops_channel_test_api_v1_approvals_chatops_channels__channel_id__test_post",
         "parameters": [
           {

@@ -4748,9 +4748,11 @@ type BudgetWindowKind string
 // :data:`~meho_backplane.operations._audit.work_ref_var` for the
 // duration of the dispatch, so the DISPATCH “audit_log“ row carries
 // it ahead of any ambient “Meho-Work-Ref“ header bound at the
-// chassis boundary. “None“ leaves the ambient binding (or NULL)
-// untouched. The field stores an opaque string -- no validation, no
-// tracker API call (Goal #1651 ships the field only).
+// chassis boundary. That holds for REST; over MCP an id other than the
+// header's is refused (:mod:`meho_backplane.mcp.work_ref_conflict`).
+// “None“ leaves the ambient binding (or NULL) untouched. The field
+// stores an opaque string -- no validation, no tracker API call (Goal
+// #1651 ships the field only).
 type CallOperationBody struct {
 	// Async Async governed dispatch (#3079). When true, ``/call`` returns a durable run handle (HTTP 202) immediately instead of holding the connection for the op's full duration; execution proceeds server-side and the caller polls / cancels via ``/api/v1/operations/runs/{handle}``. The completed ``OperationResult`` envelope is persisted on the run, so a dropped response never loses the outcome. Default false — sync mode is byte-identical to the pre-#3079 behaviour.
 	Async       *bool  `json:"async,omitempty"`

@@ -5543,6 +5543,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Three switches are gone and their behaviour is now always on: <code>AGENT_OPERATION_TOOLS_FROM_MCP</code> (hosted agent runs always get <code>list_operation_groups</code>, <code>search_operations</code>, and <code>call_operation</code> built from the MCP tools, including exact-op mode, <code>preview_hash</code>, and <code>idempotency_key</code>), <code>AGENT_READS_CUSTOM_DESCRIPTION</code> (agents always read an admin's non-empty <code>custom_description</code> in search hits, exact-op contracts, and keyword search), and <code>MEHO_NETDIAG_TIMEOUT_HINT</code> (timed-out network probes always include a no-route <code>hint</code>).</td>
+<td>Remove <code>AGENT_OPERATION_TOOLS_FROM_MCP</code>, <code>AGENT_READS_CUSTOM_DESCRIPTION</code>, and <code>MEHO_NETDIAG_TIMEOUT_HINT</code> from <code>extraEnv</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>The switch <code>JSONFLUX_ANSWER_READY</code> is gone and its behaviour is now always on: a large answer that MEHO stores behind a handle also carries <code>counts</code> (how many rows have each value of a short column) and, when it fits, <code>items</code> (every row in 1 to 3 short columns, in place of the sample rows), and the handle has one short line on how to read more in place of two long texts. A credential-class operation keeps the old reply. MEHO no longer reads the variable; at start it writes a <code>removed_install_variable</code> warning when it is still set.</td>
 <td>Remove it from <code>extraEnv</code>.</td>
 </tr>

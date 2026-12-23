@@ -111,22 +111,19 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.mark.usefixtures("_settings_env")
-def test_mcp_row_is_unchanged_with_the_switch_off() -> None:
-    assert get_settings().mcp_approval_exit_code is False
-    assert set(_mcp_row()["resume_outcome"]) == {
+def test_mcp_row_carries_the_exit_code_even_when_old_switch_is_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MCP_APPROVAL_EXIT_CODE", "false")
+    get_settings.cache_clear()
+    outcome = _mcp_row()["resume_outcome"]
+    assert set(outcome) == {
         "resumed_at",
         "result_status",
         "error_code",
         "audit_id",
         "guidance",
         "execution_outcome",
+        "exit_code",
     }
-
-
-@pytest.mark.usefixtures("_settings_env")
-def test_mcp_row_carries_the_exit_code_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("MCP_APPROVAL_EXIT_CODE", "true")
-    get_settings.cache_clear()
-    assert _mcp_row()["resume_outcome"]["exit_code"] == 3
+    assert outcome["exit_code"] == 3

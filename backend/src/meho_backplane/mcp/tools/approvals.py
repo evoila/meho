@@ -69,7 +69,6 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
-from meho_backplane.settings import get_settings
 
 #: Canonical op ids — same as the REST routes for transport-independent audit rows.
 _OP_IDS: Final[dict[str, str]] = {
@@ -129,18 +128,16 @@ _APPROVAL_ID_ANYOF: Final[list[dict[str, Any]]] = [
 
 
 def _outcome_to_dict(outcome: ResumeOutcome) -> dict[str, Any]:
-    """Render the run summary. ``exit_code`` only with ``MCP_APPROVAL_EXIT_CODE`` on."""
-    out: dict[str, Any] = {
+    """Render the run summary, including ``exit_code``."""
+    return {
         "resumed_at": outcome.resumed_at,
         "result_status": outcome.result_status,
         "error_code": outcome.error_code,
         "audit_id": str(outcome.audit_id) if outcome.audit_id else None,
         "guidance": outcome.guidance,
         "execution_outcome": outcome.execution_outcome,
+        "exit_code": outcome.exit_code,
     }
-    if get_settings().mcp_approval_exit_code:
-        out["exit_code"] = outcome.exit_code
-    return out
 
 
 def _effect_for(row: ApprovalRequest, reader: Operator | None) -> dict[str, Any] | None:

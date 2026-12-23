@@ -210,6 +210,10 @@ async def test_the_approval_step_says_a_reveal_call_is_refused(
     assert "gets the value" not in step
     assert "approval_request_id` to" not in step
     assert instructions.startswith(call_flow_guide(ALL_GUIDE_TOOLS))
-    # The tool has no input that fetches a value.
+    # The tool has no input that fetches a revealed secret value; approval_request_id
+    # is always present after #7388 strictly to check a waiting request's status.
     call_tool = next(defn for defn in all_tools_for(operator) if defn.name == "call_operation")
-    assert "approval_request_id" not in call_tool.inputSchema["properties"]
+    assert "run_approved_request" not in call_tool.inputSchema["properties"]
+    if "approval_request_id" in call_tool.inputSchema["properties"]:
+        desc = call_tool.inputSchema["properties"]["approval_request_id"].get("description", "")
+        assert "secret value" not in desc.lower()

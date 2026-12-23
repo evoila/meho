@@ -4610,8 +4610,7 @@ async def _handle_needs_approval(
         duration_ms,
         reused=reused,
         # The ``approval.reuse`` audit row is written by a call that got the
-        # waiting request of the same call (APPROVAL_SAME_CALL_REUSE) and by a
-        # retry with the same key (APPROVAL_RETRY_OWN_AUDIT_ROW).
+        # waiting request of the same call and by a retry with the same key.
         audit_id=getattr(request, "_reuse_audit_id", None) or request.request_audit_id,
         note=with_policy_wait_reason(await rights_change_note(request)),
         already_approved=reused and request.status == ApprovalRequestStatus.APPROVED,

@@ -47,7 +47,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.setenv("VAULT_KV_TENANT_SCOPE_PREFIX", "")
     monkeypatch.setenv("VAULT_OIDC_ROLE_BY_TENANT", f"{_TENANT_T}=meho-tenant-t")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)

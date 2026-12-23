@@ -51,6 +51,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -131,14 +132,14 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     Mirrors the env-pinning convention every approval-queue test file uses
     (``test_agent_approval_resume.py``, ``test_approval_queue.py``). The
-    short ``AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS`` keeps the timeout-path
+    short ``limits.APPROVAL_WAIT_TIMEOUT_SECONDS`` keeps the timeout-path
     assertion (``test_resume_surfaces_rejection_to_model``-style) cheap
     even though this file does not exercise that path.
     """
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "2.0")
+    monkeypatch.setattr(limits, "APPROVAL_WAIT_TIMEOUT_SECONDS", 2.0)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

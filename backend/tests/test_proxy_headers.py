@@ -226,12 +226,9 @@ def test_production_app_keeps_redirect_slashes_enabled() -> None:
     for k, v in {
         "KEYCLOAK_ISSUER_URL": "https://keycloak.test/realms/meho",
         "KEYCLOAK_AUDIENCE": "meho-backplane",
-        "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": "300",
-        "KEYCLOAK_JWT_LEEWAY_SECONDS": "30",
         "VAULT_ADDR": "https://vault.test",
         "VAULT_OIDC_ROLE": "meho-mcp",
         "VAULT_OIDC_MOUNT_PATH": "jwt",
-        "VAULT_TIMEOUT_SECONDS": "5.0",
     }.items():
         os.environ.setdefault(k, v)
 

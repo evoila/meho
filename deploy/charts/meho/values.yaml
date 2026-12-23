@@ -520,12 +520,9 @@ config:
   # Ignored when `coreKeycloak.enabled` is true: the built-in realm has
   # `meho-cli-approve`.
   keycloakCliApproveClientId: "meho-cli-approve"
-  keycloakJwksCacheTtlSeconds: "300"
-  keycloakJwtLeewaySeconds: "30"
   vaultAddr: ""
   vaultOidcRole: "meho-mcp"
   vaultOidcMountPath: "jwt"
-  vaultTimeoutSeconds: "10.0"
   # Credential backend a schemeless target `secret_ref` (and the
   # `/api/v1/health` federation proof) resolves through (#2227). `vault`
   # (the default) keeps every existing install on today's Vault KV-v2 read
@@ -1239,13 +1236,6 @@ agent:
   # matches the ESO target rendered by `eso.agent` when that path is
   # enabled, so operators who opt into both don't have to reconcile names.
   secretKey: api_key
-  # -- Most output tokens the agent asks the model for in one answer
-  # (`AGENT_MAX_OUTPUT_TOKENS`). Output tokens are the text the model writes
-  # back. Used by the Anthropic backend only. Range 1 to 128000. A higher
-  # value costs more, can make one answer take much longer, and above about
-  # 21000 the request is sent as a stream. The default 4096 keeps requests
-  # as they were before this setting existed.
-  maxOutputTokens: 4096
   # -- Which model backend every agent run uses (`AGENT_MODEL_BACKEND`):
   # `anthropic`, `openai` (the endpoint in `agent.openai` below), `bedrock`
   # or `vcf-paif`. Empty: the chart does not set it, and the backplane uses

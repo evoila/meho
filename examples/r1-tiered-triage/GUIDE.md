@@ -365,7 +365,7 @@ your provider's published rates
 
 The pre-execution gate ([G11.5-T6 #1080](https://github.com/evoila/meho/issues/1080))
 reads these rows on every invocation. When `cost_consumed` crosses
-`AGENT_BUDGET_DEGRADE_THRESHOLD` (default `0.8`) of `cost_limit`:
+80% of `cost_limit` (fixed in MEHO):
 
 - The **cheap tier**'s requested tier is already `fast`; degrade is
   a no-op (the resolver doesn't drop below `fast`).

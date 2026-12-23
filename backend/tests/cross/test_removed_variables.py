@@ -99,6 +99,17 @@ _REMOVED_FIELDS = (
     "jwt_platform_admin_claim_name",
     "jwt_runner_id_claim_name",
     "mcp_resource_uri",
+    "keycloak_jwks_cache_ttl_seconds",
+    "keycloak_jwt_leeway_seconds",
+    "feed_stream_max_seconds",
+    "vault_timeout_seconds",
+    "corpus_timeout_seconds",
+    "corpus_answer_timeout_seconds",
+    "agent_approval_wait_timeout_seconds",
+    "agent_budget_degrade_threshold",
+    "agent_invoke_max_depth",
+    "agent_max_output_tokens",
+    "agent_sync_timeout_seconds",
 )
 
 #: The upgrade rows: together they name every removed variable.

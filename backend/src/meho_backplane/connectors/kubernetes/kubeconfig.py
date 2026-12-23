@@ -161,7 +161,8 @@ top-level keys ``apiVersion`` / ``clusters`` / ``contexts`` /
 The ``operator`` parameter carries the full
 :class:`~meho_backplane.auth.operator.Operator` so the live loader
 reads the per-target secret under the operator's identity via
-``vault_client_for_operator(operator)`` — the locked decision in
+:func:`~meho_backplane.connectors._shared.vault_creds.load_vault_secret_data`
+— the locked decision in
 :doc:`docs/architecture/connector-auth.md`. An injected test loader
 receives the same ``(target, operator)`` pair so the wiring is
 exercised by both the default and the injected path.

@@ -594,7 +594,10 @@ example, when a second MEHO runs in the same cluster. Then:
   unseal key of the other release.
 - Use your release name in place of `meho` in `helm install` and in the
   names of Steps 5 to 8. For example, for the release `meho-two`, the
-  Secret `meho-core-first-login` is `meho-two-core-first-login`.
+  Secret `meho-core-first-login` is `meho-two-core-first-login`. Two
+  places are easy to miss: `--namespace meho --release meho` in Step 5.3
+  (your namespace and your release name), and the label
+  `app.kubernetes.io/instance=meho` in Step 8 (your release name).
 - In your own file of Step 3.2, set the Secret of the web console to
   `<release>-core-ui-auth`. The install makes this Secret.
   `values-vks.yaml` names `meho-core-ui-auth`, and your file wins. For
@@ -723,9 +726,12 @@ install-verify.sh: 6 passed, 0 failed, 0 warned
 
 ## Step 6: The first user, `meho login`, `meho status`
 
-The install made one Admin login with a temporary password (`admin`, in
-`MEHO-Admins` and `MEHO-Platform-Admins`).
-Write the login into a file that only you can read:
+This step says what chart 0.45.0 does, the version this page installs.
+[From v0.49.0 on](#from-v0490-on), three things are different.
+
+The install made two logins with temporary passwords: `admin`, in
+`MEHO-Admins` and `MEHO-Platform-Admins`, and `approver`, a second
+person who may approve. Write them into a file that only you can read:
 
 ```bash
 umask 077
@@ -733,7 +739,8 @@ kubectl -n meho get secret meho-core-first-login \
   -o go-template='{{range $k,$v := .data}}{{$k}}: {{$v | base64decode}}{{"\n"}}{{end}}' > first-login.txt
 ```
 
-`first-login.txt` has two lines: `admin_password` and `admin_username`.
+`first-login.txt` has four lines: `admin_password`, `admin_username`,
+`approver_password` and `approver_username`.
 
 Log in with the command line:
 
@@ -773,7 +780,7 @@ Logged in as <your email> (sub: ...)
   Vault: reachable, read OK (version=1)
   DB:    migrated, revision 0137
   Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)
-  Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, who may approve one they asked for, also with a token or an agent; one that can change the approval sign-in never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured
+  Approvals: a second person must approve; decisions on someone else's instruction are refused; approval key configured
   Features: all configured
   Connector packages: none
 ```
@@ -788,14 +795,31 @@ and digest instead:
     <package name> <version> (sha256:...)
 ```
 
-Keep the new password in your key store, and delete the file. On
+Then open `https://meho.example.com/ui/` in a private browser window and
+log in once as `approver`. Keycloak asks for a new password there too.
+
+Keep both new passwords in your key store, and delete the file. On
 Linux:
 
 ```bash
 shred -u first-login.txt
 ```
 
-macOS has no `shred`. There, use `rm -P first-login.txt`.
+macOS has no `shred`. There, use `rm first-login.txt`. It deletes the
+file and does not overwrite it. The temporary passwords in it no longer
+work after the two logins.
+
+### From v0.49.0 on
+
+A newer chart, with the `meho` command line of the same version, differs
+in three things:
+
+- The install makes one login, `admin`. There is no `approver`, so
+  `first-login.txt` has two lines: `admin_password` and
+  `admin_username`.
+- You log in once, as `admin`.
+- The line `Approvals:` of `meho status` starts with
+  `you may approve your own changes`, and then names the exceptions.
 
 ## Step 7: The OpenBao unseal key
 
@@ -811,7 +835,7 @@ kubectl -n meho get secret meho-core-vault-unseal \
 ```
 
 Copy the key from `unseal-key.txt` into your key store, then delete the
-file with `shred -u unseal-key.txt` (on macOS: `rm -P unseal-key.txt`).
+file with `shred -u unseal-key.txt` (on macOS: `rm unseal-key.txt`).
 Keep the Secret in the cluster. To
 copy the key without a file, and to choose who unseals OpenBao, see
 [OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
@@ -829,31 +853,47 @@ the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
 
-The third command below deletes every Secret of the setup Job in the
+**Before you delete anything**, the cluster admin writes down the disks,
+as in
+[Write down the disks](form-3-your-kubernetes.md#write-down-the-disks).
+The installer account may not list disks.
+
+The fourth command below deletes every Secret of the setup Job in the
 namespace. So run it only in a namespace that holds this one release
-(see [Another release name](#another-release-name)).
+(see [Another release name](#another-release-name)). Other programs in
+the namespace stay.
 
 ```bash
 helm uninstall meho -n meho --wait
+kubectl -n meho delete job -l app.kubernetes.io/instance=meho
 kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
 kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
-kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
-kubectl -n meho get secret -l meho.evoila.com/managed-by=core-bootstrap --no-headers
+kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings,networkpolicies,ingresses
 ```
 
 You should see `release "meho" uninstalled`, then the two disks, the
 Secrets and four other objects deleted. Each command lists what it
-deletes. The number of Secrets depends on your settings.
+deletes. The number of Secrets depends on your settings. The second
+command says `No resources found` when no setup Job failed. A failed one
+stays after `helm uninstall`, and this command removes it.
 
-The fifth command shows only what the cluster admin made in Step 1 and
-Step 2: the installer account and its RoleBinding, the pull secret and
-the TLS Secret, plus the account `default` and the ConfigMap
-`kube-root-ca.crt` that every namespace has. The last command checks
-the Secrets of the setup Job: it must list no Secret.
+The last command shows what is left: what the cluster admin made in
+Step 1 and Step 2 (the installer account and its RoleBinding, the pull
+secret and the TLS Secret), the account `default` and the ConfigMap
+`kube-root-ca.crt` that every namespace has, and any other program in
+the namespace. No Secret with `-core-` in its name may be left, and not
+`meho-metrics-auth`.
 
-The cluster admin can check with `kubectl get pv` that no disk of the
-install is left.
+Then the cluster admin checks the disks, and does the rest for disks
+that stay (a storage class with the reclaim policy `Retain`). See
+[Check the disks](form-3-your-kubernetes.md#check-the-disks). Delete the
+namespace only when no other program is in it
+([how to check](form-3-your-kubernetes.md#the-namespace)).
+
+The second command was not run on a VKS cluster. It ran in the test that
+[Remove the install fully](form-3-your-kubernetes.md#remove-the-install-fully)
+of the Kubernetes page describes.
 
 ## Common problems
 

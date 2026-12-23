@@ -177,6 +177,10 @@ database migrations, `0215` to `0219`. Connector kit 1.23.
   holds only "An approval waits" and a link. In this version only Slack
   channels get the message for a waiting approval (#8515, #8527, #8543,
   #8549).
+- **Connect Entra ID or authentik on the VMware appliance and the Linux
+  server** with one command, `sudo meho-host company-login on`. An install made
+  before this release needs one more Keycloak role first; the guide has the
+  steps. Not yet tested with a real Entra ID (#8561).
 - **"Get started" page in the web console:** five steps from the install
   checks to the first read of a system (#8501).
 - **Approve asks for the passkey at once,** also on the page that a

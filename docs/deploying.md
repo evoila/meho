@@ -116,43 +116,64 @@ Two settings then make every pod pull from there (#4100):
 
 The steps:
 
-1. Get the chart. Its file `images.txt` lists every image of the chart
-   except MEHO's own. Each line holds the image, pinned by digest, and its
-   path in your registry, with a tag. The list also holds images you may
-   not need, for example the built-in parts when you bring your own;
-   copying them does no harm.
+1. Get the image list of the release, `meho-images-<image tag>.txt`. It
+   holds every image, MEHO's own too. Each line holds the image, pinned by
+   digest, and its path in your registry, with a tag. The list also holds
+   images you may not need, for example the built-in parts when you bring
+   your own; copying them does no harm.
 
    ```bash
-   helm pull oci://ghcr.io/evoila/meho-chart --version <version> --untar
-   cat meho-chart/images.txt
+   TAG=v<version>
+   curl -fLO "https://github.com/evoila/meho/releases/download/$TAG/meho-images-$TAG.txt"
+   cat "meho-images-$TAG.txt"
    ```
 
-2. Copy each image into your registry, and then the MEHO image of the
-   version you install (`image.tag`). First log in once: `skopeo login`
+   Check that MEHO's release pipeline signed the MEHO image of the list:
+
+   ```bash
+   MEHO_DIGEST=$(sed -n 's|^ghcr.io/evoila/meho@\(sha256:[0-9a-f]*\) .*|\1|p' "meho-images-$TAG.txt")
+   cosign verify \
+     --certificate-identity "https://github.com/evoila/meho/.github/workflows/image.yml@refs/tags/$TAG" \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     "ghcr.io/evoila/meho@$MEHO_DIGEST"
+   ```
+
+   The digests of the other images are fixed in the signed chart. A wrong
+   line for one of them cannot start another image: the pods ask for the
+   chart's digest, and the pull fails.
+
+   **An older release has no such file** (the download says `404`). Its
+   chart has the list without MEHO's own image: run
+   `helm pull oci://ghcr.io/evoila/meho-chart --version <version> --untar`,
+   use `meho-chart/images.txt` in step 2, and also copy
+   `ghcr.io/evoila/meho:<image tag>` to `evoila/meho:<image tag>`.
+
+2. Copy each image into your registry. First log in once: `skopeo login`
    asks for the password and writes the login to a file, so the password
    is never on a command line. `--all` copies every CPU type.
-   `--preserve-digests` keeps the digest, so the chart's `@sha256:`
-   addresses still work, even though you copy to a tag. The tag is only a
-   label in your registry; the pods pull by digest.
+   `--preserve-digests` keeps the digest, so the `@sha256:` addresses
+   still work, even though you copy to a tag. The tag is only a label in
+   your registry; the pods pull by digest.
 
    ```bash
    skopeo login --authfile registry-auth.json -u <user> harbor.example.com
    while read -r src dst; do
      skopeo copy --all --preserve-digests --dest-authfile registry-auth.json \
        "docker://$src" "docker://harbor.example.com/meho/$dst"
-   done < meho-chart/images.txt
-   skopeo copy --all --preserve-digests --dest-authfile registry-auth.json \
-     docker://ghcr.io/evoila/meho:<image tag> docker://harbor.example.com/meho/evoila/meho:<image tag>
+   done < "meho-images-$TAG.txt"
    ```
 
 3. Create the pull secret from the same login file, and install. If the
    pods should use a login that may only pull, log in with that one into a
-   second file and use that file here.
+   second file and use that file here. `image.digest` makes the MEHO pods
+   pull by digest too; it wins over `image.tag`, so set both to the same
+   release on every update.
 
    ```bash
    kubectl create secret generic registry-login -n <namespace> \
      --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=registry-auth.json
    helm install meho oci://ghcr.io/evoila/meho-chart --version <version> -n <namespace> -f values.yaml \
+     --set image.tag="$TAG" --set image.digest="$MEHO_DIGEST" \
      --set global.imageRegistry=harbor.example.com/meho \
      --set 'global.imagePullSecrets[0].name=registry-login'
    ```

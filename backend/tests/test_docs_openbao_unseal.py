@@ -98,7 +98,7 @@ def test_default_kubernetes_install_pages_never_read_the_unseal_key(page: str) -
     assert "unseals itself" in flat, page
     assert "Do not copy the key and do not delete the Secret" in flat, page
     assert "encrypted cluster backup" in lower, page
-    assert "first" in lower and "if either one is missing" in lower, page
+    assert "put the secret back first" in lower and "if either one is missing" in lower, page
     assert "every password stored in meho is lost and must be typed in again" in lower, page
     assert "openbao-unseal-key.md#keep-a-safe-copy" in text, page
 

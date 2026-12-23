@@ -84,6 +84,7 @@ from meho_backplane.core.keycloak_api import (
     Reply,
     expect,
     id_from,
+    json_objects,
 )
 from meho_backplane.core.keycloak_flows import (
     OVERRIDES,
@@ -322,14 +323,15 @@ class _Realm:
     async def group_id(self, name: str) -> str | None:
         if name in self._group_ids:
             return self._group_ids[name]
+        what = f"cannot look up group {name}"
         reply = expect(
             await self.admin.call(
                 "GET", f"{self.base}/groups", params={"search": name, "exact": "true"}
             ),
             200,
-            what=f"cannot look up group {name}",
+            what=what,
         )
-        for group in reply.data:
+        for group in json_objects(reply.data, "id", "name", what=what):
             if group["name"] == name:
                 self._group_ids[name] = group["id"]
                 return self._group_ids[name]

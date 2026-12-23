@@ -779,7 +779,9 @@ The people who came in through it lose the MEHO groups it gave, so a login
 that still runs loses its access within a few minutes. Their accounts and
 the settings of the login stay in Keycloak, turned off. When you turn the
 login on again, the same people come back. A person who also has a Keycloak
-password keeps the MEHO groups, so a local admin is not locked out.
+password keeps the MEHO groups, so a local admin is not locked out. If the
+command stops and says that the client secret could not be deleted, run it
+again.
 
 An update of MEHO keeps the login as it is. The settings are in
 `/etc/meho/values-company-login.json`, without the client secret. The

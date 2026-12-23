@@ -965,10 +965,19 @@ its rules. A linked person with a Keycloak password stays, so a local admin
 who linked their account is not locked out. The provider is disabled and
 not deleted: a deleted provider loses the links to its people, and Keycloak
 would then ask them for a password they do not have when the login comes
-back. Then it deletes the file and the Secret, in this order.
+back. Then it deletes the file and the Secret, in this order. When the
+Secret cannot be deleted, the command stops with exit code 1 and says that
+the login is off but the client secret is still in Kubernetes. A second run
+deletes it.
 
 `status` prints what Keycloak has, the redirect address, and whether the
 next update sets the login up again. It only reads and takes no lock.
+
+**Errors.** An error names what failed and Keycloak's HTTP status, never
+Keycloak's own message: the message could repeat the client secret. When
+Keycloak sends a reply in another form, for example `{}` where a list
+belongs, the action stops. It never reads such a reply as "off" or "no
+people".
 
 **The role.** The module needs `manage-identity-providers` on `meho-admin`.
 `values-single-node.yaml` sets `coreKeycloak.companyLogin.allowLater`, so a

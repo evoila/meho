@@ -81,6 +81,8 @@ class CompanyKeycloak(FakeKeycloak):
         self.with_password: set[str] = set()
         # Says which requests (method, path) time out instead of answering.
         self.times_out: Callable[[str, str], bool] | None = None
+        # Replies that replace the fake's own: (method, end of the path) -> reply.
+        self.answers: dict[tuple[str, str], Reply] = {}
         # Settings of the steps of the realm file's flows: step id -> config id.
         self.step_configs: dict[str, str] = {}
 
@@ -124,6 +126,10 @@ class CompanyKeycloak(FakeKeycloak):
         if self.times_out is not None and self.times_out(method, path):
             self.calls.append((method, path))
             raise RealmStageError("Keycloak request failed: ReadTimeout")
+        for (wanted, end), reply in self.answers.items():
+            if method == wanted and path.endswith(end):
+                self.calls.append((method, path))
+                return copy.deepcopy(reply)
         return await super().call(method, path, json=json, params=params)
 
     def _get(self, path: str, body: Any, params: dict[str, str]) -> Reply:

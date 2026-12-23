@@ -354,6 +354,9 @@ and groups with `manage-users`.
   Keycloak Admin REST calls over `httpx` against the Service
   `http://<release>-keycloak:8080/auth`; `Admin`, the narrow interface the
   stage uses (tests run it against a fake); `RealmStageError`.
+  `WithoutErrorText` leaves Keycloak's own error message out, for the
+  company login; `json_object` and `json_objects` stop on a reply in
+  another form.
   - `KubernetesSecretStore.read_data` (in `core/secrets.py`) — reads the
     values of a `<release>-core-*` Secret.
 - `backend/src/meho_backplane/core/company_login.py` — the company login:

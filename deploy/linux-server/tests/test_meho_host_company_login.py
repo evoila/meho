@@ -258,14 +258,19 @@ class CompanyLoginFailureTests(CompanyLoginTestCase):
                     result, before, "its client secret could not be kept for the next update."
                 )
 
-    def test_a_secret_that_is_not_deleted_warns_and_the_next_update_works(self) -> None:
+    def test_a_secret_that_is_not_deleted_stops_and_the_next_update_works(self) -> None:
         self.turned_on()
         self.host.fail("delete")
 
         result = self.host.run("company-login", "off")
 
-        self.assertEqual(0, result.returncode, self.output(result))
-        self.assertIn("[WARN] the Secret meho-company-login", result.stderr)
+        self.assertEqual(1, result.returncode, self.output(result))
+        self.assertIn(
+            "[FAIL] the company login is off, but the Secret meho-company-login", result.stderr
+        )
+        self.assertIn("sudo meho-host company-login off", result.stderr)
+        self.assertNotIn("deleted the client secret", result.stdout)
+        self.assertNotIn(SECRET, self.output(result))
         # Without the file the update does not read the Secret.
         self.assertIsNone(self.kept()["values"])
 

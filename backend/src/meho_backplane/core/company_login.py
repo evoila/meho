@@ -29,7 +29,9 @@ and come back with a MEHO token from Keycloak:
   ``meho approval touch``, the console's own login flow.
 
 A second run with the same inputs changes nothing. Output lines never hold
-the client secret. Details: docs/codebase/core-bootstrap.md.
+the client secret, and errors name only Keycloak's HTTP status: Keycloak's own
+message could repeat the secret. A reply in another form stops the run.
+Details: docs/codebase/core-bootstrap.md.
 
 ``meho-host company-login`` (:mod:`meho_backplane.core.company_login_host`)
 uses the same steps on a running install, plus three more:
@@ -47,7 +49,16 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from meho_backplane.core.keycloak_api import REALM, Admin, RealmStageError, Reply, expect
+from meho_backplane.core.keycloak_api import (
+    REALM,
+    Admin,
+    RealmStageError,
+    Reply,
+    WithoutErrorText,
+    expect,
+    json_object,
+    json_objects,
+)
 
 __all__ = [
     "CLEANUP_CONFIG_KEY",
@@ -131,22 +142,29 @@ def _say(line: str) -> None:
     print(line, flush=True)
 
 
+def _part(value: object) -> str:
+    """*value* as one part of a path."""
+    return quote(str(value), safe="")
+
+
 class _CompanyLogin:
     def __init__(self, admin: Admin, plan: CompanyLoginPlan, client_secret: str) -> None:
-        self.admin = admin
+        self.admin: Admin = WithoutErrorText(admin)
         self.plan = plan
         self.secret = client_secret
         self.base = f"/admin/realms/{REALM}"
-        self.idp_url = f"{self.base}/identity-provider/instances/{quote(plan.alias, safe='')}"
+        self.idp_url = f"{self.base}/identity-provider/instances/{_part(plan.alias)}"
         self.label = f"identity provider {plan.alias}"
 
     async def _current(self) -> dict[str, Any] | None:
-        reply = expect(
-            await self.admin.call("GET", self.idp_url), 200, 404, what=f"cannot read {self.label}"
-        )
+        what = f"cannot read {self.label}"
+        reply = expect(await self.admin.call("GET", self.idp_url), 200, 404, what=what)
         if reply.status == 404:
             return None
-        current: dict[str, Any] = reply.data
+        current = json_object(reply.data, what=what)
+        if not isinstance(current.get("enabled"), bool):
+            raise RealmStageError(f"{what}: Keycloak does not say whether it is on")
+        json_object(current.get("config"), what=f"{what}, its settings")
         return current
 
     async def _discover(self, current: Mapping[str, Any] | None) -> dict[str, str]:
@@ -287,12 +305,16 @@ class _CompanyLogin:
 
     async def _our_mappers(self) -> dict[str, dict[str, Any]]:
         """The mappers this stage made, by name."""
-        listed = expect(
-            await self.admin.call("GET", f"{self.idp_url}/mappers"),
-            200,
-            what=f"cannot list the mappers of {self.label}",
-        ).data
-        return {m["name"]: m for m in listed if str(m.get("name", "")).startswith(MAPPER_PREFIX)}
+        what = f"cannot list the mappers of {self.label}"
+        reply = expect(await self.admin.call("GET", f"{self.idp_url}/mappers"), 200, what=what)
+        listed = json_objects(reply.data, "id", "name", what=what)
+        ours = {m["name"]: m for m in listed if m["name"].startswith(MAPPER_PREFIX)}
+        for name, mapper in ours.items():
+            # Without its group, nobody could tell whom to take out of what.
+            config = json_object(mapper.get("config"), what=f"cannot read mapper {name}")
+            if not isinstance(config.get("group"), str) or not config["group"]:
+                raise RealmStageError(f"mapper {name} names no MEHO group; delete it in Keycloak")
+        return ours
 
     async def ensure_mappers(self, groups: GroupLookup) -> None:
         current = await self._current() or {}
@@ -312,7 +334,7 @@ class _CompanyLogin:
             for w in wanted
             if w["name"] in ours and self._group_of(ours[w["name"]]) != w["config"]["group"]
         }
-        to_clean = (noted | old_groups) - {""}
+        to_clean = noted | old_groups
         if noted:
             _say(f"{self.label}: finishing the group cleanup of an earlier run")
         if to_clean - noted:
@@ -321,7 +343,7 @@ class _CompanyLogin:
             await self._ensure_mapper(url, want, ours.get(want["name"]))
         for name, old in sorted(stale.items()):
             expect(
-                await self.admin.call("DELETE", f"{url}/{old['id']}"),
+                await self.admin.call("DELETE", f"{url}/{_part(old['id'])}"),
                 204,
                 what=f"cannot remove mapper {name}",
             )
@@ -346,7 +368,7 @@ class _CompanyLogin:
         else:
             expect(
                 await self.admin.call(
-                    "PUT", f"{url}/{have['id']}", json={**want, "id": have["id"]}
+                    "PUT", f"{url}/{_part(have['id'])}", json={**want, "id": have["id"]}
                 ),
                 204,
                 what=f"cannot update mapper {name}",
@@ -358,10 +380,12 @@ class _CompanyLogin:
         try:
             paths = json.loads(raw)
         except ValueError:
+            paths = None
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
             raise RealmStageError(
                 f"{self.label} holds an unreadable {CLEANUP_CONFIG_KEY} value; remove it by hand"
-            ) from None
-        return {str(path) for path in paths} if isinstance(paths, list) else set()
+            )
+        return set(paths)
 
     async def _note_cleanup(self, current: Mapping[str, Any], paths: set[str]) -> None:
         config = {k: v for k, v in (current.get("config") or {}).items() if k != CLEANUP_CONFIG_KEY}
@@ -376,15 +400,16 @@ class _CompanyLogin:
 
     @staticmethod
     def _group_of(mapper: Mapping[str, Any]) -> str:
-        return str((mapper.get("config") or {}).get("group") or "")
+        return str(mapper["config"]["group"])
 
     async def _members(self, group_id: str) -> list[dict[str, Any]]:
         members: list[dict[str, Any]] = []
+        what = "cannot list the members of a group"
         while True:
-            page = expect(
+            reply = expect(
                 await self.admin.call(
                     "GET",
-                    f"{self.base}/groups/{group_id}/members",
+                    f"{self.base}/groups/{_part(group_id)}/members",
                     params={
                         "first": str(len(members)),
                         "max": str(_PAGE),
@@ -392,27 +417,26 @@ class _CompanyLogin:
                     },
                 ),
                 200,
-                what="cannot list the members of a group",
-            ).data
+                what=what,
+            )
+            page = json_objects(reply.data, "id", what=what)
             members.extend(page)
             if len(page) < _PAGE:
                 return members
 
     async def _linked(self, user_id: str) -> bool:
-        links = expect(
-            await self.admin.call("GET", f"{self.base}/users/{user_id}/federated-identity"),
-            200,
-            what="cannot read the linked logins of a person",
-        ).data
-        return any(link.get("identityProvider") == self.plan.alias for link in links)
+        what = "cannot read the linked logins of a person"
+        url = f"{self.base}/users/{_part(user_id)}/federated-identity"
+        reply = expect(await self.admin.call("GET", url), 200, what=what)
+        links = json_objects(reply.data, "identityProvider", what=what)
+        return any(link["identityProvider"] == self.plan.alias for link in links)
 
     async def _has_password(self, user_id: str) -> bool:
-        credentials = expect(
-            await self.admin.call("GET", f"{self.base}/users/{user_id}/credentials"),
-            200,
-            what="cannot read how a person logs in",
-        ).data
-        return any(credential.get("type") == "password" for credential in credentials)
+        what = "cannot read how a person logs in"
+        url = f"{self.base}/users/{_part(user_id)}/credentials"
+        reply = expect(await self.admin.call("GET", url), 200, what=what)
+        credentials = json_objects(reply.data, "type", what=what)
+        return any(credential["type"] == "password" for credential in credentials)
 
     async def _leave_groups(
         self, paths: set[str], groups: GroupLookup, *, keep_local: bool = False
@@ -439,7 +463,8 @@ class _CompanyLogin:
                     continue
                 expect(
                     await self.admin.call(
-                        "DELETE", f"{self.base}/users/{member['id']}/groups/{group_id}"
+                        "DELETE",
+                        f"{self.base}/users/{_part(member['id'])}/groups/{_part(group_id)}",
                     ),
                     204,
                     what=f"cannot take a person out of group {path}",
@@ -449,25 +474,29 @@ class _CompanyLogin:
 
     async def _redirector(self, flow: str) -> dict[str, Any] | None:
         """The redirect step of login flow *flow*; ``None`` when it has none."""
-        executions = expect(
-            await self.admin.call(
-                "GET", f"{self.base}/authentication/flows/{quote(flow, safe='')}/executions"
-            ),
-            200,
-            what=f"cannot list the steps of the login flow {flow}",
-        ).data
-        step: dict[str, Any] | None = next(
-            (e for e in executions if e.get("providerId") == _REDIRECTOR), None
-        )
-        return step
+        what = f"cannot list the steps of the login flow {flow}"
+        url = f"{self.base}/authentication/flows/{_part(flow)}/executions"
+        reply = expect(await self.admin.call("GET", url), 200, what=what)
+        # A step that is a flow of its own has no providerId.
+        steps = json_objects(reply.data, "id", what=what)
+        return next((step for step in steps if step.get("providerId") == _REDIRECTOR), None)
 
     async def _touch_flow_exists(self) -> bool:
-        flows = expect(
-            await self.admin.call("GET", f"{self.base}/authentication/flows"),
-            200,
-            what="cannot list the login flows",
-        ).data
-        return any(flow.get("alias") == TOUCH_FLOW_ALIAS for flow in flows)
+        what = "cannot list the login flows"
+        reply = expect(
+            await self.admin.call("GET", f"{self.base}/authentication/flows"), 200, what=what
+        )
+        flows = json_objects(reply.data, "alias", what=what)
+        return any(flow["alias"] == TOUCH_FLOW_ALIAS for flow in flows)
+
+    async def _browser_flow(self) -> str:
+        """The name of the realm's login flow."""
+        what = f"cannot read realm {REALM}"
+        reply = expect(await self.admin.call("GET", self.base), 200, what=what)
+        flow = json_object(reply.data, what=what).get("browserFlow")
+        if not isinstance(flow, str) or not flow:
+            raise RealmStageError(f"{what}: Keycloak does not name its login flow")
+        return flow
 
     async def ensure_redirect(self) -> None:
         """Set the redirect default on the realm's login flow and on the touch flow.
@@ -475,10 +504,7 @@ class _CompanyLogin:
         The console logs in through ``meho approval touch`` when the realm has
         it (#6213), so the company login must send people straight there too.
         """
-        realm = expect(
-            await self.admin.call("GET", self.base), 200, what=f"cannot read realm {REALM}"
-        ).data
-        browser = str(realm.get("browserFlow") or "browser")
+        browser = await self._browser_flow()
         step = await self._redirector(browser)
         if step is None:
             if self.plan.auto_redirect:
@@ -498,16 +524,9 @@ class _CompanyLogin:
             )
 
     async def _set_redirect(self, step: dict[str, Any], alias: str, label: str) -> None:
-        config_id = step.get("authenticationConfig")
-        config: dict[str, Any] | None = None
-        if config_id:
-            config = expect(
-                await self.admin.call("GET", f"{self.base}/authentication/config/{config_id}"),
-                200,
-                what="cannot read the Identity Provider Redirector settings",
-            ).data
-        current = ((config or {}).get("config") or {}).get("defaultProvider")
-        config_url = f"{self.base}/authentication/config/{config_id}"
+        config = await self._redirect_config(step)
+        current = config["config"].get("defaultProvider") if config is not None else None
+        config_url = self._config_url(step)
         if not self.plan.auto_redirect:
             if config is not None and current == self.plan.alias:
                 expect(
@@ -526,14 +545,14 @@ class _CompanyLogin:
             expect(
                 await self.admin.call(
                     "POST",
-                    f"{self.base}/authentication/executions/{step['id']}/config",
+                    f"{self.base}/authentication/executions/{_part(step['id'])}/config",
                     json={"alias": alias, "config": {"defaultProvider": self.plan.alias}},
                 ),
                 201,
                 what="cannot set the Identity Provider Redirector default",
             )
         else:
-            config["config"] = {**(config.get("config") or {}), "defaultProvider": self.plan.alias}
+            config["config"] = {**config["config"], "defaultProvider": self.plan.alias}
             expect(
                 await self.admin.call("PUT", config_url, json=config),
                 204,
@@ -548,22 +567,22 @@ class _CompanyLogin:
 
     async def is_on(self) -> bool:
         current = await self._current()
-        return current is not None and current.get("enabled") is True
+        return current is not None and current["enabled"]
 
     async def state(self) -> CompanyLoginState | None:
         current = await self._current()
         if current is None:
             return None
-        config = current.get("config") or {}
-        realm = expect(
-            await self.admin.call("GET", self.base), 200, what=f"cannot read realm {REALM}"
-        ).data
-        step = await self._redirector(str(realm.get("browserFlow") or "browser"))
-        default = await self._redirect_default(step) if step else None
+        config = current["config"]
+        if not isinstance(config.get("clientId"), str) or not config["clientId"]:
+            raise RealmStageError(f"cannot read {self.label}: Keycloak names no client ID")
+        step = await self._redirector(await self._browser_flow())
+        redirect = await self._redirect_config(step) if step else None
+        default = redirect["config"].get("defaultProvider") if redirect else None
         return CompanyLoginState(
-            enabled=current.get("enabled") is True,
+            enabled=current["enabled"],
             discovery_url=str(config.get("metadataDescriptorUrl") or ""),
-            client_id=str(config.get("clientId") or ""),
+            client_id=config["clientId"],
             group_map={
                 name.removeprefix(MAPPER_PREFIX): self._group_of(mapper).lstrip("/")
                 for name, mapper in sorted((await self._our_mappers()).items())
@@ -571,17 +590,18 @@ class _CompanyLogin:
             auto_redirect=default == self.plan.alias,
         )
 
-    async def _redirect_default(self, step: Mapping[str, Any]) -> str | None:
-        config_id = step.get("authenticationConfig")
-        if not config_id:
+    def _config_url(self, step: Mapping[str, Any]) -> str:
+        return f"{self.base}/authentication/config/{_part(step.get('authenticationConfig'))}"
+
+    async def _redirect_config(self, step: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The settings of a redirect step; ``None`` when it has none."""
+        if not step.get("authenticationConfig"):
             return None
-        data = expect(
-            await self.admin.call("GET", f"{self.base}/authentication/config/{config_id}"),
-            200,
-            what="cannot read the Identity Provider Redirector settings",
-        ).data
-        value: str | None = (data.get("config") or {}).get("defaultProvider")
-        return value
+        what = "cannot read the Identity Provider Redirector settings"
+        reply = expect(await self.admin.call("GET", self._config_url(step)), 200, what=what)
+        settings = json_object(reply.data, what=what)
+        json_object(settings.get("config"), what=what)
+        return settings
 
     async def turn_off(self, groups: GroupLookup) -> bool:
         """Show the password form, disable the provider, take its people out.
@@ -595,7 +615,7 @@ class _CompanyLogin:
         if current is None:
             return False
         await self.ensure_redirect()
-        if current.get("enabled") is not False:
+        if current["enabled"]:
             expect(
                 await self.admin.call("PUT", self.idp_url, json={**current, "enabled": False}),
                 204,
@@ -604,7 +624,7 @@ class _CompanyLogin:
             _say(f"{self.label}: disabled")
         paths = {self._group_of(m) for m in (await self._our_mappers()).values()}
         paths |= self._noted_cleanup(current)
-        await self._leave_groups(paths - {""}, groups, keep_local=True)
+        await self._leave_groups(paths, groups, keep_local=True)
         return True
 
 

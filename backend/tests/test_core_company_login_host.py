@@ -107,7 +107,7 @@ async def test_the_next_update_changes_nothing(
     env = _env(job)
 
     assert env[SECRET_ENV]["valueFrom"] == {
-        "secretKeyRef": {"name": host.SECRET_NAME, "key": host.SECRET_KEY}
+        "secretKeyRef": {"name": host.KUBE_OBJECT_NAME, "key": host.KUBE_OBJECT_FIELD}
     }
     rendered = Plan.model_validate_json(env["MEHO_CORE_KEYCLOAK_PLAN"]["value"]).company_login
     assert rendered == host._plan(args)
@@ -313,6 +313,182 @@ async def test_status(
     assert "cannot tell whether the company login is on" in err
 
 
+_PROVIDER = "/instances/company"
+_FLOW = "/flows/browser/executions"
+_ODD_ANSWERS = [
+    (_PROVIDER, {}),
+    (_PROVIDER, ["x"]),
+    (_PROVIDER, None),
+    (_PROVIDER, {"config": {}}),
+    (_PROVIDER, {"enabled": None, "config": {}}),
+    (_PROVIDER, {"enabled": "true", "config": {}}),
+    (_PROVIDER, {"enabled": True}),
+    (_PROVIDER, {"enabled": True, "config": "x"}),
+    ("/mappers", {}),
+    ("/mappers", None),
+    ("/mappers", ["x"]),
+    ("/mappers", [{"id": "1"}]),
+    ("/mappers", [{"id": 1, "name": "meho-group-Ops"}]),
+    ("/mappers", [{"id": "1", "name": "meho-group-Ops"}]),
+    ("/mappers", [{"id": "1", "name": "meho-group-Ops", "config": {}}]),
+    ("/admin/realms/meho", {}),
+    ("/admin/realms/meho", []),
+    (_FLOW, {}),
+    (_FLOW, None),
+    (_FLOW, ["x"]),
+]
+
+
+@pytest.mark.parametrize("action", ["status", "off"])
+@pytest.mark.parametrize(("end", "data"), _ODD_ANSWERS)
+async def test_an_odd_answer_of_keycloak_is_never_a_success(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    end: str,
+    data: object,
+    action: str,
+) -> None:
+    await _act(kc, monkeypatch, "on", *_OPTIONS)
+    kc.person("jane", ["MEHO-Operators"], linked=True)
+    capfd.readouterr()
+    kc.answers = {("GET", end): Reply(200, data)}
+
+    assert await _act(kc, monkeypatch, action) == host.EXIT_FAILED
+
+    out, err = capfd.readouterr()
+    assert err.count("[FAIL]") == 1
+    assert "Company login:" not in out
+    assert "nobody can log in" not in out
+    # The next run does the rest.
+    kc.answers = {}
+    assert await _act(kc, monkeypatch, "off") == host.EXIT_DONE
+    assert kc.users["jane"]["groups"] == []
+
+
+@pytest.mark.parametrize(
+    ("end", "data"),
+    [
+        ("/groups", {}),
+        ("/groups", None),
+        ("/groups", [{"name": "MEHO-Operators"}]),
+        ("/members", {}),
+        ("/members", None),
+        ("/members", [{"username": "jane"}]),
+        ("/federated-identity", {}),
+        ("/federated-identity", [{}]),
+        ("/credentials", {}),
+        ("/credentials", [{}]),
+        ("/authentication/flows", {}),
+        ("/authentication/flows", [{}]),
+    ],
+)
+async def test_off_does_not_skip_the_people_on_an_odd_answer(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    end: str,
+    data: object,
+) -> None:
+    await _act(kc, monkeypatch, "on", *_OPTIONS)
+    kc.person("jane", ["MEHO-Operators"], linked=True)
+    capfd.readouterr()
+    kc.answers = {("GET", end): Reply(200, data)}
+
+    assert await _act(kc, monkeypatch, "off") == host.EXIT_FAILED
+
+    out, err = capfd.readouterr()
+    assert "A part of the change may be made." in err
+    assert "[ok]" not in out
+    assert kc.users["jane"]["groups"] == ["MEHO-Operators"]
+
+
+async def test_status_needs_the_client_id_and_not_the_discovery_address(
+    kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    await _act(kc, monkeypatch, "on", *_OPTIONS)
+    del kc.providers["company"]["config"]["metadataDescriptorUrl"]
+    assert await _act(kc, monkeypatch, "status") == host.EXIT_DONE
+    assert "Discovery address:  not known\n" in capfd.readouterr().out
+
+    del kc.providers["company"]["config"]["clientId"]
+    assert await _act(kc, monkeypatch, "status") == host.EXIT_FAILED
+    out, err = capfd.readouterr()
+    assert out == ""
+    assert "Keycloak names no client ID" in err
+
+
+@pytest.mark.parametrize("data", [{}, None, ["x"]])
+async def test_odd_redirect_settings_stop_every_action(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    data: object,
+) -> None:
+    await _act(kc, monkeypatch, "on", *_OPTIONS)
+    await _act(kc, monkeypatch, "redirect", "on")
+    capfd.readouterr()
+    config_id = kc.redirector["authenticationConfig"]
+    kc.answers = {("GET", f"/config/{config_id}"): Reply(200, data)}
+
+    for args in (["status"], ["redirect", "off"], ["off"]):
+        assert await _act(kc, monkeypatch, *args) == host.EXIT_FAILED
+        out, err = capfd.readouterr()
+        assert "cannot read the Identity Provider Redirector settings" in err
+        assert "[ok]" not in out
+        assert "Automatic redirect" not in out
+    assert kc.default_provider() == "company"
+
+
+@pytest.mark.parametrize("field", ["errorMessage", "error_description"])
+@pytest.mark.parametrize(
+    ("args", "method", "end"),
+    [
+        (["on", *_OPTIONS], "GET", "/groups"),
+        (["on", *_OPTIONS], "POST", "/import-config"),
+        (["on", *_OPTIONS], "POST", "/instances"),
+        (["on", *_OPTIONS], "POST", "/mappers"),
+        (["redirect", "on"], "POST", "/executions/exec-idp/config"),
+        (["off"], "PUT", _PROVIDER),
+        (["status"], "GET", _PROVIDER),
+    ],
+)
+async def test_a_secret_that_keycloak_repeats_in_an_error_is_not_printed(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    args: list[str],
+    method: str,
+    end: str,
+    field: str,
+) -> None:
+    if args[0] != "on":
+        await _act(kc, monkeypatch, "on", *_OPTIONS)
+    repeated = f"bad request: {_SECRET} and {_ADMIN_SECRET}"
+    kc.answers = {(method, end): Reply(400, {field: repeated})}
+
+    assert await _act(kc, monkeypatch, *args) == host.EXIT_FAILED
+
+    out, err = capfd.readouterr()
+    assert "HTTP 400" in err
+    assert "bad request" not in out + err
+    assert _SECRET not in out + err
+    assert _ADMIN_SECRET not in out + err
+
+
+async def test_the_update_job_does_not_print_a_repeated_secret() -> None:
+    fake = CompanyKeycloak(bootstrap=None)
+    fake.import_realm(_realm_as_imported())
+    fake.answers = {("POST", "/instances"): Reply(400, {"errorMessage": f"bad {_SECRET}"})}
+    args = host._parser().parse_args(["on", *_OPTIONS])
+    plan = _plan(_REALM_FILE, company_login=host._plan(args).model_dump())
+
+    with pytest.raises(RealmStageError, match="HTTP 400") as stopped:
+        await finish_realm(plan, {**_ENV, SECRET_ENV: _SECRET}, fake, FakeStore())
+
+    assert _SECRET not in str(stopped.value)
+
+
 async def test_a_refused_admin_login_changes_nothing(
     kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -354,6 +530,7 @@ def test_values_prints_one_key_per_line(capfd: pytest.CaptureFixture[str]) -> No
     ("options", "message"),
     [
         (["--discovery-url=http://idp.test/x"], "does not start with https://"),
+        (["--discovery-url=HTTPS://idp.test/x"], "does not start with https://"),
         (["--discovery-url=https:///x"], "does not start with https://"),
         (["--discovery-url=https://idp.test/a b"], "does not start with https://"),
         (["--discovery-url=https://idp.test:port/x"], "is not a web address"),

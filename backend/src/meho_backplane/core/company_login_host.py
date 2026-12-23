@@ -19,7 +19,8 @@ changes nothing at the next update. Nothing restarts.
 
 It logs in to Keycloak as ``meho-admin`` with the client secret the pod
 already has. The client secret of the company login comes on standard input
-only. No output holds either secret.
+only. No output holds either secret: an error names the HTTP status, never
+Keycloak's own message, which could repeat what it was sent.
 
 Exit code ``0`` when done. ``3`` on a failure, after one ``[FAIL]`` line.
 ``2`` for a wrong command line. See docs/codebase/linux-server-meho-host.md.
@@ -47,18 +48,32 @@ from meho_backplane.core.company_login import (
     turn_off_company_login,
 )
 from meho_backplane.core.keycloak import group_lookup
-from meho_backplane.core.keycloak_api import REALM, Admin, HttpAdmin, RealmStageError
+from meho_backplane.core.keycloak_api import (
+    REALM,
+    Admin,
+    HttpAdmin,
+    RealmStageError,
+    WithoutErrorText,
+)
 from meho_backplane.settings import get_settings
 
-__all__ = ["ALIAS", "EXIT_DONE", "EXIT_FAILED", "SECRET_KEY", "SECRET_NAME", "helm_values", "main"]
+__all__ = [
+    "ALIAS",
+    "EXIT_DONE",
+    "EXIT_FAILED",
+    "KUBE_OBJECT_FIELD",
+    "KUBE_OBJECT_NAME",
+    "helm_values",
+    "main",
+]
 
 EXIT_DONE = 0
 EXIT_FAILED = 3
 #: The short name of the login in Keycloak; part of the redirect address.
 ALIAS = "company"
 #: The Kubernetes Secret ``meho-host`` writes; the chart's Job reads it.
-SECRET_NAME = "meho-company-login"
-SECRET_KEY = "client_secret"
+KUBE_OBJECT_NAME = "meho-company-login"
+KUBE_OBJECT_FIELD = "client_secret"
 # As long as the Job waits for one Keycloak reply.
 _HTTP_TIMEOUT_S = 30.0
 # Kubernetes expands $(NAME) and turns $$ into $ in the Job's plan, and YAML
@@ -106,7 +121,8 @@ def _address(value: str) -> str:
         host, user, _ = parts.hostname, parts.username, parts.port
     except ValueError:
         raise InputError("the discovery address is not a web address") from None
-    if parts.scheme != "https" or not host or re.search(r"\s", address):
+    # urlsplit lowers the scheme, but the chart takes only "https://" as it is.
+    if not address.startswith("https://") or not host or re.search(r"\s", address):
         raise InputError("the discovery address does not start with https:// and a host name")
     if user is not None:
         raise InputError("the discovery address holds a user name or a password")
@@ -150,7 +166,7 @@ def helm_values(plan: CompanyLoginPlan) -> dict[str, Any]:
         "displayName": plan.display_name,
         "discoveryUrl": plan.discovery_url,
         "clientId": plan.client_id,
-        "clientSecret": {"secretName": SECRET_NAME, "secretKey": SECRET_KEY},
+        "clientSecret": {"secretName": KUBE_OBJECT_NAME, "secretKey": KUBE_OBJECT_FIELD},
         "scopes": plan.scopes,
         "groupsClaim": plan.groups_claim,
         "groupMap": plan.group_map,
@@ -241,7 +257,7 @@ async def _status(admin: Admin) -> int:
         _say("Company login:      off, never set up")
         return EXIT_DONE
     _say(f"Company login:      {'on' if state.enabled else 'off'}")
-    _say(f"Discovery address:  {state.discovery_url}")
+    _say(f"Discovery address:  {state.discovery_url or 'not known'}")
     _say(f"Client ID:          {state.client_id}")
     for company, meho in state.group_map.items():
         _say(f"Group:              {company} -> {meho}")
@@ -259,7 +275,8 @@ async def _act(admin: Admin, args: argparse.Namespace, secret: str) -> int:
     return await _status(admin)
 
 
-async def _run(admin: Admin, args: argparse.Namespace, admin_secret: str, client_id: str) -> int:
+async def _run(keycloak: Admin, args: argparse.Namespace, admin_secret: str, client_id: str) -> int:
+    admin = WithoutErrorText(keycloak)
     try:
         secret = _read_secret() if args.action == "on" else ""
         if args.action == "on":

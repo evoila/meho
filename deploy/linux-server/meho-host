@@ -2090,6 +2090,7 @@ company_login_on() {
     write_company_secret ||
         fail "the company login works now, but its client secret could not be kept for the next update." \
             "run the command again: it is safe to run twice. If it fails again, $SUPPORT_HINT"
+    COMPANY_SECRET=""
     mv -f "$COMPANY_NEW_VALUES" "${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}"
     ok "wrote the company login to $MEHO_COMPANY_LOGIN_VALUES, so an update keeps it"
     ok "the redirect address for your login system is $address"
@@ -2123,11 +2124,10 @@ company_login_off() {
     company_login_core off </dev/null
     rm -f "${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}"
     ok "deleted $MEHO_COMPANY_LOGIN_VALUES, so an update does not turn the company login on again"
-    if rke2_kubectl -n "$MEHO_NAMESPACE" delete secret "$COMPANY_SECRET_NAME" --ignore-not-found >/dev/null 2>&1; then
-        ok "deleted the client secret from the built-in Kubernetes. Keycloak keeps its own copy with the settings of the login"
-    else
-        warn "the Secret $COMPANY_SECRET_NAME with the client secret could not be deleted. Run the command again."
-    fi
+    rke2_kubectl -n "$MEHO_NAMESPACE" delete secret "$COMPANY_SECRET_NAME" --ignore-not-found >/dev/null 2>&1 ||
+        fail "the company login is off, but the Secret $COMPANY_SECRET_NAME with its client secret could not be deleted, so it is still in the built-in Kubernetes." \
+            "run the command again: $COMPANY_COMMAND off. It is safe to run twice. If it fails again, $SUPPORT_HINT"
+    ok "deleted the client secret from the built-in Kubernetes. Keycloak keeps its own copy with the settings of the login"
 }
 
 # company_login_status: what Keycloak has now, the address for the login

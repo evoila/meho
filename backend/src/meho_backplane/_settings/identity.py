@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Sign-in settings: Keycloak, JWT claim names, the console login and its
-sessions, and the metrics token.
+"""Sign-in settings: Keycloak, the console login and its sessions, and the metrics token.
 
 Part of :class:`meho_backplane.settings.Settings`.
 """
@@ -92,43 +91,6 @@ class IdentitySettings(BaseModel):
         check keeps ``keycloak_issuer_url``, because tokens carry the
         public address. Empty (the default) means the issuer URL, as
         before (#4591).
-    keycloak_jwks_cache_ttl_seconds:
-        Maximum age of a cached JWKS document before it must be
-        refetched. The cache also refreshes on a kid-miss (key
-        rotation), so this TTL is a *safety net* against silent rotation
-        of the same kid — a low-probability but high-impact attack
-        surface — rather than the primary refresh trigger. Default 300
-        (5 minutes) follows the OIDC ecosystem norm.
-    keycloak_jwt_leeway_seconds:
-        Clock-skew tolerance applied to ``exp`` and ``nbf`` claim
-        validation. Real-world deployments routinely drift a few seconds
-        between Keycloak and backplane hosts; default 30s absorbs that
-        without giving meaningful runway to a stolen-token replay.
-    jwt_tenant_claim_name:
-        Name of the JWT claim that carries the operator's tenant UUID.
-        Default ``tenant_id`` matches the Keycloak protocol-mapper
-        recipe documented for G0.1 (Task #235); operators whose realm
-        is configured to surface tenancy under a different claim name
-        (``tid``, ``org_id``, etc.) override via env var. Read once
-        per request by ``verify_jwt`` — the string itself never leaves
-        :class:`Settings`.
-    jwt_tenants_claim_name:
-        Name of the JWT claim that lists every tenant the person is in
-        (#5236). Default ``meho_tenants``. Each entry is
-        ``<tenant-uuid>:<tenant>:<RoleGroup>``, for example
-        ``3f0c...:lab-a:Operators``; ``verify_jwt`` reads the list into
-        :attr:`~meho_backplane.auth.operator.Operator.tenants`. The claim
-        is optional: no claim means an empty list. Bad entries are left
-        out and logged. When the list is not empty, the current tenant is
-        picked from it per request (``Meho-Tenant`` header, #5239) and
-        ``jwt_tenant_claim_name`` / ``jwt_tenant_role_claim_name`` are not
-        used. See ``docs/decisions/2026-10-28-several-tenants-per-person.md``.
-    jwt_tenant_role_claim_name:
-        Name of the JWT claim that carries the operator's
-        :class:`~meho_backplane.auth.operator.TenantRole`. Default
-        ``tenant_role`` matches the same protocol-mapper recipe.
-        Override only when the realm exposes the role under a
-        different attribute.
     jwt_role_groups:
         Names of the login groups that give a person their tenant and
         role (``docs/decisions/login-role-groups.md``). Default: the
@@ -151,72 +113,13 @@ class IdentitySettings(BaseModel):
         Override with ``JWT_ROLE_GROUPS`` (comma-separated) when a site
         renames the groups; a blank value keeps the default. A renamed
         group must end with its kind (``Corp-Operators``).
-    jwt_principal_kind_claim_name:
-        Name of the JWT claim that carries the principal-kind
-        discriminator (``user`` / ``service`` / ``agent``) added by
-        G11.2-T1 (#815). Default ``principal_kind`` matches the agent-
-        client protocol-mapper recipe in
-        ``docs/cross-repo/keycloak-agent-client.md``. The claim is
-        **optional** — tokens that carry no claim resolve to ``user``,
-        unless the token is positively identified as an IdP service
-        account (see :attr:`jwt_service_account_username_prefix`), in
-        which case it resolves to ``service`` (#3178).
-    jwt_service_account_username_claim:
-        Name of the JWT claim carrying the principal's username, read
-        only to classify a client-credentials token whose
-        ``principal_kind`` claim is absent (#3178). Default
-        ``preferred_username`` matches Keycloak's built-in username
-        mapper. Override when the realm surfaces the username elsewhere.
-    jwt_service_account_username_prefix:
-        Prefix that positively marks an IdP service-account
-        (OAuth2 client-credentials) token on the
-        :attr:`jwt_service_account_username_claim` value (#3178). Default
-        ``service-account-`` is Keycloak's reserved naming for the
-        service-account user it mints per client (``service-account-
-        <clientId>``). A token whose username bears this prefix and that
-        carries **no** explicit ``principal_kind`` claim classifies as
-        ``service`` so the #3152 standing-grants gate evaluates it;
-        every other token stays ``user`` (fail-closed — only a positive
-        marker upgrades). An empty string disables the marker entirely.
-    jwt_capabilities_claim_name:
-        Name of the JWT claim that carries the tenant-provisioned
-        capability keys (a JSON array of strings) added by G4.5-T1
-        (#1519). Default ``capabilities``. Drives the MCP capability
-        gate (:class:`~meho_backplane.mcp.registry.ToolDefinition`'s
-        ``required_capability``). The claim is **optional** — tokens
-        that carry no claim (or a malformed value) resolve to the empty
-        set, so capability-gated tools are simply absent for that
-        operator (fail-closed). Override only when the realm exposes the
-        capability list under a different attribute.
-    jwt_scopes_claim_name:
-        Name of the JWT claim that carries the session's OAuth 2.0 scope
-        grant (Initiative #3153, #3154). Default ``scope`` matches the
-        RFC 9068 §2.2.3 / RFC 6749 §3.3 access-token convention (a
-        space-delimited string; a JSON array is also tolerated). Drives
-        the MCP agent-surface filter — a session whose set carries
-        ``mcp:admin`` additionally lists the operator planes. The claim is
-        **optional** and **fail-closed** — tokens that carry no claim (or
-        a malformed value) resolve to the empty set, so the session sees
-        only the default working surface. Override only when the realm
-        surfaces the grant under a different attribute.
-    jwt_platform_admin_claim_name:
-        Name of the JWT claim that carries the cross-tenant
-        ``platform_admin`` flag (a JSON boolean). Default
-        ``platform_admin``. The flag is orthogonal to
-        :class:`~meho_backplane.auth.operator.TenantRole` and marks a
-        genuine platform / cross-tenant operator. The claim is
-        **optional** and **fail-closed** — tokens that carry no claim
-        (or a malformed value) resolve to ``False``. The fact counts for
-        a person only: an agent, service or runner login is never a
-        platform admin, also when its token carries the claim. Override
-        only when the realm exposes the flag under a different attribute.
     jwt_platform_admin_role_name:
         Optional **alternative** source for the cross-tenant
         ``platform_admin`` flag: the name of a Keycloak **realm role**
         that grants it. Default ``None`` (unset) — behaviour is then
-        exactly the boolean-claim path above. When set (via
+        exactly the ``platform_admin`` claim alone. When set (via
         ``JWT_PLATFORM_ADMIN_ROLE_NAME``), ``platform_admin`` resolves
-        to ``True`` if **either** the boolean claim above says true
+        to ``True`` if **either** the ``platform_admin`` claim says true
         **or** this exact role name appears in the token's
         ``realm_access.roles`` list (the default Keycloak roles-scope
         shape) — accommodating realms that express platform authority
@@ -224,29 +127,6 @@ class IdentitySettings(BaseModel):
         match is **exact string equality** (no prefix / substring), and
         the source stays **fail-closed**: a malformed ``realm_access``
         shape or an absent role resolves to ``False``.
-    jwt_approver_claim_name:
-        Name of the JWT claim ``approver`` (default). MEHO does not read
-        this claim in any token form: it gives no approval right. MEHO
-        keeps the ``approver`` flag in the code; no role gives it today,
-        and roles that customers define come later. The setting stays
-        until the old group names are removed.
-    jwt_self_approver_group:
-        Name of the old login group ``MEHO-SA-Operators`` (default). MEHO
-        reads that group as Operators: it gives no self-approval. A token
-        without a ``meho_tenants`` claim that names this group may still
-        approve where a routing entry names the old kind ``SA-Operators``.
-        The setting stays until the old group names are removed. A blank
-        value keeps the default.
-    jwt_runner_id_claim_name:
-        Name of the JWT claim that carries a satellite runner principal's
-        row UUID (Initiative #2415, #2502). Default ``runner_id`` matches
-        the hardcoded ``runner_id`` mapper the ``meho runner-principal
-        register`` path stamps on the runner client. The claim is
-        **optional** at extraction — user / service / agent tokens carry
-        no claim and resolve to ``runner_id=None``; a ``principal_kind=
-        runner`` token *without* it is rejected 401
-        (``missing_runner_id_claim``). Override only when the realm
-        exposes the id under a different attribute.
     keycloak_admin_url:
         Base URL of the Keycloak Admin REST API for the realm managing
         MEHO principals, e.g.
@@ -266,27 +146,12 @@ class IdentitySettings(BaseModel):
         ``""`` (unset). Never logged; never surfaced in API responses.
     backplane_url:
         Canonical externally-visible URL of this backplane, e.g.
-        ``https://meho.example.test``. Used to construct the MCP server's
-        canonical URI (G0.5-T2) and the absolute URL the RFC 9728
+        ``https://meho.example.test``. The URI of the MCP server is
+        always this address + ``/mcp``, and a token at ``/mcp`` must
+        carry that URI as its audience. Also used for the absolute URL the RFC 9728
         ``WWW-Authenticate: resource_metadata=...`` header points at.
-        Default ``""`` is fail-closed for MCP: a request to ``/mcp``
-        with the default value cannot validate (token audience can
-        never equal the empty derived URI), and the
-        ``/.well-known/oauth-protected-resource`` metadata document
-        will surface an empty ``resource`` field that fails RFC 9728
-        validation on the client side. Operators MUST set this before
-        enabling MCP traffic. Leaving it empty in dev / chassis-only
-        deployments keeps the chassis routes operational.
-    mcp_resource_uri:
-        The canonical URI of this backplane's MCP server, sent as the
-        ``resource`` parameter on OAuth 2.1 authorisation / token
-        requests per RFC 8707 and returned in the RFC 9728 ``resource``
-        field. JWTs presented at ``/mcp`` MUST carry this value in
-        their ``aud`` claim. Default ``""`` falls back to
-        ``f"{backplane_url}/mcp"`` at use time; operators with non-
-        standard MCP mounts (e.g. ``/api/mcp``) override per
-        environment. Per the MCP 2025-06-18 spec's canonical-URI
-        guidance, prefer the no-trailing-slash form.
+        Default ``""`` stops the start, because no token can match an
+        empty audience.
     ui_keycloak_client_id:
         OAuth ``client_id`` of the **confidential** Keycloak client the
         operator-console BFF login flow authenticates against. Initiative
@@ -405,22 +270,8 @@ class IdentitySettings(BaseModel):
     keycloak_cli_client_id: str = ""
     keycloak_cli_approve_client_id: str = "meho-cli-approve"
     keycloak_discovery_url: HttpUrl | None = None
-    keycloak_jwks_cache_ttl_seconds: int = Field(default=300, gt=0)
-    keycloak_jwt_leeway_seconds: int = Field(default=30, ge=0)
-    jwt_tenant_claim_name: str = Field(default="tenant_id", min_length=1)
-    jwt_tenants_claim_name: str = Field(default="meho_tenants", min_length=1)
-    jwt_tenant_role_claim_name: str = Field(default="tenant_role", min_length=1)
     jwt_role_groups: tuple[str, ...] = _DEFAULT_JWT_ROLE_GROUPS
-    jwt_principal_kind_claim_name: str = Field(default="principal_kind", min_length=1)
-    jwt_service_account_username_claim: str = Field(default="preferred_username", min_length=1)
-    jwt_service_account_username_prefix: str = Field(default="service-account-")
-    jwt_capabilities_claim_name: str = Field(default="capabilities", min_length=1)
-    jwt_scopes_claim_name: str = Field(default="scope", min_length=1)
-    jwt_platform_admin_claim_name: str = Field(default="platform_admin", min_length=1)
     jwt_platform_admin_role_name: str | None = None
-    jwt_approver_claim_name: str = Field(default="approver", min_length=1)
-    jwt_self_approver_group: str = Field(default="MEHO-SA-Operators", min_length=1)
-    jwt_runner_id_claim_name: str = Field(default="runner_id", min_length=1)
     keycloak_admin_url: str = ""
     keycloak_admin_client_id: str = ""
     keycloak_admin_client_secret: SecretStr = SecretStr("")
@@ -432,7 +283,6 @@ class IdentitySettings(BaseModel):
     #: writes (``values-single-node.yaml``). Empty (the default): only the
     #: system trust bundle.
     console_ca_file: str = ""
-    mcp_resource_uri: str = ""
     # #5515 -- how old a sign-in may be for an action that needs a fresh
     # sign-in each time: turning approval off (#4711), removing your own
     # block, and approving your own change of rights.
@@ -519,65 +369,17 @@ def identity_env() -> dict[str, Any]:
             "KEYCLOAK_CLI_APPROVE_CLIENT_ID", "meho-cli-approve"
         ),
         keycloak_discovery_url=os.environ.get("KEYCLOAK_DISCOVERY_URL") or None,
-        keycloak_jwks_cache_ttl_seconds=int(
-            os.environ.get("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300"),
-        ),
-        keycloak_jwt_leeway_seconds=int(
-            os.environ.get("KEYCLOAK_JWT_LEEWAY_SECONDS", "30"),
-        ),
-        jwt_tenant_claim_name=os.environ.get("JWT_TENANT_CLAIM_NAME", "tenant_id"),
-        jwt_tenants_claim_name=os.environ.get("JWT_TENANTS_CLAIM_NAME", "meho_tenants"),
-        jwt_tenant_role_claim_name=os.environ.get(
-            "JWT_TENANT_ROLE_CLAIM_NAME",
-            "tenant_role",
-        ),
         jwt_role_groups=_parse_jwt_role_groups(os.environ.get("JWT_ROLE_GROUPS", "")),
-        jwt_principal_kind_claim_name=os.environ.get(
-            "JWT_PRINCIPAL_KIND_CLAIM_NAME",
-            "principal_kind",
-        ),
-        jwt_service_account_username_claim=os.environ.get(
-            "JWT_SERVICE_ACCOUNT_USERNAME_CLAIM",
-            "preferred_username",
-        ),
-        jwt_service_account_username_prefix=os.environ.get(
-            "JWT_SERVICE_ACCOUNT_USERNAME_PREFIX",
-            "service-account-",
-        ),
-        jwt_capabilities_claim_name=os.environ.get(
-            "JWT_CAPABILITIES_CLAIM_NAME",
-            "capabilities",
-        ),
-        jwt_scopes_claim_name=os.environ.get(
-            "JWT_SCOPES_CLAIM_NAME",
-            "scope",
-        ),
-        jwt_platform_admin_claim_name=os.environ.get(
-            "JWT_PLATFORM_ADMIN_CLAIM_NAME",
-            "platform_admin",
-        ),
         jwt_platform_admin_role_name=(
             os.environ.get("JWT_PLATFORM_ADMIN_ROLE_NAME", "").strip() or None
-        ),
-        jwt_approver_claim_name=os.environ.get(
-            "JWT_APPROVER_CLAIM_NAME",
-            "approver",
-        ),
-        jwt_self_approver_group=(
-            os.environ.get("JWT_SELF_APPROVER_GROUP", "").strip() or "MEHO-SA-Operators"
-        ),
-        jwt_runner_id_claim_name=os.environ.get(
-            "JWT_RUNNER_ID_CLAIM_NAME",
-            "runner_id",
         ),
         keycloak_admin_url=os.environ.get("KEYCLOAK_ADMIN_URL", "").strip(),
         keycloak_admin_client_id=os.environ.get("KEYCLOAK_ADMIN_CLIENT_ID", "").strip(),
         keycloak_admin_client_secret=SecretStr(
             os.environ.get("KEYCLOAK_ADMIN_CLIENT_SECRET", "").strip()
         ),
-        backplane_url=os.environ.get("BACKPLANE_URL", ""),
+        backplane_url=os.environ.get("BACKPLANE_URL", "").strip(),
         console_ca_file=os.environ.get("CONSOLE_CA_FILE", "").strip(),
-        mcp_resource_uri=os.environ.get("MCP_RESOURCE_URI", ""),
         # #5515 -- the limit for an action that needs a fresh sign-in each time.
         per_action_sign_in_max_age_seconds=int(
             os.environ.get("PER_ACTION_SIGN_IN_MAX_AGE_SECONDS", "300"),

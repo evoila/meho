@@ -95,7 +95,7 @@ _OPERATOR_FLOOR_PAGES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/ui/checks", "GET", "/api/v1/checks/dashboards"),
     ("GET", "/ui/checks/{dashboard_id}", "GET", "/api/v1/checks/dashboards/{dashboard_id}"),
     ("GET", "/ui/connectors", "GET", "/api/v1/targets"),
-    ("GET", "/ui/connectors/{name}", "GET", "/api/v1/targets/{name}"),
+    ("GET", "/ui/connectors/target/{name}", "GET", "/api/v1/targets/{name}"),
     ("GET", "/ui/connectors/registry", "GET", "/api/v1/connectors"),
     # The review drawer checks the role once it knows the scope of the
     # import (a platform admin may open an install import), so it is not
@@ -175,6 +175,7 @@ _OPERATOR_SEES_200: tuple[str, ...] = (
     "/ui/scheduler",
     "/ui/sensors",
     "/ui/topology",
+    "/ui/topology/api/overview",
 )
 
 

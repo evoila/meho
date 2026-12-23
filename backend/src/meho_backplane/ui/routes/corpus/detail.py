@@ -115,6 +115,7 @@ from meho_backplane.docs_collections import (
     resolve_doc_collection,
     set_collection_enabled,
 )
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import (
@@ -122,7 +123,6 @@ from meho_backplane.ui.routes.connectors.operator import (
     resolve_human_admin_or_403,
     resolve_role_probe,
 )
-from meho_backplane.ui.routes.corpus.routes import _resolve_operator
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_corpus_collection_detail_router"]
@@ -224,7 +224,7 @@ async def _render_detail(
     """
     if not collection_key or len(collection_key) > _COLLECTION_KEY_MAX:
         raise HTTPException(status_code=404, detail=f"collection {collection_key!r} not found")
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     collection = await resolve_doc_collection(db_session, collection_key, operator.tenant_id)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {

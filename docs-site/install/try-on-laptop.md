@@ -326,9 +326,10 @@ Then log in:
 meho login https://meho.localhost
 ```
 
-The CLI prints an address and a short code.
+The CLI prints two addresses and a short code.
 
-1. Open the address in your browser and enter the code.
+1. Open the first address in your browser. It has the code in it. Or open
+   the second, short address and enter the code.
 2. Log in as `admin` with the password from above.
 3. **Set up your authenticator app.** Scan the QR code with the app and
    enter the code it shows.
@@ -338,7 +339,7 @@ The CLI prints an address and a short code.
    `.local` or `.test`.
 6. **Save the recovery codes.** Keycloak shows twelve codes once. Each
    works one time, instead of the code from the app.
-7. If the page asks you to grant access, click **Yes**.
+7. If the page asks you to grant access, click Yes.
 
 The CLI then says that you are logged in.
 
@@ -372,6 +373,7 @@ the same `admin` login.
 
 ## Next steps
 
+- [Add your first system in the web console](../guides/first-system-in-the-console.md).
 - Connect an AI client: see [Connect clients](../clients/index.md). The
   Claude Code plugin and the Claude Desktop bundle need the file
   `meho-ca.crt` too.

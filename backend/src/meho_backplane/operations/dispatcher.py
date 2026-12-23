@@ -342,6 +342,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
@@ -452,7 +453,10 @@ from meho_backplane.operations._errors import (
     result_write_capability_denied,
     wrap_ok_result,
 )
-from meho_backplane.operations._errors_target_secret import result_target_secret_not_found
+from meho_backplane.operations._errors_target_secret import (
+    result_target_no_login,
+    result_target_secret_not_found,
+)
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -524,6 +528,12 @@ from meho_backplane.operations._target_connector_limit import (
     refuse_target_connector_not_allowed,
 )
 from meho_backplane.operations._target_connector_match import refuse_target_connector_mismatch
+from meho_backplane.operations._target_freshness import (
+    TARGET_CHANGED_CODE,
+    TARGET_CHANGED_MESSAGE,
+    TargetChangedDuringCallError,
+    check_target_unchanged_before_handler,
+)
 from meho_backplane.operations._target_version_range import refuse_version_outside_range
 from meho_backplane.operations._tls_other_host import (
     other_host_of_failure,
@@ -631,6 +641,7 @@ from meho_backplane.operations.target_param import (
     DeclaredTargetGoneError,
     declared_target,
     declared_target_param,
+    gone_answer,
 )
 from meho_backplane.operations.uncertain_outcome import (
     UNCERTAIN_OUTCOME,
@@ -2217,6 +2228,24 @@ async def _run_branch_with_error_handling(
             params_hash=params_hash,
             duration_ms=duration_ms,
         )
+    except TargetSecretUnconfiguredError as no_login_exc:
+        # Target has no secret_ref configured; MEHO did not call the secret store.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_target_no_login(
+                op_id,
+                no_login_exc,
+                duration_ms=duration_ms,
+                hide_secret_ref=_hide_secret_ref(operator),
+            ),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
     except TargetSecretNotFoundError as missing_exc:
         # Vault has no secret at the target's own secret_ref. Name the target,
         # the ref and the fix, never the hvac text.
@@ -2230,6 +2259,23 @@ async def _run_branch_with_error_handling(
                 hide_secret_ref=_hide_secret_ref(operator),
             ),
             audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except TargetChangedDuringCallError:
+        policy_decision_var.set(PermissionVerdict.DENY.value)
+        duration_ms = _elapsed_ms(started)
+        return await _audit_denied_and_return(
+            result_denied(
+                op_id,
+                TARGET_CHANGED_MESSAGE,
+                duration_ms,
+                reason_code=TARGET_CHANGED_CODE,
+            ),
             operator=operator,
             descriptor=descriptor,
             target=target,
@@ -4015,6 +4061,11 @@ def _log_unmarked_blast_radius(op_id: str, effect: dict[str, Any]) -> None:
         _log.warning("preview_blast_radius_without_mark", op_id=op_id)
 
 
+def needs_preview_first(descriptor: EndpointDescriptor) -> bool:
+    """True when a call of *descriptor* needs a preview before it can wait or run."""
+    return descriptor.safety_level == "destructive"
+
+
 async def _destructive_binding_refusal(
     *,
     op_id: str,
@@ -4332,7 +4383,7 @@ async def _handle_needs_approval(
             )
             stamp_card_levels(proposed_effect, descriptor.safety_level, level_in_force)
             blocked = await _block_refusal_while_preparing(op_id, duration_ms)
-        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+        if blocked is None and refusal is None and needs_preview_first(descriptor):
             # #3197: the destructive tier refuses to park (fail-closed, no
             # approval row) unless the caller presented a matching
             # preview_hash and the blast-radius statement is present.
@@ -4529,13 +4580,8 @@ def _params_error(
     op_id: str,
     params: dict[str, Any],
     started: float,
-    *,
-    stored: bool = False,
 ) -> OperationResult | None:
     """Validate *params* against the descriptor's schema; ``None`` when they pass.
-
-    With *stored* (a run after an approval: its refusal is stored), a map key
-    the caller sent is named by its place in the error entries.
 
     #293 (security review S05): for an ingested (generic-connector) op,
     validate against a schema that forbids undeclared params. Freshly
@@ -4549,7 +4595,7 @@ def _params_error(
     if descriptor.source_kind == "ingested":
         schema_to_validate = ingested_schema_for_validation(schema_to_validate)
     try:
-        validation_errors = validate_params(schema_to_validate, params, stored=stored)
+        validation_errors = validate_params(schema_to_validate, params)
     except InvalidOpSchemaError as exc:
         # #3095: the stored schema itself is broken (dangling $ref) --
         # the descriptor is at fault, not the caller. Structured error
@@ -4623,7 +4669,7 @@ async def stop_before_gate(
     is counted as one request by the per-minute limit, as the call is. It
     takes no slot: it only reads the count of calls at the same time.
     """
-    params_error = _params_error(descriptor, op_id, params, started, stored=approved)
+    params_error = _params_error(descriptor, op_id, params, started)
     if params_error is not None:
         return GateStop("params", params_error), None
     # Every path (direct, a step, a run after approval, runbook, scheduler,
@@ -5597,6 +5643,68 @@ async def _dispatch_now(
         # with ``_approved``, so the login is dropped once for the whole run.
         if _approved and target is not None:
             await drop_login_before_approved_change(descriptor, connector_instance, target)
+
+        # Re-verify the live target row right before handing off to the handler
+        # so an edit or deletion between Step 4 (decision) and Step 6 cannot
+        # run the handler against a target the caller may no longer use.
+        if target is not None:
+            gone_res: OperationResult | None = None
+            try:
+                freshness = await check_target_unchanged_before_handler(operator, target)
+                if freshness == "gone" and declared_target_param(op_id) is not None:
+                    gone_res = await gone_answer(operator, op_id, params)
+            except Exception:
+                _log.exception(
+                    "target_freshness_check_failed",
+                    op_id=op_id,
+                    target_id=str(getattr(target, "id", "")),
+                )
+                duration_ms = _elapsed_ms(started)
+                check_failed = OperationResult(
+                    status="error",
+                    op_id=op_id,
+                    error="Could not verify the target before running the call. Run it again.",
+                    duration_ms=duration_ms,
+                    extras={"error_code": "target_freshness_check_failed"},
+                )
+                return await _audit_error_and_return(
+                    check_failed,
+                    audit_id=uuid.uuid4(),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
+            if freshness is not None:
+                duration_ms = _elapsed_ms(started)
+                if gone_res is not None:
+                    return await _audit_error_and_return(
+                        gone_res.model_copy(update={"duration_ms": duration_ms}),
+                        audit_id=uuid.uuid4(),
+                        operator=operator,
+                        descriptor=descriptor,
+                        target=None,
+                        params=params,
+                        params_hash=params_hash,
+                        duration_ms=duration_ms,
+                    )
+                policy_decision_var.set(PermissionVerdict.DENY.value)
+                return await _audit_denied_and_return(
+                    result_denied(
+                        op_id,
+                        TARGET_CHANGED_MESSAGE,
+                        duration_ms,
+                        reason_code=TARGET_CHANGED_CODE,
+                    ),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
 
         # --- Steps 6/7/8/9: branch + reduce + audit + broadcast -----------
         return await _execute_and_audit(

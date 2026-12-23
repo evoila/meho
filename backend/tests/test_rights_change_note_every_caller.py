@@ -73,10 +73,7 @@ from tests.test_rights_change_console_run import (
 
 _ASKER = "console-rights-admin"
 _OTHER_ADMIN = "another-admin"
-_GUIDE = (
-    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
-    "#changes-of-rights-need-another-admin"
-)
+_GUIDE = "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights"
 #: The whole note, word for word.
 _NOTE = (
     "A platform admin must approve this change. It is in MEHO's own login realm, in "
@@ -266,7 +263,7 @@ def _mount_realm(mock: respx.MockRouter, realm: str) -> respx.Route:
     mock.get(group_path).respond(200, json={"id": _GROUP_UUID, **_PLAIN_GROUP})
     mock.get(f"{group_path}/members").respond(200, json=[])
     mock.get(f"{base}/users/{_USER_UUID}").respond(
-        200, json={"id": _USER_UUID, "username": "operator-a"}
+        200, json={"id": _USER_UUID, "username": "operator-a", "enabled": True}
     )
     mock.get(f"{base}/users/{_USER_UUID}/groups").respond(200, json=[])
     return mock.put(f"{base}/users/{_USER_UUID}/groups/{_GROUP_UUID}").respond(204)

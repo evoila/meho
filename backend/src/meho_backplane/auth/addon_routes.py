@@ -6,7 +6,7 @@
 A paired add-on is a service login with a pairing record
 (:class:`~meho_backplane.db.models.AddonPairing`). MEHO finds the record by
 the login's ``sub``; the client id counts only for a record with no login id.
-A token whose client id has the add-on form (``addon:<name>``,
+A token whose client id or ``azp`` has the add-on form (``addon:<name>``,
 :data:`ADDON_CLIENT_ID_PREFIX`) and that has no pairing record reaches no
 route: MEHO cannot tell its rights, so it refuses. This also holds for the
 token of an old login after the same name is paired anew.
@@ -23,6 +23,11 @@ list gets ``insufficient_role`` and a plain message. Any other closed route
 gets ``addon_route_closed``. The role check of each route still runs after
 this check. A person, an agent login, a runner and a service login with no
 pairing record are not touched.
+
+The MCP endpoint is on no list. Its sign-in step does not pass through the
+REST one, so it runs :func:`reject_addon_on_mcp`: a paired add-on gets
+``addon_route_closed`` there too, and an add-on login with no pairing gets
+``addon_login_not_paired``.
 """
 
 from __future__ import annotations
@@ -49,6 +54,7 @@ __all__ = [
     "UNPAIRED_CODE",
     "UNPAIRED_MESSAGE",
     "is_paired_addon",
+    "reject_addon_on_mcp",
     "reject_paired_addon_off_its_routes",
 ]
 
@@ -118,6 +124,19 @@ CLOSED_MESSAGE: Final[str] = (
 )
 
 
+def _addon_client_id(operator: Operator) -> str | None:
+    """The token's client id when it has the add-on form, else ``None``.
+
+    The client id of a person-kind token is ``None``, so the ``azp`` claim
+    counts too: a token an add-on client got for a person still has the
+    add-on form.
+    """
+    for value in (operator.client_id, operator.azp):
+        if value and value.startswith(ADDON_CLIENT_ID_PREFIX):
+            return value
+    return None
+
+
 async def _pairing_of(operator: Operator) -> AddonPairing | None:
     """The current pairing record of *operator*: the row whose login id is the token's ``sub``.
 
@@ -126,10 +145,11 @@ async def _pairing_of(operator: Operator) -> AddonPairing | None:
     token of the old login matches no row.
     """
     match = [AddonPairing.service_account_sub == operator.sub]
-    if operator.client_id:
+    client_id = _addon_client_id(operator) or operator.client_id
+    if client_id:
         match.append(
             and_(
-                AddonPairing.keycloak_client_id == operator.client_id,
+                AddonPairing.keycloak_client_id == client_id,
                 AddonPairing.service_account_sub.is_(None),
             )
         )
@@ -146,24 +166,50 @@ def is_paired_addon(request: Request) -> bool:
     return getattr(request.state, "paired_addon", False) is True
 
 
+async def _pairing_or_refuse(operator: Operator) -> AddonPairing | None:
+    """The pairing record of a paired add-on, or ``None`` for any other login.
+
+    A token with an add-on client id (or ``azp``) and no pairing record is
+    refused, whatever its principal kind.
+    """
+    addon_client_id = _addon_client_id(operator)
+    if operator.principal_kind is not PrincipalKind.SERVICE and addon_client_id is None:
+        return None
+    pairing = await _pairing_of(operator)
+    if pairing is None and addon_client_id is not None:
+        structlog.get_logger(__name__).warning(
+            "addon_login_without_pairing",
+            operator_sub=operator.sub,
+            client_id=addon_client_id,
+        )
+        raise RoleRefusedError(UNPAIRED_CODE, UNPAIRED_MESSAGE)
+    return pairing
+
+
+async def reject_addon_on_mcp(operator: Operator) -> None:
+    """Refuse a paired add-on, and an add-on login with no pairing, on ``/mcp``."""
+    pairing = await _pairing_or_refuse(operator)
+    if pairing is None:
+        return
+    structlog.get_logger(__name__).warning(
+        "addon_route_refused",
+        operator_sub=operator.sub,
+        addon=pairing.name,
+        method="POST",
+        path="/mcp",
+        code=CLOSED_CODE,
+    )
+    raise RoleRefusedError(CLOSED_CODE, CLOSED_MESSAGE)
+
+
 async def reject_paired_addon_off_its_routes(operator: Operator, request: Request) -> None:
     """Refuse a paired add-on on every route that is not on its short list.
 
     A token with an add-on client id and no pairing record is refused on
     every route.
     """
-    addon_form = (operator.client_id or "").startswith(ADDON_CLIENT_ID_PREFIX)
-    if operator.principal_kind is not PrincipalKind.SERVICE and not addon_form:
-        return
-    pairing = await _pairing_of(operator)
+    pairing = await _pairing_or_refuse(operator)
     if pairing is None:
-        if addon_form:
-            structlog.get_logger(__name__).warning(
-                "addon_login_without_pairing",
-                operator_sub=operator.sub,
-                client_id=operator.client_id,
-            )
-            raise RoleRefusedError(UNPAIRED_CODE, UNPAIRED_MESSAGE)
         return
     request.state.paired_addon = True
     route = (request.method.upper(), getattr(request.scope.get("route"), "path", ""))

@@ -568,7 +568,7 @@ $ meho status             # prints your identity and tests the backplane end to 
 If `meho status` works but `meho status --watch` doesn't, the issue
 is the audience-binding split between `/api/v1/*` and `/mcp`. The
 SSE feed uses the chassis audience (`KEYCLOAK_AUDIENCE`); the MCP
-resource uses the MCP audience (`MCP_RESOURCE_URI`). A token minted
+resource uses the MCP audience (`BACKPLANE_URL` + `/mcp`). A token minted
 for one won't satisfy the other.
 
 ### `403 insufficient_role`

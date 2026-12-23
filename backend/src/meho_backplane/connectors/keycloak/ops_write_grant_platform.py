@@ -7,9 +7,8 @@ MEHO's login gives a person platform admin rights from what their groups
 carry, not from the group name. So :func:`group_gives_platform_admin` reads
 the group and counts it as "gives platform admin" when one of these holds:
 
-* The group, or a parent group, has the attribute ``platform_admin`` (or the
-  attribute named in ``JWT_PLATFORM_ADMIN_CLAIM_NAME``) with the value
-  ``true``. MEHO's login reads it with a user attribute mapper, which looks
+* The group, or a parent group, has the attribute ``platform_admin`` with
+  the value ``true``. MEHO's login reads it with a user attribute mapper, which looks
   at the person's groups and their parent groups.
 * The group is the platform admin group, or its path is under it
   (``/MEHO-Platform-Admins/...``).
@@ -31,6 +30,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
+from meho_backplane.auth.claim_names import PLATFORM_ADMIN_CLAIM
 from meho_backplane.connectors.keycloak._paths import (
     _GROUP_PATH,
     _GROUP_REALM_COMPOSITE_PATH,
@@ -40,7 +40,6 @@ from meho_backplane.connectors.keycloak.ops_write_delete_lookup import get_or_no
 from meho_backplane.connectors.keycloak.ops_write_effective_roles import platform_role_names
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
 from meho_backplane.core.keycloak import ADMIN_GROUPS
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.keycloak.connector import KeycloakConnector
@@ -68,7 +67,7 @@ def _text(value: Any) -> str | None:
 
 def platform_claim_names() -> frozenset[str]:
     """The attribute and claim names that carry the platform admin flag, in lower case."""
-    return frozenset({"platform_admin", get_settings().jwt_platform_admin_claim_name.casefold()})
+    return frozenset({PLATFORM_ADMIN_CLAIM.casefold()})
 
 
 def _names_flag(key: Any, names: frozenset[str]) -> bool:

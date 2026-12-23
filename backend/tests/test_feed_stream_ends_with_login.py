@@ -4,7 +4,7 @@
 """A live announcement stream ends when the login that opened it ends.
 
 * ``GET /api/v1/feed`` ends at the token's ``exp`` plus the JWT leeway,
-  and after ``feed_stream_max_seconds`` at the latest.
+  and after one hour at the latest.
 * ``GET /ui/broadcast/stream`` checks its session again; a revoked
   session ends the stream before the next announcement, and a valid
   session keeps getting announcements across several checks.
@@ -33,6 +33,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from httpx import ASGITransport
 
+from meho_backplane.api.v1 import feed
 from meho_backplane.api.v1.feed import FeedStart, announcement_feed_frames, token_liveness
 from meho_backplane.api.v1.feed import router as feed_router
 from meho_backplane.auth.jwt import _extract_exp, clear_jwks_cache
@@ -161,8 +162,7 @@ async def test_feed_stream_ends_when_the_token_expires(monkeypatch: pytest.Monke
 
     install_fake_vault(monkeypatch)
     leeway = 1
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", str(leeway))
-    get_settings.cache_clear()
+    monkeypatch.setattr(feed, "JWT_LEEWAY_SECONDS", leeway)
     key = _keypair()
     exp = int(time.time()) + 3
     token = mint_token(
@@ -193,12 +193,11 @@ async def test_feed_stream_ends_when_the_token_expires(monkeypatch: pytest.Monke
 async def test_feed_stream_with_a_long_token_ends_after_the_longest_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A token valid for an hour: the stream still ends after ``feed_stream_max_seconds``."""
+    """A token valid for an hour: the stream still ends after the longest time."""
     from tests._vault_fakes import install_fake_vault
 
     install_fake_vault(monkeypatch)
-    monkeypatch.setenv("FEED_STREAM_MAX_SECONDS", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr(feed, "_STREAM_MAX_SECONDS", 1)
     key = _keypair()
     token = mint_token(key, sub=_SUB, tenant_id=str(_TENANT), tenant_role="operator")
 

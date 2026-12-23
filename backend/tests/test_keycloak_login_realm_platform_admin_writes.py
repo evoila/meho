@@ -569,17 +569,13 @@ async def test_a_mapper_that_can_set_the_claim_needs_a_platform_admin(
 @pytest.mark.parametrize(
     ("claim", "sets"),
     [
-        ("meho\\.platform_admin", True),
-        ("meho.platform_admin", True),
-        ("meho\\.team", False),
+        ("platform_admin", True),
+        ("meho\\.platform_admin", False),
+        ("meho.platform_admin", False),
     ],
 )
-def test_a_claim_name_with_escaped_dots_counts_as_the_plain_name(
-    monkeypatch: pytest.MonkeyPatch, claim: str, sets: bool
-) -> None:
-    monkeypatch.setenv("JWT_PLATFORM_ADMIN_CLAIM_NAME", "meho.platform_admin")
-    get_settings.cache_clear()
-
+def test_only_the_claim_that_meho_reads_counts(claim: str, sets: bool) -> None:
+    """MEHO reads ``platform_admin`` at the top of the token, not inside another claim."""
     assert mapper_sets_platform_admin(_claim_mapper(claim)) is sets
 
 

@@ -148,8 +148,7 @@ collection:
 
 The backplane reads a tenant's provisioned add-ons and per-collection
 entitlements from a **JWT claim** on the operator's access token
-(G4.5-T1, #1519). The claim name is configurable via the backplane
-setting `JWT_CAPABILITIES_CLAIM_NAME` (default `capabilities`).
+(G4.5-T1, #1519). The claim name is always `capabilities`.
 
 The capability set is a **flat list of string keys**. Two kinds of key
 matter here:
@@ -307,9 +306,12 @@ The legacy global corpus settings remain as the `corpus-http` fallback
 | `corpus_audience` (`CORPUS_AUDIENCE`) | `""` | Optional RFC 8707 resource indicator (`aud`) the backend binds the token to. Empty sends no audience. |
 | `corpus_service_token` (`CORPUS_SERVICE_TOKEN`) | `""` | The bearer token MEHO sends to every docs backend call (search, answer, read, readiness). It belongs to the deployment, not to an operator. Empty sends no `Authorization` header, so a backend that needs a token answers 401 and the call fails with 503. Keep it in a Secret. |
 | `corpus_allowed_hosts` (`CORPUS_ALLOWED_HOSTS`) | `""` | The docs-service hosts of this deployment, beside the host of `CORPUS_URL`: a comma-separated list of host names or IP addresses, with no scheme, port or path. MEHO dials a corpus endpoint, and sends `CORPUS_SERVICE_TOKEN`, only to a host on this list or the host of `CORPUS_URL`. A collection endpoint on any other host is refused with 422 at create and update. |
-| `corpus_timeout_seconds` (`CORPUS_TIMEOUT_SECONDS`) | `10.0` | Bound on the backend HTTP request. A slow backend raises `CorpusUnavailable` rather than blocking the event loop. |
-| `corpus_answer_timeout_seconds` (`CORPUS_ANSWER_TIMEOUT_SECONDS`) | `60.0` | Bound on the **answer** request of an opted-in collection (#3911): a grounded answer runs retrieval plus model calls on the corpus side. Keep it below any proxy read timeout in front of the corpus. |
-| `corpus_require_filters` (`CORPUS_REQUIRE_FILTERS`) | `true` | Legacy REQUIRE_FILTERS posture. Note: under the catalogue model the **mandatory** scope is `collection`; `product` / `version` are optional refinements within a collection, so the binary anti-drown guarantee now rides `collection`, not product/version. |
+
+Two limits are fixed and have no setting: a search, read or readiness request
+may take 10 seconds, and an **answer** request 60 seconds, because an answer
+runs retrieval plus model calls on the corpus side (#3911). Past the limit the
+call fails with `CorpusUnavailable`. Set the read timeout of any proxy in front
+of the corpus above 60 seconds.
 
 #### Which corpus endpoints meho will dial
 
@@ -822,7 +824,7 @@ a corpus without one keeps working, answered by the backplane's own
 pipeline. The URL is `backend.ref["answer_endpoint"]`, else the search URL
 with its last path segment replaced by `ask`. Same screen, credential and
 "body never echoed" rules as search; bounded by
-`corpus_answer_timeout_seconds`.
+60 seconds.
 
 **Request** — `POST <answer_endpoint>?include=hits`, JSON body:
 
@@ -876,7 +878,7 @@ calls it only for a collection that opted in (`backend.ref["read"] =
 everything else works as before. The URL is `backend.ref["read_endpoint"]`,
 else the search URL with its last path segment replaced by `read`. Same
 screen, service credential and "body never echoed" rules as search; bounded
-by `corpus_timeout_seconds`.
+by 10 seconds.
 
 **The handle.** For a collection with read on, the corpus puts a
 `read_handle` (a string, or `null`) on every search hit (`results[]`) and on
@@ -962,8 +964,8 @@ Every error path collapses to **one** typed `CorpusUnavailable`, which the
   destination screen or its host is not a docs-service host of the
   deployment (`_screen_corpus_dial`, see
   [Which corpus endpoints meho will dial](#which-corpus-endpoints-meho-will-dial));
-- **unreachable / timed out** — any transport error or a request exceeding
-  `corpus_timeout_seconds` (`_dial_corpus`);
+- **unreachable / timed out** — any transport error or a request over its
+  time limit (`_dial_corpus`);
 - **non-2xx** — the upstream status is logged; the response **body is
   never** echoed into the 503 (`_raise_unless_2xx`);
 - **non-JSON** — a `2xx` whose body is not JSON (`_parse_2xx_body`);

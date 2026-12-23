@@ -297,20 +297,16 @@ _SWITCH_ON_SUMMARY = (
 )
 
 
-@pytest.mark.parametrize(
-    ("hint_switch", "guidance_switch"),
-    [(True, True), (True, False), (False, False)],
-)
+@pytest.mark.parametrize("hint_switch", [True, False])
 @pytest.mark.asyncio
 async def test_search_operations_shows_the_texts_where_the_agent_reads_them(
     cluster: _FakeCluster,
     monkeypatch: pytest.MonkeyPatch,
     hint_switch: bool,
-    guidance_switch: bool,
 ) -> None:
-    """The summary shows with the hint switch alone; ``when_to_use`` needs the guidance switch."""
+    """With the hint switch on, both the summary and exact-op guidance show."""
     monkeypatch.setenv("K8S_APPLY_ONE_APPROVAL_HINT", str(hint_switch).lower())
-    monkeypatch.setenv("OPERATION_CONTRACT_GUIDANCE", str(guidance_switch).lower())
+    monkeypatch.setenv("OPERATION_CONTRACT_GUIDANCE", "false")
     get_settings.cache_clear()
     await _seed()
     answer = await search_operations(
@@ -322,10 +318,7 @@ async def test_search_operations_shows_the_texts_where_the_agent_reads_them(
         assert "dry_run='server' previews" in operation["summary"]
         return
     assert operation["summary"] == _SWITCH_ON_SUMMARY
-    if guidance_switch:
-        when_to_use = operation["guidance"]["when_to_use"]
-        assert "preview_operation asks nobody for approval" in when_to_use
-        assert "documents split by '---'" in when_to_use
-        assert "still waits for approval" in operation["guidance"]["parameter_hints"]["dry_run"]
-    else:
-        assert "guidance" not in operation
+    when_to_use = operation["guidance"]["when_to_use"]
+    assert "preview_operation asks nobody for approval" in when_to_use
+    assert "documents split by '---'" in when_to_use
+    assert "still waits for approval" in operation["guidance"]["parameter_hints"]["dry_run"]

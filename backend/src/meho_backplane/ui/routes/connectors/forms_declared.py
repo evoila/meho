@@ -40,6 +40,7 @@ __all__ = [
     "EXTRA_PREFIX",
     "DeclaredForm",
     "check_declared",
+    "check_declared_changes",
     "declared_view",
     "extra_values_from",
     "load_declared",
@@ -121,6 +122,44 @@ def _raw_value(
     return field.default
 
 
+def _bool_checked(raw: object, *, from_posted: bool) -> bool:
+    """True when an optional boolean checkbox renders checked.
+
+    A stored value (or default) checks the box only when it is the Python
+    boolean ``True``, never a string like ``"true"`` or an integer like ``1``.
+    A posted form value is always a string (``"true"`` / ``"false"``).
+    """
+    if from_posted:
+        return raw is True or (isinstance(raw, str) and raw.strip().lower() == "true")
+    return raw is True
+
+
+def _required_bool_value(raw: object, *, from_posted: bool) -> str:
+    """The selected value (``"true"``, ``"false"``, or ``""``) for a required boolean."""
+    if from_posted:
+        if isinstance(raw, bool):
+            return "true" if raw else "false"
+        if raw is None:
+            return ""
+        return str(raw).strip().lower()
+    if raw is True:
+        return "true"
+    if raw is False:
+        return "false"
+    return ""
+
+
+def _stored_extra_choice(field: TargetField, stored: Mapping[str, Any]) -> str | None:
+    """An unrecognized non-empty stored choice value, kept selectable on edit."""
+    if field.kind != "choice" or field.key not in stored:
+        return None
+    raw = stored[field.key]
+    if raw is None:
+        return None
+    text = str(raw)
+    return text if text and text not in field.choices else None
+
+
 def declared_view(
     declared: DeclaredForm,
     *,
@@ -138,7 +177,21 @@ def declared_view(
     fields = []
     for f in declared.fields:
         name = EXTRA_PREFIX + f.key
+        from_posted = name in values
         raw = _raw_value(f, values, stored)
+        choices = list(f.choices)
+        extra_choice = _stored_extra_choice(f, stored)
+        if extra_choice is not None:
+            choices.append(extra_choice)
+        if f.kind == "boolean" and f.required:
+            value = _required_bool_value(raw, from_posted=from_posted)
+            checked = value == "true"
+        elif f.kind == "boolean":
+            checked = _bool_checked(raw, from_posted=from_posted)
+            value = "true" if checked else "false"
+        else:
+            value = "" if raw is None else str(raw)
+            checked = False
         fields.append(
             {
                 "name": name,
@@ -146,9 +199,9 @@ def declared_view(
                 "help": f.help,
                 "required": f.required,
                 "kind": f.kind,
-                "choices": list(f.choices),
-                "value": "" if raw is None else str(raw),
-                "checked": str(raw).strip().lower() == "true",
+                "choices": choices,
+                "value": value,
+                "checked": checked,
                 "error": errors.get(name),
             }
         )
@@ -173,7 +226,16 @@ def _read_field(f: TargetField, raw: str | None) -> tuple[Any, str | None]:
     """The value to store for one field, or ``None`` and an error text."""
     text = (raw or "").strip()
     if f.kind == "boolean":
-        return text.lower() == "true", None
+        lowered = text.lower()
+        if f.required:
+            if not lowered:
+                return None, _REQUIRED
+            if lowered == "true":
+                return True, None
+            if lowered == "false":
+                return False, None
+            return None, "Pick one of the listed values."
+        return lowered == "true", None
     if not text:
         return None, (_REQUIRED if f.required else None)
     if f.kind == "number":
@@ -186,10 +248,52 @@ def _read_field(f: TargetField, raw: str | None) -> tuple[Any, str | None]:
     return text, None
 
 
+def _is_untouched(f: TargetField, posted: Mapping[str, str], stored: Mapping[str, Any]) -> bool:
+    """True when the submitted edit value matches what the form rendered for *f*."""
+    name = EXTRA_PREFIX + f.key
+    has_stored = f.key in stored
+    if f.kind == "boolean":
+        if f.required:
+            if not has_stored:
+                return False
+            rendered = _required_bool_value(stored[f.key], from_posted=False)
+            if not rendered:
+                return False
+            return (
+                name in posted and _required_bool_value(posted[name], from_posted=True) == rendered
+            )
+        initial = stored[f.key] if has_stored else f.default
+        return _bool_checked(initial, from_posted=False) == _bool_checked(
+            posted.get(name, ""), from_posted=True
+        )
+    posted_raw = posted.get(name)
+    if has_stored:
+        stored_raw = stored[f.key]
+        rendered_text = "" if stored_raw is None else str(stored_raw)
+        if f.required and not rendered_text.strip():
+            return False
+        return (posted_raw or "") == rendered_text
+    if f.required:
+        return False
+    rendered_default = "" if f.default is None else str(f.default)
+    return (posted_raw or "") == rendered_default
+
+
+def _check_impl_choice(
+    declared: DeclaredForm, impl_choice: str | None, errors: dict[str, str]
+) -> str | None:
+    if not declared.needs_choice:
+        return None
+    if any(_is_class(c, impl_choice) for c in declared.classes):
+        return impl_choice
+    errors["preferred_impl_id"] = "Pick one of the listed connectors."
+    return None
+
+
 def check_declared(
     declared: DeclaredForm, posted: Mapping[str, str], impl_choice: str | None
 ) -> tuple[dict[str, Any], str | None, dict[str, str]]:
-    """Read the declared settings from the posted form.
+    """Read the declared settings from the posted create form.
 
     Returns ``(extras, preferred_impl_id, errors)``. ``extras`` holds the fields
     that have a value (an empty optional field is left out); ``errors`` is keyed
@@ -204,13 +308,40 @@ def check_declared(
             errors[name] = error
         elif value is not None:
             extras[f.key] = value
-    impl: str | None = None
-    if declared.needs_choice:
-        if any(_is_class(c, impl_choice) for c in declared.classes):
-            impl = impl_choice
-        else:
-            errors["preferred_impl_id"] = "Pick one of the listed connectors."
+    impl = _check_impl_choice(declared, impl_choice, errors)
     return extras, impl, errors
+
+
+def check_declared_changes(
+    declared: DeclaredForm,
+    posted: Mapping[str, str],
+    impl_choice: str | None,
+    stored: Mapping[str, Any],
+) -> tuple[dict[str, Any], str | None, dict[str, str]]:
+    """Read only the changed declared settings from the posted edit form.
+
+    Returns ``(extras_changes, preferred_impl_id, errors)``. A field whose
+    submitted value matches what the form rendered from *stored* is left out
+    of ``extras_changes`` so untouched settings (including whitespace-padded
+    strings, empty strings, unrecognized choice values, or non-boolean flags)
+    are never clobbered. A cleared optional field that was stored gets ``None``
+    so ``extras_changes`` removes it under the row lock.
+    """
+    changes: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    for f in declared.fields:
+        if _is_untouched(f, posted, stored):
+            continue
+        name = EXTRA_PREFIX + f.key
+        value, error = _read_field(f, posted.get(name))
+        if error is not None:
+            errors[name] = error
+        elif value is not None:
+            changes[f.key] = value
+        elif f.key in stored:
+            changes[f.key] = None
+    impl = _check_impl_choice(declared, impl_choice, errors)
+    return changes, impl, errors
 
 
 def port_after_product_change(

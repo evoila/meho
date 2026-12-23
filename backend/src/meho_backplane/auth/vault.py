@@ -67,7 +67,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID
 
@@ -94,6 +94,7 @@ from meho_backplane.settings import Settings, get_settings
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "VAULT_CALL_TIMEOUT_SECONDS",
     "VaultClientError",
     "VaultNotConfiguredError",
     "VaultRedirectError",
@@ -104,6 +105,11 @@ __all__ = [
     "vault_client_for_operator",
     "vault_readiness_probe",
 ]
+
+#: Longest time one HTTP call to Vault may take (login, secret read, health
+#: check). Every request logs in to Vault, so a Vault that hangs must fail
+#: soon and not hold the request.
+VAULT_CALL_TIMEOUT_SECONDS: Final[float] = 10.0
 
 
 class VaultClientError(Exception):
@@ -230,8 +236,8 @@ class VaultNotConfiguredError(VaultClientError):
 def _build_client(settings: Settings, *, token: str | None = None) -> hvac.Client:
     """Construct an unauthenticated :class:`hvac.Client` from settings.
 
-    Centralises the ``vault_addr`` / ``vault_namespace`` /
-    ``vault_timeout_seconds`` mapping so the readiness probe and the
+    Centralises the ``vault_addr`` / ``vault_namespace`` mapping
+    and :data:`VAULT_CALL_TIMEOUT_SECONDS` so the readiness probe and the
     per-operator login share one construction path. ``token`` is
     threaded through so tests can build a client bound to a fixture
     token without round-tripping through ``jwt_login``.
@@ -250,7 +256,7 @@ def _build_client(settings: Settings, *, token: str | None = None) -> hvac.Clien
     client = hvac.Client(
         url=str(settings.vault_addr).rstrip("/"),
         namespace=settings.vault_namespace,
-        timeout=settings.vault_timeout_seconds,
+        timeout=VAULT_CALL_TIMEOUT_SECONDS,
         token=token,
         allow_redirects=False,
     )

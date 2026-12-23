@@ -4,6 +4,7 @@
 package harbor
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 
@@ -28,27 +29,37 @@ func newRobotCmd() *cobra.Command {
 
 func newRobotListCmd() *cobra.Command {
 	var (
+		projectName       string
 		targetName        string
 		jsonOut           bool
 		backplaneOverride string
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List Harbor system-level robot accounts",
+		Short: "List Harbor robot accounts: system-level, or of one project with --project",
 		Long: "list dispatches harbor.robot.list against connector_id=\"harbor-rest-2.x\"\n" +
-			"and renders a table of robot names, enabled status, and expiry.\n" +
+			"and renders a table of robot ids, names, enabled status, and expiry.\n" +
+			"Without --project it lists the system-level robots only. With\n" +
+			"--project it lists the robots of that project: it first reads the\n" +
+			"project by its name (harbor.project.info) to find the project's id.\n" +
 			"Robot secrets are never returned by the list endpoint — they are only\n" +
 			"available immediately after robot creation.\n" +
 			"--json emits the full OperationResult envelope.",
 		Example: "  meho harbor robot list --target prod-harbor\n" +
+			"  meho harbor robot list --project myproject --target prod-harbor\n" +
 			"  meho harbor robot list --target prod-harbor --json | jq '.result[].name'",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runRobotList(cmd, targetName, jsonOut, backplaneOverride)
+			if cmd.Flags().Changed("project") && projectName == "" {
+				return output.RenderError(cmd.ErrOrStderr(), output.Usage(
+					"--project is empty: name a project, or leave out --project to list the system-level robots"), jsonOut)
+			}
+			return runRobotList(cmd, projectName, targetName, jsonOut, backplaneOverride)
 		},
 	}
+	cmd.Flags().StringVar(&projectName, "project", "", "list the robots of this Harbor project (default: the system-level robots)")
 	cmd.Flags().StringVar(&targetName, "target", "", "Harbor target slug")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the full OperationResult envelope as JSON")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
@@ -56,16 +67,65 @@ func newRobotListCmd() *cobra.Command {
 	return cmd
 }
 
-func runRobotList(cmd *cobra.Command, targetName string, jsonOut bool, backplaneOverride string) error {
+func runRobotList(cmd *cobra.Command, projectName, targetName string, jsonOut bool, backplaneOverride string) error {
 	backplaneURL, err := backplane.Resolve(backplaneOverride)
 	if err != nil {
 		return output.RenderError(cmd.ErrOrStderr(), backplane.ClassifyError(err), jsonOut)
 	}
-	r, err := conn.Call(cmd.Context(), backplaneURL, "harbor.robot.list", targetName, nil)
+	var params map[string]any
+	if projectName != "" {
+		projectID, err := findProjectID(cmd, backplaneURL, projectName, targetName, jsonOut)
+		if err != nil {
+			return err
+		}
+		// Harbor lists the robots of a project only by the project's id.
+		params = map[string]any{"q": fmt.Sprintf("Level=project,ProjectID=%d", projectID)}
+	}
+	r, err := conn.Call(cmd.Context(), backplaneURL, "harbor.robot.list", targetName, params)
 	if err != nil {
 		return renderRequestError(cmd, backplaneURL, err, jsonOut)
 	}
 	return conn.Render(cmd, "harbor.robot.list", r, jsonOut, printRobotList)
+}
+
+// findProjectID reads a project by its name and returns its Harbor id.
+// Every other answer is an error that is already printed, so a project
+// that cannot be read never looks like a project without robots.
+func findProjectID(cmd *cobra.Command, backplaneURL, projectName, targetName string, jsonOut bool) (int64, error) {
+	const opID = "harbor.project.info"
+	r, err := conn.Call(cmd.Context(), backplaneURL, opID, targetName, map[string]any{"project_name": projectName})
+	if err != nil {
+		return 0, renderRequestError(cmd, backplaneURL, err, jsonOut)
+	}
+	if r.Status != "ok" {
+		var extras struct {
+			HTTPStatus int `json:"http_status"`
+		}
+		_ = json.Unmarshal(r.Extras, &extras) // no extras: not a 404
+		if r.Status == "error" && extras.HTTPStatus == 404 {
+			return 0, output.RenderError(cmd.ErrOrStderr(), output.Usage(fmt.Sprintf(
+				"Harbor has no project named %q. See the names with `meho harbor project list`.", projectName)), jsonOut)
+		}
+		if err := conn.Render(cmd, opID, r, jsonOut, nil); err != nil {
+			return 0, err
+		}
+		// The read waits for approval: there is no list, so do not end OK.
+		return 0, errOpError
+	}
+	var project struct {
+		ID   int64  `json:"project_id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(r.Result, &project); err != nil || project.ID <= 0 {
+		return 0, output.RenderError(cmd.ErrOrStderr(), output.Unexpected(fmt.Sprintf(
+			"the answer for project %q has no project id, so its robots cannot be listed", projectName)), jsonOut)
+	}
+	// Harbor reads a name of digits as a project id.
+	if project.Name != projectName {
+		return 0, output.RenderError(cmd.ErrOrStderr(), output.Unexpected(fmt.Sprintf(
+			"Harbor answered with project %q, not %q, so no robots were listed", project.Name, projectName)), jsonOut)
+	}
+	return project.ID, nil
 }
 
 func printRobotList(w io.Writer, r *CallResult) {

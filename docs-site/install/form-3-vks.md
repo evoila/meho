@@ -744,7 +744,8 @@ meho login https://meho.example.com
 The command prints an address and a short code. Open the address on
 any device with a browser, enter the code and sign in as `admin` with
 its temporary password. Keycloak asks for a new password, a name and an
-email. No browser opens on the machine where the CLI runs, and nothing
+email.
+If the page asks you to grant access, click Yes. No browser opens on the machine where the CLI runs, and nothing
 comes back to it from the browser: the CLI sees the login by itself.
 Then you should see `Logged in to https://meho.example.com`.
 
@@ -816,8 +817,9 @@ copy the key without a file, and to choose who unseals OpenBao, see
 [OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
 
 **MEHO now runs.** Go on with
-[the setup page and the settings file](setup-page.md). To manage a
-vCenter, follow
+[the setup page and the settings file](setup-page.md). Then
+[add your first system in the web console](../guides/first-system-in-the-console.md).
+To manage a vCenter with the command line, follow
 [From a fresh install to the first VMware call](../guides/first-vmware-call.md).
 
 ## Step 8: Remove the install fully

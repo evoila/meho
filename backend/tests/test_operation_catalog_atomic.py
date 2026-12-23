@@ -425,7 +425,6 @@ def test_start_that_fails_after_registration_step_changes_no_row(
 
     monkeypatch.setenv("GIT_SHA", "new0000000000000000000000000000000000000")
     monkeypatch.setenv("BACKPLANE_URL", "")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     _set_new_release()
     with pytest.raises(RuntimeError, match="audience_not_configured"), TestClient(app):

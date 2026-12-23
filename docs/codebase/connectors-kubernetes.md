@@ -610,7 +610,7 @@ uses:
   `require_operator` dependency lifts the chassis-validated operator
   and the handler forwards it via
   `cls().fingerprint(target, operator=operator)`.
-- **UI re-probe route** (`POST /ui/connectors/{name}/probe`) —
+- **UI re-probe route** (`POST /ui/connectors/target/{name}/probe`) —
   `resolve_operator_or_403` lifts an operator gated on
   `TENANT_ADMIN`, and the handler forwards it identically.
 - **Dispatch path** (`POST /api/v1/operations/call`) — the dispatcher
@@ -1074,9 +1074,7 @@ by default), `register_operations()` stores the op with the texts of
   `search_operations` answer.
 - A `when_to_use` text, a `dry_run` hint and an `output_shape` text. The
   agent reads them in the `guidance` block of an exact-op
-  `search_operations` call. That block is there only while
-  `OPERATION_CONTRACT_GUIDANCE` is on too (off by default). So on a default
-  install only the summary line reaches the agent.
+  `search_operations` call.
 
 It tells the agent:
 

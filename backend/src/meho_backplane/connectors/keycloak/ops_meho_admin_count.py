@@ -25,8 +25,7 @@ Two answers for one person (:class:`Rights`):
   such a person is not counted.
 
 MEHO reads each value in two ways (:class:`Own`). The wide way takes an
-attribute named ``platform_admin`` or the name in
-``JWT_PLATFORM_ADMIN_CLAIM_NAME``, in any letter case. The login way takes
+attribute named ``platform_admin`` in any letter case. The login way takes
 only the attribute that MEHO's login reads: ``platform_admin``, in exactly
 this letter case, and takes its value as ``true`` only when it is ``true`` in
 any letter case with no white space around it. The wide way also takes a
@@ -197,6 +196,8 @@ class Change:
     user_gone: str | None = None
     #: ``(user id, group id)``: the user leaves the group.
     user_left: tuple[str, str] | None = None
+    #: ``(user id, group id)``: the user joins the group.
+    user_joined: tuple[str, str] | None = None
     #: A group that is deleted with all groups under it.
     group_gone: str | None = None
     #: ``(group id, new own values)``: the group's own values after the write.
@@ -329,6 +330,9 @@ class Counter:
         left = self.change.user_left
         if after and left is not None and left[0] == user_id:
             groups = [group for group in groups if group != left[1]]
+        joined = self.change.user_joined
+        if after and joined is not None and joined[0] == user_id and joined[1] not in groups:
+            groups = [*groups, joined[1]]
         return rights(own, [await self.value(group, after=after) for group in groups])
 
     async def walk(self) -> list[str]:

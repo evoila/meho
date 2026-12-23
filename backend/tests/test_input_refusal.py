@@ -46,7 +46,7 @@ from meho_backplane.input_refusal import (
     PATH_CAP,
     PATH_PART_CAP,
     FixedMessageError,
-    placed_path,
+    marked_path,
     refusal_entries,
     refusal_path,
     refusal_text,
@@ -579,40 +579,40 @@ def test_a_bad_uuid_is_refused_without_a_character_of_it() -> None:
     assert refusal_text(caught.value) == f"id: {_NO_MESSAGE} (uuid_parsing)"
 
 
-# ------------------------------------------- a stored path: keys by place
+# ------------------------------------------- a stored path: a mark for each sent key
 
 
-def test_a_stored_path_names_a_sent_map_key_by_its_place() -> None:
+def test_a_stored_path_holds_a_mark_for_a_sent_map_key() -> None:
     made = _made()
     sent = {"labels": {"first": 1, made: "x"}, made + "_extra": 1}
 
     text = refusal_text(_refused(**sent), sent=sent)
 
     assert made not in text
-    assert "labels.<key 2>: Input should be a valid integer" in text
-    assert "<key 2>: Extra inputs are not permitted (extra_forbidden)" in text
+    assert "labels.<key>: Input should be a valid integer" in text
+    assert "<key>: Extra inputs are not permitted (extra_forbidden)" in text
 
 
 @pytest.mark.parametrize(
     ("loc", "expected"),
     [
-        (("items", 1, "name"), "items[1].<key 1>"),
-        (("labels", "k1", "[key]"), "labels.<key 2>.[key]"),
+        (("items", 1, "name"), "items[1].<key>"),
+        (("labels", "k1", "[key]"), "labels.<key>.[key]"),
         (("port",), "port"),
         (("missing_field",), "missing_field"),
         ((), "params"),
     ],
 )
-def test_placed_path_shapes(loc: tuple[Any, ...], expected: str) -> None:
+def test_marked_path_shapes(loc: tuple[Any, ...], expected: str) -> None:
     sent = {"items": [{}, {"name": "x"}], "labels": {"k0": 1, "k1": 2}, "port": 1}
 
-    assert placed_path(loc, sent) == expected
+    assert marked_path(loc, sent) == expected
 
 
 # ------------------------------- the params check of the target operations
 
 
-def test_the_target_params_check_names_a_map_key_by_its_place() -> None:
+def test_the_target_params_check_holds_a_mark_for_a_map_key() -> None:
     made = _made()
     key = f"password={made}"
 
@@ -627,7 +627,7 @@ def test_the_target_params_check_names_a_map_key_by_its_place() -> None:
     )
 
     assert problem is not None
-    assert problem["path"] == "secret_field_map.<key 2>"
+    assert problem["path"] == "secret_field_map.<key>"
     assert made not in json.dumps(problem)
     assert "password" not in json.dumps(problem)
 

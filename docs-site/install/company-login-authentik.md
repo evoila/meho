@@ -295,9 +295,9 @@ group of a removed or changed line.
 
 1. **Command line.** Run `meho login https://meho.example.com`. The CLI
    prints an address and a short code. Open the address on any device
-   with a browser and enter the code. Keycloak sends you to authentik.
-   Log in with your password and MFA. Keycloak may ask once "Grant
-   Access to …": click **Yes**. No browser opens on the machine where
+   with a browser, enter the code, and sign in: Keycloak sends you to
+   authentik, where you log in with your password and MFA.
+   If the page asks you to grant access, click Yes. No browser opens on the machine where
    the CLI runs, and the browser does not send you back to the CLI: the
    CLI sees the login by itself. Then run `meho status`. It must show
    your tenant and role.

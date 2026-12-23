@@ -231,12 +231,9 @@ def async_pg_url() -> Iterator[str]:
 _CHASSIS_ENV: dict[str, str] = {
     "KEYCLOAK_ISSUER_URL": _ISSUER,
     "KEYCLOAK_AUDIENCE": _AUDIENCE,
-    "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": "300",
-    "KEYCLOAK_JWT_LEEWAY_SECONDS": "30",
     "VAULT_ADDR": "https://vault.test",
     "VAULT_OIDC_ROLE": "meho-mcp",
     "VAULT_OIDC_MOUNT_PATH": "jwt",
-    "VAULT_TIMEOUT_SECONDS": "5.0",
 }
 
 
@@ -474,7 +471,7 @@ async def pg_engine(integration_env: None, async_pg_url: str) -> AsyncIterator[N
         await conn.execute(
             text(
                 "TRUNCATE TABLE agent_announcement, agent_announcement_sequence, "
-                "approval_execution_payload, "
+                "approval_chatops_channel, approval_execution_payload, "
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_enroll_refusal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "
@@ -551,7 +548,7 @@ async def pg_engine_empty_tenant(
         await conn.execute(
             text(
                 "TRUNCATE TABLE agent_announcement, agent_announcement_sequence, "
-                "approval_execution_payload, "
+                "approval_chatops_channel, approval_execution_payload, "
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_enroll_refusal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "

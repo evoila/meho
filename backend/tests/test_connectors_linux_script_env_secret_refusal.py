@@ -170,7 +170,7 @@ async def test_env_value_with_a_nul_byte_gets_the_bad_input_answer_before_the_wa
     linux_write_registered: None,  # noqa: F811 -- fixture
     value: str,
 ) -> None:
-    await _assert_bad_input({"APP_SOURCE": value}, path="$.env.APP_SOURCE")
+    await _assert_bad_input({"APP_SOURCE": value}, path="$.env.<key>")
 
 
 @pytest.mark.asyncio
@@ -179,7 +179,7 @@ async def test_secret_env_reference_with_a_nul_byte_gets_the_bad_input_answer_be
 ) -> None:
     await _assert_bad_input(
         {},
-        path="$.secret_env.APP_DB_CRED",
+        path="$.secret_env.<key>",
         secret_env={"APP_DB_CRED": "kv/app/db#pass\x00word"},
     )
 

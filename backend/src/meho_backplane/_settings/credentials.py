@@ -68,12 +68,6 @@ class CredentialSettings(BaseModel):
         the ``X-Vault-Namespace`` header. ``None`` (the default) for
         Vault OSS — the header is omitted, which is the correct shape
         for non-Enterprise deployments.
-    vault_timeout_seconds:
-        Timeout applied to every HTTP call into Vault (login, secret
-        read, health probe). Kept tight: a hung Vault should
-        fail-closed quickly rather than starve request capacity. The
-        v0.1 dogfood load is per-request login, so the timeout governs
-        worst-case request latency directly.
     vault_scheduler_token:
         Static Vault token the **scheduler** authenticates with to read
         agent ``client_credentials`` secrets (G0.19-T2 #1478). The
@@ -174,7 +168,6 @@ class CredentialSettings(BaseModel):
     vault_oidc_role_tenants: str = Field(default="")
     vault_oidc_mount_path: str = Field(default="jwt", min_length=1)
     vault_namespace: str | None = None
-    vault_timeout_seconds: float = Field(default=10.0, gt=0)
     vault_scheduler_token: SecretStr = SecretStr("")
     # #2328 — optional path to a file the scheduler's Vault token is read
     # **fresh from on every use**, so a Vault-Agent sidecar (or an
@@ -525,9 +518,6 @@ def credential_env() -> dict[str, Any]:
         # here to match Vault's own CLI which silently drops empty
         # ``-namespace`` values.
         vault_namespace=vault_namespace_env if vault_namespace_env else None,
-        vault_timeout_seconds=float(
-            os.environ.get("VAULT_TIMEOUT_SECONDS", "10.0"),
-        ),
         vault_scheduler_token=SecretStr(os.environ.get("VAULT_SCHEDULER_TOKEN", "").strip()),
         vault_scheduler_token_file=os.environ.get("VAULT_SCHEDULER_TOKEN_FILE", "").strip(),
         # Empty / whitespace-only ``CREDENTIAL_BACKEND`` falls back to the

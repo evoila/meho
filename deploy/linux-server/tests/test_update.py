@@ -248,7 +248,7 @@ class UpdateFlowTests(UpdateTestCase):
         record = json.loads(self.host_text(INSTALL_RECORD))
         self.assertEqual(NEW_VERSION, record["meho_version"])
         self.assertEqual(NEW_VERSION, record["chart_version"])
-        self.assertEqual("v1.37.1+rke2r1", record["rke2_version"])
+        self.assertEqual("v1.37.4+rke2r1", record["rke2_version"])
         self.assertEqual(UPDATE_DATE, record["installed_at"])
         self.assertEqual(before["options"], record["options"])
 

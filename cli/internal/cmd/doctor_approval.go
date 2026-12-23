@@ -18,7 +18,7 @@ import (
 const approvalSignInCheckName = "approval sign-in"
 
 // approvalFlowDocs is the page that sets the flow up on a running realm.
-const approvalFlowDocs = "https://evoila.github.io/meho/install/keycloak-realm/#add-the-approval-flow-to-a-running-realm-through-meho"
+const approvalFlowDocs = "https://evoila.github.io/meho/latest/install/keycloak-realm/#add-the-approval-flow-to-a-running-realm-through-meho"
 
 // approvalFlowFix is the fix for a missing flow or binding.
 const approvalFlowFix = "a platform admin runs the operation keycloak.authflow.ensure_approval_flow " +

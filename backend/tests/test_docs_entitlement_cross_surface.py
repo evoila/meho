@@ -71,7 +71,7 @@ _TENANT = "11111111-1111-1111-1111-111111111111"
 _SUB = "op-cross-surface"
 
 #: The MCP audience the chassis derives from BACKPLANE_URL when no explicit
-#: MCP_RESOURCE_URI is set: ``<backplane-url>/mcp``.
+#: ``<backplane-url>/mcp``.
 _BACKPLANE_URL = "https://meho.test"
 _MCP_AUDIENCE = f"{_BACKPLANE_URL}/mcp"
 

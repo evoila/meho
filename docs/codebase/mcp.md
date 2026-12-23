@@ -1013,37 +1013,18 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   (`mcp/tools/_search_classification.py`) names both fields, and
   `tools/list` sends them on every install. Tests:
   `backend/tests/test_policy_classification_shown.py`.
-- **The admin's description, behind a switch (#4753).** An admin can
-  replace an operation's text with `meho_connector_edit_op`
-  (`custom_description`). The backplane switch
-  `AGENT_READS_CUSTOM_DESCRIPTION` (an env var, off by default) decides
-  whether the agent reads it.
-  - **Off (default):** the agent reads the original `description` in
-    each ranked hit, in the exact-op contract and in the keyword (BM25)
-    half of search, as before the switch existed. An override saved
-    earlier changes nothing for the agent.
-  - **On:** when `custom_description` is set and not empty, the agent
-    reads it in place of the original `description` in all three
-    places. In the keyword half, the admin's words count and the
-    replaced words no longer count. The meaning half (the embedding)
-    includes the admin's text in both states, so the original words can
-    still find the operation through its embedding, and the `matched` /
-    `ambiguous` label still follows the fused scores. Setting it to
-    `null` brings the original text back.
-  - Each state has its own keyword index: `endpoint_descriptor_bm25_idx`
-    (migration `0005`) for off, `endpoint_descriptor_bm25_custom_idx`
-    (migration `0148`) for on. Turn the switch on only after `0148` ran,
-    else the keyword half scans the table. Code: `agent_description`,
-    `BM25_ORIGINAL_DOCUMENT_SQL` and `BM25_CUSTOM_DOCUMENT_SQL` in
-    `operations/_search.py`; the switch is
-    `Settings.agent_reads_custom_description`.
-  - **Before turning it on** (measurement plan of the pull request):
-    on the benchmark lane, compare the routing score with the switch
-    off and on, for a small model and for Claude, on a few operations
-    with a weak description and a clear `custom_description`. Then one
-    live run on a test install: set a `custom_description`, search
-    with words that appear only in it, check the hit shows the new
-    text, set it to `null`, check the original is back.
+- **The admin's description (#4753).** An admin can replace an
+  operation's text with `meho_connector_edit_op` (`custom_description`).
+  When `custom_description` is set and not empty, the agent reads it in
+  place of the original `description` in each ranked hit, in the
+  exact-op contract, and in the keyword (BM25) half of search. In the
+  keyword half, the admin's words count and the replaced words no longer
+  count. The meaning half (the embedding) includes the admin's text, and
+  the `matched` / `ambiguous` label follows the fused scores. Setting it
+  to `null` brings the original text back.
+  - The keyword query uses `endpoint_descriptor_bm25_custom_idx`
+    (migration `0148`). Code: `agent_description` and
+    `BM25_CUSTOM_DOCUMENT_SQL` in `operations/_search.py`.
 - **How to call a hit (#4331).** Each ranked hit carries two small
   fields so an agent can make a right first call without a second lookup:
   - `required_params`: the names in the top-level `required` list of the
@@ -1223,11 +1204,9 @@ Every other result has an `outcome` field:
   - `group` (REST `group=`, CLI `--group`) lists one group. A `group`
     that matches no group gives an empty list and a `note`. The CLI also
     has `--cursor`.
-  - Not changed: the operator console list and the hosted agent tools
-    that have no `cursor` input (the hand-written `list_operation_groups`
-    and the agent's default tool) keep the old listing
+  - Not changed: the operator console list keeps the old listing
     (`list_operations=False`). The hosted tool built from the MCP tool
-    (`agent_operation_tools_from_mcp` on) follows the switch.
+    follows the switch.
   - Off: no `group` input, no `operations`, `operations_more` or `note`
     field and no description line in `tools/list`
     (`mcp/tools/_group_operations.py`); the REST and CLI `group` change

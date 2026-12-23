@@ -560,12 +560,13 @@ async def test_toolset_omitting_call_operation_makes_it_absent_from_surface(
 async def test_read_only_identity_gets_no_tools_in_loop(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """A read_only identity ranks below every meta-tool floor -> empty surface.
+    """A read_only identity ranks below every OPERATOR-floor tool -> empty surface.
 
-    The seam-level mirror of the unit intersection test: even with all
-    meta-tools listed in the spec, a ``read_only`` operator's loop registers
-    no tools, so the agent cannot dispatch anything (#810 AC: an op outside
-    the identity's perms is not callable).
+    The seam-level mirror of the unit intersection test: even with
+    OPERATOR-floor meta-tools listed in the spec, a ``read_only`` operator's
+    loop registers no tools (#810 AC: an op outside the identity's perms is
+    not callable). ``call_operation`` carries MCP's ``READ_ONLY`` floor and
+    relies on the policy gate at dispatch time.
     """
     await _seed_echo_op(stub_embedding_service)
     captured: dict[str, list[str]] = {}
@@ -580,7 +581,7 @@ async def test_read_only_identity_gets_no_tools_in_loop(
         name="read-only-agent",
         system_prompt="read only",
         request_limit=3,
-        toolset={"meta_tools": ["list_operation_groups", "search_operations", "call_operation"]},
+        toolset={"meta_tools": ["list_operation_groups", "search_operations"]},
     )
 
     read_only = _make_operator(role=TenantRole.READ_ONLY, sub="op-ro")

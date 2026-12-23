@@ -346,21 +346,23 @@ async def test_handler_maps_connect_exceptions_to_reason_codes(
     monkeypatch.setattr(net_ops.asyncio, "open_connection", _raise)
 
     result = await net_tcp_check(_make_operator(), None, {"host": "203.0.113.5", "port": 9999})
-    assert result == {
+    expected: dict[str, object] = {
         "connected": False,
         "reason": expected_reason,
         "latency_ms": None,
         "host": "203.0.113.5",
         "port": 9999,
     }
+    if expected_reason == "timeout":
+        assert "no route from the backplane is a possible cause" in result.pop("hint").lower()
+    assert result == expected
 
 
 async def test_timeout_on_allowed_address_carries_no_route_hint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A timeout on an allowed address says no route is a possible cause."""
+    """A timeout on an allowed address always says no route is a possible cause."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.5")
-    monkeypatch.setenv(net_ops.TIMEOUT_HINT_ENV, "true")
 
     async def _raise(*_a: object, **_kw: object) -> object:
         raise TimeoutError()
@@ -373,16 +375,16 @@ async def test_timeout_on_allowed_address_carries_no_route_hint(
     assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
-@pytest.mark.parametrize("switch", [None, "", "false", "1", "yes"])
-async def test_timeout_has_no_hint_when_switch_is_off(
+@pytest.mark.parametrize("switch", [None, "", "false", "0"])
+async def test_timeout_keeps_hint_even_when_removed_env_is_set(
     monkeypatch: pytest.MonkeyPatch, switch: str | None
 ) -> None:
-    """With the switch off (unset or not 'true'), a timeout keeps its old answer."""
+    """Removed MEHO_NETDIAG_TIMEOUT_HINT is ignored; a timeout always carries the hint."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.5")
     if switch is None:
-        monkeypatch.delenv(net_ops.TIMEOUT_HINT_ENV, raising=False)
+        monkeypatch.delenv("MEHO_NETDIAG_TIMEOUT_HINT", raising=False)
     else:
-        monkeypatch.setenv(net_ops.TIMEOUT_HINT_ENV, switch)
+        monkeypatch.setenv("MEHO_NETDIAG_TIMEOUT_HINT", switch)
 
     async def _raise(*_a: object, **_kw: object) -> object:
         raise TimeoutError()
@@ -391,19 +393,17 @@ async def test_timeout_has_no_hint_when_switch_is_off(
 
     result = await net_tcp_check(_make_operator(), None, {"host": "203.0.113.5", "port": 443})
 
-    assert result == {
-        "connected": False,
-        "reason": "timeout",
-        "latency_ms": None,
-        "host": "203.0.113.5",
-        "port": 443,
-    }
+    assert result["connected"] is False
+    assert result["reason"] == "timeout"
+    assert result["latency_ms"] is None
+    assert result["host"] == "203.0.113.5"
+    assert result["port"] == 443
+    assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
 async def test_refused_connect_has_no_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only a timeout carries the hint: a refusal proves there is a route."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.5")
-    monkeypatch.setenv(net_ops.TIMEOUT_HINT_ENV, "true")
 
     async def _raise(*_a: object, **_kw: object) -> object:
         raise ConnectionRefusedError()

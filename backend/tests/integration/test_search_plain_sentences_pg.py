@@ -254,20 +254,11 @@ async def test_stop_words_only_stay_ambiguous(
     assert all(hit["bm25_score"] is None for hit in result["hits"])
 
 
-@pytest.mark.parametrize(
-    ("reads_custom", "expected"),
-    [
-        pytest.param(False, "ambiguous", id="custom-switch-off"),
-        pytest.param(True, "matched", id="custom-switch-on"),
-    ],
-)
 @pytest.mark.asyncio
 async def test_check_reads_the_description_the_agent_reads(
     pg_engine: None,  # noqa: F811 -- fixture
     fixed_vectors: None,
     monkeypatch: pytest.MonkeyPatch,
-    reads_custom: bool,
-    expected: str,
 ) -> None:
     """The word "inventory" is only in the admin's text of the top hit."""
     await _seed()
@@ -282,11 +273,10 @@ async def test_check_reads_the_description_the_agent_reads(
         )
         await session.commit()
     _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=True)
-    _set_switch(monkeypatch, "AGENT_READS_CUSTOM_DESCRIPTION", on=reads_custom)
 
     result = await _search("zebra inventory quartz")
     assert result["hits"][0]["op_id"] == "acme.object.collect"
-    assert result["outcome"] == expected, result
+    assert result["outcome"] == "matched", result
 
 
 @pytest.mark.asyncio

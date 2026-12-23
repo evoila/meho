@@ -3672,7 +3672,8 @@ have the <code>avx2</code> and <code>bmi2</code> flags. On an older CPU it stops
 <code>Fatal glibc error: CPU does not support x86-64-v3</code>. Use it only on newer
 CPUs. On OpenShift, where the pod gets any user id in group 0, set the UBI
 image in <code>coreVault.image</code> (the repository, the tag and the digest), and
-set <code>global.openshift: true</code>.</p>
+set <code>global.openshift: true</code>. The example file <code>values-openshift.yaml</code> sets
+both.</p>
 <h2 id="two-modes">Two modes<a class="headerlink" href="#two-modes" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

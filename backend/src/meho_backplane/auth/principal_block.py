@@ -728,9 +728,10 @@ async def unblock_principal(
     (the proof of a fresh sign-in) go into the audit row when they are
     given. A *sign_in* that already approved something or already removed
     an own block, in any tenant, is used up: the call raises
-    :class:`SignInAlreadyUsedError` and removes nothing. The scan and the removal run under the advisory lock
-    of the sign-in (:mod:`meho_backplane.auth.sign_in_use`). *route* is
-    the method and path the audit row names; the default is the REST
+    :class:`SignInAlreadyUsedError` and removes nothing. The scan and the
+    removal run under the advisory lock of the sign-in
+    (:mod:`meho_backplane.auth.sign_in_use`). *route* is the method and path
+    the audit row names; the default is the REST
     route. When *shown* is given (the :func:`block_set_digest` of the
     blocks the admin was shown), MEHO removes the blocks only when they
     are still exactly those blocks, and else raises

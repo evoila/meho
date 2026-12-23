@@ -3692,6 +3692,89 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-approvals-notifications" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="meho approvals notifications">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-add" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications add
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-delete" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications delete
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications list
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-show" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications show
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications test
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications update
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-approvals-reject" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -11400,6 +11483,89 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-approvals-notifications" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="meho approvals notifications">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-add" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications add
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-delete" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications delete
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications list
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-show" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications show
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications test
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-approvals-notifications-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho approvals notifications update
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-approvals-reject" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -18912,6 +19078,67 @@
 <li><code>--json</code> — emit raw JSON response instead of summary</li>
 <li><code>--note</code> — what you checked (required)</li>
 <li><code>--outcome</code> — what you found: happened or did-not-happen (required)</li>
+</ul>
+<h3 id="meho-approvals-notifications"><code>meho approvals notifications</code><a class="headerlink" href="#meho-approvals-notifications" title="Permanent link">&para;</a></h3>
+<p>Manage the chat channels for approval notices (list / show / add / update / delete / test)</p>
+<div class="highlight"><pre><span></span><code>meho approvals notifications
+</code></pre></div>
+<h4 id="meho-approvals-notifications-add"><code>meho approvals notifications add</code><a class="headerlink" href="#meho-approvals-notifications-add" title="Permanent link">&para;</a></h4>
+<p>Add a chat channel</p>
+<div class="highlight"><pre><span></span><code>meho approvals notifications add [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL from <code>meho login</code>)</li>
+<li><code>--disabled</code> — save the channel turned off</li>
+<li><code>--json</code> — print JSON</li>
+<li><code>--label</code> — the name people see, unique in the tenant (required)</li>
+<li><code>--min-risk-level</code> — lowest risk level that causes a notice: safe, caution, dangerous or destructive (default: every level)</li>
+<li><code>--provider</code> — slack, teams_workflows or mattermost (required)</li>
+</ul>
+<h4 id="meho-approvals-notifications-delete"><code>meho approvals notifications delete</code><a class="headerlink" href="#meho-approvals-notifications-delete" title="Permanent link">&para;</a></h4>
+<p>Delete a chat channel and its saved webhook address</p>
+<div class="highlight"><pre><span></span><code>meho approvals notifications delete &lt;channel-id&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL from <code>meho login</code>)</li>
+<li><code>--confirm</code> — delete without asking</li>
+<li><code>--json</code> — print JSON</li>
+</ul>
+<h4 id="meho-approvals-notifications-list"><code>meho approvals notifications list</code><a class="headerlink" href="#meho-approvals-notifications-list" title="Permanent link">&para;</a></h4>
+<p>List every chat channel of the tenant</p>
+<div class="highlight"><pre><span></span><code>meho approvals notifications list [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL from <code>meho login</code>)</li>
+<li><code>--json</code> — print JSON</li>
+</ul>
+<h4 id="meho-approvals-notifications-show"><code>meho approvals notifications show</code><a class="headerlink" href="#meho-approvals-notifications-show" title="Permanent link">&para;</a></h4>
+<p>Show one chat channel</p>
+<div class="highlight"><pre><span></span><code>meho approvals notifications show &lt;channel-id&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL from <code>meho login</code>)</li>
+<li><code>--json</code> — print JSON</li>
+</ul>
+<h4 id="meho-approvals-notifications-test"><code>meho approvals notifications test</code><a class="headerlink" href="#meho-approvals-notifications-test" title="Permanent link">&para;</a></h4>
+<p>Send a fixed test message to a saved chat channel</p>
+<div class="highlight"><pre><span></span><code>meho approvals notifications test &lt;channel-id&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL from <code>meho login</code>)</li>
+<li><code>--json</code> — print JSON</li>
+</ul>
+<h4 id="meho-approvals-notifications-update"><code>meho approvals notifications update</code><a class="headerlink" href="#meho-approvals-notifications-update" title="Permanent link">&para;</a></h4>
+<p>Change a chat channel</p>
+<div class="highlight"><pre><span></span><code>meho approvals notifications update &lt;channel-id&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL from <code>meho login</code>)</li>
+<li><code>--enabled</code> — turn the channel on, or off with --enabled=false</li>
+<li><code>--json</code> — print JSON</li>
+<li><code>--label</code> — the new name</li>
+<li><code>--min-risk-level</code> — safe, caution, dangerous, destructive, or all for every level</li>
+<li><code>--new-webhook-url</code> — replace the webhook address: from MEHO_CHAT_WEBHOOK_URL, or MEHO asks for it</li>
 </ul>
 <h3 id="meho-approvals-reject"><code>meho approvals reject</code><a class="headerlink" href="#meho-approvals-reject" title="Permanent link">&para;</a></h3>
 <p>Reject a pending approval request</p>

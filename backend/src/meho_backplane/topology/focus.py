@@ -36,6 +36,11 @@ them), and, with ``TOPOLOGY_ESTATE_GRAPH`` off, the edges the stitcher made.
 ``properties`` of a node or an edge are never read into an answer.
 
 A failed read raises. It never gives an empty or a shorter answer.
+
+The shortest connection between two nodes is in
+:mod:`~meho_backplane.topology.focus_path`, and the nodes with a failure in
+:mod:`~meho_backplane.topology.focus_unhealthy`. Both start with
+:func:`open_focus_read`, so they leave out the same rows.
 """
 
 from __future__ import annotations
@@ -43,7 +48,8 @@ from __future__ import annotations
 import math
 import time
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
@@ -80,8 +86,10 @@ __all__ = [
     "FocusNode",
     "FocusNodeNotFoundError",
     "FocusReach",
+    "FocusRead",
     "FocusSide",
     "TopologyFocus",
+    "open_focus_read",
     "read_focus",
 ]
 
@@ -231,15 +239,44 @@ class _Visibility:
     hidden: frozenset[uuid.UUID]
     allow_unassigned: bool
 
-    def node_condition(self) -> sa.ColumnElement[bool] | None:
-        """Extra ``WHERE`` filter on :class:`GraphNode`, or ``None`` when all are visible."""
+    def node_condition(self, node: type[GraphNode] = GraphNode) -> sa.ColumnElement[bool] | None:
+        """Extra ``WHERE`` filter on *node*, or ``None`` when all are visible."""
         if self.allow_unassigned:
             if not self.hidden:
                 return None
-            return sa.or_(GraphNode.target_id.is_(None), GraphNode.target_id.not_in(self.hidden))
+            return sa.or_(node.target_id.is_(None), node.target_id.not_in(self.hidden))
         if not self.labels:
             return sa.false()
-        return GraphNode.target_id.in_(self.labels)
+        return node.target_id.in_(self.labels)
+
+
+@dataclass(frozen=True, slots=True)
+class FocusRead:
+    """One open database snapshot, and what the caller may see in it."""
+
+    session: AsyncSession
+    tenant_id: uuid.UUID
+    visibility: _Visibility
+    deadline: float
+
+
+@asynccontextmanager
+async def open_focus_read(operator: Operator) -> AsyncIterator[FocusRead]:
+    """Open the snapshot that all statements of one answer read.
+
+    Raises :class:`~meho_backplane.targets.caller_view.NoTargetViewError` when
+    no target view is bound.
+    """
+    limited = view_hides_rows()
+    deadline = time.monotonic() + FOCUS_TIME_BUDGET_MS / 1000
+    async with get_sessionmaker()() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            await session.execute(_ONE_SNAPSHOT_SQL)
+        await _set_pg_timeout(session, deadline)
+        targets = await _load_targets(session, operator.tenant_id, whole_rows=limited)
+        visibility = await _resolve_visibility(operator, targets, limited=limited)
+        await _set_pg_timeout(session, deadline)
+        yield FocusRead(session, operator.tenant_id, visibility, deadline)
 
 
 async def read_focus(
@@ -265,18 +302,9 @@ async def read_focus(
     if kinds == []:
         raise ValueError("relations must name at least one edge kind")
     direction = direction or _DEFAULT_DIRECTION[mode]
-    tenant_id = operator.tenant_id
-    limited = view_hides_rows()
-    deadline = time.monotonic() + FOCUS_TIME_BUDGET_MS / 1000
 
-    async with get_sessionmaker()() as session:
-        if session.get_bind().dialect.name == "postgresql":
-            await session.execute(_ONE_SNAPSHOT_SQL)
-        await _set_pg_timeout(session, deadline)
-        targets = await _load_targets(session, tenant_id, whole_rows=limited)
-        visibility = await _resolve_visibility(operator, targets, limited=limited)
-        await _set_pg_timeout(session, deadline)
-        root = await _load_root(session, tenant_id, node_id, visibility)
+    async with open_focus_read(operator) as read:
+        root = await _load_root(read.session, read.tenant_id, node_id, read.visibility)
         sides: tuple[_Side, ...] = ("upstream", "downstream")
         walks: dict[_Side, _Walk] = {}
         timed_out = False
@@ -286,7 +314,7 @@ async def read_focus(
             if timed_out:
                 walks[side] = _Walk({root.id: root}, limit="time_limit")
                 continue
-            walk = await _walk(session, tenant_id, root, side, hops, kinds, visibility, deadline)
+            walk = await _walk(read, root, side, hops, kinds)
             walks[side] = walk
             if walk.limit == "time_limit":
                 timed_out = True
@@ -300,7 +328,7 @@ async def read_focus(
         root_in_loop=any(walk.root_in_loop for walk in walks.values()),
         upstream=_side(walks.get("upstream")),
         downstream=_side(walks.get("downstream")),
-        nodes=_nodes(root, walks, visibility.labels),
+        nodes=_nodes(root, walks, read.visibility.labels),
         edges=sorted(
             {edge.id: edge for walk in walks.values() for edge in walk.edges.values()}.values(),
             key=lambda edge: edge.id,
@@ -368,14 +396,11 @@ async def _load_root(
 
 
 async def _walk(
-    session: AsyncSession,
-    tenant_id: uuid.UUID,
+    read: FocusRead,
     root: _Found,
     side: _Side,
     hops: int,
     kinds: Collection[str] | None,
-    visibility: _Visibility,
-    deadline: float,
 ) -> _Walk:
     """Walk one side, one statement for each hop.
 
@@ -387,17 +412,17 @@ async def _walk(
     frontier: list[uuid.UUID] = [root.id]
     for hop in range(1, hops + 2):
         rows = await _read(
-            session,
+            read.session,
             _step(
-                tenant_id,
+                read.tenant_id,
                 side,
                 frontier,
                 walk.nodes.keys(),
                 walk.edges.keys(),
                 kinds,
-                visibility,
+                read.visibility,
             ),
-            deadline,
+            read.deadline,
         )
         if rows is None:
             walk.limit = "time_limit"
@@ -493,6 +518,16 @@ def _live_edge(tenant_id: uuid.UUID) -> list[sa.ColumnElement[bool]]:
     return conditions
 
 
+def _focus_edge(row: Row[Any]) -> FocusEdge:
+    return FocusEdge(
+        id=row.edge_id,
+        from_node_id=row.from_node_id,
+        to_node_id=row.to_node_id,
+        kind=row.edge_kind,
+        relation_class=relation_class_for(row.edge_kind) or "unknown",
+    )
+
+
 def _take(
     walk: _Walk, rows: Collection[Row[Any]], root_id: uuid.UUID, hop: int, *, last: bool
 ) -> list[uuid.UUID]:
@@ -506,13 +541,7 @@ def _take(
             if len(walk.edges) >= MAX_FOCUS_EDGES:
                 walk.limit = "edge_limit"
                 return new
-            walk.edges[row.edge_id] = FocusEdge(
-                id=row.edge_id,
-                from_node_id=row.from_node_id,
-                to_node_id=row.to_node_id,
-                kind=row.edge_kind,
-                relation_class=relation_class_for(row.edge_kind) or "unknown",
-            )
+            walk.edges[row.edge_id] = _focus_edge(row)
         if row.far_id == root_id and row.edge_kind != _SAME_AS:
             walk.root_in_loop = True
         if row.far_id not in walk.nodes:

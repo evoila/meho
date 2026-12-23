@@ -17505,21 +17505,9 @@
           "ui-topology"
         ],
         "summary": "Ui Topology Focus",
-        "description": "What a node depends on, what depends on it, and why.",
+        "description": "The part of the graph around a node, between two nodes, or where something fails.",
         "operationId": "ui_topology_focus_ui_topology_api_focus_get",
         "parameters": [
-          {
-            "name": "node",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "description": "Id of the node to start at.",
-              "title": "Node"
-            },
-            "description": "Id of the node to start at."
-          },
           {
             "name": "mode",
             "in": "query",
@@ -17527,13 +17515,41 @@
             "schema": {
               "enum": [
                 "blast_radius",
-                "dependencies"
+                "dependencies",
+                "path",
+                "unhealthy"
               ],
               "type": "string",
-              "description": "`blast_radius` looks downstream, `dependencies` upstream.",
+              "description": "`blast_radius` looks downstream of `node`, `dependencies` upstream. `path` connects `node` and `to`. `unhealthy` takes no other parameter.",
               "title": "Mode"
             },
-            "description": "`blast_radius` looks downstream, `dependencies` upstream."
+            "description": "`blast_radius` looks downstream of `node`, `dependencies` upstream. `path` connects `node` and `to`. `unhealthy` takes no other parameter."
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "Id of the node to start at. Every mode but `unhealthy` needs it.",
+              "title": "Node"
+            },
+            "description": "Id of the node to start at. Every mode but `unhealthy` needs it."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "Id of the node at the other end. Only for `path`, which needs it.",
+              "title": "To"
+            },
+            "description": "Id of the node at the other end. Only for `path`, which needs it."
           },
           {
             "name": "direction",
@@ -17547,10 +17563,10 @@
               ],
               "type": "string",
               "nullable": true,
-              "description": "Names the side itself, whatever the mode.",
+              "description": "Names the side itself, whatever the mode. Not for `path`.",
               "title": "Direction"
             },
-            "description": "Names the side itself, whatever the mode."
+            "description": "Names the side itself, whatever the mode. Not for `path`."
           },
           {
             "name": "hops",
@@ -17560,9 +17576,25 @@
               "type": "integer",
               "maximum": 3,
               "minimum": 1,
+              "description": "Not for `path`.",
               "default": 2,
               "title": "Hops"
-            }
+            },
+            "description": "Not for `path`."
+          },
+          {
+            "name": "max_hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 16,
+              "minimum": 1,
+              "description": "The longest path. Only for `path`.",
+              "default": 8,
+              "title": "Max Hops"
+            },
+            "description": "The longest path. Only for `path`."
           },
           {
             "name": "relation",
@@ -17591,13 +17623,33 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TopologyFocus"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TopologyFocus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FocusPath"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FocusUnhealthy"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "mode",
+                    "mapping": {
+                      "blast_radius": "#/components/schemas/TopologyFocus",
+                      "dependencies": "#/components/schemas/TopologyFocus",
+                      "path": "#/components/schemas/FocusPath",
+                      "unhealthy": "#/components/schemas/FocusUnhealthy"
+                    }
+                  },
+                  "title": "Response Ui Topology Focus Ui Topology Api Focus Get"
                 }
               }
             }
           },
           "404": {
-            "description": "The node is not in this tenant's live graph."
+            "description": "A node is not in this tenant's live graph."
           },
           "503": {
             "description": "The database cannot answer. Nothing is known."
@@ -40791,6 +40843,137 @@
         "title": "FocusNode",
         "description": "The root, or one node on one side or on both."
       },
+      "FocusPath": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "path",
+            "title": "Mode"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "max_hops": {
+            "type": "integer",
+            "title": "Max Hops"
+          },
+          "relations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Relations",
+            "description": "Only edges of these kinds were followed. Null is every kind."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "found",
+              "no_path",
+              "limit_reached"
+            ],
+            "title": "Status",
+            "description": "`no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "hop_limit",
+              "frontier_limit",
+              "time_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Which limit stopped the search. Set only with `limit_reached`."
+          },
+          "total_hops": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Total Hops",
+            "description": "Edges on the path. Set only with `found`."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/FocusPathNode"
+            },
+            "type": "array",
+            "title": "Nodes",
+            "description": "From the first node to the second one. Empty when no path was found."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/FocusEdge"
+            },
+            "type": "array",
+            "title": "Edges",
+            "description": "In the order of the path. `from` depends on `to`, so an edge can point against the direction of the path."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "from_node_id",
+          "to_node_id",
+          "max_hops",
+          "relations",
+          "status",
+          "limit_reason",
+          "total_hops",
+          "nodes",
+          "edges"
+        ],
+        "title": "FocusPath",
+        "description": "The shortest connection between two nodes, or why there is none to show."
+      },
+      "FocusPathNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id",
+            "description": "Null when the node is on no target."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "target_id",
+          "target_name"
+        ],
+        "title": "FocusPathNode",
+        "description": "One node on the path."
+      },
       "FocusReach": {
         "properties": {
           "hops": {
@@ -40860,6 +41043,73 @@
         ],
         "title": "FocusSide",
         "description": "Whether one side is all there is."
+      },
+      "FocusUnhealthy": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "unhealthy",
+            "title": "Mode"
+          },
+          "sensor_health": {
+            "type": "string",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Sensor Health",
+            "description": "Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well."
+          },
+          "counts": {
+            "$ref": "#/components/schemas/UnhealthyCounts"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True when nothing is left out of the lists."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "node_limit",
+              "edge_limit",
+              "time_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/UnhealthyNode"
+            },
+            "type": "array",
+            "title": "Nodes",
+            "description": "Own failures first, then the worst, then by name. Context nodes last."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/FocusEdge"
+            },
+            "type": "array",
+            "title": "Edges",
+            "description": "What each listed node is in, runs on or depends on. `from` depends on `to`."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "sensor_health",
+          "counts",
+          "complete",
+          "limit_reason",
+          "nodes",
+          "edges"
+        ],
+        "title": "FocusUnhealthy",
+        "description": "The part of the graph where something fails."
       },
       "ForkInfo": {
         "properties": {
@@ -53138,6 +53388,122 @@
         ],
         "title": "UnblockResponse",
         "description": "Response of ``DELETE /api/v1/principals/blocked/{sub}``."
+      },
+      "UnhealthyCounts": {
+        "properties": {
+          "critical": {
+            "type": "integer",
+            "title": "Critical",
+            "description": "Nodes whose own sensors say critical."
+          },
+          "warning": {
+            "type": "integer",
+            "title": "Warning",
+            "description": "Nodes whose own sensors say warning."
+          },
+          "impacted_critical": {
+            "type": "integer",
+            "title": "Impacted Critical",
+            "description": "Nodes with no failure of their own that depend on a critical node."
+          },
+          "impacted_warning": {
+            "type": "integer",
+            "title": "Impacted Warning",
+            "description": "Nodes with no failure of their own that depend on a node with a warning."
+          },
+          "monitored": {
+            "type": "integer",
+            "title": "Monitored",
+            "description": "Nodes with a sensor, healthy or not."
+          },
+          "no_answer": {
+            "type": "integer",
+            "title": "No Answer",
+            "description": "Nodes with a sensor that gives no answer."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "critical",
+          "warning",
+          "impacted_critical",
+          "impacted_warning",
+          "monitored",
+          "no_answer"
+        ],
+        "title": "UnhealthyCounts",
+        "description": "All nodes with a failure, also those that are not listed. Each counts once."
+      },
+      "UnhealthyNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id",
+            "description": "Null when the node is on no target."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "unknown",
+              "healthy",
+              "unmonitored"
+            ],
+            "title": "Status",
+            "description": "What the node's own sensors say."
+          },
+          "impact": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning"
+            ],
+            "nullable": true,
+            "title": "Impact",
+            "description": "The worst failure that reaches the node from what it depends on."
+          },
+          "context": {
+            "type": "boolean",
+            "title": "Context",
+            "description": "True when the node is here only because a listed node is on it. Its `status` can still be a failure when `limit_reason` is `node_limit`."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "target_id",
+          "target_name",
+          "status",
+          "impact",
+          "context"
+        ],
+        "title": "UnhealthyNode",
+        "description": "A node with a failure, or one that such a node is on."
       },
       "UsageReport": {
         "properties": {

@@ -1517,10 +1517,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#save-the-key-now" class="md-nav__link">
+  <a href="#keep-a-safe-copy" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Save the key now
+        Keep a safe copy
       
     </span>
   </a>
@@ -1540,10 +1540,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#from-self-unseal-to-keyholder-at-boot" class="md-nav__link">
+  <a href="#from-self-unseal-to-keyholder-at-boot-not-the-default" class="md-nav__link">
     <span class="md-ellipsis">
       
-        From self-unseal to keyholder at boot
+        From self-unseal to keyholder at boot (not the default)
       
     </span>
   </a>
@@ -3466,10 +3466,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#save-the-key-now" class="md-nav__link">
+  <a href="#keep-a-safe-copy" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Save the key now
+        Keep a safe copy
       
     </span>
   </a>
@@ -3489,10 +3489,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#from-self-unseal-to-keyholder-at-boot" class="md-nav__link">
+  <a href="#from-self-unseal-to-keyholder-at-boot-not-the-default" class="md-nav__link">
     <span class="md-ellipsis">
       
-        From self-unseal to keyholder at boot
+        From self-unseal to keyholder at boot (not the default)
       
     </span>
   </a>
@@ -3602,8 +3602,7 @@ page says where that key is kept, how to choose who unseals OpenBao, and
 what to do in an emergency.</p>
 <div class="admonition note">
 <p class="admonition-title">This page is a first version</p>
-<p>The sections on who keeps the key and on backup and restore are not
-written yet.</p>
+<p>The section on who keeps the key is not written yet.</p>
 </div>
 <p>The commands below are for an install on your own Kubernetes. Replace
 <code>&lt;namespace&gt;</code> and <code>&lt;release&gt;</code> with your Helm namespace and release name.
@@ -3687,24 +3686,45 @@ a node reboot, and an upgrade that changes OpenBao's pod.</p>
 Secrets in the namespace, and encrypt the node disks. If your security team
 wants more, switch to keyholder at boot. The price: a person must unseal
 OpenBao after every restart, and MEHO waits until then.</p>
-<h2 id="save-the-key-now">Save the key now<a class="headerlink" href="#save-the-key-now" title="Permanent link">&para;</a></h2>
-<p>Right after the install, copy the key to the clipboard, then paste it into
-your key store (for example your password manager or a safe). Use the
-last pipe for your desktop:</p>
+<h2 id="keep-a-safe-copy">Keep a safe copy<a class="headerlink" href="#keep-a-safe-copy" title="Permanent link">&para;</a></h2>
+<p>On Kubernetes (<strong>Form 3</strong>) in the default <strong>self-unseal</strong> mode, OpenBao
+keeps its unseal key in the Secret <code>&lt;release&gt;-core-vault-unseal</code> and
+unseals itself after every restart. Do <strong>not</strong> copy the key by hand and
+do <strong>not</strong> delete the Secret. The chart never shows the key itself, and
+no page in MEHO shows it. There is no root token after the install. (On a
+<a href="../form-1-vmware-appliance/">VMware appliance (Form 1)</a> or
+<a href="../form-2-linux-server/">Linux server (Form 2)</a>, save the key as that
+install page says.)</p>
+<p>On Kubernetes, let your cluster backup keep a safe copy:</p>
+<ul>
+<li><strong>What the backup must hold:</strong> your cluster backup must hold the Secret
+  <code>&lt;release&gt;-core-vault-unseal</code> and the OpenBao disk (its PVC)
+  <strong>together</strong>, in an encrypted backup store.</li>
+<li><strong>Restore order:</strong> put the Secret <code>&lt;release&gt;-core-vault-unseal</code> back
+  <strong>first</strong>, then the OpenBao disk. OpenBao then unseals itself when it
+  starts.</li>
+<li><strong>What is lost:</strong> a backup of OpenBao opens only with the unseal key
+  that was in use when the backup was made. If either one is missing,
+  every password stored in MEHO is lost and must be typed in again.</li>
+</ul>
+<h2 id="switch-the-mode">Switch the mode<a class="headerlink" href="#switch-the-mode" title="Permanent link">&para;</a></h2>
+<h3 id="from-self-unseal-to-keyholder-at-boot-not-the-default">From self-unseal to keyholder at boot (not the default)<a class="headerlink" href="#from-self-unseal-to-keyholder-at-boot-not-the-default" title="Permanent link">&para;</a></h3>
+<p>On Kubernetes (Form 3), this mode is not the default. Only when switching
+from self-unseal to keyholder at boot do you copy the unseal key by hand:</p>
+<ol>
+<li>
+<p>Copy the key to the clipboard, paste it into your key store (for
+   example your password manager or a safe), and check the copy. Use the
+   last pipe for your desktop:</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># macOS</span>
 kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;namespace&gt;<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>&lt;release&gt;-core-vault-unseal<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.key}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span><span class="p">|</span><span class="w"> </span>pbcopy
 <span class="c1"># Linux with X11: ... | base64 -d | xclip -selection clipboard</span>
 <span class="c1"># Linux with Wayland: ... | base64 -d | wl-copy</span>
 </code></pre></div>
-<p>Do not run the command without the last pipe, because then the key shows
-on screen. Clear the clipboard after you save the key.</p>
-<p>The install notes show this command. The chart never shows the key itself,
-and no page in MEHO shows it. There is no root token after the install.</p>
-<h2 id="switch-the-mode">Switch the mode<a class="headerlink" href="#switch-the-mode" title="Permanent link">&para;</a></h2>
-<h3 id="from-self-unseal-to-keyholder-at-boot">From self-unseal to keyholder at boot<a class="headerlink" href="#from-self-unseal-to-keyholder-at-boot" title="Permanent link">&para;</a></h3>
-<ol>
-<li>Copy the key to your key store (above), and check the copy.</li>
+<p>Do not run the command without the last pipe, because then the key
+shows on screen. Clear the clipboard after you save the key.</p>
+</li>
 <li>
 <p>Delete the Secret and restart OpenBao:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;namespace&gt;<span class="w"> </span>delete<span class="w"> </span>secret<span class="w"> </span>&lt;release&gt;-core-vault-unseal
@@ -3777,16 +3797,18 @@ and you still have the unseal key.</p>
 
 <p>This section is not written yet.</p>
 <h2 id="backup-and-restore">Backup and restore<a class="headerlink" href="#backup-and-restore" title="Permanent link">&para;</a></h2>
-<!-- To be written: what the backup holds and the restore steps. -->
-
-<p>This section is not written yet. What is already decided:</p>
+<p>See <a href="#keep-a-safe-copy">Keep a safe copy</a> for the rules in self-unseal
+mode:</p>
 <ul>
 <li>A backup of OpenBao opens only with the unseal key that was in use when
-  the backup was made. Keep the key with the backup.</li>
-<li>In self-unseal mode, the backup must include the Secret
-  <code>&lt;release&gt;-core-vault-unseal</code>. In keyholder mode, the keyholders keep the
+  the backup was made.</li>
+<li>In self-unseal mode, the cluster backup must hold the Secret
+  <code>&lt;release&gt;-core-vault-unseal</code> and the OpenBao disk (its PVC) together,
+  in an encrypted backup store. In keyholder mode, the keyholders keep the
   key.</li>
-<li>To restore, create the Secret first, then restore the data.</li>
+<li>To restore, put the Secret back first, then the OpenBao disk. If either
+  one is missing, every password stored in MEHO is lost and must be typed
+  in again.</li>
 </ul>
 
 

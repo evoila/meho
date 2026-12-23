@@ -3695,10 +3695,19 @@ the safe after every restart, and MEHO does nothing until then.</p>
 switch to keyholder at boot first, then rotate the key with
 <code>bao operator rotate-keys</code>. The full steps, and what to save before you
 switch, are on <a href="../openbao-unseal-key/">OpenBao unseal key: who keeps what</a>.</p>
-<p>Save the unseal key in your key store right after the install. Then
-delete the one-time files with passwords and the key (see "Files with
-secrets" for <a href="../form-1-vmware-appliance/#files-with-secrets">Form 1</a> and
-<a href="../form-2-linux-server/#files-with-secrets">Form 2</a>).</p>
+<ul>
+<li><strong>Form 3 (your Kubernetes) in self-unseal mode:</strong> do not copy the
+  unseal key by hand and do not delete the Secret
+  <code>&lt;release&gt;-core-vault-unseal</code>. Check that your encrypted cluster backup
+  holds <code>&lt;release&gt;-core-vault-unseal</code> and the OpenBao disk (its PVC)
+  together; see <a href="../openbao-unseal-key/#keep-a-safe-copy">Keep a safe copy</a>.</li>
+<li><strong>Forms 1 and 2, and keyholder at boot on Form 3:</strong> save the unseal key
+  in your key store right after the install (or before switching to
+  keyholder at boot). On Forms 1 and 2, then delete the one-time files
+  with passwords and the key (see "Files with secrets" for
+  <a href="../form-1-vmware-appliance/#files-with-secrets">Form 1</a> and
+  <a href="../form-2-linux-server/#files-with-secrets">Form 2</a>).</li>
+</ul>
 <h3 id="your-own-vault">Your own Vault<a class="headerlink" href="#your-own-vault" title="Permanent link">&para;</a></h3>
 <p>You can use your own HashiCorp Vault instead (<code>coreVault.enabled: false</code>,
 then <code>vault.address</code>, <code>config.vaultAddr</code> and <code>config.credentialBackend:
@@ -3878,7 +3887,11 @@ file.</p>
 </thead>
 <tbody>
 <tr>
-<td>The unseal key is in your key store, and the one-time files are deleted</td>
+<td>Form 3 (self-unseal): the encrypted cluster backup holds <code>&lt;release&gt;-core-vault-unseal</code> and the OpenBao disk together</td>
+<td><a href="#2-the-password-safe-and-its-unseal-key">Section 2</a></td>
+</tr>
+<tr>
+<td>Forms 1 and 2, and keyholder at boot: the unseal key is in your key store, and the one-time files are deleted</td>
 <td><a href="#2-the-password-safe-and-its-unseal-key">Section 2</a></td>
 </tr>
 <tr>

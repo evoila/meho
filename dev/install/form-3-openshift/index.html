@@ -1425,10 +1425,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#71-save-the-key" class="md-nav__link">
+  <a href="#71-keep-a-safe-copy" class="md-nav__link">
     <span class="md-ellipsis">
       
-        7.1 Save the key
+        7.1 Keep a safe copy
       
     </span>
   </a>
@@ -1440,17 +1440,6 @@
     <span class="md-ellipsis">
       
         7.2 Check that OpenBao unseals itself
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#73-the-full-unseal-check" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        7.3 The full unseal check
       
     </span>
   </a>
@@ -4077,10 +4066,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#71-save-the-key" class="md-nav__link">
+  <a href="#71-keep-a-safe-copy" class="md-nav__link">
     <span class="md-ellipsis">
       
-        7.1 Save the key
+        7.1 Keep a safe copy
       
     </span>
   </a>
@@ -4092,17 +4081,6 @@
     <span class="md-ellipsis">
       
         7.2 Check that OpenBao unseals itself
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#73-the-full-unseal-check" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        7.3 The full unseal check
       
     </span>
   </a>
@@ -4175,7 +4153,7 @@ and in bash. In a new terminal, run Step 0 again.</p>
   v0.50.0 plus the OpenShift router rule (#8179), which is in no release
   up to v0.52.0. An admin of one project installed MEHO, every pod ran
   under OpenShift's default security rule <code>restricted-v2</code> with no extra
-  rights, and <code>install-verify.sh</code> and <code>check-openbao-unseal.sh</code> passed.
+  rights, and <code>install-verify.sh</code> and the self-unseal check passed.
   A pod that is not part of MEHO could not reach MEHO's PostgreSQL,
   OpenBao, Keycloak or Valkey. A <code>helm upgrade</code> of that install to the
   development build of 22 December 2026 passed too. Not run on OpenShift
@@ -4222,8 +4200,8 @@ Newer versions turn every network rule on.</p>
 <li><code>oc</code>, the OpenShift command line, to log in. The web console has it
   under <strong>?</strong> → <strong>Command line tools</strong>.</li>
 <li><code>kubectl</code>, at most one minor version away from the cluster. The check
-  scripts of Steps 5 and 7 call <code>kubectl</code> and stop without it, so <code>oc</code>
-  alone is not enough.</li>
+  script of Step 5 calls <code>kubectl</code> and stops without it, so <code>oc</code> alone
+  is not enough.</li>
 <li><a href="https://helm.sh/">Helm</a> 3.8 or newer.</li>
 <li><code>curl</code>, <code>jq</code> and <code>uuidgen</code>.</li>
 <li><code>skopeo</code>, for Step 2 (no internet) and Step 3.3 (v0.46.0 or newer).</li>
@@ -4813,15 +4791,14 @@ login. Its user name and temporary password are in the Secret
 <p>OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret
 <code>$REL-core-vault-unseal</code>, so OpenBao unseals itself.</p>
-<h3 id="71-save-the-key">7.1 Save the key<a class="headerlink" href="#71-save-the-key" title="Permanent link">&para;</a></h3>
-<p>Copy the key to your own key store now, for the day the Secret is lost:</p>
-<div class="highlight"><pre><span></span><code><span class="nb">umask</span><span class="w"> </span><span class="m">077</span>
-kubectl<span class="w"> </span>-n<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span><span class="nv">$REL</span>-core-vault-unseal<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.key}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span><span class="nv">$W</span>/unseal-key.txt
-</code></pre></div>
-<p>Copy the key from <code>$W/unseal-key.txt</code> into your key store, then delete
-the file the same way as <code>first-login.txt</code>. Keep the Secret in the
-cluster. To copy the key without a file, and to choose who unseals
-OpenBao, see <a href="../openbao-unseal-key/#save-the-key-now">OpenBao unseal key</a>.</p>
+<h3 id="71-keep-a-safe-copy">7.1 Keep a safe copy<a class="headerlink" href="#71-keep-a-safe-copy" title="Permanent link">&para;</a></h3>
+<p>Do not copy the key and do not delete the Secret <code>$REL-core-vault-unseal</code>.
+Include this Secret and the OpenBao disk (its PVC) together in your
+encrypted cluster backup. To restore, put the Secret back first, then
+the disk. If either one is missing, every password stored in MEHO is lost
+and must be typed in again. See
+<a href="../openbao-unseal-key/#keep-a-safe-copy">OpenBao unseal key</a> for backup
+details and how to switch to keyholder at boot.</p>
 <h3 id="72-check-that-openbao-unseals-itself">7.2 Check that OpenBao unseals itself<a class="headerlink" href="#72-check-that-openbao-unseals-itself" title="Permanent link">&para;</a></h3>
 <p>This deletes the OpenBao pod and asks MEHO's <code>/ready</code> every 2 seconds
 until it is green again. It stops after 3 minutes at the latest.</p>
@@ -4838,17 +4815,7 @@ kubectl<span class="w"> </span>-n<span class="w"> </span><span class="nv">$NS</s
 </code></pre></div>
 <p>You should see some lines with <code>503</code>, then <code>/ready=200</code>, within 2
 minutes. The last line says <code>condition met</code>: the OpenBao pod itself gets
-ready a few seconds after MEHO does, and Step 7.3 needs it ready.</p>
-<h3 id="73-the-full-unseal-check">7.3 The full unseal check<a class="headerlink" href="#73-the-full-unseal-check" title="Permanent link">&para;</a></h3>
-<p>The check script restarts OpenBao several times and takes a few minutes.
-MEHO's <code>/ready</code> is red now and then while it runs.</p>
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsSLO<span class="w"> </span>https://raw.githubusercontent.com/evoila/meho/v<span class="nv">$VER</span>/scripts/ci/check-openbao-unseal.sh
-bash<span class="w"> </span>check-openbao-unseal.sh<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span><span class="nv">$REL</span>
-</code></pre></div>
-<p>It checks that OpenBao unseals itself while the Secret exists, stays
-sealed while it is gone, keeps no copy of the key, and that the key
-shows in no pod log and in no Helm output. It always puts the Secret
-back. Every line starts with <code>ok:</code>, and the last line is <code>PASS</code>.</p>
+ready a few seconds after MEHO does.</p>
 <p><strong>MEHO now runs.</strong> Go on with
 <a href="../setup-page/">the setup page and the settings file</a>. Then
 <a href="../../guides/first-system-in-the-console/">add your first system in the web console</a>.</p>

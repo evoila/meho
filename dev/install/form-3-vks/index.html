@@ -4668,17 +4668,14 @@ Linux:</p>
 <h2 id="step-7-the-openbao-unseal-key">Step 7: The OpenBao unseal key<a class="headerlink" href="#step-7-the-openbao-unseal-key" title="Permanent link">&para;</a></h2>
 <p>OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret
-<code>meho-core-vault-unseal</code>, so OpenBao unseals itself. Copy the key to
-your own key store now, for the day the Secret is lost:</p>
-<div class="highlight"><pre><span></span><code><span class="nb">umask</span><span class="w"> </span><span class="m">077</span>
-kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-vault-unseal<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.key}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>unseal-key.txt
-</code></pre></div>
-<p>Copy the key from <code>unseal-key.txt</code> into your key store, then delete the
-file with <code>shred -u unseal-key.txt</code> (on macOS: <code>rm -P unseal-key.txt</code>).
-Keep the Secret in the cluster. To
-copy the key without a file, and to choose who unseals OpenBao, see
-<a href="../openbao-unseal-key/#save-the-key-now">OpenBao unseal key</a>.</p>
+<code>meho-core-vault-unseal</code>, so OpenBao unseals itself. Do not copy the
+key and do not delete the Secret.</p>
+<p>Include the Secret <code>meho-core-vault-unseal</code> and the OpenBao disk (its
+PVC) together in your encrypted cluster backup. To restore, put the
+Secret back first, then the disk. If either one is missing, every
+password stored in MEHO is lost and must be typed in again. See
+<a href="../openbao-unseal-key/#keep-a-safe-copy">OpenBao unseal key</a> for backup
+details and how to switch to keyholder at boot.</p>
 <p><strong>MEHO now runs.</strong> Go on with
 <a href="../setup-page/">the setup page and the settings file</a>. Then
 <a href="../../guides/first-system-in-the-console/">add your first system in the web console</a>.

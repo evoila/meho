@@ -4236,9 +4236,13 @@ and verify the signature, see
 first registers the full operations catalog and builds the search data,
 before it starts listening. A Pod that is <code>Running</code> but not <code>Ready</code> for
 some minutes is normal. Later starts take about 20 seconds.</p>
-<p>The install notes (<code>helm status meho -n meho</code>) print the Secret with
-OpenBao's unseal key, <code>meho-core-vault-unseal</code>. Copy the key to your own
-key store now. See <a href="../openbao-unseal-key/">OpenBao unseal key</a>.</p>
+<p>OpenBao keeps its unseal key in the Secret <code>meho-core-vault-unseal</code> and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
+<a href="../openbao-unseal-key/#keep-a-safe-copy">OpenBao unseal key</a>.</p>
 <h2 id="step-5-check-that-it-works">Step 5: Check that it works<a class="headerlink" href="#step-5-check-that-it-works" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>rollout<span class="w"> </span>status<span class="w"> </span>deploy/meho<span class="w"> </span>--timeout<span class="o">=</span>960s
 

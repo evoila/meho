@@ -4188,10 +4188,13 @@ the search data for every operation, <strong>before</strong> the app starts
 listening. The chart's startup probe allows 15 minutes for this, so a
 Pod that is <code>Running</code> but not <code>Ready</code> for several minutes on the first
 start is normal. Later starts take about 20 seconds.</p>
-<p>The install notes (<code>helm status meho -n meho</code>) also print OpenBao's
-unseal key Secret, <code>meho-core-vault-unseal</code>. Copy the key to your own
-key store now; see
-<a href="openbao-unseal-key/">OpenBao unseal key</a>.</p>
+<p>OpenBao keeps its unseal key in the Secret <code>meho-core-vault-unseal</code> and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
+<a href="openbao-unseal-key/#keep-a-safe-copy">OpenBao unseal key</a>.</p>
 <h3 id="step-4-verify-the-backplane">Step 4 — Verify the backplane<a class="headerlink" href="#step-4-verify-the-backplane" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="c1"># Rollout completes inside the startup budget.</span>
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>rollout<span class="w"> </span>status<span class="w"> </span>deploy/meho<span class="w"> </span>--timeout<span class="o">=</span>960s

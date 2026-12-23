@@ -6689,7 +6689,7 @@ no new gate, service call, route, or migration.
 | `GET` | `/ui/approvals/badge` | Live **pending** count for the app-shell bell. Always `status='pending'` — it counts actionable work, not history. |
 | `GET` | `/ui/approvals` | Content-negotiated. A normal navigation (no `HX-Request`) → the **full-page console**: status tabs (Pending / Approved / Rejected / Expired / All, plus an "Outcome unknown" tab, #5026), a `work_ref` filter, an oldest/newest toggle (`order`, #3596), and the decision-history list. The bell's `hx-get` (`HX-Request: true`) → the pending **panel** modal fragment, oldest first with step numbers when a change ticket has two or more pending requests (#3596). (G10.8-T #1827) |
 | `GET` | `/ui/approvals/list` | Decision-history partial — the HTMX swap target for the status tabs / `work_ref` filter / oldest-newest toggle / "Load more" offset pager. Reuses `list_pending(status=…, work_ref=…, offset=…, order=…)`; `tab=all` passes `status=None`. `order` is `oldest`, `newest`, or empty (the default rule in "Chains of requests under one change ticket" below); any other value is a 422. Pages with a real offset, not the badge's 50-row glance cap. (G10.8-T #1827) |
-| `GET` | `/ui/approvals/{id}` | Request-detail modal. A pending row offers Approve/Deny; a **decided** row renders read-only with a decision banner ("Approved/Rejected by X at T"). An approved row also shows how its run ended; a failed run turns the banner red (#3543). The `proposed_effect` envelope renders **structurally** (#2447), not as raw JSON (below). |
+| `GET` | `/ui/approvals/{id}` | Request-detail modal. A pending row offers Approve/Deny; when the login that asked is blocked in MEHO, the modal shows `"The login that asked is blocked in MEHO. If you approve, the request will not run."` without disabling Approve or changing Deny (below). A **decided** row renders read-only with a decision banner ("Approved/Rejected by X at T"). An approved row also shows how its run ended; a failed run turns the banner red (#3543). The `proposed_effect` envelope renders **structurally** (#2447), not as raw JSON (below). |
 | `POST` | `/ui/approvals/{id}/approve` | Approve in-process + start the parked op in the background + the fail-open `approval.approved` add-on step event. Answers within about a second, however long the op runs (#5110, below). The session's own sign-in is enough. The approve of the person's own change of rights, and of an edit that turns approval off or lowers a risk level, needs a fresh sign-in, also from the robot login of test mode for such an edit; then the modal re-renders with the sign-in link. |
 | `GET` | `/ui/approvals/{id}/run` | The run part of the outcome card, as it is now (#5110). Asks again every 3 seconds while the run goes on. |
 | `GET` | `/ui/approvals/{id}/row` | One row of the history list, as it is now (#5110). Asks again every 3 seconds while the run goes on. |
@@ -7044,6 +7044,15 @@ requester.
   token minted for that render, and the response re-sets the cookie. The
   response fires `meho:approval-bump`, not `meho:approval-decided`, so the
   bell and the history refresh but the modal stays open.
+
+### Blocked requester notice in the approval modal (#7428)
+
+When the approval modal (`GET /ui/approvals/{id}`, rendered by `_render_detail_modal` into `approvals/_modal.html`) opens for a **pending** request, `_is_asker_blocked` runs one cached `is_principal_blocked` lookup scoped to the session's tenant for the login that asked (`principal_sub` and, for an agent or a hosted agent acting for a person, `asker_agent_name`).
+
+- When the requester is blocked, the modal shows a warning banner (`data-testid="approval-asker-blocked"`): `"The login that asked is blocked in MEHO. If you approve, the request will not run."`
+- The Approve button stays as it is and its server-side refusal does not change; the approver can still reject the request.
+- If the block-list read fails, `_is_asker_blocked` logs only the error class and request id (`approval_modal_asker_block_check_failed`) and shows nothing new in the window; approve and run still check fail-closed (`approve_request` / `refuse_resume_if_asker_blocked`).
+- List rows on the approvals page are unchanged, and waiting requests of a blocked login remain in the queue.
 
 ### Structured `proposed_effect` render in the modal (#2447)
 

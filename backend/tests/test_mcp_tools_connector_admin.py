@@ -2303,6 +2303,7 @@ async def test_review_answer_has_classification_fields_on_every_install(
 
     assert answer == classified_review.model_dump(mode="json")
     for op in [answer["groups"][0]["ops"][0], answer["ungrouped_ops"][0]]:
-        assert set(op) == _REVIEW_OP_KEYS | {"category", "labels"}
+        assert set(op) == _REVIEW_OP_KEYS | {"category", "labels", "proposal"}
+        assert op["proposal"] is None
         assert op["category"] == "compute"
         assert op["labels"] == {"team": "ops"}

@@ -36969,6 +36969,10 @@
             },
             "type": "object",
             "title": "Labels"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/ConnectorReviewProposal",
+            "nullable": true
           }
         },
         "type": "object",
@@ -37088,6 +37092,80 @@
         ],
         "title": "ConnectorReviewPayload",
         "description": "Top-level review payload returned by :meth:`ReviewService.get_review_payload`.\n\n``connector_id`` is the operator-facing string the request\ntargeted (echoed back verbatim for round-trip clarity).\n``product`` / ``version`` / ``impl_id`` are the parsed triple\nderived via\n:func:`~meho_backplane.operations.ingest.parser.parse_connector_id`;\nthe CLI / API layers surface them in operator output so the\nconvention is self-documenting. ``tenant_id`` is the scope the\npayload was queried under (``None`` for built-in).\n\n``kind`` (G0.28-T6 / #1979) is the authoring-mode discriminator \u2014\ntyped / ingested-shim / profiled / profiled-but-unreviewed \u2014\nprojected from the v2 resolver's\n:data:`~meho_backplane.connectors.base.ShimKind` tier for this\nconnector's ``(product, version)`` crossed with the review-gate\nstate, and ``dispatchable`` is its boolean roll-up (``True`` for\ntyped / profiled). They mirror the same-named fields on\n:class:`~meho_backplane.operations.ingest.api_schemas.ConnectorListItem`\nso the list and review surfaces agree on how a connector reads.\nBoth default to the bare-shim reading\n(``kind=\"ingested-shim\"``, ``dispatchable=False``) so existing\nconstruction call sites keep working; the service always sets them\nexplicitly. The per-scheme auth detail is deliberately **not**\nsurfaced here yet \u2014 deferred until #1969 freezes the\n:class:`~meho_backplane.connectors.schemas.ExecutionProfile` schema\n(the Goal flags secret-handling sensitivity). See\n:data:`~meho_backplane.operations.ingest.api_schemas.ConnectorAuthoringKind`."
+      },
+      "ConnectorReviewProposal": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "enabled_at_source": {
+            "type": "boolean",
+            "title": "Enabled At Source"
+          },
+          "attributes": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ],
+              "nullable": true
+            },
+            "type": "object",
+            "title": "Attributes"
+          },
+          "custom_description": {
+            "type": "string",
+            "nullable": true,
+            "title": "Custom Description"
+          },
+          "llm_instructions": {
+            "additionalProperties": true,
+            "type": "object",
+            "nullable": true,
+            "title": "Llm Instructions"
+          },
+          "category": {
+            "type": "string",
+            "nullable": true,
+            "title": "Category"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Labels"
+          },
+          "confirmed_at_source": {
+            "type": "string",
+            "nullable": true,
+            "title": "Confirmed At Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "created_at",
+          "enabled_at_source",
+          "attributes",
+          "custom_description",
+          "llm_instructions",
+          "category",
+          "labels",
+          "confirmed_at_source"
+        ],
+        "title": "ConnectorReviewProposal",
+        "description": "Answers of another install for one operation. Nobody here has confirmed them.\n\nAn import with a setup file stores them. They change nothing: the\noperation keeps its own values and stays off. ``source`` is\n``file:<sha256 of the setup file>``. An attribute is ``None`` when nobody\nat the source had confirmed it. ``llm_instructions`` is shown only to a\ntenant Admin. ``confirmed_at_source`` is when the group was confirmed on\nthe other install; it is a note, not a mark."
       },
       "ConnectorReviewProvenance": {
         "properties": {
@@ -42144,6 +42222,15 @@
             "title": "Auth Secret Fields",
             "description": "Optional override of the secret-field NAMES the auth_scheme reads at dispatch (never the values \u2014 those stay in the target's secret_ref). Omit for the per-scheme defaults. Requires auth_scheme."
           },
+          "setup_file": {
+            "type": "string",
+            "maxLength": 20971520,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Setup File",
+            "description": "The text of a setup file exported from another MEHO (GET /api/v1/connectors/{connector_id}/setup-file), for a new connector. MEHO refuses it unless it was made from exactly the API files of this import (SHA-256) and for the same product and version. Its groups are used, so no language model runs. Its answers are stored as proposals that nobody has confirmed, and every operation stays off.",
+            "x-omitempty": true
+          },
           "dry_run": {
             "type": "boolean",
             "title": "Dry Run",
@@ -42243,6 +42330,11 @@
             "type": "array",
             "title": "Refused Ops",
             "description": "Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case."
+          },
+          "setup_file": {
+            "$ref": "#/components/schemas/SetupFileOutcome",
+            "nullable": true,
+            "description": "What the import did with the setup file. Null for an import without one."
           }
         },
         "type": "object",
@@ -50442,6 +50534,105 @@
         ],
         "title": "SettingsRevision",
         "description": "One ``instance_settings_revision`` row, with its diff worked out on read."
+      },
+      "SetupFileOutcome": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "title": "Sha256",
+            "description": "SHA-256 of the setup file."
+          },
+          "auth_scheme_at_source": {
+            "type": "string",
+            "nullable": true,
+            "title": "Auth Scheme At Source",
+            "description": "The sign-in type of the connector at the source. The import does not apply it: choose it with auth_scheme."
+          },
+          "groups_created": {
+            "type": "integer",
+            "title": "Groups Created"
+          },
+          "proposals_stored": {
+            "type": "integer",
+            "title": "Proposals Stored",
+            "description": "Operations that got a proposal. Nobody has confirmed a proposal yet."
+          },
+          "without_proposal": {
+            "items": {
+              "$ref": "#/components/schemas/SetupFileSkippedOp"
+            },
+            "type": "array",
+            "title": "Without Proposal",
+            "description": "Operations of the import or of the setup file that got no proposal."
+          },
+          "raised_ops": {
+            "items": {
+              "$ref": "#/components/schemas/SetupFileRaisedOp"
+            },
+            "type": "array",
+            "title": "Raised Ops",
+            "description": "Operations with a stricter risk level from the setup file. It holds at once."
+          },
+          "approval_off_not_applied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Approval Off Not Applied",
+            "description": "Operations whose approval was turned off at the source. MEHO never applies this."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sha256",
+          "auth_scheme_at_source",
+          "groups_created",
+          "proposals_stored",
+          "without_proposal",
+          "raised_ops",
+          "approval_off_not_applied"
+        ],
+        "title": "SetupFileOutcome",
+        "description": "What an import did with the setup file next to its API files."
+      },
+      "SetupFileRaisedOp": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "safety_level": {
+            "type": "string",
+            "title": "Safety Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "op_id",
+          "safety_level"
+        ],
+        "title": "SetupFileRaisedOp",
+        "description": "One operation the setup file made stricter in the importing scope."
+      },
+      "SetupFileSkippedOp": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "title": "Operation",
+            "description": "Method and path of the operation."
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "operation",
+          "reason"
+        ],
+        "title": "SetupFileSkippedOp",
+        "description": "One operation that got no proposal, and why."
       },
       "ShowTemplateResponse": {
         "properties": {

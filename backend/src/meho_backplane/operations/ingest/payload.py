@@ -19,6 +19,7 @@ would be a programming bug, not a feature.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,6 +31,7 @@ __all__ = [
     "ConnectorReviewGroupAdvisory",
     "ConnectorReviewOp",
     "ConnectorReviewPayload",
+    "ConnectorReviewProposal",
     "ConnectorReviewProvenance",
     "GroupSafetyDistribution",
 ]
@@ -67,6 +69,30 @@ class ConnectorReviewProvenance(BaseModel):
     origin: str
     operator_sub: str | None
     ingested_at: datetime
+
+
+class ConnectorReviewProposal(BaseModel):
+    """Answers of another install for one operation. Nobody here has confirmed them.
+
+    An import with a setup file stores them. They change nothing: the
+    operation keeps its own values and stays off. ``source`` is
+    ``file:<sha256 of the setup file>``. An attribute is ``None`` when nobody
+    at the source had confirmed it. ``llm_instructions`` is shown only to a
+    tenant Admin. ``confirmed_at_source`` is when the group was confirmed on
+    the other install; it is a note, not a mark.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str
+    created_at: datetime
+    enabled_at_source: bool
+    attributes: dict[str, str | bool | None]
+    custom_description: str | None
+    llm_instructions: dict[str, Any] | None
+    category: str | None
+    labels: dict[str, str]
+    confirmed_at_source: str | None
 
 
 class ConnectorReviewOp(BaseModel):
@@ -123,6 +149,9 @@ class ConnectorReviewOp(BaseModel):
     # ``None`` and empty: no call reads the classification.
     category: str | None = None
     labels: dict[str, str] = Field(default_factory=dict)
+    # The answers a setup file proposed for this operation, not confirmed by
+    # anybody here. ``None``: there is no proposal.
+    proposal: ConnectorReviewProposal | None = None
 
 
 class ConnectorReviewDeleteOp(BaseModel):

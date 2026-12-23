@@ -5464,12 +5464,22 @@ type ConnectorReviewOp struct {
 	Labels                     *map[string]string `json:"labels,omitempty"`
 	NeedsReingest              *bool              `json:"needs_reingest,omitempty"`
 	OpId                       string             `json:"op_id"`
-	RequiresApproval           bool               `json:"requires_approval"`
-	SafetyLevel                string             `json:"safety_level"`
-	Summary                    *string            `json:"summary"`
-	Tags                       []string           `json:"tags"`
-	TenantEnabled              *bool              `json:"tenant_enabled"`
-	TokenCallWaits             *bool              `json:"token_call_waits"`
+
+	// Proposal Answers of another install for one operation. Nobody here has confirmed them.
+	//
+	// An import with a setup file stores them. They change nothing: the
+	// operation keeps its own values and stays off. ``source`` is
+	// ``file:<sha256 of the setup file>``. An attribute is ``None`` when nobody
+	// at the source had confirmed it. ``llm_instructions`` is shown only to a
+	// tenant Admin. ``confirmed_at_source`` is when the group was confirmed on
+	// the other install; it is a note, not a mark.
+	Proposal         *ConnectorReviewProposal `json:"proposal,omitempty"`
+	RequiresApproval bool                     `json:"requires_approval"`
+	SafetyLevel      string                   `json:"safety_level"`
+	Summary          *string                  `json:"summary"`
+	Tags             []string                 `json:"tags"`
+	TenantEnabled    *bool                    `json:"tenant_enabled"`
+	TokenCallWaits   *bool                    `json:"token_call_waits"`
 }
 
 // ConnectorReviewPayload Top-level review payload returned by :meth:`ReviewService.get_review_payload`.
@@ -5520,6 +5530,37 @@ type ConnectorReviewPayload struct {
 
 // ConnectorReviewPayloadKind defines model for ConnectorReviewPayload.Kind.
 type ConnectorReviewPayloadKind string
+
+// ConnectorReviewProposal Answers of another install for one operation. Nobody here has confirmed them.
+//
+// An import with a setup file stores them. They change nothing: the
+// operation keeps its own values and stays off. “source“ is
+// “file:<sha256 of the setup file>“. An attribute is “None“ when nobody
+// at the source had confirmed it. “llm_instructions“ is shown only to a
+// tenant Admin. “confirmed_at_source“ is when the group was confirmed on
+// the other install; it is a note, not a mark.
+type ConnectorReviewProposal struct {
+	Attributes        map[string]*ConnectorReviewProposal_Attributes_AdditionalProperties `json:"attributes"`
+	Category          *string                                                             `json:"category"`
+	ConfirmedAtSource *string                                                             `json:"confirmed_at_source"`
+	CreatedAt         time.Time                                                           `json:"created_at"`
+	CustomDescription *string                                                             `json:"custom_description"`
+	EnabledAtSource   bool                                                                `json:"enabled_at_source"`
+	Labels            map[string]string                                                   `json:"labels"`
+	LlmInstructions   *map[string]interface{}                                             `json:"llm_instructions"`
+	Source            string                                                              `json:"source"`
+}
+
+// ConnectorReviewProposalAttributes0 defines model for .
+type ConnectorReviewProposalAttributes0 = string
+
+// ConnectorReviewProposalAttributes1 defines model for .
+type ConnectorReviewProposalAttributes1 = bool
+
+// ConnectorReviewProposal_Attributes_AdditionalProperties defines model for ConnectorReviewProposal.attributes.AdditionalProperties.
+type ConnectorReviewProposal_Attributes_AdditionalProperties struct {
+	union json.RawMessage
+}
 
 // ConnectorReviewProvenance Provenance for one spec ingested under this connector (#2291).
 //
@@ -8423,12 +8464,15 @@ type IngestRequest struct {
 	AuthScheme *IngestRequestAuthScheme `json:"auth_scheme"`
 
 	// AuthSecretFields Optional override of the secret-field NAMES the auth_scheme reads at dispatch (never the values — those stay in the target's secret_ref). Omit for the per-scheme defaults. Requires auth_scheme.
-	AuthSecretFields           *[]string     `json:"auth_secret_fields"`
-	BaseUrl                    *string       `json:"base_url"`
-	CatalogEntry               *string       `json:"catalog_entry"`
-	DryRun                     *bool         `json:"dry_run,omitempty"`
-	ImplId                     *string       `json:"impl_id"`
-	Product                    *string       `json:"product"`
+	AuthSecretFields *[]string `json:"auth_secret_fields"`
+	BaseUrl          *string   `json:"base_url"`
+	CatalogEntry     *string   `json:"catalog_entry"`
+	DryRun           *bool     `json:"dry_run,omitempty"`
+	ImplId           *string   `json:"impl_id"`
+	Product          *string   `json:"product"`
+
+	// SetupFile The text of a setup file exported from another MEHO (GET /api/v1/connectors/{connector_id}/setup-file), for a new connector. MEHO refuses it unless it was made from exactly the API files of this import (SHA-256) and for the same product and version. Its groups are used, so no language model runs. Its answers are stored as proposals that nobody has confirmed, and every operation stays off.
+	SetupFile                  *string       `json:"setup_file,omitempty"`
 	SpecInfoVersionsCompatible *[]string     `json:"spec_info_versions_compatible"`
 	Specs                      *[]SpecSource `json:"specs,omitempty"`
 
@@ -8503,8 +8547,11 @@ type IngestionResultModel struct {
 	// RefusedOps Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case.
 	RefusedOps    *[]RefusedOpModel    `json:"refused_ops,omitempty"`
 	SafetyChanges *[]SafetyChangeModel `json:"safety_changes,omitempty"`
-	SkippedCount  int                  `json:"skipped_count"`
-	UpdatedCount  int                  `json:"updated_count"`
+
+	// SetupFile What an import did with the setup file next to its API files.
+	SetupFile    *SetupFileOutcome `json:"setup_file,omitempty"`
+	SkippedCount int               `json:"skipped_count"`
+	UpdatedCount int               `json:"updated_count"`
 }
 
 // IngestionResultModelLoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
@@ -12827,6 +12874,41 @@ type SettingsRevision struct {
 	Id           openapi_types.UUID      `json:"id"`
 	Summary      map[string]interface{}  `json:"summary"`
 	Ts           time.Time               `json:"ts"`
+}
+
+// SetupFileOutcome What an import did with the setup file next to its API files.
+type SetupFileOutcome struct {
+	// ApprovalOffNotApplied Operations whose approval was turned off at the source. MEHO never applies this.
+	ApprovalOffNotApplied []string `json:"approval_off_not_applied"`
+
+	// AuthSchemeAtSource The sign-in type of the connector at the source. The import does not apply it: choose it with auth_scheme.
+	AuthSchemeAtSource *string `json:"auth_scheme_at_source"`
+	GroupsCreated      int     `json:"groups_created"`
+
+	// ProposalsStored Operations that got a proposal. Nobody has confirmed a proposal yet.
+	ProposalsStored int `json:"proposals_stored"`
+
+	// RaisedOps Operations with a stricter risk level from the setup file. It holds at once.
+	RaisedOps []SetupFileRaisedOp `json:"raised_ops"`
+
+	// Sha256 SHA-256 of the setup file.
+	Sha256 string `json:"sha256"`
+
+	// WithoutProposal Operations of the import or of the setup file that got no proposal.
+	WithoutProposal []SetupFileSkippedOp `json:"without_proposal"`
+}
+
+// SetupFileRaisedOp One operation the setup file made stricter in the importing scope.
+type SetupFileRaisedOp struct {
+	OpId        string `json:"op_id"`
+	SafetyLevel string `json:"safety_level"`
+}
+
+// SetupFileSkippedOp One operation that got no proposal, and why.
+type SetupFileSkippedOp struct {
+	// Operation Method and path of the operation.
+	Operation string `json:"operation"`
+	Reason    string `json:"reason"`
 }
 
 // ShowTemplateResponse Full template surface returned by “meho_runbook_show_template“.
@@ -18417,6 +18499,68 @@ func (t CallOperationBody_Target) MarshalJSON() ([]byte, error) {
 }
 
 func (t *CallOperationBody_Target) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsConnectorReviewProposalAttributes0 returns the union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as a ConnectorReviewProposalAttributes0
+func (t ConnectorReviewProposal_Attributes_AdditionalProperties) AsConnectorReviewProposalAttributes0() (ConnectorReviewProposalAttributes0, error) {
+	var body ConnectorReviewProposalAttributes0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromConnectorReviewProposalAttributes0 overwrites any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as the provided ConnectorReviewProposalAttributes0
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) FromConnectorReviewProposalAttributes0(v ConnectorReviewProposalAttributes0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeConnectorReviewProposalAttributes0 performs a merge with any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties, using the provided ConnectorReviewProposalAttributes0
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) MergeConnectorReviewProposalAttributes0(v ConnectorReviewProposalAttributes0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsConnectorReviewProposalAttributes1 returns the union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as a ConnectorReviewProposalAttributes1
+func (t ConnectorReviewProposal_Attributes_AdditionalProperties) AsConnectorReviewProposalAttributes1() (ConnectorReviewProposalAttributes1, error) {
+	var body ConnectorReviewProposalAttributes1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromConnectorReviewProposalAttributes1 overwrites any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as the provided ConnectorReviewProposalAttributes1
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) FromConnectorReviewProposalAttributes1(v ConnectorReviewProposalAttributes1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeConnectorReviewProposalAttributes1 performs a merge with any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties, using the provided ConnectorReviewProposalAttributes1
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) MergeConnectorReviewProposalAttributes1(v ConnectorReviewProposalAttributes1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t ConnectorReviewProposal_Attributes_AdditionalProperties) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

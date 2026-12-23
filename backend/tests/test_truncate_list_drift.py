@@ -72,6 +72,25 @@ _ACCEPTANCE_CONFTEST = _TESTS_DIR / "acceptance" / "conftest.py"
 # ---------------------------------------------------------------------------
 
 
+def _tables_referencing(targets: frozenset[str]) -> dict[str, frozenset[str]]:
+    """Return ``{child: frozenset(referenced_parents)}`` for ORM FKs into *targets*.
+
+    PostgreSQL rejects a non-cascading ``TRUNCATE TABLE ...`` whenever any
+    table outside the statement carries a foreign key into a table inside
+    the statement — even when the child has no direct ``tenant.id`` FK
+    (for example ``operation_setup_proposal`` -> ``endpoint_descriptor``).
+    """
+    out: dict[str, set[str]] = {}
+    for table_name, table in Base.metadata.tables.items():
+        assert isinstance(table, Table)
+        for column in table.columns:
+            for fk in column.foreign_keys:
+                parent_table = fk.target_fullname.split(".", 1)[0]
+                if parent_table in targets:
+                    out.setdefault(table_name, set()).add(parent_table)
+    return {child: frozenset(parents) for child, parents in out.items()}
+
+
 def _tables_with_tenant_fk() -> frozenset[str]:
     """Return every mapped table whose column FK targets ``tenant.id``.
 
@@ -278,6 +297,52 @@ def test_integration_conftest_covers_every_tenant_fk_table() -> None:
     truncate_tables = _extract_truncate_tables_inline_sql(_INTEGRATION_CONFTEST)
     missing = fk_tables - truncate_tables
     assert not missing, _format_missing(
+        missing,
+        conftest_path=_INTEGRATION_CONFTEST,
+        truncate_source="inline `TRUNCATE TABLE ...` SQL literal",
+    )
+
+
+def _format_missing_fk_children(
+    missing: dict[str, frozenset[str]],
+    *,
+    conftest_path: Path,
+    truncate_source: str,
+) -> str:
+    details = ", ".join(
+        f"{child} -> {sorted(parents)}" for child, parents in sorted(missing.items())
+    )
+    return (
+        f"FK-referencing table(s) [{details}] not listed in "
+        f"{conftest_path} ({truncate_source}). "
+        "PostgreSQL rejects a non-cascading TRUNCATE whenever any child table "
+        "with a ForeignKey into a truncated table is omitted. Add the missing "
+        "child table(s) and re-run."
+    )
+
+
+def test_acceptance_conftest_is_fk_closed() -> None:
+    """Every ORM table referencing any table in acceptance ``_TRUNCATE_TABLES`` is listed."""
+    truncate_tables = _extract_truncate_tables_constant(_ACCEPTANCE_CONFTEST)
+    referencing = _tables_referencing(truncate_tables)
+    missing = {
+        child: parents for child, parents in referencing.items() if child not in truncate_tables
+    }
+    assert not missing, _format_missing_fk_children(
+        missing,
+        conftest_path=_ACCEPTANCE_CONFTEST,
+        truncate_source="_TRUNCATE_TABLES constant",
+    )
+
+
+def test_integration_conftest_is_fk_closed() -> None:
+    """Every ORM table referencing any table in integration TRUNCATE literals is listed."""
+    truncate_tables = _extract_truncate_tables_inline_sql(_INTEGRATION_CONFTEST)
+    referencing = _tables_referencing(truncate_tables)
+    missing = {
+        child: parents for child, parents in referencing.items() if child not in truncate_tables
+    }
+    assert not missing, _format_missing_fk_children(
         missing,
         conftest_path=_INTEGRATION_CONFTEST,
         truncate_source="inline `TRUNCATE TABLE ...` SQL literal",

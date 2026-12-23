@@ -90,7 +90,7 @@ _BACKPLANE_URL = "https://meho.test"
 _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 
 #: Patched so the handlers get an entitled operator without a JWKS round-trip.
-_RESOLVE_OPERATOR = "meho_backplane.ui.routes.corpus.routes._resolve_operator"
+_RESOLVE_OPERATOR = "meho_backplane.ui.roles.lift_ui_operator"
 #: The Ask-mode pipeline the handler calls; mocked to control the outcome
 #: (answer / classified leg failure + retrieved chunks) without a live corpus
 #: / model. The BFF uses the structured ``run_ask_pipeline_capturing_retrieval``

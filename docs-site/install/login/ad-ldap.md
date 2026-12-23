@@ -175,9 +175,7 @@ groups out of Keycloak.
     and with way B that claim holds your names (for example
     `SG-MEHO-Ops`), not the MEHO names. Set the backplane setting
     `JWT_ROLE_GROUPS` to the five MEHO names **and** your five names.
-    Upper and lower case do not count. Also set
-    `JWT_SELF_APPROVER_GROUP` to your SA-Operators group. MEHO reads
-    its members as Operators: they do not approve their own changes.
+    Upper and lower case do not count.
     Without it, a person in two of your groups gets one of the two
     roles, and you cannot tell which.
 
@@ -232,8 +230,9 @@ three log in through a browser. For `meho login`:
 2. Open the address on any device with a browser.
 3. Enter the short code from the CLI. This is not the authenticator
    code.
-4. Log in with the directory account. Then enter the code from the
+4. Sign in with the directory account. Then enter the code from the
    authenticator app.
+5. If the page asks you to grant access, click Yes.
 
 No browser opens on the machine where the CLI runs, and the browser
 does not send you back to the CLI. The CLI waits and sees the login by

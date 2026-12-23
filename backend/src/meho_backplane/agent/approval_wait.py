@@ -159,7 +159,7 @@ async def wait_for_approval_decision(
         approval_request_id: The ``approval_request.id`` the agent awaits
             (``extras["approval_request_id"]`` on the envelope).
         timeout_seconds: Overall wait cap (the caller passes
-            ``Settings.agent_approval_wait_timeout_seconds``).
+            ``agent.limits.APPROVAL_WAIT_TIMEOUT_SECONDS``).
 
     Returns:
         ``"approved"`` (the caller tries the resume claim and re-dispatches),
@@ -905,7 +905,7 @@ async def resume_or_surface_awaiting_approval(
             ``extras["approval_request_id"]`` is the request id the wait
             keys on. Returned annotated on rejection / timeout.
         timeout_seconds: Overall wait cap. Caller pulls it from
-            ``Settings.agent_approval_wait_timeout_seconds`` (tests pin a
+            ``agent.limits.APPROVAL_WAIT_TIMEOUT_SECONDS`` (tests pin a
             sub-second value).
 
     Returns:

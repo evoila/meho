@@ -5,6 +5,8 @@ with the merge of its pull request
 **Date:** 2026-11-15
 **Task:** [#6003](https://github.com/evoila/meho/issues/6003)
 **Initiative:** [#5998](https://github.com/evoila/meho/issues/5998) (MEHO on your phone and laptop)
+**Amended by:** [What MEHO may tell a shared chat channel](2026-12-22-chat-channel-disclosure.md)
+(a chat channel may get a notice that says nothing about the request)
 
 ## The decision in short
 
@@ -75,6 +77,9 @@ before.
 - **E-mail or chat messages.** They work today through check
   notifications, but they reach a mail box or a channel, not one person's
   device. A chat channel also shows the message to everyone in it.
+  (Amended on 2026-12-22: a notice with no detail is allowed in a chat
+  channel, next to web push. See
+  [the decision](2026-12-22-chat-channel-disclosure.md).)
 - **A native phone app.** It needs app store releases for iPhone and
   Android and a second code base. The installed web app gives the same
   result for approvals and broadcast.

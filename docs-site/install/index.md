@@ -423,7 +423,8 @@ out.
 This runs the OAuth device-code flow. The CLI prints an address and a
 short code. Open the address on any device with a browser, enter the
 code, and sign in with the admin's user name, the new password and a
-code from the app. No browser opens on the machine where the CLI runs,
+code from the app.
+If the page asks you to grant access, click Yes. No browser opens on the machine where the CLI runs,
 and nothing comes back to it. The CLI then stores the resulting token in
 your OS keyring. The code of the CLI is valid for 10 minutes. If it runs
 out, run the whole command again, with the address:
@@ -450,7 +451,8 @@ misconfiguration in the realm —
 has the symptom-to-fix table.
 
 **You now have a running, governed backplane and an authenticated
-operator.**
+operator.** Next:
+[add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Part B — Bring your own parts (expert path)
 

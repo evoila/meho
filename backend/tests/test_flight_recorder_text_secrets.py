@@ -19,6 +19,8 @@ this file.
 
 from __future__ import annotations
 
+import json
+import time
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -39,11 +41,13 @@ from meho_backplane.flight_recorder.config import reset_flight_recorder_config_c
 from meho_backplane.redaction.flight_recorder import (
     classify_body_exclusion,
     redact_body,
+    redact_query,
     redact_span,
 )
 from meho_backplane.redaction.flight_recorder._content import scrub_content
 from meho_backplane.redaction.secret_assignments import hide_secret_assignments
 from meho_backplane.settings import get_settings
+from tests._time_limits import check_time_limit
 
 _BASE_URL = "https://vendor.example.com"
 
@@ -269,6 +273,31 @@ def test_scrub_content_hides_a_secret_under_a_key_with_spaces(key: str) -> None:
         "pwd=" + _SENTINEL,
         "PWD = " + _SENTINEL,
         "pwd = " + _SENTINEL + "/tmp",
+        "pwd = /abc",
+        "pwd=/abc",
+        "Pwd = /abc",
+        "Pwd=/abc",
+        "pWd=/abc",
+        "export pwd=/abc",
+        "PWD = /abc",
+        "# PWD=/abc",
+        'PWD="/abc"',
+        "APP_PWD=/abc",
+    ],
+    ids=[
+        "lower-no-slash",
+        "upper-no-slash",
+        "lower-trailing-slash",
+        "lower-spaced-slash-short",
+        "lower-nospace-slash-short",
+        "mixed-spaced-slash-short",
+        "mixed-nospace-slash-short",
+        "weird-case-slash-short",
+        "export-lower-slash-short",
+        "upper-spaced-slash-short",
+        "commented-upper-slash-short",
+        "quoted-upper-slash-short",
+        "prefixed-upper-slash-short",
     ],
 )
 def test_scrub_content_hides_a_pwd_value_that_is_not_a_folder(text: str) -> None:
@@ -276,12 +305,74 @@ def test_scrub_content_hides_a_pwd_value_that_is_not_a_folder(text: str) -> None
 
     assert fired is True
     assert _SENTINEL not in repr(scrubbed)
+    assert "/abc" not in repr(scrubbed)
+    assert _M in scrubbed["c.ini"]
 
 
-@pytest.mark.parametrize("text", ["PWD=/srv/app", "OLDPWD=/home/svc\nHOME=/home/svc", "pwd = /tmp"])
+def _dsn(*pairs: tuple[str, str]) -> str:
+    return ";".join(f"{key}={value}" for key, value in pairs)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "secret"),
+    [
+        ("url", "https://db.example.com/connect?user=u&pwd=/abc", "/abc"),
+        ("url", "https://db.example.com/connect?user=u&pwd=%2Fabc", "%2Fabc"),
+        ("url", "https://db.example.com/connect?user=u&Pwd=/abc", "/abc"),
+        ("dsn", _dsn(("Server", "db"), ("Uid", "u"), ("pwd", "/abc"), ("Encrypt", "yes")), "/abc"),
+        ("dsn", _dsn(("Server", "db"), ("Uid", "u"), ("Pwd", "/abc"), ("Encrypt", "yes")), "/abc"),
+        ("dsn", _dsn(("pwd", "/abc"), ("Server", "db"), ("Uid", "u")), "/abc"),
+    ],
+    ids=[
+        "url-query-lower-slash",
+        "url-query-encoded-slash",
+        "url-query-mixed-slash",
+        "conn-str-lower-slash",
+        "conn-str-mixed-slash",
+        "conn-str-leading-pwd-slash",
+    ],
+)
+def test_scrub_content_hides_pwd_in_url_query_and_connection_strings(
+    field: str, value: str, secret: str
+) -> None:
+    scrubbed, fired = scrub_content({field: value})
+
+    assert fired is True
+    assert secret not in repr(scrubbed)
+
+
+def test_redact_query_hides_lowercase_pwd_slash_in_unsafe_and_safe_params() -> None:
+    unsafe = redact_query({"user": "u", "pwd": "/abc"}, safe_names=("user",))
+    assert unsafe.uncertain is False
+    assert unsafe.value == "user=u&pwd=[redacted]"
+
+    safe_carrying_ini = redact_query({"note": "pwd=/abc"}, safe_names=("note",))
+    assert safe_carrying_ini.uncertain is False
+    assert "/abc" not in (safe_carrying_ini.value or "")
+    assert _M in (safe_carrying_ini.value or "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PWD=/srv/app",
+        "export PWD=/srv/app",
+        "OLDPWD=/home/svc\nHOME=/home/svc",
+        "  PWD=/srv/app",
+    ],
+    ids=["upper-pwd", "export-upper-pwd", "oldpwd", "indented-upper-pwd"],
+)
 def test_the_key_value_step_keeps_the_working_folder(text: str) -> None:
-    # ``env`` prints the shell's working folder as PWD; it is no password.
+    # ``env`` prints the shell's working folder as uppercase PWD/OLDPWD; it is no password.
     assert hide_secret_assignments(text) == text
+
+
+@pytest.mark.parametrize("text", ["PWD=/tmp", "OLDPWD=/home/svc"])
+def test_scrub_content_keeps_short_uppercase_working_folder(text: str) -> None:
+    scrubbed, fired = scrub_content({"env": text})
+
+    assert fired is False
+    assert scrubbed == {"env": text}
 
 
 @pytest.mark.parametrize(
@@ -421,12 +512,67 @@ _NEXT_LINE_LEAKS = [
         "[app]\r\npassword =\r\n# token = " + _TAIL + "\r\n  true\r\nhost = h",
         "[app]\r\npassword =" + _M + "\r\nhost = h",
     ),
+    (
+        "# password = first\n#   " + _TAIL + "\n# host = h",
+        "# password = " + _M + "\n# host = h",
+    ),
+    (
+        "; password = first\n;   " + _TAIL + "\n; host = h",
+        "; password = " + _M + "\n; host = h",
+    ),
+    (
+        "# password = first\r\n#   " + _TAIL + "\r\n# host = h",
+        "# password = " + _M + "\r\n# host = h",
+    ),
+    (
+        "; password = first\r\n;   " + _TAIL + "\r\n; host = h",
+        "; password = " + _M + "\r\n; host = h",
+    ),
+    (
+        "# API Key = first\n#\t" + _TAIL + "\n# host = h",
+        "# API Key = " + _M + "\n# host = h",
+    ),
+    (
+        "\tpassword = first\n  " + _TAIL + "\n\thost = h",
+        "\tpassword = " + _M + "\n\thost = h",
+    ),
+    (
+        "\tpassword = first\n    " + _TAIL + "\n\thost = h",
+        "\tpassword = " + _M + "\n\thost = h",
+    ),
+    (
+        "\tpassword = first\n        " + _TAIL + "\n\thost = h",
+        "\tpassword = " + _M + "\n\thost = h",
+    ),
+    (
+        "#\tpassword = first\n#  " + _TAIL + "\n# host = h",
+        "#\tpassword = " + _M + "\n# host = h",
+    ),
+    (
+        "#\tpassword = first\n#    " + _TAIL + "\n# host = h",
+        "#\tpassword = " + _M + "\n# host = h",
+    ),
+    (
+        "#\tpassword = first\n#        " + _TAIL + "\n# host = h",
+        "#\tpassword = " + _M + "\n# host = h",
+    ),
 ]
 _NEXT_LINE_LEAKS_IDS = [
     "crlf-backslash-at-line-end",
     "crlf-commented-key-then-an-indented-line",
     "comment-line-inside-a-kept-value",
     "crlf-comment-line-inside-a-kept-value",
+    "commented-hash-continuation",
+    "commented-semicolon-continuation",
+    "crlf-commented-hash-continuation",
+    "crlf-commented-semicolon-continuation",
+    "commented-tab-continuation",
+    "tab-key-2-space-continuation",
+    "tab-key-4-space-continuation",
+    "tab-key-8-space-continuation",
+    "commented-tab-key-2-space-continuation",
+    "commented-tab-key-4-space-continuation",
+    "commented-tab-key-8-space-continuation",
 ]
 
 
@@ -488,6 +634,411 @@ def test_hiding_values_over_more_lines_is_linear_in_the_text_size() -> None:
 
     assert hide_secret_assignments(quotes) == ("PASSWORD=" + _M + "\n") * 5_000
     assert hide_secret_assignments(comments).count(_M) == 10_001
+
+
+# --------------------------------------------------------------------------
+# INI secrets inside JSON-encoded strings (escaped, multiline, nested, ReDoS)
+# --------------------------------------------------------------------------
+
+_JSON_INI_CASES = [
+    (
+        "[db]\npassword = " + _SENTINEL + "\nhost = db.example.com",
+        "[db]\npassword = " + _M + "\nhost = db.example.com",
+    ),
+    (
+        "[app]\nsecret = "
+        + _SENTINEL
+        + "\ntoken = "
+        + _TAIL
+        + "\napi_key = "
+        + _SENTINEL[:6]
+        + "\nhost = h",
+        "[app]\nsecret = " + _M + "\ntoken = " + _M + "\napi_key = " + _M + "\nhost = h",
+    ),
+    (
+        "[app]\nAPI Key = " + _SENTINEL + "\nClient Secret = " + _TAIL + "\nhost = h",
+        "[app]\nAPI Key = " + _M + "\nClient Secret = " + _M + "\nhost = h",
+    ),
+    (
+        '[db]\npassword = "word1 \\"quoted\\" ' + _SENTINEL + '"\nhost = h',
+        "[db]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        '[db]\npassword = "first\n' + _TAIL + '"\nhost = h',
+        "[db]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        "[db]\npassword = 'first\n" + _TAIL + "'\nhost = h",
+        "[db]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        "[db]\npassword = first\n  " + _TAIL + "\nhost = h",
+        "[db]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        "[db]\npassword = first\n# note\n  " + _TAIL + "\nhost = h",
+        "[db]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        "[db]\npassword = first\\\n" + _TAIL + "\nhost = h",
+        "[db]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        "[db]\r\npassword = first\\\r\n" + _TAIL + "\r\nhost = h",
+        "[db]\r\npassword = " + _M + "\r\nhost = h",
+    ),
+    (
+        "[db]\n# password = first\n#   " + _TAIL + "\n# host = h",
+        "[db]\n# password = " + _M + "\n# host = h",
+    ),
+    (
+        "[db]\n; password = first\n;   " + _TAIL + "\n; host = h",
+        "[db]\n; password = " + _M + "\n; host = h",
+    ),
+    (
+        "[db]\npwd = /" + _TAIL[:5] + "\npwd=/" + _TAIL[:5] + "\nPwd = /" + _TAIL[:5],
+        "[db]\npwd = " + _M + "\npwd=" + _M + "\nPwd = " + _M,
+    ),
+    (
+        "export DB_PASSWORD=" + _SENTINEL + "\nPWD=/srv/app",
+        "export DB_PASSWORD=" + _M + "\nPWD=/srv/app",
+    ),
+    (
+        "[db]\n\tpassword = first\n    " + _TAIL + "\n\thost = h",
+        "[db]\n\tpassword = " + _M + "\n\thost = h",
+    ),
+]
+_JSON_INI_IDS = [
+    "basic-password",
+    "secret-token-api-key",
+    "spaced-keys",
+    "escaped-quotes",
+    "double-quoted-multiline",
+    "single-quoted-multiline",
+    "indented-multiline",
+    "comment-plus-indented-multiline",
+    "backslash-continuation",
+    "crlf-backslash-continuation",
+    "commented-hash-multiline",
+    "commented-semicolon-multiline",
+    "lowercase-and-mixed-pwd-slash",
+    "export-plus-shell-pwd-kept",
+    "tab-key-4-space-continuation-in-json",
+]
+
+
+@pytest.mark.parametrize(("ini", "kept_ini"), _JSON_INI_CASES, ids=_JSON_INI_IDS)
+def test_scrub_content_hides_ini_secrets_inside_json_string(ini: str, kept_ini: str) -> None:
+    encoded = json.dumps({"file": ini})
+
+    # The assignment step preserves valid JSON and keeps plain lines/shell PWD intact.
+    step_out = hide_secret_assignments(encoded)
+    assert json.loads(step_out) == {"file": kept_ini}
+    assert hide_secret_assignments(step_out) == step_out
+
+    payload = {"note": encoded}
+    scrubbed, fired = scrub_content(payload)
+
+    assert fired is True
+    assert _SENTINEL not in repr(scrubbed)
+    assert _TAIL not in repr(scrubbed)
+    assert _TAIL[:5] not in repr(scrubbed)
+    # Idempotent on second pass.
+    twice, fired_twice = scrub_content(scrubbed)
+    assert twice == scrubbed
+    assert fired_twice is False
+
+
+def test_scrub_content_hides_ini_secrets_in_nested_json_and_arrays_and_yaml() -> None:
+    ini = f"[db]\npassword = first\n  {_TAIL}\nAPI Key = {_SENTINEL}\npwd = /abc\nhost = h"
+    expected_ini = f"[db]\npassword = {_M}\nAPI Key = {_M}\npwd = {_M}\nhost = h"
+
+    # Double-nested JSON object.
+    nested = {"note": json.dumps({"inner": json.dumps({"file": ini})})}
+    out_nested, fired_nested = scrub_content(nested)
+    assert fired_nested is True
+    assert _TAIL not in repr(out_nested)
+    assert _SENTINEL not in repr(out_nested)
+    assert "/abc" not in repr(out_nested)
+    assert json.loads(json.loads(out_nested["note"])["inner"]) == {"file": expected_ini}
+
+    # JSON array without any ':' (would bypass YAML ':' pre-check).
+    arr = {"note": json.dumps([ini, "plain line"])}
+    out_arr, fired_arr = scrub_content(arr)
+    assert fired_arr is True
+    assert json.loads(out_arr["note"]) == [expected_ini, "plain line"]
+
+    # Bare JSON-encoded string leaf.
+    bare = json.dumps(ini)
+    out_bare, fired_bare = scrub_content(bare)
+    assert fired_bare is True
+    assert json.loads(out_bare) == expected_ini
+
+    # Unicode-escaped '=' (\u003d) and newline (\u000a) inside JSON string.
+    unicode_escaped = '{"file": "[db]\\u000apassword \\u003d ' + _SENTINEL + '\\u000ahost = h"}'
+    out_uni, fired_uni = scrub_content({"note": unicode_escaped})
+    assert fired_uni is True
+    assert _SENTINEL not in repr(out_uni)
+    assert json.loads(out_uni["note"]) == {"file": f"[db]\npassword = {_M}\nhost = h"}
+
+    # JSON string inside a YAML scalar and YAML inside a JSON string.
+    yaml_in_json = {
+        "note": json.dumps({"cfg": f"data:\n  app.ini: |\n    password = {_SENTINEL}\n"})
+    }
+    out_yj, fired_yj = scrub_content(yaml_in_json)
+    assert fired_yj is True
+    assert _SENTINEL not in repr(out_yj)
+
+    json_in_yaml = {"note": f"data:\n  blob: {json.dumps(json.dumps({'file': ini}))}\n"}
+    out_jy, fired_jy = scrub_content(json_in_yaml)
+    assert fired_jy is True
+    assert _TAIL not in repr(out_jy)
+    assert _SENTINEL not in repr(out_jy)
+    assert "/abc" not in repr(out_jy)
+
+    # Truncated JSON string inside a vendor error message.
+    truncated = {"error": f'failed parsing: {{"file": "[db]\\nAPI Key = {_SENTINEL}'}
+    out_trunc, fired_trunc = scrub_content(truncated)
+    assert fired_trunc is True
+    assert _SENTINEL not in repr(out_trunc)
+    assert f"API Key = {_M}" in out_trunc["error"]
+
+
+def test_deeply_nested_json_encoded_ini_fails_closed() -> None:
+    payload_str = f"[db]\npassword = {_SENTINEL}"
+    for _ in range(6):
+        payload_str = json.dumps({"wrap": payload_str})
+
+    scrubbed, fired = scrub_content({"note": payload_str})
+
+    assert fired is True
+    assert _SENTINEL not in repr(scrubbed)
+    assert _M in scrubbed["note"]
+    # Second pass is stable.
+    twice, fired_twice = scrub_content(scrubbed)
+    assert twice == scrubbed
+    assert fired_twice is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"note": json.dumps({"file": "[db]\nhost = db.example.com\nport = 5432\nuser = svc"})},
+        {"note": json.dumps({"msg": "a = b and c = d"})},
+        {"note": json.dumps({"code": "if password == other:\n    pass"})},
+        {
+            "note": json.dumps(
+                {"file": f"[db]\npassword = \ntoken = true\nsecret = null\napi_key = {_M}"}
+            )
+        },
+        {"note": json.dumps({"env": "OLDPWD=/home/svc\nHOME=/home/svc"})},
+        {"note": 'ordinary "quoted = text" with no secret key'},
+        {"note": json.dumps({"a": 'plain "quoted" value', "b": "host = db.example.com"})},
+    ],
+    ids=[
+        "plain-ini-in-json",
+        "plain-sentence-in-json",
+        "equality-comparison-in-json",
+        "kept-values-in-json",
+        "shell-working-folders-in-json",
+        "ordinary-quoted-text",
+        "escaped-quotes-plain-in-json",
+    ],
+)
+def test_scrub_content_keeps_ordinary_non_secret_json_text_unchanged(
+    payload: dict[str, Any],
+) -> None:
+    scrubbed, fired = scrub_content(payload)
+
+    assert fired is False
+    assert scrubbed == payload
+
+
+def test_assignment_step_keeps_shell_working_folders_inside_json_unchanged() -> None:
+    encoded = json.dumps({"env": "PWD=/srv/app\nOLDPWD=/home/svc\nHOME=/home/svc"})
+    assert hide_secret_assignments(encoded) == encoded
+
+
+def test_redact_span_and_redact_body_hide_json_ini_and_lowercase_pwd() -> None:
+    ini = f"[db]\npassword = first\n  {_TAIL}\nAPI Key = {_SENTINEL}\npwd = /abc\nhost = h"
+    expected_ini = f"[db]\npassword = {_M}\nAPI Key = {_M}\npwd = {_M}\nhost = h"
+    body = {"note": json.dumps({"file": ini}), "err": "pwd=/abc"}
+
+    body_out = redact_body(body, content_type="application/json")
+    assert body_out.uncertain is False
+    assert _TAIL not in repr(body_out.value)
+    assert _SENTINEL not in repr(body_out.value)
+    assert "/abc" not in repr(body_out.value)
+    assert json.loads(body_out.value["note"]) == {"file": expected_ini}
+
+    span_out = redact_span(
+        op_id="svc.configs.get",
+        method="POST",
+        request_body=body,
+        response_body={"error": json.dumps({"detail": ini})},
+        request_content_type="application/json",
+        response_content_type="application/json",
+    )
+    assert span_out.body_recorded is True
+    assert span_out.uncertain is False
+    assert _TAIL not in repr(span_out)
+    assert _SENTINEL not in repr(span_out)
+    assert "/abc" not in repr(span_out)
+    assert json.loads(span_out.request_body["note"]) == {"file": expected_ini}
+    assert json.loads(span_out.response_body["error"]) == {"detail": expected_ini}
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        (
+            f'failed parsing: {{"file": "[db]\\npassword = {_SENTINEL}\\nname = caf\\u00',
+            _SENTINEL,
+        ),
+        (
+            f'failed parsing: {{"file": "[db]\\nre = \\d+\\npassword = {_SENTINEL}\\n"}}',
+            _SENTINEL,
+        ),
+        (
+            f'["[db]\\nAPI Key = {_SENTINEL}\\nhost\t= h"]',
+            _SENTINEL,
+        ),
+        (
+            f'failed parsing: {{"file": "dbPassword = {_SENTINEL}',
+            _SENTINEL,
+        ),
+        (
+            f'failed parsing: {{"file": "API Key = {_SENTINEL}',
+            _SENTINEL,
+        ),
+        (
+            f'failed parsing: {{"file": "jwtSecret = {_SENTINEL}',
+            _SENTINEL,
+        ),
+        (
+            f'failed parsing: {{"file": "encryptionKey = {_SENTINEL}',
+            _SENTINEL,
+        ),
+        (
+            f'mount 5" ok; got ["[db]\\npassword = {_SENTINEL}\\nhost = h"]',
+            _SENTINEL,
+        ),
+        (
+            f'...me": "x", "file": "[db]\\npassword = {_SENTINEL}\\nhost = h"}}',
+            _SENTINEL,
+        ),
+        (
+            f'body: {{\\"file\\": \\"[db]\\\\npassword = {_SENTINEL}\\"}}',
+            _SENTINEL,
+        ),
+        (
+            f'{{"file": "API Key = ab\\q{_SENTINEL}',
+            _SENTINEL,
+        ),
+    ],
+    ids=[
+        "truncated-inside-unicode-escape",
+        "invalid-json-escape-with-secret",
+        "raw-tab-in-json-array",
+        "truncated-no-escape-db-password",
+        "truncated-no-escape-api-key",
+        "truncated-no-escape-jwt-secret",
+        "truncated-no-escape-encryption-key",
+        "stray-quote-earlier-on-line",
+        "truncated-prefix-unpaired-quote",
+        "escaped-json-object-in-plain-log",
+        "unclosed-invalid-escape-no-line-hint",
+    ],
+)
+def test_undecodable_or_raw_tab_json_strings_fail_closed_through_scrub_and_span(
+    text: str, secret: str
+) -> None:
+    scrubbed, fired = scrub_content({"note": text})
+    assert fired is True
+    assert secret not in repr(scrubbed)
+    assert _M in scrubbed["note"]
+    # Second pass is idempotent.
+    twice, fired_twice = scrub_content(scrubbed)
+    assert twice == scrubbed
+    assert fired_twice is False
+
+    span_out = redact_span(
+        op_id="svc.configs.get",
+        method="POST",
+        request_body={"note": text},
+        response_body={"error": text},
+        request_content_type="application/json",
+        response_content_type="application/json",
+    )
+    assert span_out.body_recorded is True
+    assert span_out.uncertain is False
+    assert secret not in repr(span_out)
+    assert _M in span_out.request_body["note"]
+    assert _M in span_out.response_body["error"]
+
+
+def test_raw_tab_in_json_array_preserves_plain_fields_while_hiding_secret() -> None:
+    text = f'["[db]\\nAPI Key = {_SENTINEL}\\nhost\t= h"]'
+    scrubbed, fired = scrub_content({"note": text})
+
+    assert fired is True
+    assert _SENTINEL not in repr(scrubbed)
+    assert json.loads(scrubbed["note"]) == [f"[db]\nAPI Key = {_M}\nhost\t= h"]
+
+
+@pytest.mark.slow_runner_tolerant
+def test_json_string_assignment_scrubbing_is_linear_in_input_size() -> None:
+    def _best(text: str) -> float:
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            hide_secret_assignments(text)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    # 1. Unclosed quote followed by many escaped quotes and '=' (exercises _JSON_STRING).
+    unclosed_small = '"' + '\\"' * 2_000 + "a=b"
+    unclosed_large = '"' + '\\"' * 16_000 + "a=b"
+    assert hide_secret_assignments(unclosed_large) == unclosed_large
+    check_time_limit(
+        _best(unclosed_large) / max(_best(unclosed_small), 1e-6),
+        24,
+        "unclosed quote with escaped quotes",
+    )
+
+    # 2. Alternating quote-backslash input with '=' (exercises _JSON_STRING and fails closed).
+    alt_small = '"\\' * 2_500 + "a=b"
+    alt_large = '"\\' * 20_000 + "a=b"
+    alt_out = hide_secret_assignments(alt_large)
+    assert alt_out == f'"{_M}'
+    assert hide_secret_assignments(alt_out) == alt_out
+    check_time_limit(
+        _best(alt_large) / max(_best(alt_small), 1e-6),
+        24,
+        "alternating quote-backslash",
+    )
+
+    # 3. Large JSON-encoded INI with many lines and secret at end.
+    ini_small = json.dumps({"file": ("host = db.example.com\n" * 500) + f"password = {_SENTINEL}"})
+    ini_large = json.dumps(
+        {"file": ("host = db.example.com\n" * 4_000) + f"password = {_SENTINEL}"}
+    )
+    assert _SENTINEL not in hide_secret_assignments(ini_large)
+    check_time_limit(
+        _best(ini_large) / max(_best(ini_small), 1e-6),
+        24,
+        "large JSON-encoded INI",
+    )
+
+    # 4. Many JSON string tokens containing '='.
+    many_small = json.dumps([f"host=db{i}" for i in range(500)] + [f"pwd=/{_TAIL[:5]}"])
+    many_large = json.dumps([f"host=db{i}" for i in range(4_000)] + [f"pwd=/{_TAIL[:5]}"])
+    assert _TAIL[:5] not in hide_secret_assignments(many_large)
+    check_time_limit(
+        _best(many_large) / max(_best(many_small), 1e-6),
+        24,
+        "many JSON string tokens",
+    )
 
 
 # --------------------------------------------------------------------------
@@ -631,7 +1182,20 @@ async def test_text_secrets_do_not_reach_the_stored_trace_of_either_tenant() -> 
             "b.xml": _XML_TEXT,
             "c.ini": _INI_TEXT,
             "d.ini": "[aws]\naws_secret_access_key = " + _SENTINEL[:6] + "\n",
+            "e.json": json.dumps(
+                {
+                    "file": (
+                        "[db]\n"
+                        "host = db.example.com\n"
+                        f"password = first\n  {_TAIL}\n"
+                        f"API Key = {_SENTINEL}\n"
+                        "pwd = /abc\n"
+                        f"# token = first\n#   {_TAIL}\n"
+                    )
+                }
+            ),
         },
+        "error": "pwd=/abc",
     }
     first_tenant = await _seed_tenant()
     second_tenant = await _seed_tenant()
@@ -645,4 +1209,7 @@ async def test_text_secrets_do_not_reach_the_stored_trace_of_either_tenant() -> 
         assert len(spans) == 1
         assert _SENTINEL not in repr(spans[0].attributes)
         assert _SENTINEL[:6] not in repr(spans[0].attributes)
+        assert _TAIL not in repr(spans[0].attributes)
+        assert "/abc" not in repr(spans[0].attributes)
         assert spans[0].attributes["response_body"]["name"] == "app"
+        assert "host = db.example.com" in spans[0].attributes["response_body"]["files"]["e.json"]

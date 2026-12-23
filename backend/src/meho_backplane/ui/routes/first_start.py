@@ -23,8 +23,8 @@ from meho_backplane.first_start import (
     first_start_list,
     may_see_first_start,
 )
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.roles import resolve_ui_operator
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_first_start_router"]
@@ -41,7 +41,7 @@ def build_first_start_router() -> APIRouter:
         session_ctx: UISessionContext = _require_ui_session_dep,
     ) -> HTMLResponse:
         """``GET /ui/first-start``."""
-        operator = await resolve_ui_operator(session_ctx)
+        operator = await ui_roles.resolve_ui_operator(session_ctx)
         if operator is None or not may_see_first_start(operator):
             raise HTTPException(status_code=403, detail=ADMIN_PERSON_REQUIRED)
         result = await first_start_list(operator)

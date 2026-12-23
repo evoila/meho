@@ -7,15 +7,20 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // runEditor opens the operator's preferred editor on a tempfile seeded
 // with `initialContent` and returns the post-save contents. The
 // editor's exit code is propagated as an error (non-zero exit aborts
-// the edit verb with no API call). The tempfile is removed on return.
+// the edit verb with no API call). The tempfile is owner-only and sits in
+// its own owner-only folder. The folder is removed on return, with any
+// swap or backup file the editor left next to the tempfile.
 //
 // Editor precedence follows the issue body's contract: $EDITOR first,
 // then $VISUAL, then `vi`. (Standard POSIX is VISUAL first then
@@ -40,19 +45,14 @@ var runEditor = func(cmd *cobra.Command, initialContent string) (string, error) 
 		editor = "vi"
 	}
 
-	tmp, err := os.CreateTemp("", "meho-conv-*.md")
+	tmpDir, err := os.MkdirTemp("", "meho-conv-")
 	if err != nil {
+		return "", fmt.Errorf("create temp folder for editor: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	tmpPath := filepath.Join(tmpDir, "convention.md")
+	if err := privatefile.Write(tmpPath, []byte(initialContent)); err != nil {
 		return "", fmt.Errorf("create tempfile for editor: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-
-	if _, err := tmp.WriteString(initialContent); err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("seed tempfile: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close tempfile: %w", err)
 	}
 
 	// Split the editor value on whitespace so `EDITOR="vim -u NORC"`

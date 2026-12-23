@@ -531,9 +531,10 @@ to the system trust store instead; see
     login to see which backplane you talk to.
 
 The CLI prints an address and a short code. Open the address on any
-device with a browser and enter the code. No browser opens on the
-machine where the CLI runs, and nothing comes back to it. Sign in with
-the admin's user name, the new password and a code from the app. The
+device with a browser, enter the code, and sign in with the admin's user
+name, the new password and a code from the app.
+If the page asks you to grant access, click Yes. No browser opens on the
+machine where the CLI runs, and nothing comes back to it. The
 code of the CLI is valid for 10 minutes. If it runs out, run the whole
 command again, with the address:
 
@@ -629,6 +630,7 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 
 **You now have a running MEHO and a logged-in operator.** Go on with
 [the setup page and the settings file](setup-page.md).
+Then [add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Notes for your platform
 

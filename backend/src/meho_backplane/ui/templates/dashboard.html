@@ -51,6 +51,23 @@
     </div>
   </header>
 
+  {# -------- "Get started" card, until the tenant has a tested system -------- #}
+  {% if show_get_started %}
+    <a
+      href="/ui/get-started"
+      data-card="get-started"
+      class="meho-card group flex items-center justify-between gap-4 p-4 transition-colors hover:border-primary/40"
+    >
+      <div>
+        <h2 class="text-base font-semibold">Get started</h2>
+        <p class="mt-0.5 text-sm text-muted">
+          No system is tested yet. Five steps lead you from the install checks to the first read.
+        </p>
+      </div>
+      <span class="text-primary">{{ icon("arrow-right", class="size-4") }}</span>
+    </a>
+  {% endif %}
+
   {# -------- Primary live strip: Recent operations + Readiness / Deploy -------- #}
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
     {# Recent operations from the audit log, refreshed every 5s (#3758). #}

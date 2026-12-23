@@ -36,7 +36,16 @@ _CONNECTOR = "clsshow-1.x"
 _OP = "clsshow.switch.port.disable"
 
 #: The keys of a ranked hit and of the call contract before the change.
-_HIT_KEYS = ["op_id", "summary", "description", "group_key", "safety_level", "requires_approval"]
+_HIT_KEYS = [
+    "op_id",
+    "summary",
+    "description",
+    "group_key",
+    "safety_level",
+    "requires_approval",
+    "required_params",
+    "target_required",
+]
 _CONTRACT_KEYS = [
     "connector_id",
     "op_id",

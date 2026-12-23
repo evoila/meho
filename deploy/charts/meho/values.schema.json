@@ -368,11 +368,8 @@
       "required": [
         "keycloakIssuerUrl",
         "keycloakAudience",
-        "keycloakJwksCacheTtlSeconds",
-        "keycloakJwtLeewaySeconds",
         "vaultOidcRole",
         "vaultOidcMountPath",
-        "vaultTimeoutSeconds",
         "credentialBackend",
         "databasePoolSize",
         "retrievalEmbeddingModel",
@@ -397,15 +394,12 @@
           "type": "string",
           "description": "Public OAuth client_id of the fresh browser sign-in of `meho approvals approve` (#5515). Rendered into `KEYCLOAK_CLI_APPROVE_CLIENT_ID` and surfaced via `GET /api/v1/auth-config` as `cli_approve_client_id`. Only a token made for this client can approve on the command line or REST. Default `\"meho-cli-approve\"`. Empty: no token can approve. Ignored when `coreKeycloak.enabled` is true."
         },
-        "keycloakJwksCacheTtlSeconds": { "type": "string", "pattern": "^[0-9]+$" },
-        "keycloakJwtLeewaySeconds": { "type": "string", "pattern": "^[0-9]+$" },
         "vaultAddr": {
           "type": "string",
           "description": "Vault address rendered as `VAULT_ADDR`. Required (non-empty, `uri`) when `config.credentialBackend: vault` — enforced by the root-level `allOf` — so a `gsm` install may leave it blank (the field still renders, harmlessly empty, until the backplane makes VAULT_ADDR optional in #2232)."
         },
         "vaultOidcRole": { "type": "string", "minLength": 1 },
         "vaultOidcMountPath": { "type": "string", "minLength": 1 },
-        "vaultTimeoutSeconds": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
         "credentialBackend": {
           "type": "string",
           "enum": ["vault", "gsm"],
@@ -441,12 +435,7 @@
         "backplaneUrl": {
           "type": "string",
           "pattern": "^(|https?://.+)$",
-          "description": "MCP audience binding (G0.8-T4 #633). Public base URL of the backplane, no trailing slash. Leave blank for the common ingress-fronted deploy: the chart derives `https://<ingress.host>` (scheme follows `ingress.tls.enabled`). Set explicitly when the public URL differs from the Ingress host. Must be empty or an `http(s)://` URL."
-        },
-        "mcpResourceUri": {
-          "type": "string",
-          "pattern": "^(|https?://.+)$",
-          "description": "MCP audience binding (G0.8-T4 #633). Canonical MCP resource URI, no trailing slash. Leave blank to derive `${BACKPLANE_URL}/mcp` (the documented default). Set explicitly only for a non-default MCP mount point. Must match the Keycloak oidc-audience-mapper value — see `docs/cross-repo/mcp-client-setup.md` Step 1. Must be empty or an `http(s)://` URL."
+          "description": "Public base URL of the backplane, no trailing slash. The MCP audience is always this URL + `/mcp`; the Keycloak oidc-audience-mapper must carry it (see `docs/cross-repo/mcp-client-setup.md` Step 1). Leave blank for the common ingress-fronted deploy: the chart derives `https://<ingress.host>` (scheme follows `ingress.tls.enabled`). Set explicitly when the public URL differs from the Ingress host. Must be empty or an `http(s)://` URL."
         },
         "forwardedAllowIps": {
           "type": "string",
@@ -808,12 +797,6 @@
           "type": "string",
           "minLength": 1,
           "description": "Key within `secretName` whose value is the API key. Defaults to `api_key`, matching the ESO target."
-        },
-        "maxOutputTokens": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 128000,
-          "description": "Most output tokens the agent asks the model for in one answer. Rendered as `AGENT_MAX_OUTPUT_TOKENS`. Used by the Anthropic backend only. Range [1, 128000], the same bounds the backplane checks at start. Default 4096."
         },
         "modelBackend": {
           "type": "string",

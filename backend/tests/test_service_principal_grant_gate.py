@@ -187,15 +187,13 @@ async def test_service_principal_safe_read_auto_executes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_client_credentials_shape_principal_parks_caution(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_client_credentials_shape_principal_parks_caution() -> None:
     """A client-credentials token classified via the S11 shape test parks a caution op.
 
     Ties the auth-layer classification (:func:`_extract_principal_kind`) to
-    the dispatch consequence: with the #3178 username-prefix marker disabled
-    (empty prefix), a client-credentials token — ``azp`` present, no
-    interactive-session claim — classifies ``service`` on the
+    the dispatch consequence: with no user name in the token, so without the
+    #3178 username-prefix marker, a client-credentials token — ``azp`` present, no
+    sign-in time (``auth_time``) — classifies ``service`` on the
     marker-independent shape test, so a mutating ``caution`` op it dispatches
     parks for a human decision instead of auto-executing (the S11 fail-open
     this Task closes). Before the fix the same token defaulted to ``user``
@@ -203,17 +201,11 @@ async def test_client_credentials_shape_principal_parks_caution(
     """
     from meho_backplane.auth.jwt import _extract_principal_kind
 
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "")
-    get_settings.cache_clear()
-    settings = get_settings()
     claims = {
         "azp": "deploy-bot",
         "client_id": "deploy-bot",
-        # Prefix disabled: the #3178 username marker cannot fire on this
-        # username, so only the shape test can classify it as a service token.
-        "preferred_username": "service-account-deploy-bot",
     }
-    kind = _extract_principal_kind(claims, settings)
+    kind = _extract_principal_kind(claims)
     assert kind is PrincipalKind.SERVICE
 
     result = await enforce_subop_policy(

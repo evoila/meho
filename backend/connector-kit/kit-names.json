@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.22",
+  "kit_version": "1.23",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -561,6 +561,14 @@
         "custom_description: str | None = None",
         "session: AsyncSession | None = None",
         "embedding_service: EmbeddingService | None = None"
+      ],
+      "kind": "function",
+      "returns": "None"
+    },
+    "register_untrusted_text_fields": {
+      "inputs": [
+        "op_id: str",
+        "field_names: Iterable[str]"
       ],
       "kind": "function",
       "returns": "None"

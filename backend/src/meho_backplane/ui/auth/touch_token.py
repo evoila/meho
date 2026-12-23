@@ -45,6 +45,7 @@ from meho_backplane.auth.approval_sign_in import TOUCH_AMR, TOUCH_LEVEL_ACR
 from meho_backplane.auth.jwt import (
     _ACCEPTED_ALGORITHMS,
     _AUTHLIB_DECODE_ERRORS,
+    JWT_LEEWAY_SECONDS,
     _accepted_issuers,
     _fetch_jwks,
     _reserve_forced_refresh,
@@ -169,7 +170,7 @@ def _decode(id_token: str, jwks: dict[str, Any], settings: Settings) -> dict[str
                 "exp": {"essential": True},
             },
         )
-        claims.validate(leeway=settings.keycloak_jwt_leeway_seconds)
+        claims.validate(leeway=JWT_LEEWAY_SECONDS)
         return dict(claims)
 
 

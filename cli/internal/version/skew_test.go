@@ -44,6 +44,12 @@ func TestSkewWarning(t *testing.T) {
 		{"empty chart version", "v0.12.0", strPtr(""), ""},
 		{"main branch backplane", "v0.12.0", strPtr("0.1.20260917-abc1234"), ""},
 		{"main branch backplane with sha form", "v0.41.0", strPtr("0.1.0-main-0123456789ab"), ""},
+		{"unstamped source chart 0.2.0", "v0.49.0", strPtr("0.2.0"), ""},
+		{"unstamped source chart v0.2.0 with spaces", "v0.49.0", strPtr(" v0.2.0\n"), ""},
+		{"unstamped source chart 0.1.0", "v0.49.0", strPtr("0.1.0"), ""},
+		{"unstamped source chart v0.1.0", "v0.49.0", strPtr("v0.1.0"), ""},
+		{"real release 0.2.1 still warns", "v0.49.0", strPtr("0.2.1"), "this CLI is newer than the backplane"},
+		{"real release 0.3.0 still warns", "v0.49.0", strPtr("0.3.0"), "this CLI is newer than the backplane"},
 		{"backplane release candidate", "v0.41.0", strPtr("0.45.0-rc.1"), ""},
 		{"unknown backplane", "v0.12.0", strPtr("unknown"), ""},
 	}
@@ -63,6 +69,30 @@ func TestSkewWarning(t *testing.T) {
 				t.Fatalf("warning must be one line, got %q", got)
 			}
 		})
+	}
+}
+
+func TestIsUnstampedChartVersion(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"0.2.0", true},
+		{"v0.2.0", true},
+		{"  0.2.0\n", true},
+		{"0.1.0", true},
+		{"v0.1.0", true},
+		{"", false},
+		{"0.2.1", false},
+		{"0.3.0", false},
+		{"0.50.0", false},
+		{"0.2.0-rc.1", false},
+		{"0.1.0-main-01234567", false},
+	}
+	for _, tc := range cases {
+		if got := IsUnstampedChartVersion(tc.in); got != tc.want {
+			t.Errorf("IsUnstampedChartVersion(%q) = %v, want %v", tc.in, got, tc.want)
+		}
 	}
 }
 

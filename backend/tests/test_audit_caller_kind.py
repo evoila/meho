@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import uuid
 from typing import Any
 
@@ -149,8 +150,10 @@ class _Tokens:
         if kind in ("agent", "service"):
             claims["client_id"] = client_id or sub
         elif kind is None:
-            # A person's token comes from an interactive sign-in.
+            # A person's token comes from an interactive sign-in: it has the
+            # sign-in time, which makes it a person's token.
             claims["sid"] = "made-up-sign-in-session"
+            claims["auth_time"] = int(time.time())
         return mint_token(
             self.key,
             sub=sub,
@@ -244,7 +247,6 @@ def test_an_mcp_call_writes_the_tool_name_the_client_sent(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
     _settings(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     _seed()
     token = tokens.token(_PERSON, azp="meho-mcp-code", audience=f"{_BACKPLANE_URL}/mcp")

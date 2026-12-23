@@ -37,6 +37,7 @@ from meho_backplane.connectors.log_read import (
     redact_entries,
     take_page,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.linux.connector import LinuxSshConnector, Target
@@ -180,6 +181,9 @@ _LOGS_READ_OP = LinuxOp(
     changes_rights=False,
     caller_address=False,
 )
+
+# Any program on the host can write a log line. ``warning`` is journalctl's own text.
+register_untrusted_text_fields(OP_ID, ("line", "warning"))
 
 #: The ops of this module, composed onto ``LINUX_OPS``.
 LOGS_OPS: tuple[LinuxOp, ...] = (_LOGS_READ_OP,)

@@ -164,7 +164,7 @@ func renderHTTPStatus(
 		)
 	case http.StatusForbidden:
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(detail+": "+roleAdvice),
+			output.InsufficientRole(detail+": "+roleAdvice).WithRefusal(http.StatusForbidden, string(body)),
 			jsonOut,
 		)
 	case http.StatusNotFound, http.StatusConflict,

@@ -45,8 +45,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_session
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.roles import is_ui_tenant_admin, resolve_ui_operator
 from meho_backplane.ui.templating import get_templates
 from meho_backplane.web_push.endpoints import (
     SubscriptionRefusedError,
@@ -95,7 +95,7 @@ def _require_push_on() -> None:
 async def _render_list(
     request: Request, *, session_ctx: UISessionContext, db_session: AsyncSession
 ) -> HTMLResponse:
-    is_admin = await is_ui_tenant_admin(session_ctx)
+    is_admin = await ui_roles.is_ui_tenant_admin(session_ctx)
     own = await list_for_person(db_session, operator_sub=session_ctx.operator_sub)
     tenant_rows = (
         await list_for_tenant(db_session, tenant_id=session_ctx.tenant_id) if is_admin else []
@@ -142,7 +142,7 @@ async def _subscribe(
             operator_sub=session_ctx.operator_sub,
             tenant_id=session_ctx.tenant_id,
             subscription=checked,
-            facts=login_facts_for(await resolve_ui_operator(session_ctx)),
+            facts=login_facts_for(await ui_roles.resolve_ui_operator(session_ctx)),
         )
     except PushStoreError:
         return _store_failed("ui_push_subscription_save_failed", session_ctx)
@@ -189,7 +189,7 @@ async def _status(
         )
         # No login read (a short outage) keeps the stored facts: writing
         # "none" would stop the messages until the next page open.
-        operator = await resolve_ui_operator(session_ctx) if on else None
+        operator = await ui_roles.resolve_ui_operator(session_ctx) if on else None
         if operator is not None:
             await refresh_login_facts(
                 db_session,
@@ -213,7 +213,7 @@ async def _remove(
         wanted = uuid.UUID(subscription_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="subscription not found") from None
-    is_admin = await is_ui_tenant_admin(session_ctx)
+    is_admin = await ui_roles.is_ui_tenant_admin(session_ctx)
     deleted = await remove_subscription(
         db_session,
         subscription_id=wanted,

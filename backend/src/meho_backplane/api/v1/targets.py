@@ -194,6 +194,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     DEFAULT_KV_MOUNT,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import (
@@ -1685,15 +1686,18 @@ def _raise_fingerprint_failed(
 
 
 def _raise_target_secret_error(
-    exc: TargetSecretNotFoundError | TargetSecretForbiddenError, *, operator: Operator
+    exc: TargetSecretNotFoundError | TargetSecretForbiddenError | TargetSecretUnconfiguredError,
+    *,
+    operator: Operator,
 ) -> NoReturn:
     """Turn a target secret MEHO cannot read into a 422 with a clear error code.
 
-    ``detail.error`` is ``target_secret_not_found`` (Vault has no secret at
-    the ref) or ``connector_vault_forbidden`` (Vault refused the read). The
-    detail is the answer a call gets (:func:`target_secret_error_detail`):
-    the target, the ref, whether MEHO built the ref from the target name,
-    and the fix. It has no Vault text and no Vault address.
+    ``detail.error`` is ``target_no_login`` (the target has no ``secret_ref``),
+    ``target_secret_not_found`` (Vault has no secret at the ref), or
+    ``connector_vault_forbidden`` (Vault refused the read). The detail is the
+    answer a call gets (:func:`target_secret_error_detail`): the target, the
+    ref (when set), whether MEHO built the ref from the target name, and the
+    fix. It has no Vault text and no Vault address.
     """
     detail = target_secret_error_detail(
         exc, tenant_id=operator.tenant_id, hide_secret_ref=is_agent_caller(operator)
@@ -1704,7 +1708,7 @@ def _raise_target_secret_error(
         tenant_id=str(operator.tenant_id),
         operator_sub=operator.sub,
         error_code=detail["error"],
-        secret_ref=exc.secret_ref,
+        secret_ref=exc.secret_ref or None,
     )
     raise HTTPException(status_code=422, detail=detail) from exc
 
@@ -1741,13 +1745,15 @@ async def probe_target(
       500 for an error of the target, only when the switch
       ``TARGETS_PROBE_REASON`` is on; the result is then stored. With the
       switch off no answer holds ``reason`` or ``refusal``.
-    * **422** when MEHO cannot read the target's secret.
-      ``detail.error`` is ``target_secret_not_found`` when Vault has no
-      secret at the target's ``secret_ref``, and
-      ``connector_vault_forbidden`` when Vault refuses the read. The
-      detail names the target and the ref, says whether MEHO built the
-      ref from the target name (``secret_ref_derived``), and gives the
-      fix in ``message``. It has no Vault text and no Vault address.
+    * **422** when MEHO cannot read the target's secret or the target has
+      no login configured. ``detail.error`` is ``target_no_login`` when the
+      target has no ``secret_ref`` (MEHO did not call the secret store),
+      ``target_secret_not_found`` when Vault has no secret at the target's
+      ``secret_ref``, and ``connector_vault_forbidden`` when Vault refuses
+      the read. The detail names the target and the ref (when set), says
+      whether MEHO built the ref from the target name
+      (``secret_ref_derived``), and gives the fix in ``message``. It has no
+      Vault text and no Vault address.
 
     No error branch writes to the DB row, so a 4xx or 5xx answer
     keeps the stored result. The path value is a name,
@@ -1783,7 +1789,11 @@ async def probe_target(
         fp = await probe_and_store_fingerprint(
             session, t, operator=operator, asked_as=name, store_target_errors=switch_on
         )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as secret_exc:
         _raise_target_secret_error(secret_exc, operator=operator)
     if switch_on:
         return fp
@@ -1868,6 +1878,10 @@ async def probe_and_store_fingerprint(
                 failed_reads=failed_reads,
                 check_first=lambda: check_secret_field_map_sources(t, operator),
             )
+        except TargetSecretUnconfiguredError:
+            if not any(f.fault == "store_error" for f in failed_reads):
+                raise
+            answer = CaughtSecretReadError(failed_reads[-1])
         except Exception as exc:
             # A failed read at the store: the answer is built from its record.
             answer = secret_read_answer(exc, failed_reads)
@@ -1878,10 +1892,15 @@ async def probe_and_store_fingerprint(
     except HTTPException:
         await _raise_if_not_seen(session, t, operator, asked_as)
         raise
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as exc:
         await _raise_if_not_seen(session, t, operator, asked_as)
         # Logged here once, inside the probe's log guard, so the line has no store text.
-        log_store_error(exc, op_id="targets.probe")
+        if not isinstance(exc, TargetSecretUnconfiguredError):
+            log_store_error(exc, op_id="targets.probe")
         raise
     except Exception as exc:
         await _raise_if_not_seen(session, t, operator, asked_as)

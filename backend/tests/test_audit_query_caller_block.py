@@ -207,7 +207,11 @@ def _mcp_token(tokens: _Tokens, scopes: list[str] | None) -> str:
         tenant_role=TenantRole.OPERATOR.value,
         audience=f"{_backplane_url()}/mcp",
         scopes=scopes,
-        extra_claims={"azp": "meho-mcp-code", "sid": "made-up-sign-in-session"},
+        extra_claims={
+            "azp": "meho-mcp-code",
+            "sid": "made-up-sign-in-session",
+            "auth_time": int(time.time()),
+        },
     )
 
 
@@ -245,7 +249,6 @@ def test_the_mcp_audit_query_row_has_no_block_also_when_refused(
 ) -> None:
     """``query_audit`` is an operator tool: without ``mcp:admin`` it is refused."""
     _settings(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     _seed_tenant(_TENANT_A, "tenant-a")
 
     _query_audit_over_mcp(tokens, _mcp_token(tokens, ["mcp:admin"]))
@@ -265,7 +268,6 @@ def test_an_audit_query_tool_refused_for_arguments_not_an_object_has_no_block(
 ) -> None:
     """``"arguments": []`` is refused first; the row is still an audit query row."""
     _settings(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     _seed_tenant(_TENANT_A, "tenant-a")
 
     answer = _query_audit_over_mcp(tokens, _mcp_token(tokens, ["mcp:admin"]), tool, [])
@@ -284,7 +286,6 @@ def test_other_tools_refused_for_arguments_not_an_object_keep_the_block(
 ) -> None:
     """An unknown, a human-only and a plain tool are no audit query."""
     _settings(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     _seed_tenant(_TENANT_A, "tenant-a")
 
     answer = _query_audit_over_mcp(tokens, _mcp_token(tokens, ["mcp:admin"]), tool, [])
@@ -318,7 +319,11 @@ def test_a_second_tenant_follows_the_same_rule_in_its_own_tenant(
         sub=_PERSON,
         tenant_id=str(_TENANT_B),
         tenant_role=TenantRole.OPERATOR.value,
-        extra_claims={"azp": "meho-cli", "sid": "made-up-sign-in-session"},
+        extra_claims={
+            "azp": "meho-cli",
+            "sid": "made-up-sign-in-session",
+            "auth_time": int(time.time()),
+        },
     )
 
     assert tokens.send("GET", "/api/v1/targets", token_a).status_code == 200

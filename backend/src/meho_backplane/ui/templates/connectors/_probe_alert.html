@@ -30,7 +30,7 @@
     <button
       type="button"
       class="btn btn-primary btn-xs"
-      hx-post="/ui/connectors/{{ target_name | urlencode }}/probe"
+      hx-post="/ui/connectors/target/{{ target_name | urlencode }}/probe"
       hx-target="#fingerprint-card"
       hx-swap="outerHTML"
       hx-disabled-elt="this"

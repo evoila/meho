@@ -58,7 +58,7 @@
         <button
           type="button"
           class="btn btn-outline btn-sm"
-          hx-get="/ui/connectors/{{ target.name | urlencode }}/edit"
+          hx-get="/ui/connectors/target/{{ target.name | urlencode }}/edit"
           hx-target="#connectors-modal-container"
           hx-swap="innerHTML"
           aria-label="Edit {{ target.name }}"
@@ -68,7 +68,7 @@
         <button
           type="button"
           class="btn btn-outline btn-error btn-sm"
-          hx-get="/ui/connectors/{{ target.name | urlencode }}/delete"
+          hx-get="/ui/connectors/target/{{ target.name | urlencode }}/delete"
           hx-target="#connectors-modal-container"
           hx-swap="innerHTML"
           aria-label="Delete {{ target.name }}"
@@ -79,14 +79,19 @@
     {% endif %}
   </header>
 
-  {# HTMX modal mount point for the edit modal fragment. #}
-  <div id="connectors-modal-container"></div>
+  {# HTMX modal mount point for the edit and delete modal fragments.
+     A refused edit answers 422 with the re-rendered HTML modal; the
+     hx-on handler swaps that answer in (only HTML from POST/PATCH,
+     and clearing isError so the shared error bar does not speak over
+     the field errors), while non-HTML 422s and other error statuses
+     keep htmx's default no-swap. #}
+  <div id="connectors-modal-container" hx-on::before-swap="if (event.detail.requestConfig && ['post', 'patch'].includes(event.detail.requestConfig.verb) && event.detail.xhr.status === 422 && (event.detail.xhr.getResponseHeader('Content-Type') || '').startsWith('text/html')) { event.detail.shouldSwap = true; event.detail.isError = false; }"></div>
 
   {# The warning is read again from this page after each re-probe swaps the
      fingerprint card, so a probe that works removes it without a reload. #}
   <div
     id="never-answered-slot"
-    hx-get="/ui/connectors/{{ target.name | urlencode }}"
+    hx-get="/ui/connectors/target/{{ target.name | urlencode }}"
     hx-trigger="htmx:afterSwap from:#fingerprint-card-slot"
     hx-select="#never-answered-slot"
     hx-swap="outerHTML"
@@ -183,7 +188,7 @@
          never waits for the secret store. #}
       <div
         id="credential-card-slot"
-        hx-get="/ui/connectors/{{ target.name | urlencode }}/credential"
+        hx-get="/ui/connectors/target/{{ target.name | urlencode }}/credential"
         hx-trigger="load"
         hx-swap="outerHTML"
       >

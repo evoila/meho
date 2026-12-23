@@ -156,6 +156,9 @@ func showRequest(w io.Writer, header string, d *api.ApprovalRequestView) {
 	}
 	fmt.Fprintf(w, "  Request:      %s\n", d.Id.String())
 	fmt.Fprintf(w, "  Operation:    %s\n", output.SafeText(d.OpId))
+	if rc != nil && rc.ParentCompositeOpId != nil && *rc.ParentCompositeOpId != "" {
+		fmt.Fprintf(w, "  Part of:      %s\n", output.SafeText(*rc.ParentCompositeOpId))
+	}
 	fmt.Fprintf(w, "  Connector:    %s\n", output.SafeText(d.ConnectorId))
 	if level, ok := d.ProposedEffect["safety_level"].(string); ok && level != "" {
 		fmt.Fprintf(w, "  Risk level:   %s\n", output.SafeText(level))

@@ -534,6 +534,89 @@ meho approvals mark-checked <id> [flags]
 - `--note` — what you checked (required)
 - `--outcome` — what you found: happened or did-not-happen (required)
 
+### `meho approvals notifications`
+
+Manage the chat channels for approval notices (list / show / add / update / delete / test)
+
+```
+meho approvals notifications
+```
+
+#### `meho approvals notifications add`
+
+Add a chat channel
+
+```
+meho approvals notifications add [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--disabled` — save the channel turned off
+- `--json` — print JSON
+- `--label` — the name people see, unique in the tenant (required)
+- `--min-risk-level` — lowest risk level that causes a notice: safe, caution, dangerous or destructive (default: every level)
+- `--provider` — slack, teams_workflows or mattermost (required)
+
+#### `meho approvals notifications delete`
+
+Delete a chat channel and its saved webhook address
+
+```
+meho approvals notifications delete <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--confirm` — delete without asking
+- `--json` — print JSON
+
+#### `meho approvals notifications list`
+
+List every chat channel of the tenant
+
+```
+meho approvals notifications list [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications show`
+
+Show one chat channel
+
+```
+meho approvals notifications show <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications test`
+
+Send a fixed test message to a saved chat channel
+
+```
+meho approvals notifications test <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications update`
+
+Change a chat channel
+
+```
+meho approvals notifications update <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--enabled` — turn the channel on, or off with --enabled=false
+- `--json` — print JSON
+- `--label` — the new name
+- `--min-risk-level` — safe, caution, dangerous, destructive, or all for every level
+- `--new-webhook-url` — replace the webhook address: from MEHO_CHAT_WEBHOOK_URL, or MEHO asks for it
+
 ### `meho approvals reject`
 
 Reject a pending approval request
@@ -2469,7 +2552,7 @@ meho harbor robot delete [flags]
 
 #### `meho harbor robot list`
 
-List Harbor system-level robot accounts
+List Harbor robot accounts: system-level, or of one project with --project
 
 ```
 meho harbor robot list [flags]
@@ -2477,6 +2560,7 @@ meho harbor robot list [flags]
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
+- `--project` — list the robots of this Harbor project (default: the system-level robots)
 - `--target` — Harbor target slug
 
 ## `meho hetzner-robot`
@@ -3146,7 +3230,8 @@ meho kb add <slug> [flags]
 - `--dry-run` — write nothing; list the similar entries and say whether the write would go through
 - `--expected-revision` — revision_id of the entry as you read it (required to update an existing slug)
 - `--json` — emit raw KbEntry JSON instead of the human summary
-- `--metadata` — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook)
+- `--metadata` — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook; tags=... splits on spaces or semicolons into a list)
+- `--tag` — tag to attach under metadata.tags; repeat for multiple tags
 
 ### `meho kb delete`
 
@@ -3990,7 +4075,7 @@ meho operation groups <connector_id> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--cursor` — the next_cursor of the previous page, to list the next page
-- `--group` — list only this group (matters only while the backplane switch GROUP_LISTING_OPERATIONS is on)
+- `--group` — list only this group
 - `--include-raw` — also count raw operations made from the vendor API description
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 

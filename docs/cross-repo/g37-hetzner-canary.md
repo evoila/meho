@@ -130,11 +130,12 @@ The connector's safety floor sets this again on every ingest:
 
 - A human waits. The one approve rule decides who may approve, also
   whether the requester may approve their own request.
-- An agent is refused unless it holds an explicit permission; then a
-  membership change waits for approval. The cancel op is always refused for
-  agents.
+- An agent waits when a grant covers the op. Without a grant
+  (`agent_no_grant`), or when the grant says deny, the call is refused.
 - A service login waits. A standing grant cannot be created for these ops:
   the default grant patterns refuse `DELETE:*` and `POST:/vswitch/*`.
+- The cancel op is switched off. If someone switches it on, MEHO still
+  refuses it for every login (`blast_radius_required`).
 
 Before #3973 the spec described the rename route as "add servers" and the
 cancel route as "remove servers". Both now say what they really do, and both

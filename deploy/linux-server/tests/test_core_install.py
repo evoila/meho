@@ -259,7 +259,7 @@ class CoreInstallTests(InstallTestCase):
             {
                 "meho_version": "0.36.0",
                 "chart_version": "0.36.0",
-                "rke2_version": "v1.37.1+rke2r1",
+                "rke2_version": "v1.37.4+rke2r1",
                 "connector_packages": "",
                 "installed_at": INSTALL_DATE,
                 "options": {

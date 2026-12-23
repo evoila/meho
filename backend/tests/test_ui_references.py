@@ -335,7 +335,7 @@ def test_resolve_references_happy_path() -> None:
     # Target: name + detail link.
     assert refs.target.resolved is True
     assert refs.target.name == "edge-gateway-01"
-    assert refs.target.href == "/ui/connectors/edge-gateway-01"
+    assert refs.target.href == "/ui/connectors/target/edge-gateway-01"
 
     # Operation: human summary + group.
     assert refs.operation.resolved is True

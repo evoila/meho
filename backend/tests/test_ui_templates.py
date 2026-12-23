@@ -322,8 +322,9 @@ def test_styles_declares_explicit_tailwind_sources() -> None:
 # ``.close()`` fully dismisses; the same controller strips any lingering
 # ``modal-open`` on the native ``close`` event as a belt-and-suspenders.
 #
-# The console has no browser test harness (Playwright is not wired here), so
-# these server-side assertions pin the load-bearing invariants: (a) no
+# These server-side assertions run in the normal test jobs, which have no
+# browser (the browser tests are in ``tests/browser``, see
+# ``docs/codebase/ui.md``). They pin the load-bearing invariants: (a) no
 # HTMX-injected ``<dialog>`` ships a static ``modal-open`` that ``.close()``
 # cannot clear, and (b) the shared open/close controller is present and wired
 # into every page via ``base.html``.

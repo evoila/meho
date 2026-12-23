@@ -172,7 +172,7 @@ func TestApprovalFlowFixSaysWhoRunsAndApprovesIt(t *testing.T) {
 	want := "a platform admin runs the operation keycloak.authflow.ensure_approval_flow " +
 		"on the Keycloak target and approves it (the platform admin who asked may approve it); " +
 		"with the built-in Keycloak, `helm upgrade` does it too; see " +
-		"https://evoila.github.io/meho/install/keycloak-realm/#add-the-approval-flow-to-a-running-realm-through-meho"
+		"https://evoila.github.io/meho/latest/install/keycloak-realm/#add-the-approval-flow-to-a-running-realm-through-meho"
 	if approvalFlowFix != want {
 		t.Errorf("approvalFlowFix = %q, want %q", approvalFlowFix, want)
 	}

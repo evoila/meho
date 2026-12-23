@@ -15,7 +15,9 @@ values of some query parameters:
 
 The finder reports only these parts, so the host, the path and the
 other parameters (such as the expiry time) stay readable. A secret in
-the path of a link cannot be found by name and is not reported.
+the path of a link cannot be found by name. Only the key of a chat
+webhook address (Slack, Teams, Mattermost) is found there, by its form
+(:mod:`~meho_backplane.redaction.webhook_secret`).
 
 Every scan is linear: one regex pass finds the URLs, and each link in a
 URL match is read once, by its start and end in the text.
@@ -27,7 +29,9 @@ import re
 from typing import Final
 from urllib.parse import unquote_plus
 
-__all__ = ["URL_SECRET", "UrlSecretFinder", "is_secret_query_name"]
+from meho_backplane.redaction.webhook_secret import webhook_spans
+
+__all__ = ["URL_SECRET", "UrlSecretFinder", "hide_url_secrets", "is_secret_query_name"]
 
 #: A URL: a short scheme, ``://``, and every byte up to white space, a
 #: double quote or an angle bracket. An apostrophe is a valid URL byte
@@ -105,15 +109,26 @@ def _is_secret_value(value: str) -> bool:
 
 
 class UrlSecretFinder:
-    """Report the user part and the secret query values of each URL in a text."""
+    """Report the user part, the secret query values and a chat webhook key of each URL."""
 
     def secret_spans(self, text: str) -> list[tuple[int, int]]:
-        """Return ``(start, end)`` of every secret part, left to right."""
+        """Return ``(start, end)`` of every secret part, left to right, overlaps joined."""
         spans: list[tuple[int, int]] = []
         for match in _URL.finditer(text):
             for url, offset in _links(text, match):
                 spans.extend(_url_spans(url, offset))
-        return spans
+        webhooks = webhook_spans(text)
+        return _joined([*spans, *webhooks]) if webhooks else spans
+
+
+def _joined(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    joined: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if joined and start < joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], end))
+        else:
+            joined.append((start, end))
+    return joined
 
 
 def _links(text: str, match: re.Match[str]) -> list[tuple[str, int]]:
@@ -186,3 +201,10 @@ def _url_spans(url: str, offset: int) -> list[tuple[int, int]]:
 
 
 URL_SECRET: Final[UrlSecretFinder] = UrlSecretFinder()
+
+
+def hide_url_secrets(text: str) -> str:
+    """*text* with each secret part of a URL replaced by the ``url_secret`` placeholder."""
+    for start, end in reversed(URL_SECRET.secret_spans(text)):
+        text = f"{text[:start]}[REDACTED:url_secret]{text[end:]}"
+    return text

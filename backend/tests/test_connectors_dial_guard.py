@@ -949,10 +949,7 @@ def _record_dials(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return dialed
 
 
-def _store(monkeypatch: pytest.MonkeyPatch, host: str) -> Any:
-    monkeypatch.setattr(
-        handoff_module, "get_settings", lambda: types.SimpleNamespace(vault_timeout_seconds=5.0)
-    )
+def _store(host: str) -> Any:
     return handoff_module._RemoteStore(
         label="store target 'vault-a'", host=host, url=f"https://{host}", verify=True
     )
@@ -964,7 +961,7 @@ async def test_handoff_store_client_refuses_before_connecting(
     _live: pytest.MonkeyPatch, host: str
 ) -> None:
     dialed = _record_dials(_live)
-    async with handoff_module._build_store_client(_store(_live, host)) as client:
+    async with handoff_module._build_store_client(_store(host)) as client:
         with pytest.raises(handoff_module.SecretHandoffDestinationBlockedError):
             await client.post("/v1/sys/wrapping/unwrap", json={})
     assert dialed == []
@@ -973,7 +970,7 @@ async def test_handoff_store_client_refuses_before_connecting(
 @pytest.mark.asyncio
 async def test_handoff_store_client_dials_only_the_checked_ip(_live: pytest.MonkeyPatch) -> None:
     dialed = _record_dials(_live)
-    async with handoff_module._build_store_client(_store(_live, "public.example.test")) as client:
+    async with handoff_module._build_store_client(_store("public.example.test")) as client:
         with pytest.raises(httpx.ConnectError):
             await client.post("/v1/sys/wrapping/unwrap", json={})
     assert dialed

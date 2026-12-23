@@ -13,7 +13,8 @@ name and temporary password in the Secret
 needs `coreKeycloak.ingress.exposeAdmin: true`. See
 [The console admin](../keycloak-realm.md#the-console-admin).
 
-On a Linux server (install form 2), open the console with
+On the VMware appliance and on a Linux server (install forms 1 and 2),
+open the console with
 `sudo meho-host keycloak-console on`. The command prints the address and
 writes the user name and the temporary password of the console admin to
 `/var/lib/meho/console-admin-password`, for root only. Close the console
@@ -30,6 +31,11 @@ In the Keycloak admin console, pick the realm `meho`.
 3. Click **Join groups** and pick **one** of the MEHO role groups. Only
    one.
 4. Click **Create**.
+5. On the **Details** tab of the new person, open **Required user
+   actions**, pick **Configure OTP**, and click **Save**. The person then
+   sets up a one-time code app at the first login. The first admin logs in
+   with a code, and every other person should too. Without this step,
+   Keycloak asks this person only for a password.
 
 ## Give a first password
 
@@ -63,6 +69,8 @@ Use a test person who is not an admin.
 - [ ] Claude (MCP) logs in through the browser and can call a MEHO
       tool that fits the role.
 - [ ] Keycloak asked for a new password at the first login.
+- [ ] Keycloak asked to set up a one-time code app at the first login. The
+      next login asks for a code.
 - [ ] Remove the person from the group. The next login is refused with
       `401 missing_tenant_claim`.
 

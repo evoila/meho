@@ -117,6 +117,8 @@ from meho_backplane.targets.ssrf_guard import (
 
 __all__ = [
     "CORPUS_ALLOWED_HOSTS_ENV",
+    "CORPUS_ANSWER_CALL_TIMEOUT_SECONDS",
+    "CORPUS_CALL_TIMEOUT_SECONDS",
     "READ_CALLER_HEADER",
     "CorpusAnswerError",
     "CorpusChunk",
@@ -151,6 +153,16 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+#: Limit for one search, read or status call to the docs add-on. A slow
+#: add-on gives :class:`CorpusUnavailable`.
+CORPUS_CALL_TIMEOUT_SECONDS: Final[float] = 10.0
+
+#: Limit for one answer call to the docs add-on. An answer runs a search and
+#: one or more model calls, so it takes longer than a search. Keep it below
+#: the read timeout of any proxy in front of the add-on, so that MEHO gives
+#: up first and answers with its own 503.
+CORPUS_ANSWER_CALL_TIMEOUT_SECONDS: Final[float] = 60.0
 
 
 class CorpusUnavailable(RuntimeError):  # noqa: N818 -- "Unavailable" reads better than "Error" in the 503 detail
@@ -870,7 +882,7 @@ async def search_corpus(
     POSTs a JSON search request to it carrying the deployment-configured
     corpus service credential (``settings.corpus_service_token``) — the
     caller's raw operator JWT is **never** forwarded (#290). The request is
-    bounded by ``settings.corpus_timeout_seconds`` across connect / read
+    bounded by :data:`CORPUS_CALL_TIMEOUT_SECONDS` across connect / read
     / write so a slow or hung corpus raises rather than blocking the
     event loop. *audience* (RFC 8707), when set, is forwarded as the
     requested resource indicator; the corpus may use it to bind the
@@ -934,7 +946,7 @@ async def search_corpus(
         payload["audience"] = resolved_audience
 
     headers = _corpus_auth_headers(settings)
-    timeout = httpx.Timeout(settings.corpus_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "POST",
@@ -1178,8 +1190,8 @@ async def ask_corpus(
     which a backend that refuses unknown request keys needs. Deliberately
     never sent: ``with_rerank`` (ranking policy belongs to the backend).
 
-    The request has its own bound, ``settings.corpus_answer_timeout_seconds``
-    (default 60): a grounded answer runs retrieval plus one or more model
+    The request has its own bound, :data:`CORPUS_ANSWER_CALL_TIMEOUT_SECONDS`
+    (60 s): a grounded answer runs retrieval plus one or more model
     calls, so the 10 s search bound would cut it off.
 
     Args:
@@ -1222,7 +1234,7 @@ async def ask_corpus(
         payload["audience"] = resolved_audience
 
     headers = _corpus_auth_headers(settings)
-    timeout = httpx.Timeout(settings.corpus_answer_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_ANSWER_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "POST",
@@ -1502,7 +1514,7 @@ async def read_corpus(
     posture: the dial is screened (``https`` + a public host,
     allowlist-aware), the deployment's corpus service credential is presented
     (the operator JWT is **never** forwarded), the request is bounded by
-    ``settings.corpus_timeout_seconds``, and the response body is never echoed.
+    :data:`CORPUS_CALL_TIMEOUT_SECONDS`, and the response body is never echoed.
 
     It POSTs ``{read_handle, mode, before, after}`` to *read_url*, plus
     ``cursor`` and ``filters`` only when given. The backend refuses unknown
@@ -1543,7 +1555,7 @@ async def read_corpus(
         payload["filters"] = dict(filters)
 
     headers = {**_corpus_auth_headers(settings), READ_CALLER_HEADER: caller}
-    timeout = httpx.Timeout(settings.corpus_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "POST",
@@ -1637,7 +1649,7 @@ async def corpus_status(
     credential (``settings.corpus_service_token``) — the caller's operator
     JWT is **never** forwarded (#290), the same downstream-credential
     contract as :func:`search_corpus`. Bounded by
-    ``settings.corpus_timeout_seconds``; every fail-closed branch
+    :data:`CORPUS_CALL_TIMEOUT_SECONDS`; every fail-closed branch
     collapses to one :class:`CorpusUnavailable` so the probe route never
     persists a partial / stale liveness snapshot.
 
@@ -1673,7 +1685,7 @@ async def corpus_status(
 
     params = {"audience": resolved_audience} if resolved_audience else None
     headers = _corpus_auth_headers(settings)
-    timeout = httpx.Timeout(settings.corpus_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "GET",

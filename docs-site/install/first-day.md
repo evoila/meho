@@ -2,9 +2,10 @@
 
 You have a running MEHO and a login. These pages take you to real work:
 
-1. **Register a target.** A target is a system MEHO manages, such as a
-   vCenter. Store its password through MEHO, with the CLI or the web
-   console. The write waits until a person approves it:
+1. **Add your first system.** Sign in to the web console and open **Get
+   started**. It leads you from the install checks to the first read:
+   [Add your first system in the web console](../guides/first-system-in-the-console.md).
+   You prefer the command line? See
    [Targets and secrets](../guides/targets-and-secrets.md#store-the-credential-through-meho).
 2. **Run a first operation:**
    [First operations](../guides/first-operations.md).

@@ -84,7 +84,7 @@ copy_storage_manifest() {
 
 # render_traefik_config: port 80 answers only with a redirect to 443
 # (ADR 0009). RKE2 passes these values to its own Traefik chart
-# (rke2-traefik 41.2.003 in RKE2 v1.37.1), which turns them into
+# (rke2-traefik 43.1.1 in RKE2 v1.37.4), which turns them into
 # --entryPoints.web.http.redirections.entryPoint.* arguments of Traefik.
 # A HelmChartConfig must have the name and namespace of RKE2's HelmChart
 # (https://docs.rke2.io/helm).

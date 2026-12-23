@@ -111,7 +111,7 @@ func renderHTTPStatus(cmd *cobra.Command, backplaneURL string, statusCode int, b
 				backplaneURL)),
 			jsonOut)
 	case http.StatusForbidden:
-		return output.RenderError(cmd.ErrOrStderr(), output.InsufficientRole(detail), jsonOut)
+		return output.RenderError(cmd.ErrOrStderr(), output.InsufficientRole(detail).WithRefusal(http.StatusForbidden, string(body)), jsonOut)
 	default:
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected(fmt.Sprintf("HTTP %d: %s", statusCode, detail)), jsonOut)

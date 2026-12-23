@@ -3,8 +3,8 @@
 
 """The two "high risk" buttons of the target edit window.
 
-``POST /ui/connectors/{name}/high-risk/mark`` asks to set the mark, and
-``POST /ui/connectors/{name}/high-risk/unmark`` asks to take it off, with a
+``POST /ui/connectors/target/{name}/high-risk/mark`` asks to set the mark, and
+``POST /ui/connectors/target/{name}/high-risk/unmark`` asks to take it off, with a
 written reason. Each makes the same operation call as the command line and
 MCP: a preview first, then ``targets.mark_high_risk`` or
 ``targets.unmark_high_risk`` with the hash of that preview
@@ -45,10 +45,10 @@ from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID
 from meho_backplane.db.engine import get_session
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.connectors.operator import (
-    lift_operator_from_session,
     resolve_human_admin_or_403,
 )
 from meho_backplane.ui.templating import get_templates
@@ -66,7 +66,7 @@ async def _admin_or_platform_admin(request: Request) -> Operator:
     Admin gets through here too: the policy gate refuses the call, and the
     answer says in one sentence who may ask.
     """
-    operator = await lift_operator_from_session(await require_ui_session(request))
+    operator = await ui_roles.lift_ui_operator(await require_ui_session(request))
     if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -152,7 +152,7 @@ async def _mark_handler(
     operator: Operator = _require_admin_dep,
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
-    """``POST /ui/connectors/{name}/high-risk/mark`` -- ask to set the mark."""
+    """``POST /ui/connectors/target/{name}/high-risk/mark`` -- ask to set the mark."""
     return await _ask(
         request,
         session_ctx,
@@ -174,7 +174,7 @@ async def _unmark_handler(
     operator: Operator = _require_admin_or_platform_admin_dep,
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
-    """``POST /ui/connectors/{name}/high-risk/unmark`` -- ask to take the mark off."""
+    """``POST /ui/connectors/target/{name}/high-risk/unmark`` -- ask to take the mark off."""
     return await _ask(
         request,
         session_ctx,
@@ -191,14 +191,14 @@ def build_high_risk_router() -> APIRouter:
     """The router of the two buttons. Three path parts, so no target page path matches them."""
     router = APIRouter(tags=["ui-connectors"])
     router.add_api_route(
-        "/ui/connectors/{name}/high-risk/mark",
+        "/ui/connectors/target/{name}/high-risk/mark",
         _mark_handler,
         methods=["POST"],
         name="ui_connectors_high_risk_mark",
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}/high-risk/unmark",
+        "/ui/connectors/target/{name}/high-risk/unmark",
         _unmark_handler,
         methods=["POST"],
         name="ui_connectors_high_risk_unmark",

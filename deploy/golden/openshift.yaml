@@ -25,7 +25,7 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Admit tcp/<service.port> (default 6379) only from the backplane Pods.
+    # Admit tcp/6379 only from the backplane Pods.
     # The backplane carries `app.kubernetes.io/name: meho` (the umbrella
     # chart's `meho.selectorLabels`) — `networkPolicy.backplanePodLabels`
     # holds those labels so the selectors line up. `.Release.Name` scopes
@@ -37,8 +37,12 @@ spec:
               app.kubernetes.io/name: meho
               app.kubernetes.io/instance: golden
       ports:
+        # Kubernetes checks the policy against the Pod port, not the Service
+        # port. Valkey always listens on 6379; `service.port` only changes
+        # the Service's front port.
         - port: 6379
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -104,7 +108,9 @@ spec:
     # Pods the subchart renders. Egress is conditional on
     # `broadcast.enabled` — when the operator points at an external
     # endpoint the rule disappears and no in-cluster port-6379 traffic
-    # is permitted.
+    # is permitted. The port is the Pod port (Valkey always listens on 6379),
+    # not `broadcast.service.port`: the policy is checked after the Service
+    # forwards the connection to the Pod.
     - to:
         - podSelector:
             matchLabels:
@@ -129,6 +135,7 @@ spec:
           protocol: UDP
         - port: 5353
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/serviceaccount.yaml
 apiVersion: v1
@@ -142,6 +149,7 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
+
 ---
 # Source: meho-chart/charts/broadcast/templates/secret.yaml
 apiVersion: v1
@@ -158,6 +166,7 @@ metadata:
 type: Opaque
 data:
   requirepass: "<random>"
+
 ---
 # Source: meho-chart/templates/metrics-auth-secret.yaml
 apiVersion: v1
@@ -173,6 +182,7 @@ metadata:
 type: Opaque
 data:
   token: "<random>"
+
 ---
 # Source: meho-chart/charts/broadcast/templates/configmap.yaml
 apiVersion: v1
@@ -219,6 +229,7 @@ data:
     save ""
     appendonly no
     maxmemory-policy allkeys-lru
+
 ---
 # Source: meho-chart/templates/configmap.yaml
 apiVersion: v1
@@ -272,8 +283,6 @@ data:
   # (`503 ui_oauth_not_configured`) without touching `/api/*` or the CLI's
   # `KEYCLOAK_CLI_CLIENT_ID` device-code flow.
   UI_KEYCLOAK_CLIENT_ID: ""
-  KEYCLOAK_JWKS_CACHE_TTL_SECONDS: "300"
-  KEYCLOAK_JWT_LEEWAY_SECONDS: "30"
   # Emitted only for a Vault-backend install (Initiative #2227). A
   # GCP-native (`config.credentialBackend: gsm`) deploy leaves
   # `config.vaultAddr` empty and runs no Vault, so the key is omitted
@@ -282,7 +291,6 @@ data:
   VAULT_ADDR: "https://vault.test"
   VAULT_OIDC_ROLE: "meho-mcp"
   VAULT_OIDC_MOUNT_PATH: "jwt"
-  VAULT_TIMEOUT_SECONDS: "10.0"
   # Credential backend surface (Initiative #2227). `CREDENTIAL_BACKEND`
   # names the store a schemeless target `secret_ref` and the
   # `/api/v1/health` federation proof resolve through (`vault` default,
@@ -429,30 +437,13 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
-  # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
-  # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that
-  # sets neither the resolved audience is empty and every /mcp request
-  # 401s with no signal. These keys are only emitted when an effective
-  # value resolves — explicit `config.backplaneUrl` / `config.mcpResourceUri`,
-  # or derived from the Ingress host for the common ingress-fronted
-  # deploy (see `meho.backplaneUrl` / `meho.mcpResourceUri` helpers).
-  # #2394 — when nothing resolves we `fail` at render time (mirroring the
-  # eso/agent guards in externalsecrets.yaml + _helpers.tpl) instead of
-  # emitting an empty audience and letting the pod crash-loop at startup on
-  # `audience_not_configured` (`_assert_mcp_resource_uri_configured` in
-  # main.py). The guard fires only on the ingress-less, nothing-set path —
-  # the ingress-derived default and explicit-value installs both resolve a
-  # non-empty URI and render unchanged. There is deliberately no
-  # `allowNoMcpResourceUri` escape hatch: an operator who wants a
-  # bring-up before ingress/DNS exists sets a placeholder
-  # `config.backplaneUrl` (the documented workaround), which keeps /mcp
-  # per-request fail-closed without a new chart tunable.
+  # The public address of the backplane (#633, #2394): `config.backplaneUrl`,
+  # or made from the Ingress host (see the `meho.backplaneUrl` helper). MEHO
+  # makes the MCP audience from it: a token at /mcp must carry
+  # `aud == ${BACKPLANE_URL}/mcp`. With no address the audience is empty and
+  # the backplane does not start, so the render stops here. For a bring-up
+  # before ingress and DNS exist, set a placeholder `config.backplaneUrl`.
   BACKPLANE_URL: "https://meho.test"
-  MCP_RESOURCE_URI: "https://meho.test/mcp"
-  # #3997 — most output tokens the agent asks the model for in one answer.
-  # Rendered always; it only matters when the agent runtime is in use.
-  AGENT_MAX_OUTPUT_TOKENS: "4096"
   # G5.2-T1 (#623) — memory layer knobs. `userDefaultTtlDays` is consumed
   # by G5.2-T2 (#624) on `POST /api/v1/memory`; `expiryTickIntervalSeconds`
   # + `expiryEnabled` gate the in-process memory-expiry sweeper started
@@ -488,6 +479,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/charts/broadcast/templates/service.yaml
 apiVersion: v1
@@ -511,6 +503,7 @@ spec:
   selector:
     app.kubernetes.io/name: broadcast
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/templates/service.yaml
 apiVersion: v1
@@ -533,6 +526,7 @@ spec:
   selector:
     app.kubernetes.io/name: meho
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/broadcast/templates/deployment.yaml
 apiVersion: apps/v1
@@ -658,6 +652,7 @@ spec:
             name: golden-broadcast-config
         - name: data
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/deployment.yaml
 apiVersion: apps/v1
@@ -697,7 +692,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: e8be99c288e480e5e0c0220929906890db3853cdb4bf02691530882cd9b8b4ee
+        checksum/config: 553b8c29ca5d3de7b1e843943d76c502e17baf0bd65bdd26b6d5488b286e51c9
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -869,6 +864,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/ingress.yaml
 apiVersion: networking.k8s.io/v1
@@ -954,8 +950,6 @@ data:
   # (`503 ui_oauth_not_configured`) without touching `/api/*` or the CLI's
   # `KEYCLOAK_CLI_CLIENT_ID` device-code flow.
   UI_KEYCLOAK_CLIENT_ID: ""
-  KEYCLOAK_JWKS_CACHE_TTL_SECONDS: "300"
-  KEYCLOAK_JWT_LEEWAY_SECONDS: "30"
   # Emitted only for a Vault-backend install (Initiative #2227). A
   # GCP-native (`config.credentialBackend: gsm`) deploy leaves
   # `config.vaultAddr` empty and runs no Vault, so the key is omitted
@@ -964,7 +958,6 @@ data:
   VAULT_ADDR: "https://vault.test"
   VAULT_OIDC_ROLE: "meho-mcp"
   VAULT_OIDC_MOUNT_PATH: "jwt"
-  VAULT_TIMEOUT_SECONDS: "10.0"
   # Credential backend surface (Initiative #2227). `CREDENTIAL_BACKEND`
   # names the store a schemeless target `secret_ref` and the
   # `/api/v1/health` federation proof resolve through (`vault` default,
@@ -1111,30 +1104,13 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
-  # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
-  # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that
-  # sets neither the resolved audience is empty and every /mcp request
-  # 401s with no signal. These keys are only emitted when an effective
-  # value resolves — explicit `config.backplaneUrl` / `config.mcpResourceUri`,
-  # or derived from the Ingress host for the common ingress-fronted
-  # deploy (see `meho.backplaneUrl` / `meho.mcpResourceUri` helpers).
-  # #2394 — when nothing resolves we `fail` at render time (mirroring the
-  # eso/agent guards in externalsecrets.yaml + _helpers.tpl) instead of
-  # emitting an empty audience and letting the pod crash-loop at startup on
-  # `audience_not_configured` (`_assert_mcp_resource_uri_configured` in
-  # main.py). The guard fires only on the ingress-less, nothing-set path —
-  # the ingress-derived default and explicit-value installs both resolve a
-  # non-empty URI and render unchanged. There is deliberately no
-  # `allowNoMcpResourceUri` escape hatch: an operator who wants a
-  # bring-up before ingress/DNS exists sets a placeholder
-  # `config.backplaneUrl` (the documented workaround), which keeps /mcp
-  # per-request fail-closed without a new chart tunable.
+  # The public address of the backplane (#633, #2394): `config.backplaneUrl`,
+  # or made from the Ingress host (see the `meho.backplaneUrl` helper). MEHO
+  # makes the MCP audience from it: a token at /mcp must carry
+  # `aud == ${BACKPLANE_URL}/mcp`. With no address the audience is empty and
+  # the backplane does not start, so the render stops here. For a bring-up
+  # before ingress and DNS exist, set a placeholder `config.backplaneUrl`.
   BACKPLANE_URL: "https://meho.test"
-  MCP_RESOURCE_URI: "https://meho.test/mcp"
-  # #3997 — most output tokens the agent asks the model for in one answer.
-  # Rendered always; it only matters when the agent runtime is in use.
-  AGENT_MAX_OUTPUT_TOKENS: "4096"
   # G5.2-T1 (#623) — memory layer knobs. `userDefaultTtlDays` is consumed
   # by G5.2-T2 (#624) on `POST /api/v1/memory`; `expiryTickIntervalSeconds`
   # + `expiryEnabled` gate the in-process memory-expiry sweeper started
@@ -1170,6 +1146,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/templates/tests/test-pgvector.yaml
 apiVersion: v1
@@ -1271,6 +1248,7 @@ spec:
         capabilities:
           drop:
             - ALL
+
 ---
 # Source: meho-chart/templates/migration-job.yaml
 apiVersion: batch/v1
@@ -1427,3 +1405,4 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+

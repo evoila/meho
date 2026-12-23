@@ -72,9 +72,11 @@
 # GitHub-hosted unit shards: unit test shards 1-3 of a pull request can run
 # on GitHub-hosted `ubuntu-latest` runners, in the job
 # `python-unit-shard-hosted`, when a person sets the repository variable
-# MEHO_CI_PR_HOSTED to `on`. That job names no secret, like the second-site
-# job. The merge queue, the nightly run, a fork and a re-run keep today's
-# pool. See `docs/codebase/devops.md`, "GitHub-hosted unit shards".
+# MEHO_CI_PR_HOSTED to `on` and at most 3 jobs wait for a GitHub-hosted runner
+# in the open-run job lists the runner-site pick already read. That job names
+# no secret, like the second-site job. The merge queue, the nightly run, a
+# fork and a re-run keep today's pool. See `docs/codebase/devops.md`,
+# "GitHub-hosted unit shards".
 #
 # Docs-only fast path (#3252): the `changes` detector also classifies a PR
 # whose diff is PURELY documentation (every path under `docs/` or ending in
@@ -369,8 +371,10 @@ jobs:
     #                runners, else empty. Only on a pull request from this
     #                repository that runs all six shards, on the first
     #                attempt, when the repository variable MEHO_CI_PR_HOSTED
-    #                is `on`. Every doubt gives empty (today's pool). The
-    #                step `pr-hosted` decides.
+    #                is `on` and at most 3 jobs wait for a GitHub-hosted
+    #                runner in the job lists `second-site` already read (zero
+    #                extra API reads). Every doubt gives empty (today's pool).
+    #                The step `pr-hosted` decides.
     #
     # No fork-PR guard (#4835): this job runs on a GitHub-hosted runner, with
     # a read-only token and no secret, so a fork pull request may run it. The
@@ -774,9 +778,12 @@ jobs:
           SINGLE_CONNECTOR: ${{ steps.detect.outputs.single_connector }}
           # The same value as the job output `test_map` above.
           TEST_MAP: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
+          HOSTED_WAITING_FILE: ${{ runner.temp }}/pr-hosted-waiting.txt
         run: bash scripts/ci/pick_second_site.sh
       - name: Pick the runners for unit shards 1-3
-        # The script checks every rule and writes one notice that says why. A
+        # The script checks every rule (including that at most 3 jobs wait for
+        # a GitHub-hosted runner in the job lists `second-site` already read,
+        # with zero extra API reads) and writes one notice that says why. A
         # failure or a timeout here leaves the output empty, which means
         # today's pool, so this step can never fail or hold up the job.
         id: pr-hosted
@@ -792,6 +799,7 @@ jobs:
           SINGLE_CONNECTOR: ${{ steps.detect.outputs.single_connector }}
           # The same value as the job output `test_map` above.
           TEST_MAP: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
+          HOSTED_WAITING_FILE: ${{ runner.temp }}/pr-hosted-waiting.txt
         run: bash scripts/ci/pick_pr_hosted.sh
 
   # ---------------------------------------------------------------------------
@@ -2244,7 +2252,9 @@ jobs:
     name: Python unit shard ${{ matrix.shard }}/6
     # GitHub-hosted unit shards. Unit shards 1-3 of a pull request, when the
     # `changes` job says `pr_hosted=on`: a person set the repository variable
-    # MEHO_CI_PR_HOSTED to `on`, and the run runs all six shards. Which
+    # MEHO_CI_PR_HOSTED to `on`, at most 3 jobs wait for a GitHub-hosted
+    # runner in the open-run job lists the site pick read, and the run runs
+    # all six shards. Which
     # shards then wait for our heavy runners (python-unit-shard):
     # - second site off: shards 4-6; this job runs shards 1-3;
     # - second site on: shards 1 and 4; this job runs shards 2-3, and the

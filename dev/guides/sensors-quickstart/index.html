@@ -4000,6 +4000,10 @@ sensor. Fix the credential, then resume the sensor. A sensor that reads <code>cr
 reasons stays <code>active</code>. To remove a sensor and its history, delete it:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>sensor<span class="w"> </span>delete<span class="w"> </span>&lt;uuid&gt;
 </code></pre></div>
+<p>The delete runs at once. The audit log keeps the settings of the deleted
+sensor (not its results), so you can look them up and create it again:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>audit<span class="w"> </span>query<span class="w"> </span>--op-id<span class="w"> </span>sensor.delete<span class="w"> </span>--since<span class="w"> </span>7d<span class="w"> </span>--json
+</code></pre></div>
 <h2 id="step-3-compose-a-dashboard">Step 3 — compose a dashboard<a class="headerlink" href="#step-3-compose-a-dashboard" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>dashboard<span class="w"> </span>create<span class="w"> </span>--name<span class="w"> </span>estate-health<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--description<span class="w"> </span><span class="s2">"Lab estate, rollup of the deterministic checks"</span><span class="w"> </span><span class="se">\</span>

@@ -49,6 +49,7 @@ from meho_backplane.connectors.log_read import (
     redact_entries,
     take_page,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -204,6 +205,9 @@ _LOGS_READ_OP = KubernetesOp(
     changes_rights=False,
     caller_address=False,
 )
+
+# A container writes its own log lines.
+register_untrusted_text_fields(OP_ID, ("line",))
 
 #: Collected by :func:`~meho_backplane.connectors.kubernetes.ops.collect_ops`.
 OPS: tuple[KubernetesOp, ...] = (_LOGS_READ_OP,)

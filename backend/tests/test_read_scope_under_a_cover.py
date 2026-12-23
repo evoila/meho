@@ -64,7 +64,6 @@ from tests.test_policy_switch_cells import (
     _register,
 )
 from tests.test_policy_switch_cells_routes import (
-    _MCP_RESOURCE,
     _RUN,
     _TARGET,
     _body,
@@ -83,7 +82,7 @@ _OTHER_TENANT = uuid.UUID("00000000-0000-0000-0000-00000000e2b1")
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     start(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     get_settings.cache_clear()
     add_connector(_PRODUCT["product"], _PRODUCT["version"], _PRODUCT["impl_id"])
     yield

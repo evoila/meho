@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Tests for Alembic migration ``0216_add_audit_log_topology_refresh_index``.
+"""Tests for Alembic migration ``0217_add_audit_log_topology_refresh_index``.
 
 * The upgrade adds one partial index on ``audit_log``, for the topology
   refresh rows only. No column changes.
@@ -26,15 +26,15 @@ from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.settings import get_settings
 
-_REVISION = "0216"
-_DOWN_REVISION = "0215"
+_REVISION = "0217"
+_DOWN_REVISION = "0216"
 _INDEX = "audit_log_topology_refresh_idx"
 
 
 @pytest.fixture
 def alembic_cfg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[Config, str]]:
     """Pin env, reset caches, return an Alembic config + sync URL."""
-    db_path = tmp_path / "migration_0216.db"
+    db_path = tmp_path / "migration_0217.db"
     async_url = f"sqlite+aiosqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", async_url)
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")

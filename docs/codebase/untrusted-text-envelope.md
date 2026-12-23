@@ -167,8 +167,53 @@ decision and its reasons:
   it in the record's metadata (`SOURCE_KEY_METADATA`).
 * **Dict keys** under a declared field stay unwrapped, with any marker
   rewritten. The keys of `counts` are row values, so they are wrapped.
+* **Numbers stay plain.** A number written as text (`"1766400000000000000"`,
+  `"0.25"`, `"NaN"`) holds no words, so it gets no envelope, also under a
+  declared field. A Loki log line comes as `[time, line]`, and the next page
+  starts at a time from this one. A run of more than 30 digits is wrapped.
 
-Tests: `backend/tests/test_untrusted_fields.py`.
+### What is declared
+
+| Operations | Wrapped | Stays plain |
+|---|---|---|
+| `k8s.event.list` | `message` | object names, `reason` |
+| `k8s.logs`, `k8s.logs.read` | each log line | pod, container, times, `continuation` |
+| `k8s.pod.info`, `k8s.deployment.info`, `k8s.job.info` | `message` of a container or a condition | names, images, `reason` |
+| `k8s.configmap.info` | annotation values | annotation keys, labels, `data` |
+| `k8s.cr.list`, `k8s.cr.info` | annotation values, `spec_excerpt`, `status_excerpt`, every value under `fields` | name, `uid`, `resource_version`, labels |
+| `linux.journal.tail`, `linux.logs.read` | the message or line, `warning` | `unit`, times, `continuation` |
+| `linux.log.tail`, `linux.file.read` | each log line, the file `content` | `path` |
+| `loki.query`, `loki.query_range`, `loki.get` | log lines and the extra fields of a line; `pattern` of `/patterns` | times, metric values, the labels under `stream` |
+| `gh.composite.issue_search`, `issue_view`, `project_view`, `pr_status_summary`, `sub_issue_add`, `sub_issue_move` | titles, texts, comments, reviews, check output, verbatim parent issue | numbers, node ids, SHAs, links, logins, label and branch names |
+| the ingested GitHub operations for issues, pull requests, reviews and comments (`connectors/github/free_text.py`) | the same | the same |
+
+Not declared yet: the output of a command (`k8s.exec`, `linux.script.run`,
+`linux.script.run_as_root`), ConfigMap `data`, GitHub commits and file
+patches, `gh.composite.project_view` `items[].field_values` (which mixes
+single-select option names with text fields), the free text of the other
+connectors, and an ingested Kubernetes API. A Loki query with a parser
+(`| json`) can turn a part of a log line into a label; labels stay plain,
+because the next selector needs them. The rule and `data_notice` still cover
+all of these.
+
+### The conformance test
+
+`backend/tests/cross/test_untrusted_text_conformance.py` runs in CI:
+
+* Every declared operation has a case there. Its answer holds an injection
+  text with forged markers and has the shape of the operation's response
+  schema. The test reads it inline, as a summary with sample rows, with
+  `result_query` (page, query, `path`) and as an error. Each declared text is
+  in one envelope, every other value is unchanged, the stored record is
+  plain, and another tenant cannot read it.
+* A field of a Kubernetes, Linux, Loki or GitHub operation with a free-text
+  name (`message`, `body`, `title`, `line`, `annotations` and others) must be
+  declared, or listed in the test with the reason.
+
+So a new declaration fails CI until it has a case, and a new free-text field
+fails until somebody decides about it.
+
+Tests of the mechanism: `backend/tests/test_untrusted_fields.py`.
 
 ## Structured answers (`data_notice`)
 

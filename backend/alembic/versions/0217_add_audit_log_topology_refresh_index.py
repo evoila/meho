@@ -3,8 +3,8 @@
 
 """Index the topology refresh rows of ``audit_log``.
 
-Revision ID: 0216
-Revises: 0215
+Revision ID: 0217
+Revises: 0216
 Create Date: 2026-12-22
 
 Why
@@ -40,8 +40,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0216"
-down_revision: str | None = "0215"
+revision: str = "0217"
+down_revision: str | None = "0216"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

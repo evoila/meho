@@ -2523,7 +2523,7 @@ view that polls. `?node=<id>` (at most 100) and `?group=<target id>` or
   no discovery for the product, or the estate-graph switch holds it) or
   `removed`. The source is the audit row of the refresh; its `target_read`
   says whether MEHO asked the target. The newest row per target comes from the
-  partial index `audit_log_topology_refresh_idx` (migration `0216`).
+  partial index `audit_log_topology_refresh_idx` (migration `0217`).
   `last_seen` cannot answer this, because a normal read moves it too. MEHO
   does not store why a scheduled refresh failed: such a target turns `stale`.
 - **Sensor gaps:** sensors with no answer, late, skipped, paused, and

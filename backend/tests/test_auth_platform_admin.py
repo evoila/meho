@@ -18,7 +18,6 @@ Coverage matrix (per acceptance criteria):
   ``tenant_admin`` role).
 * A malformed ``platform_admin`` value (a number, an unrecognised string)
   → ``False`` with a structured-log warning (no exception).
-* A custom ``JWT_PLATFORM_ADMIN_CLAIM_NAME`` env-var shifts the lookup.
 * The optional realm-role source ``JWT_PLATFORM_ADMIN_ROLE_NAME``: inert
   when unset (boolean claim only), OR-combined with the boolean claim
   when set, exact-match on ``realm_access.roles``, fail-closed +
@@ -86,7 +85,6 @@ def _mint(
     *,
     platform_admin: Any = None,
     principal_kind: str | None = None,
-    claim_name: str = "platform_admin",
     realm_access: Any = _UNSET,
 ) -> str:
     """Mint a signed JWT, optionally carrying ``platform_admin`` / ``principal_kind``.
@@ -110,7 +108,7 @@ def _mint(
             "tenant_role": "operator",
         }
         if platform_admin is not None:
-            payload[claim_name] = platform_admin
+            payload["platform_admin"] = platform_admin
         if principal_kind is not None:
             payload["principal_kind"] = principal_kind
         if realm_access is not _UNSET:
@@ -221,26 +219,6 @@ def test_malformed_claim_value_defaults_to_false(
     out, _ = capfd.readouterr()
     assert "malformed_platform_admin_claim" in out, (
         f"Expected 'malformed_platform_admin_claim' in structlog stdout; got: {out!r}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Custom claim name via env var
-# ---------------------------------------------------------------------------
-
-
-def test_custom_claim_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_PLATFORM_ADMIN_CLAIM_NAME`` renames the claim the extractor reads."""
-    monkeypatch.setenv("JWT_PLATFORM_ADMIN_CLAIM_NAME", "is_platform_admin")
-    get_settings.cache_clear()
-    clear_jwks_cache()
-    assert (
-        _resolve(
-            _make_key("kid-custom"),
-            platform_admin=True,
-            claim_name="is_platform_admin",
-        )
-        is True
     )
 
 

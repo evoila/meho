@@ -76,8 +76,8 @@ _PRIVATE_RULES = WebhookRules(
 
 _PRODUCTS = pytest.mark.parametrize(
     ("provider", "url"),
-    [("slack", _SLACK), ("teams", _TEAMS), ("mattermost", _MM)],
-    ids=["slack", "teams", "mattermost"],
+    [("slack", _SLACK), ("teams_workflows", _TEAMS), ("mattermost", _MM)],
+    ids=["slack", "teams_workflows", "mattermost"],
 )
 
 
@@ -157,8 +157,8 @@ def test_a_good_address_passes_and_repr_hides_it(provider: str, url: str) -> Non
 @pytest.mark.parametrize(
     ("provider", "url"),
     [
-        ("teams", _TEAMS.replace(":443", "")),
-        ("teams", _TEAMS.replace("/cu/20", "")),
+        ("teams_workflows", _TEAMS.replace(":443", "")),
+        ("teams_workflows", _TEAMS.replace("/cu/20", "")),
         ("mattermost", f"https://{_MM_HOST}/hooks/{_MM_KEY}"),
         ("mattermost", f"https://{_MM_HOST}/team/chat/hooks/{_MM_KEY}"),
     ],
@@ -188,14 +188,14 @@ def test_other_forms_the_products_make_pass(provider: str, url: str) -> None:
         ("slack", _SLACK + "?x=1"),
         ("slack", _SLACK + "#x"),
         ("slack", _MM),
-        ("teams", _TEAMS.partition("?")[0]),
-        ("teams", _TEAMS.replace(f"&sig={_TEAMS_KEY}", "")),
-        ("teams", _TEAMS.replace(_TEAMS_KEY, "")),
-        ("teams", _TEAMS + "&sig=second"),
-        ("teams", _TEAMS + "&next=1"),
-        ("teams", _TEAMS.replace(":443", ":444")),
-        ("teams", _TEAMS.replace("powerplatform.com", "powerplatform.example.com")),
-        ("teams", _TEAMS.replace("/invoke", "/invoke/more")),
+        ("teams_workflows", _TEAMS.partition("?")[0]),
+        ("teams_workflows", _TEAMS.replace(f"&sig={_TEAMS_KEY}", "")),
+        ("teams_workflows", _TEAMS.replace(_TEAMS_KEY, "")),
+        ("teams_workflows", _TEAMS + "&sig=second"),
+        ("teams_workflows", _TEAMS + "&next=1"),
+        ("teams_workflows", _TEAMS.replace(":443", ":444")),
+        ("teams_workflows", _TEAMS.replace("powerplatform.com", "powerplatform.example.com")),
+        ("teams_workflows", _TEAMS.replace("/invoke", "/invoke/more")),
         ("mattermost", f"https://{_MM_HOST}/hooks/{_MM_KEY[:-1]}"),
         ("mattermost", f"https://{_MM_HOST}/hooks/{_MM_KEY}/more"),
         ("mattermost", f"https://{_MM_HOST}/../hooks/{_MM_KEY}"),
@@ -226,7 +226,7 @@ def test_there_is_no_generic_webhook(provider: Any) -> None:
 
 
 @_USES
-@pytest.mark.parametrize("provider", ["teams", "mattermost"])
+@pytest.mark.parametrize("provider", ["teams_workflows", "mattermost"])
 @pytest.mark.parametrize(
     "host",
     [
@@ -359,7 +359,7 @@ async def test_the_approval_of_one_tenant_does_not_count_for_another(use: _Use, 
 async def test_an_opened_private_range_admits_mattermost_only(dns: _Dns) -> None:
     dns.answers = {_MM_HOST: [_PRIVATE], "hooks.slack.com": [_PRIVATE], _TEAMS_HOST: [_PRIVATE]}
     await check_webhook("mattermost", _MM, _PRIVATE_RULES)
-    for provider, url in (("slack", _SLACK), ("teams", _TEAMS)):
+    for provider, url in (("slack", _SLACK), ("teams_workflows", _TEAMS)):
         with pytest.raises(WebhookRefusedError) as info:
             await check_webhook(provider, url, _PRIVATE_RULES)
         _refused(info, "private_address")
@@ -638,7 +638,7 @@ def test_a_refused_field_of_a_request_body_does_not_repeat_the_address() -> None
         @field_validator("url")
         @classmethod
         def _check(cls, value: str) -> str:
-            return parse_webhook_url("teams", value).url
+            return parse_webhook_url("teams_workflows", value).url
 
     with pytest.raises(ValidationError) as info:
         _Body(url=_SLACK)

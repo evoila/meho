@@ -3,10 +3,9 @@
 
 """Chart-render assertions for the MCP audience defaults (G0.8-T4, #633).
 
-The Helm chart must derive ``BACKPLANE_URL`` / ``MCP_RESOURCE_URI`` from
-the Ingress host when the operator sets neither, so the documented
-``${BACKPLANE_URL}/mcp`` default actually materialises for the common
-ingress-fronted deploy. Without it the resolved MCP audience is empty
+The Helm chart must derive ``BACKPLANE_URL`` from the Ingress host when the
+operator does not set it. MEHO makes the MCP audience from it:
+``${BACKPLANE_URL}/mcp``. Without it the resolved MCP audience is empty
 and every ``/mcp`` request 401s — the consumer dogfood signal this Task
 fixes.
 
@@ -86,33 +85,47 @@ def _render(*extra: str) -> str:
     return result.stdout
 
 
-def test_mcp_resource_uri_derived_from_ingress_host_when_unset() -> None:
-    """No MCP-specific values set → both env vars derived from the Ingress."""
+def test_backplane_url_derived_from_ingress_host_when_unset() -> None:
+    """No address set → ``BACKPLANE_URL`` comes from the Ingress host."""
     rendered = _render()
-    assert 'MCP_RESOURCE_URI: "https://meho.test/mcp"' in rendered
     assert 'BACKPLANE_URL: "https://meho.test"' in rendered
+    assert "MCP_RESOURCE_URI" not in rendered
 
 
 def test_explicit_backplane_url_overrides_ingress_derivation() -> None:
-    """``config.backplaneUrl`` wins; the MCP URI derives from it."""
-    rendered = _render("--set", "config.backplaneUrl=https://meho.example.com")
+    """``config.backplaneUrl`` wins over the Ingress host."""
+    rendered = _render("--set", "config.backplaneUrl=https://meho.example.com/")
     assert 'BACKPLANE_URL: "https://meho.example.com"' in rendered
-    assert 'MCP_RESOURCE_URI: "https://meho.example.com/mcp"' in rendered
+    assert "MCP_RESOURCE_URI" not in rendered
 
 
-def test_explicit_mcp_resource_uri_overrides_derivation() -> None:
-    """``config.mcpResourceUri`` is emitted verbatim for non-default mounts."""
-    rendered = _render("--set", "config.mcpResourceUri=https://meho.test/api/mcp")
-    assert 'MCP_RESOURCE_URI: "https://meho.test/api/mcp"' in rendered
+def test_the_old_mcp_resource_uri_key_is_refused() -> None:
+    """``config.mcpResourceUri`` is gone: a values file that still sets it does not render."""
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "test",
+            str(_CHART_DIR),
+            *_BASE_OVERRIDES,
+            "--set",
+            "config.mcpResourceUri=https://meho.test/mcp",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "mcpResourceUri" in result.stderr
+    assert "additional propert" in result.stderr.lower()
 
 
 def test_render_fails_when_ingress_disabled_and_nothing_set() -> None:
     """No Ingress + nothing set → ``helm template`` refuses to render (#2394).
 
-    With no Ingress host and no ``config.backplaneUrl`` or
-    ``config.mcpResourceUri``, the MCP audience would be empty. The chart
-    stops at render time with a message that names the three ways to fix
-    it. Before that guard, the pod started and then crash-looped on the
+    With no Ingress host and no ``config.backplaneUrl``, the MCP audience
+    would be empty. The chart stops at render time with a message that
+    names the two ways to fix it. Before that guard, the pod started and then crash-looped on the
     backend startup check.
     """
     result = subprocess.run(
@@ -130,6 +143,6 @@ def test_render_fails_when_ingress_disabled_and_nothing_set() -> None:
         check=False,
     )
     assert result.returncode != 0
-    assert "MCP resource URI is unresolvable" in result.stderr
-    for fix in ("config.backplaneUrl", "config.mcpResourceUri", "ingress.host"):
+    assert "BACKPLANE_URL is unresolvable" in result.stderr
+    for fix in ("config.backplaneUrl", "ingress.host"):
         assert fix in result.stderr

@@ -25,8 +25,7 @@ Two answers for one person (:class:`Rights`):
   such a person is not counted.
 
 MEHO reads each value in two ways (:class:`Own`). The wide way takes an
-attribute named ``platform_admin`` or the name in
-``JWT_PLATFORM_ADMIN_CLAIM_NAME``, in any letter case. The login way takes
+attribute named ``platform_admin`` in any letter case. The login way takes
 only the attribute that MEHO's login reads: ``platform_admin``, in exactly
 this letter case, and takes its value as ``true`` only when it is ``true`` in
 any letter case with no white space around it. The wide way also takes a

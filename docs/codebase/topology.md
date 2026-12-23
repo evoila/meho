@@ -1174,9 +1174,14 @@ that opens everything gets each live node exactly once.
   they are. The `belongs-to` edges that the nesting shows are not listed.
 - **Fields:** only those of the models in `topology/expand.py`. `properties`
   never leave.
-- **Errors:** 404 for a group or node that is not live in this tenant (another
-  tenant's looks the same), 422 for wrong parameters, 503 when the database
-  cannot answer.
+- **Who sees what:** the bound view of the targets and the read scope of a
+  service login both apply. A hidden target, a hidden *Unassigned* group, or a
+  node inside either gets 404 (same as missing or another tenant). Edges whose
+  other end is hidden are left out before counting and truncation, so hidden
+  groups never appear in `edges`, `edges_total_count`, or `other_nodes`.
+- **Errors:** 404 for a group or node that is not live or not visible in this
+  tenant (another tenant's looks the same), 422 for wrong parameters, 503 when
+  the database cannot answer or no target view is bound.
 
 All reads of one page see one database snapshot; two pages may not.
 

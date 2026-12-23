@@ -26,6 +26,14 @@ place, at any depth. An edge that the tree already shows (a node inside its pare
 is not listed. Edges of nodes deeper inside a listed node are not listed
 either: they come when that node is opened.
 
+**Who sees what.** Only groups the caller may see can be opened: the bound
+view of the targets (:mod:`~meho_backplane.targets.caller_view`) and the read
+scope of a service login both apply. A hidden target, a hidden *Unassigned*
+group, or a node inside either answers :class:`PlaceNotFoundError`, identical
+to a missing or cross-tenant place. Edges whose other end is in a hidden group
+are left out before counting and truncation, so hidden groups never appear in
+``edges``, ``edges_total_count``, or ``other_nodes``.
+
 **Fields.** The models below are the full list of what leaves MEHO. The
 ``properties`` of a node or an edge are never read into an answer.
 
@@ -38,19 +46,23 @@ import hashlib
 import json
 import uuid
 from bisect import bisect_right
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 import sqlalchemy as sa
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm.util import AliasedClass
 
+from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import GraphEdge, GraphNode
+from meho_backplane.db.models import GraphEdge, GraphNode, Target
+from meho_backplane.operations.service_read_scopes import targets_in_read_scope
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import rows_in_view, view_hides_rows
 from meho_backplane.topology.evidence import (
     RelationClass,
     relation_class_for,
@@ -64,11 +76,10 @@ from meho_backplane.topology.grouping import (
     TreePart,
     TreePlace,
     live_edge_conditions,
-    load_target_labels,
+    live_node_conditions,
     load_tree_part,
     nodes_in_group,
 )
-from meho_backplane.topology.identity_mode import not_legacy_scope
 
 __all__ = [
     "DEFAULT_EXPAND_NODES",
@@ -181,6 +192,20 @@ class TopologyExpansion(_Answer):
 
 
 @dataclass(frozen=True, slots=True)
+class _Visible:
+    """Which groups of the tenant the caller may see."""
+
+    labels: Mapping[uuid.UUID, str]
+    allowed: frozenset[uuid.UUID]
+    hidden: frozenset[uuid.UUID]
+    unassigned: bool
+
+    def allows(self, target_id: uuid.UUID | None) -> bool:
+        """Whether *target_id* (``None`` for Unassigned) is visible to the caller."""
+        return self.unassigned if target_id is None else target_id in self.allowed
+
+
+@dataclass(frozen=True, slots=True)
 class _Position:
     """Where the next page starts, and what is known about the ones before."""
 
@@ -190,7 +215,7 @@ class _Position:
 
 
 async def read_expansion(
-    tenant_id: uuid.UUID,
+    operator: Operator,
     *,
     group: GroupId | None = None,
     parent_id: uuid.UUID | None = None,
@@ -200,24 +225,29 @@ async def read_expansion(
     """List what is directly inside *group*, or inside the node *parent_id*.
 
     Name exactly one of the two. Raises :class:`PlaceNotFoundError` when it is
-    not live in this tenant (also when it is another tenant's) and
-    :class:`InvalidExpandCursorError` for a cursor that does not belong here.
+    not live or not visible to *operator* (also when it is another tenant's),
+    :class:`InvalidExpandCursorError` for a cursor that does not belong here,
+    and :class:`~meho_backplane.targets.caller_view.NoTargetViewError` when no
+    view of the targets is bound.
     """
     if (group is None) == (parent_id is None):
         raise ValueError("name exactly one of group and parent_id")
     if not 1 <= limit <= MAX_EXPAND_NODES:
         raise ValueError(f"limit must be 1 to {MAX_EXPAND_NODES}")
+    limited = view_hides_rows()
+    tenant_id = operator.tenant_id
     opened = f"node:{parent_id}" if parent_id else f"group:{group}"
     start = _open_cursor(cursor, tenant_id, opened) if cursor is not None else None
 
     async with get_sessionmaker()() as session, session.begin():
         if session.get_bind().dialect.name == "postgresql":
             await session.execute(_ONE_SNAPSHOT_SQL)
-        labels = await load_target_labels(session, tenant_id)
-        place, inside, part = await _load_inside(session, tenant_id, labels, group, parent_id)
+        targets = await _load_targets(session, tenant_id, whole_rows=limited)
+        visible = await _visible(operator, targets, limited=limited)
+        place, inside, part = await _load_inside(session, tenant_id, visible, group, parent_id)
         first = bisect_right(inside, start.after) if start else 0
         page = inside[first : first + limit]
-        around, edges, edge_count = await _load_around(session, tenant_id, labels, part, page)
+        around, edges, edge_count = await _load_around(session, tenant_id, visible, part, page)
 
     gap = start.gap if start else None
     if gap is None and start and start.seen != _check_value(inside[:first]):
@@ -228,7 +258,7 @@ async def read_expansion(
     more = end < len(inside)
     return TopologyExpansion(
         group=place.target_id or "unassigned",
-        group_label=labels[place.target_id] if place.target_id else UNASSIGNED_LABEL,
+        group_label=visible.labels[place.target_id] if place.target_id else UNASSIGNED_LABEL,
         parent_id=place.node_id,
         nodes=[_node(around, node_id) for node_id in page],
         returned_count=len(page),
@@ -248,30 +278,74 @@ async def read_expansion(
     )
 
 
+async def _load_targets(
+    session: AsyncSession, tenant_id: uuid.UUID, *, whole_rows: bool
+) -> Sequence[Any]:
+    """Every target of the tenant, deleted ones too.
+
+    A view that hides targets needs the whole row to find the connector.
+    """
+    if whole_rows:
+        whole = await session.scalars(sa.select(Target).where(Target.tenant_id == tenant_id))
+        return whole.all()
+    rows = await session.execute(
+        sa.select(Target.id, Target.name, Target.product).where(Target.tenant_id == tenant_id)
+    )
+    return rows.all()
+
+
+async def _visible(operator: Operator, targets: Sequence[Any], *, limited: bool) -> _Visible:
+    in_view = await rows_in_view(targets)
+    kept, without_target = await targets_in_read_scope(operator, in_view)
+    labels = {row.id: row.name for row in targets}
+    allowed = frozenset(row.id for row in kept)
+    return _Visible(
+        labels=labels,
+        allowed=allowed,
+        hidden=frozenset(labels) - allowed,
+        unassigned=without_target and not limited,
+    )
+
+
+def _visible_node_conditions(
+    visible: _Visible, node: type[GraphNode] | AliasedClass[GraphNode]
+) -> tuple[sa.ColumnElement[bool], ...]:
+    """Which live nodes *node* the caller may see as an edge endpoint."""
+    if not visible.unassigned:
+        return (node.target_id.in_(visible.allowed),)
+    if visible.hidden:
+        return (sa.or_(node.target_id.is_(None), node.target_id.not_in(visible.hidden)),)
+    return ()
+
+
 async def _load_inside(
     session: AsyncSession,
     tenant_id: uuid.UUID,
-    labels: Mapping[uuid.UUID, str],
+    visible: _Visible,
     group: GroupId | None,
     parent_id: uuid.UUID | None,
 ) -> tuple[TreePlace, tuple[uuid.UUID, ...], TreePart]:
     """The opened place, the ids of all nodes directly in it, and their part of the tree."""
     if parent_id is None:
         target_id = group if isinstance(group, uuid.UUID) else None
-        if target_id is not None and target_id not in labels:
+        if not visible.allows(target_id):
             raise PlaceNotFoundError
         place = TreePlace(target_id)
         part = await load_tree_part(
-            session, tenant_id, labels, nodes_in_group(tenant_id, target_id)
+            session, tenant_id, visible.labels, nodes_in_group(tenant_id, target_id)
         )
     else:
-        itself = sa.select(GraphNode.id).where(GraphNode.id == parent_id)
+        itself = sa.select(GraphNode.id).where(
+            GraphNode.tenant_id == tenant_id, GraphNode.id == parent_id
+        )
         part = await load_tree_part(
-            session, tenant_id, labels, itself, _stated_inside(tenant_id, [parent_id])
+            session, tenant_id, visible.labels, itself, _stated_inside(tenant_id, [parent_id])
         )
         if parent_id not in part.nodes:
             raise PlaceNotFoundError
         place = TreePlace(part.nodes[parent_id].place.target_id, parent_id)
+        if not visible.allows(place.target_id):
+            raise PlaceNotFoundError
     return place, part.children.get(place, ()), part
 
 
@@ -289,7 +363,7 @@ def _stated_inside(
 async def _load_around(
     session: AsyncSession,
     tenant_id: uuid.UUID,
-    labels: Mapping[uuid.UUID, str],
+    visible: _Visible,
     inside: TreePart,
     page: Collection[uuid.UUID],
 ) -> tuple[TreePart, list[GroupedEdge], int]:
@@ -299,7 +373,8 @@ async def _load_around(
     other ends of the edges; the first :data:`MAX_EXPAND_EDGES` edges; and how
     many edges there are. Containment edges come from the tree, which leaves
     out those that the nesting shows: a cluster would else bring one for each
-    node in it.
+    node in it. Edges whose ends belong to a hidden group are left out before
+    counting and truncation.
     """
     if not page:
         return inside, [], 0
@@ -319,15 +394,10 @@ async def _load_around(
                 *live_edge_conditions(tenant_id),
                 GraphEdge.kind.not_in(CONTAINMENT_KINDS),
                 sa.or_(GraphEdge.from_node_id.in_(page), GraphEdge.to_node_id.in_(page)),
-                *(
-                    condition
-                    for node in (from_node, to_node)
-                    for condition in (
-                        node.tenant_id == tenant_id,
-                        node.last_seen.is_not(None),
-                        not_legacy_scope(node.source_scope),
-                    )
-                ),
+                *live_node_conditions(tenant_id, from_node),
+                *live_node_conditions(tenant_id, to_node),
+                *_visible_node_conditions(visible, from_node),
+                *_visible_node_conditions(visible, to_node),
             )
             .order_by(GraphEdge.id)
             .limit(MAX_EXPAND_EDGES)
@@ -337,15 +407,17 @@ async def _load_around(
     around = await load_tree_part(
         session,
         tenant_id,
-        labels,
-        sa.select(GraphNode.id).where(GraphNode.id.in_(ends)),
+        visible.labels,
+        sa.select(GraphNode.id).where(GraphNode.tenant_id == tenant_id, GraphNode.id.in_(ends)),
         _stated_inside(tenant_id, page),
     )
     on_page = set(page)
     edges = [
         edge
         for edge in around.other_containment
-        if edge.from_node_id in on_page or edge.to_node_id in on_page
+        if (edge.from_node_id in on_page or edge.to_node_id in on_page)
+        and visible.allows(around.nodes[edge.from_node_id].place.target_id)
+        and visible.allows(around.nodes[edge.to_node_id].place.target_id)
     ]
     total = len(edges) + (rows[0].total if rows else 0)
     edges += [
@@ -434,11 +506,14 @@ def _make_cursor(tenant_id: uuid.UUID, opened: str, position: _Position) -> str:
 
 def _open_cursor(cursor: str, tenant_id: uuid.UUID, opened: str) -> _Position:
     """Read a cursor that MEHO made for this tenant and place, or raise."""
+    box = _cursor_box()
     try:
-        held = json.loads(_cursor_box().decrypt(cursor.encode("ascii")))
+        held = json.loads(box.decrypt(cursor.encode("ascii")))
     except (InvalidToken, ValueError) as exc:
         raise InvalidExpandCursorError("not a cursor of this server") from exc
     # The signature is right, so MEHO wrote it. Is it for this use and place?
+    if not isinstance(held, dict):
+        raise InvalidExpandCursorError("not a cursor of this server")
     made_for = (held.get("use"), held.get("tenant"), held.get("opened"))
     if made_for != (_CURSOR_USE, str(tenant_id), opened):
         raise InvalidExpandCursorError("a cursor for another tenant or place")

@@ -514,61 +514,42 @@ def test_tenant_info_capabilities_empty_for_unprovisioned_operator(
 
 
 # ---------------------------------------------------------------------------
-# AC3 — capabilities are extracted from the configured JWT claim
+# AC3 — capabilities are extracted from the JWT claim
 # ---------------------------------------------------------------------------
-
-
-class _StubSettings:
-    """Minimal settings stand-in carrying only the capabilities claim name."""
-
-    def __init__(self, claim_name: str = "capabilities") -> None:
-        self.jwt_capabilities_claim_name = claim_name
 
 
 def test_extract_capabilities_from_list_claim() -> None:
     """AC3: a JSON array of strings becomes the operator's capability set."""
     claims = {"capabilities": ["meho-docs", "other"]}
-    result = _extract_capabilities(claims, _StubSettings())  # type: ignore[arg-type]
+    result = _extract_capabilities(claims)
     assert result == frozenset({"meho-docs", "other"})
 
 
 def test_extract_capabilities_absent_claim_is_empty_fail_closed() -> None:
     """AC3: an absent claim resolves to the empty set (fail-closed)."""
-    result = _extract_capabilities({}, _StubSettings())  # type: ignore[arg-type]
+    result = _extract_capabilities({})
     assert result == frozenset()
 
 
 def test_extract_capabilities_single_string_claim_coerced() -> None:
     """A scalar string claim is coerced to a one-element set."""
     claims = {"capabilities": "meho-docs"}
-    result = _extract_capabilities(claims, _StubSettings())  # type: ignore[arg-type]
+    result = _extract_capabilities(claims)
     assert result == frozenset({"meho-docs"})
 
 
 def test_extract_capabilities_drops_non_string_entries() -> None:
     """Non-string entries in the array are dropped, not coerced or raised."""
     claims = {"capabilities": ["meho-docs", 42, None, "other"]}
-    result = _extract_capabilities(claims, _StubSettings())  # type: ignore[arg-type]
+    result = _extract_capabilities(claims)
     assert result == frozenset({"meho-docs", "other"})
 
 
 def test_extract_capabilities_malformed_claim_is_empty_fail_closed() -> None:
     """A non-array, non-string claim (e.g. an object) → empty set."""
     claims = {"capabilities": {"unexpected": "object"}}
-    result = _extract_capabilities(claims, _StubSettings())  # type: ignore[arg-type]
+    result = _extract_capabilities(claims)
     assert result == frozenset()
-
-
-def test_extract_capabilities_honours_configured_claim_name() -> None:
-    """AC3: the claim name is settings-controlled."""
-    claims = {"caps": ["meho-docs"]}
-    result = _extract_capabilities(
-        claims,
-        _StubSettings(claim_name="caps"),  # type: ignore[arg-type]
-    )
-    assert result == frozenset({"meho-docs"})
-    # The default claim name finds nothing in this token.
-    assert _extract_capabilities(claims, _StubSettings()) == frozenset()  # type: ignore[arg-type]
 
 
 def test_operator_default_capabilities_is_empty_frozenset() -> None:

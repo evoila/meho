@@ -8,8 +8,9 @@ Part of :class:`meho_backplane.settings.Settings`.
 
 import os
 from typing import Any, Final
+from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, IPvAnyNetwork, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -69,6 +70,20 @@ class ApprovalSettings(BaseModel):
         one-time code approval. Empty by default (off). The value only
         changes what the approval row records. Comma-separated, via
         ``APPROVAL_ONE_TIME_CODE_ACR_VALUES``.
+    approval_chatops_hosts:
+        The chat hosts each tenant may send approval notices to, as
+        ``(tenant id, host, port)``. Env ``APPROVAL_CHATOPS_HOSTS``:
+        comma-separated ``<tenant-uuid>=<host>[:<port>]`` entries, port 443
+        when none is given. The person who runs the install sets it, not a
+        tenant admin. Needed for Teams and Mattermost. Slack has one fixed
+        host and needs no entry. Empty by default. A malformed entry stops
+        the start.
+    approval_chatops_private_ranges:
+        The private address ranges in which each tenant's own Mattermost
+        server may be, as ``(tenant id, range)``. Env
+        ``APPROVAL_CHATOPS_PRIVATE_RANGES``: comma-separated
+        ``<tenant-uuid>=<range>`` entries. Empty by default: no private
+        address. A malformed entry stops the start.
     yolo_mode:
         Test mode for a whole test install (``YOLO_MODE``). Default
         ``False``. When on, the one robot login named by
@@ -183,6 +198,9 @@ class ApprovalSettings(BaseModel):
     approval_decide_limit: int = Field(default=60, ge=0)
     # #3979 -- the acr values that mean a one-time code step. Empty = off.
     approval_one_time_code_acr_values: tuple[str, ...] = ()
+    # Where each tenant may send approval notices (chatops/channels.py).
+    approval_chatops_hosts: tuple[tuple[UUID, str, int], ...] = ()
+    approval_chatops_private_ranges: tuple[tuple[UUID, IPvAnyNetwork], ...] = ()
     # #2322 (G0.31 #2364) -- approval-TTL lifecycle. Every parked approval
     # is stamped ``expires_at = created_at + APPROVAL_DEFAULT_TTL_SECONDS``
     # (default 14 days); an explicit caller override is honoured but capped
@@ -226,6 +244,28 @@ class ApprovalSettings(BaseModel):
         return value
 
 
+def _tenant_entries_env(name: str) -> list[tuple[str, str]]:
+    """Read comma-separated ``<tenant-uuid>=<value>`` entries of *name*."""
+    entries: list[tuple[str, str]] = []
+    for chunk in os.environ.get(name, "").split(","):
+        if not chunk.strip():
+            continue
+        tenant, _, value = (part.strip() for part in chunk.partition("="))
+        if not tenant or not value:
+            raise ValueError(f"{name}: each entry must be <tenant-uuid>=<value>")
+        entries.append((tenant, value))
+    return entries
+
+
+def _chatops_hosts_env() -> tuple[tuple[str, str, str], ...]:
+    """Read ``APPROVAL_CHATOPS_HOSTS``; the port is 443 when none is given."""
+    hosts: list[tuple[str, str, str]] = []
+    for tenant, value in _tenant_entries_env("APPROVAL_CHATOPS_HOSTS"):
+        host, colon, port = value.partition(":")
+        hosts.append((tenant, host.lower(), port if colon else "443"))
+    return tuple(hosts)
+
+
 def approval_env() -> dict[str, Any]:
     """Read the fields of :class:`ApprovalSettings` from the environment."""
     return env_kwargs(
@@ -255,6 +295,10 @@ def approval_env() -> dict[str, Any]:
             chunk.strip()
             for chunk in os.environ.get("APPROVAL_ONE_TIME_CODE_ACR_VALUES", "").split(",")
             if chunk.strip()
+        ),
+        approval_chatops_hosts=_chatops_hosts_env(),
+        approval_chatops_private_ranges=tuple(
+            _tenant_entries_env("APPROVAL_CHATOPS_PRIVATE_RANGES")
         ),
         # #2322 — approval-TTL default + sweeper knobs.
         approval_default_ttl_seconds=int(

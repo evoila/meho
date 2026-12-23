@@ -109,7 +109,7 @@ MEHO acts as an **OAuth 2.1 resource server** per [RFC 9728 (Protected Resource 
 1. Client sends request without token → server returns **401** + `WWW-Authenticate: Bearer resource_metadata="<backplane>/.well-known/oauth-protected-resource", scope="mcp:read mcp:execute offline_access"`.
 2. Client fetches PR metadata at the URL in step 1.
 3. Client follows OAuth 2.1 (PKCE + `resource` parameter) against the discovered Keycloak authorization server.
-4. Client retries with `Authorization: Bearer <token>`. Server validates `aud` matches `MCP_RESOURCE_URI`.
+4. Client retries with `Authorization: Bearer <token>`. Server validates `aud` matches `BACKPLANE_URL` + `/mcp`.
 
 **PR metadata document** at [`/.well-known/oauth-protected-resource`](../../backend/src/meho_backplane/api/well_known.py) returns:
 
@@ -304,7 +304,7 @@ The automated proof lives in [`backend/tests/integration/test_mcp_inspector.py`]
 
 ```bash
 # Mint a token against the realm with `resource=https://<backplane>/mcp` so
-# the issued `aud` claim matches MCP_RESOURCE_URI. The exact flow depends on
+# the issued `aud` claim matches BACKPLANE_URL + /mcp. The exact flow depends on
 # how the operator registered the MCP client in Keycloak — see
 # `docs/cross-repo/mcp-client-setup.md` for the recipe.
 TOKEN=$(meho login --print-token)  # or the device-code flow against Keycloak
@@ -325,7 +325,7 @@ npx @modelcontextprotocol/inspector --cli \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-Expected output: `tools/list` shows `meho_status`; `tools/call meho_status` returns the operator-identity bundle from the chassis `/api/v1/health`. A 401 with `WWW-Authenticate: Bearer resource_metadata=...` means the token's `aud` doesn't match `MCP_RESOURCE_URI` — re-check the Keycloak client's `resource` parameter.
+Expected output: `tools/list` shows `meho_status`; `tools/call meho_status` returns the operator-identity bundle from the chassis `/api/v1/health`. A 401 with `WWW-Authenticate: Bearer resource_metadata=...` means the token's `aud` doesn't match `BACKPLANE_URL` + `/mcp` — re-check the Keycloak client's `resource` parameter.
 
 ### Claude.ai Custom Connector (the dogfooding path)
 

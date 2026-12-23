@@ -178,11 +178,6 @@ class AgentSurfaceSettings(BaseModel):
     #: search bound. Keep it below any proxy read timeout in front of the
     #: corpus, so the backplane gives up first and maps it to a typed 503.
     corpus_answer_timeout_seconds: float = Field(default=60.0, gt=0)
-    #: Whether the ``search_docs`` route (T3, #1521) must reject a query
-    #: that carries no product/version filter (REQUIRE_FILTERS). Default
-    #: ``True`` — fail-closed scope discipline. Consumed by T3, not by the
-    #: transport in this Task.
-    corpus_require_filters: bool = True
     #: Keep the words of a search question (#3915, #4750). Off by default:
     #: MEHO keeps only a SHA-256 hash of the question, because the words
     #: can show what someone was working on. When true, the record of a
@@ -369,9 +364,6 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         corpus_answer_timeout_seconds=float(
             os.environ.get("CORPUS_ANSWER_TIMEOUT_SECONDS", "60.0"),
-        ),
-        corpus_require_filters=parse_bool_env(
-            os.environ.get("CORPUS_REQUIRE_FILTERS", "true"),
         ),
         keep_search_question_text=parse_bool_env(
             os.environ.get("KEEP_SEARCH_QUESTION_TEXT"),

@@ -38,6 +38,7 @@ from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.meta_tools import call_operation, search_operations
 from meho_backplane.settings import get_settings
+from meho_backplane.untrusted_text import VENDOR_VALUE_START, wrap_vendor_text
 from tests._log_read_helpers import FakeJournal, FakePodLog, cursor, journal_time
 from tests._result_store_helpers import MemoryResultStore
 
@@ -222,10 +223,11 @@ async def test_agent_finds_runs_and_pages_the_log_read(
     assert handle["total_rows"] == len(_LINES)
     sample = json.dumps(answer["result"]) + json.dumps(handle)
     rows = await _stored_rows(handle, len(_LINES))
-    assert rows[0]["line"] == "first" and rows[-1]["line"] == "last"
-    assert [row["line"] for row in rows if row["line"].startswith("line ")] == [
-        line for line in _LINES if line.startswith("line ")
-    ]
+    assert rows[0]["line"] == wrap_vendor_text("first")
+    assert rows[-1]["line"] == wrap_vendor_text("last")
+    assert [
+        row["line"] for row in rows if row["line"].startswith(f"{VENDOR_VALUE_START}\nline ")
+    ] == [wrap_vendor_text(line) for line in _LINES if line.startswith("line ")]
     assert all(row["time"] for row in rows)
 
     stored = b"".join(store.client.values.values()).decode()
@@ -258,7 +260,9 @@ async def test_a_window_inside_a_key_shows_no_part_of_it(
     assert short["result"]["total"] == 3 and short["result"]["truncated"] is True
     assert matched["result"]["rows"] == [] and matched["result"]["truncated"] is False
     assert behind["status"] == "ok"
-    assert (await _stored_rows(behind["handle"], len(lines) - 30))[-1]["line"] == "last"
+    assert (await _stored_rows(behind["handle"], len(lines) - 30))[-1]["line"] == wrap_vendor_text(
+        "last"
+    )
 
     stored = b"".join(store.client.values.values()).decode()
     audit = [row.payload for row in await _audit_rows(case.op_id)]

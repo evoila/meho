@@ -1548,6 +1548,8 @@
       const edgesRemoved = parseInt(wrapper.getAttribute("data-drift-edges-removed") || "0", 10) || 0;
       const driftTruncated = wrapper.getAttribute("data-drift-truncated") === "true";
       const scopeCapped = wrapper.getAttribute("data-drift-scope-capped") === "true";
+      const olderThanHistory = wrapper.getAttribute("data-drift-older-than-history") === "true";
+      const ghostsCut = wrapper.getAttribute("data-drift-ghosts-cut") === "true";
       const nodeCap = wrapper.getAttribute("data-graph-node-cap") || "500";
 
       const addedEl = document.getElementById("topology-drift-added");
@@ -1587,6 +1589,8 @@
       }
 
       syncCapBadge("drift-truncated", driftTruncated, "(window capped)");
+      syncCapBadge("drift-older-than-history", olderThanHistory, "(starts before kept history)");
+      syncCapBadge("drift-ghosts-cut", ghostsCut, "(not all removed drawn)");
       syncCapBadge("drift-scope-capped", scopeCapped, "(shown " + nodeCap + " nodes only)");
     }
 

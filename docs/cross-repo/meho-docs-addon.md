@@ -148,8 +148,7 @@ collection:
 
 The backplane reads a tenant's provisioned add-ons and per-collection
 entitlements from a **JWT claim** on the operator's access token
-(G4.5-T1, #1519). The claim name is configurable via the backplane
-setting `JWT_CAPABILITIES_CLAIM_NAME` (default `capabilities`).
+(G4.5-T1, #1519). The claim name is always `capabilities`.
 
 The capability set is a **flat list of string keys**. Two kinds of key
 matter here:
@@ -309,7 +308,6 @@ The legacy global corpus settings remain as the `corpus-http` fallback
 | `corpus_allowed_hosts` (`CORPUS_ALLOWED_HOSTS`) | `""` | The docs-service hosts of this deployment, beside the host of `CORPUS_URL`: a comma-separated list of host names or IP addresses, with no scheme, port or path. MEHO dials a corpus endpoint, and sends `CORPUS_SERVICE_TOKEN`, only to a host on this list or the host of `CORPUS_URL`. A collection endpoint on any other host is refused with 422 at create and update. |
 | `corpus_timeout_seconds` (`CORPUS_TIMEOUT_SECONDS`) | `10.0` | Bound on the backend HTTP request. A slow backend raises `CorpusUnavailable` rather than blocking the event loop. |
 | `corpus_answer_timeout_seconds` (`CORPUS_ANSWER_TIMEOUT_SECONDS`) | `60.0` | Bound on the **answer** request of an opted-in collection (#3911): a grounded answer runs retrieval plus model calls on the corpus side. Keep it below any proxy read timeout in front of the corpus. |
-| `corpus_require_filters` (`CORPUS_REQUIRE_FILTERS`) | `true` | Legacy REQUIRE_FILTERS posture. Note: under the catalogue model the **mandatory** scope is `collection`; `product` / `version` are optional refinements within a collection, so the binary anti-drown guarantee now rides `collection`, not product/version. |
 
 #### Which corpus endpoints meho will dial
 

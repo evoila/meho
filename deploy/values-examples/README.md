@@ -1010,7 +1010,7 @@ rejected with `invalid_token` (Wall #2). The eight mappers:
 | Mapper name | Type | Output claim | Notes |
 | --- | --- | --- | --- |
 | `audience-meho-backplane` | `oidc-audience-mapper` | `aud` adds `meho-backplane` | Without this, tokens carry `aud: meho-cli` and the backplane rejects them with `audience_not_configured` / `invalid_audience`. |
-| `meho-mcp-audience` | `oidc-audience-mapper` | `aud` adds `<backplane-url>/mcp` | Required so a token minted via the CLI can also drive `/mcp` calls. Use **Included Custom Audience** (no client-mapper UI option exists for an arbitrary URI). Paste the URI **without** a trailing slash — MEHO normalises `MCP_RESOURCE_URI` server-side and the audience claim must match the no-trailing-slash form. |
+| `meho-mcp-audience` | `oidc-audience-mapper` | `aud` adds `<backplane-url>/mcp` | Required so a token minted via the CLI can also drive `/mcp` calls. Use **Included Custom Audience** (no client-mapper UI option exists for an arbitrary URI). Paste the URI **without** a trailing slash — MEHO expects `BACKPLANE_URL` + `/mcp`, and the audience claim must match the no-trailing-slash form. |
 | `tenant-id` | `oidc-usermodel-attribute-mapper` | `tenant_id` | Reads the `tenant_id` attribute of the person's group (Step 5). Without this the backplane rejects with `missing_tenant_claim` (Wall #2). |
 | `tenant-role` | `oidc-usermodel-attribute-mapper` | `tenant_role` | Reads the `tenant_role` attribute of the person's group. Without this the backplane rejects with `missing_tenant_role_claim`. |
 | `approver` | `oidc-usermodel-attribute-mapper` (Claim JSON Type `boolean`) | `approver` | Reads `approver=true` from the `MEHO-Approvers` group. MEHO does not read this claim for approval, so the mapper is not needed for approval. |
@@ -1063,8 +1063,7 @@ authlib `JoseError` subclasses, post-refresh kid miss).
 The docs-corpus surfaces gate on a **capability claim**, not a role or a
 group: an operator may search collection `<key>` only when its token's
 `capabilities` claim contains `meho-docs:<key>` (e.g. `meho-docs:vmware`).
-The backplane reads that array from the claim named by
-`JWT_CAPABILITIES_CLAIM_NAME` (default `capabilities`), and **all three
+The backplane reads that array from the claim `capabilities`, and **all three
 surfaces use the same `(tenant_id, capabilities)` contract** — so they
 either all see the entitlement or none do, *for a given token*.
 
@@ -1075,7 +1074,7 @@ The catch is the word "token". MEHO validates each surface's token for a
 | --- | --- |
 | REST `POST /api/v1/search_docs` | `KEYCLOAK_AUDIENCE` (`meho-backplane`) |
 | `/ui/corpus` (the operator web console BFF) | `KEYCLOAK_AUDIENCE` (`meho-backplane`) — same as REST |
-| MCP `search_docs` / `ask_docs` | `MCP_RESOURCE_URI` (`<backplane-url>/mcp`) |
+| MCP `search_docs` / `ask_docs` | `<backplane-url>/mcp` |
 
 If your realm mints **per-audience tokens with different claim sets** (the
 common case once the `meho-mcp-audience` mapper from Step 3 is in play —
@@ -1095,7 +1094,7 @@ both the `meho-backplane` and `<backplane-url>/mcp` audiences:
 
 | Mapper name | Type | Output claim | Notes |
 | --- | --- | --- | --- |
-| `meho-docs-capabilities` | `oidc-hardcoded-claim` (lab) or `oidc-usermodel-attribute-mapper` (realm with a `capabilities` user attribute) | `capabilities` (must match `JWT_CAPABILITIES_CLAIM_NAME`) | Claim **JSON type: `JSON`** and **Multivalued: On** so it serialises as a JSON array (`["meho-docs","meho-docs:vmware"]`), not a comma string. Include the base `meho-docs` add-on key **and** one `meho-docs:<collection_key>` per collection the identity may search. Add it to a **default** client scope (not per-client) so a CIMD-resolved or newly-added client inherits it too. |
+| `meho-docs-capabilities` | `oidc-hardcoded-claim` (lab) or `oidc-usermodel-attribute-mapper` (realm with a `capabilities` user attribute) | `capabilities` (exactly this name) | Claim **JSON type: `JSON`** and **Multivalued: On** so it serialises as a JSON array (`["meho-docs","meho-docs:vmware"]`), not a comma string. Include the base `meho-docs` add-on key **and** one `meho-docs:<collection_key>` per collection the identity may search. Add it to a **default** client scope (not per-client) so a CIMD-resolved or newly-added client inherits it too. |
 
 For the hardcoded-claim (lab) form, set **Claim value** to the literal JSON
 array, e.g. `["meho-docs", "meho-docs:vmware"]`.

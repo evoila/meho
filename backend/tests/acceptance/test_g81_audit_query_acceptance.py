@@ -844,12 +844,10 @@ async def test_scenario_6_mcp_tools_list_contains_query_audit_only(
 ) -> None:
     """Issue body scenario 6 (tools/list): query_audit advertised; no per-shape shortcuts."""
     # The MCP audience-binding middleware reads the canonical resource
-    # URI from BACKPLANE_URL (preferred) or MCP_RESOURCE_URI; without
-    # either, every /mcp request 401s with audience_not_configured.
-    # Pin both to the in-tree fixture's value
+    # URI from BACKPLANE_URL; without it, every /mcp request 401s with
+    # audience_not_configured. Pin it to the in-tree fixture's value
     # (matches tests/integration/test_mcp_inspector.py).
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", MCP_RESOURCE_URI)
     get_settings.cache_clear()
     app = _build_audit_acceptance_app()
     key = make_rsa_keypair("kid-A")
@@ -880,7 +878,6 @@ async def test_scenario_6_mcp_query_audit_call_returns_expected_shape(
 ) -> None:
     """Issue body scenario 6 (tools/call): query_audit returns rows + next_cursor."""
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", MCP_RESOURCE_URI)
     get_settings.cache_clear()
     async with await _session_for_url(async_pg_url) as session:
         target_a = await seed_target(

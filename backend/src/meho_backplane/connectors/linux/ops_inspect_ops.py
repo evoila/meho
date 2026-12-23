@@ -15,6 +15,7 @@ from meho_backplane.connectors.linux.ops_inspect import (
     JOURNAL_TIME_PATTERN,
     MAX_DIR_DEPTH,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 __all__ = ["INSPECT_OPS"]
 
@@ -297,6 +298,10 @@ _DIR_LIST_OP = LinuxOp(
     caller_address=False,
 )
 
+
+# Any program on the host can write to the journal. ``unit`` stays plain: it is the
+# input of linux.service.status. ``warning`` is journalctl's own text.
+register_untrusted_text_fields(_JOURNAL_TAIL_OP.op_id, ("message", "warning"))
 
 #: The journal, filesystem usage and directory listing tier composed onto ``LINUX_OPS``.
 INSPECT_OPS: tuple[LinuxOp, ...] = (_JOURNAL_TAIL_OP, _FS_USAGE_OP, _DIR_LIST_OP)

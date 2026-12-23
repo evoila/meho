@@ -112,6 +112,7 @@ and the rule above explains the markers once.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
@@ -185,6 +186,13 @@ VENDOR_VALUE_START: Final[str] = "<<UNTRUSTED_VENDOR_TEXT"
 
 #: Closing delimiter. Pairs with :data:`VENDOR_VALUE_START`.
 VENDOR_VALUE_END: Final[str] = "END_UNTRUSTED_VENDOR_TEXT>>"
+
+#: A number written as text, for example a Loki time or a metric value. It
+#: holds no words, and a later call may need it, so it gets no envelope. The
+#: lengths are bounded, so a long run of digits is still wrapped.
+_NUMBER_TEXT: Final[re.Pattern[str]] = re.compile(
+    r"[+-]?(?:[0-9]{1,30}(?:\.[0-9]{1,30})?(?:[eE][+-]?[0-9]{1,3})?|Inf)|NaN"
+)
 
 #: The rule for free text in operation results. MEHO-authored, so it
 #: needs no guard of its own. Tests assert it verbatim in the MCP
@@ -277,9 +285,10 @@ def wrap_vendor_text(text: str) -> str:
 
     Every envelope delimiter inside *text* is neutralised first, so the
     value cannot close the envelope early or open a second one. An empty
-    text comes back empty: there is nothing to guard.
+    text and a plain number (:data:`_NUMBER_TEXT`) come back as they are:
+    there is nothing to guard.
     """
-    if not text:
+    if not text or _NUMBER_TEXT.fullmatch(text):
         return text
     return f"{VENDOR_VALUE_START}\n{neutralise_delimiters(text)}\n{VENDOR_VALUE_END}"
 

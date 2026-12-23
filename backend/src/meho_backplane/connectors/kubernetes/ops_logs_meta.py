@@ -18,6 +18,7 @@ from meho_backplane.connectors.kubernetes.ops_logs import (
     K8S_LOGS_PARAMETER_SCHEMA,
     K8S_LOGS_RESPONSE_SCHEMA,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 __all__ = ["LOGS_OP", "OPS"]
 
@@ -62,6 +63,9 @@ LOGS_OP = KubernetesOp(
     llm_instructions=K8S_LOGS_LLM_INSTRUCTIONS,
 )
 
+
+# A container writes its own log lines.
+register_untrusted_text_fields(LOGS_OP.op_id, ("lines",))
 
 #: Collected by :func:`~meho_backplane.connectors.kubernetes.ops.collect_ops`.
 OPS: tuple[KubernetesOp, ...] = (LOGS_OP,)

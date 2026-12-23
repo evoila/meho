@@ -110,6 +110,7 @@ from meho_backplane.ui.routes.corpus import build_corpus_router
 from meho_backplane.ui.routes.dashboard import build_dashboard_router
 from meho_backplane.ui.routes.event_source import build_event_source_router
 from meho_backplane.ui.routes.first_start import build_first_start_router
+from meho_backplane.ui.routes.get_started import build_get_started_router
 from meho_backplane.ui.routes.grants import build_grants_router
 from meho_backplane.ui.routes.kb import build_kb_router
 from meho_backplane.ui.routes.keycloak import build_keycloak_router
@@ -361,6 +362,9 @@ def build_router() -> APIRouter:
     # signed-in ``GET /api/v1/first-start`` endpoint. Literal path, registered
     # before the stubs.
     router.include_router(build_first_start_router())
+    # The guide for a new person: ``/ui/get-started``. Literal path, registered
+    # before the stubs.
+    router.include_router(build_get_started_router())
     # Vault / secrets console KV browser (G10.18-T1 #1956): ``/ui/vault`` +
     # ``/ui/vault/list`` + ``/ui/vault/versions``. The
     # literal sub-route segments register before any future ``{param}``

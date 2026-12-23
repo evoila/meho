@@ -50,6 +50,11 @@ _TEST_MODE: Final[str] = (
     "test mode (YOLO_MODE and YOLO_MODE_ROBOT_SUB) is the one switch for a test install"
 )
 
+
+def _fixed_claim(name: str) -> str:
+    return f"the claim is always {name}; the login server must send it"
+
+
 #: Each removed variable, with what replaces it.
 REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "CUSTOM_POLICY": (
@@ -104,6 +109,22 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AUDIT_SESSION_LINKS": "audit rows always link to their uploaded agent session",
     "OPERATION_SEARCH_STORE_QUERY_TEXT": "KEEP_SEARCH_QUESTION_TEXT keeps the search words",
     "DOCS_DEBUG_LOG_QUERY_TEXT": "KEEP_SEARCH_QUESTION_TEXT keeps the search words",
+    "CORPUS_REQUIRE_FILTERS": "a docs search always needs a collection; nothing replaces it",
+    "JWT_APPROVER_CLAIM_NAME": "MEHO never read this claim; nothing replaces it",
+    "JWT_SELF_APPROVER_GROUP": "the old group is always MEHO-SA-Operators",
+    "JWT_TENANT_CLAIM_NAME": _fixed_claim("tenant_id"),
+    "JWT_TENANTS_CLAIM_NAME": _fixed_claim("meho_tenants"),
+    "JWT_TENANT_ROLE_CLAIM_NAME": _fixed_claim("tenant_role"),
+    "JWT_PRINCIPAL_KIND_CLAIM_NAME": _fixed_claim("principal_kind"),
+    "JWT_SERVICE_ACCOUNT_USERNAME_CLAIM": _fixed_claim("preferred_username"),
+    "JWT_SERVICE_ACCOUNT_USERNAME_PREFIX": (
+        "the user name of a service account always starts with service-account-"
+    ),
+    "JWT_CAPABILITIES_CLAIM_NAME": _fixed_claim("capabilities"),
+    "JWT_SCOPES_CLAIM_NAME": _fixed_claim("scope"),
+    "JWT_PLATFORM_ADMIN_CLAIM_NAME": _fixed_claim("platform_admin"),
+    "JWT_RUNNER_ID_CLAIM_NAME": _fixed_claim("runner_id"),
+    "MCP_RESOURCE_URI": "the MCP audience is always BACKPLANE_URL + /mcp",
 }
 
 #: The names that stop the start when set to a true value, with what

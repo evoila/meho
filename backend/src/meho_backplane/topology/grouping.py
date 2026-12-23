@@ -51,10 +51,11 @@ import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Set
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.util import AliasedClass
 
 from meho_backplane.db.models import GraphEdge, GraphNode, Target
 from meho_backplane.settings import get_settings
@@ -63,11 +64,12 @@ from meho_backplane.topology.evidence import (
     relation_class_for,
     relation_class_kind_filter,
 )
-from meho_backplane.topology.identity_mode import NOT_LEGACY_SCOPE
+from meho_backplane.topology.identity_mode import not_legacy_scope
 from meho_backplane.topology.stitch import STITCH_DISCOVERED_BY
 
 __all__ = [
     "CONTAINMENT_KINDS",
+    "SAME_AS",
     "UNASSIGNED_LABEL",
     "GroupedEdge",
     "GroupedNode",
@@ -77,7 +79,10 @@ __all__ = [
     "TreeNode",
     "TreePart",
     "TreePlace",
+    "assets_by_node",
+    "is_replaced",
     "live_edge_conditions",
+    "live_node_conditions",
     "load_target_labels",
     "load_topology_grouping",
     "load_tree_part",
@@ -93,7 +98,8 @@ CONTAINMENT_KINDS: Final[tuple[str, ...]] = tuple(
     relation_class_kind_filter("containment")[0] or ()
 )
 
-_SAME_AS: Final[str] = "same-as"
+#: Kind of the edge between two nodes that are one real thing.
+SAME_AS: Final[str] = "same-as"
 
 #: Why ``parent_id`` is set or not:
 #:
@@ -212,6 +218,41 @@ class _Parents:
 _NO_PARENTS: Final = _Parents("none", ())
 
 
+def live_node_conditions(
+    tenant_id: uuid.UUID, node: type[GraphNode] | AliasedClass[GraphNode] = GraphNode
+) -> tuple[sa.ColumnElement[bool], ...]:
+    """Which rows of *node* are part of a live answer of the tenant."""
+    return (
+        node.tenant_id == tenant_id,
+        node.last_seen.is_not(None),
+        not_legacy_scope(node.source_scope),
+    )
+
+
+def live_edge_conditions(tenant_id: uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
+    """What makes a ``graph_edge`` row part of a live answer.
+
+    It does not look at the two nodes: they must be live too.
+    """
+    superseded_by = GraphEdge.properties["superseded_by"].as_string()
+    live = (
+        GraphEdge.tenant_id == tenant_id,
+        GraphEdge.last_seen.is_not(None),
+        sa.func.coalesce(superseded_by, "") == "",
+    )
+    if get_settings().topology_estate_graph:
+        return live
+    return (
+        *live,
+        sa.or_(GraphEdge.source != "auto", GraphEdge.discovered_by != STITCH_DISCOVERED_BY),
+    )
+
+
+def is_replaced(edge_properties: Mapping[str, Any] | None) -> bool:
+    """Whether an operator replaced the edge with another one."""
+    return bool((edge_properties or {}).get("superseded_by"))
+
+
 async def load_target_labels(session: AsyncSession, tenant_id: uuid.UUID) -> dict[uuid.UUID, str]:
     """Name of every target of the tenant by id, deleted targets included.
 
@@ -227,7 +268,7 @@ async def load_topology_grouping(session: AsyncSession, tenant_id: uuid.UUID) ->
     """Read the tenant's live graph and group it. A failed read raises."""
     node_rows = await session.execute(
         sa.select(GraphNode.id, GraphNode.kind, GraphNode.name, GraphNode.target_id)
-        .where(*_live_node_conditions(tenant_id))
+        .where(*live_node_conditions(tenant_id))
         .order_by(GraphNode.kind, GraphNode.name, GraphNode.id)
     )
     # After the nodes: the target of every node read above already exists.
@@ -270,7 +311,7 @@ async def load_tree_part(
         )
         .join(above, GraphNode.id == above.c.id)
         .outerjoin(GraphEdge, sa.and_(GraphEdge.from_node_id == GraphNode.id, contained))
-        .where(*_live_node_conditions(tenant_id))
+        .where(*live_node_conditions(tenant_id))
         .order_by(GraphNode.id, GraphEdge.id)
     )
     nodes: dict[uuid.UUID, _NodeRow] = {}
@@ -293,35 +334,16 @@ def nodes_in_group(
     else:
         of_tenant = sa.select(Target.id).where(Target.tenant_id == tenant_id)
         in_group = sa.or_(GraphNode.target_id.is_(None), GraphNode.target_id.not_in(of_tenant))
-    return sa.select(GraphNode.id).where(*_live_node_conditions(tenant_id), in_group)
-
-
-def _live_node_conditions(tenant_id: uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
-    return (GraphNode.tenant_id == tenant_id, GraphNode.last_seen.is_not(None), NOT_LEGACY_SCOPE)
-
-
-def live_edge_conditions(tenant_id: uuid.UUID) -> list[sa.ColumnElement[bool]]:
-    """What makes a ``graph_edge`` row part of a live answer.
-
-    It does not look at the two nodes: they must be live too.
-    """
-    superseded_by = GraphEdge.properties["superseded_by"].as_string()
-    conditions = [
-        GraphEdge.tenant_id == tenant_id,
-        GraphEdge.last_seen.is_not(None),
-        sa.func.coalesce(superseded_by, "") == "",
-    ]
-    if not get_settings().topology_estate_graph:
-        conditions.append(
-            sa.or_(GraphEdge.source != "auto", GraphEdge.discovered_by != STITCH_DISCOVERED_BY)
-        )
-    return conditions
+    return sa.select(GraphNode.id).where(*live_node_conditions(tenant_id), in_group)
 
 
 async def _load_edges(session: AsyncSession, tenant_id: uuid.UUID) -> list[GroupedEdge]:
     """The tenant's live edges, also those with an end that is not a live node."""
     stmt = sa.select(
-        GraphEdge.id, GraphEdge.from_node_id, GraphEdge.to_node_id, GraphEdge.kind
+        GraphEdge.id,
+        GraphEdge.from_node_id,
+        GraphEdge.to_node_id,
+        GraphEdge.kind,
     ).where(*live_edge_conditions(tenant_id))
     return [
         GroupedEdge(
@@ -345,7 +367,7 @@ def _group(
         if edge.relation_class == "placement":
             hosts[edge.from_node_id].add(edge.to_node_id)
     parents = _find_parents(live, all_edges)
-    asset_of = _assets(live, edges)
+    asset_of = assets_by_node(live, edges)
 
     nodes: dict[uuid.UUID, GroupedNode] = {}
     for row in rows:
@@ -457,13 +479,13 @@ def _nodes_in_a_loop(only_parent: Mapping[uuid.UUID, uuid.UUID]) -> set[uuid.UUI
     return in_loop
 
 
-def _assets(
+def assets_by_node(
     node_ids: Iterable[uuid.UUID], edges: Iterable[GroupedEdge]
 ) -> dict[uuid.UUID, uuid.UUID]:
     """Map each node to its asset: the lowest node id that ``same-as`` edges reach."""
     peers: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
     for edge in edges:
-        if edge.kind == _SAME_AS:
+        if edge.kind == SAME_AS:
             peers[edge.from_node_id].add(edge.to_node_id)
             peers[edge.to_node_id].add(edge.from_node_id)
     asset_of: dict[uuid.UUID, uuid.UUID] = {}

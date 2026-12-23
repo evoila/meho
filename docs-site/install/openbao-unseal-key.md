@@ -36,7 +36,8 @@ have the `avx2` and `bmi2` flags. On an older CPU it stops at once with
 `Fatal glibc error: CPU does not support x86-64-v3`. Use it only on newer
 CPUs. On OpenShift, where the pod gets any user id in group 0, set the UBI
 image in `coreVault.image` (the repository, the tag and the digest), and
-set `global.openshift: true`.
+set `global.openshift: true`. The example file `values-openshift.yaml` sets
+both.
 
 ## Two modes
 

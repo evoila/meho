@@ -780,6 +780,17 @@ def test_the_job_account_gets_one_more_role_only_with_the_company_login() -> Non
     assert "${MEHO_REALM_TENANT_ID}" in json.dumps(rendered)
 
 
+def test_allow_later_gives_the_role_while_the_company_login_is_off() -> None:
+    """Install forms 1 and 2 turn the login on later (#8512); nothing else changes."""
+    plain = _keycloak_docs()
+    later = _keycloak_docs("--set", "coreKeycloak.companyLogin.allowLater=true")
+
+    realm = json.loads(plain["ConfigMap"]["data"]["meho-realm.json"])
+    assert realm == json.loads(_REALM_FILE.read_text())
+    realm["users"][0]["clientRoles"]["realm-management"].append("manage-identity-providers")
+    assert json.loads(later["ConfigMap"]["data"]["meho-realm.json"]) == realm
+
+
 def test_company_login_ca_bundle_is_mounted_as_the_truststore() -> None:
     pod = _pod(
         _keycloak_docs(

@@ -94,6 +94,7 @@ __all__ = [
     "PlaceNotFoundError",
     "TopologyExpansion",
     "read_expansion",
+    "read_one_snapshot",
 ]
 
 DEFAULT_EXPAND_NODES: Final[int] = 150
@@ -214,6 +215,15 @@ class _Position:
     gap: ExpandLimit | None  #: Why the pages so far are not complete.
 
 
+async def read_one_snapshot(session: AsyncSession) -> None:
+    """Let all statements of this transaction see the same graph.
+
+    Must be the first statement. SQLite (the unit tests) has one writer.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(_ONE_SNAPSHOT_SQL)
+
+
 async def read_expansion(
     operator: Operator,
     *,
@@ -240,8 +250,7 @@ async def read_expansion(
     start = _open_cursor(cursor, tenant_id, opened) if cursor is not None else None
 
     async with get_sessionmaker()() as session, session.begin():
-        if session.get_bind().dialect.name == "postgresql":
-            await session.execute(_ONE_SNAPSHOT_SQL)
+        await read_one_snapshot(session)
         targets = await _load_targets(session, tenant_id, whole_rows=limited)
         visible = await _visible(operator, targets, limited=limited)
         place, inside, part = await _load_inside(session, tenant_id, visible, group, parent_id)

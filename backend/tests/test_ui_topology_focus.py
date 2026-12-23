@@ -4,7 +4,8 @@
 """``GET /ui/topology/api/focus``: parameters, sign-in, role, scope, tenant, and errors.
 
 The sessions hold real signed access tokens. What the walk finds is tested in
-``test_topology_focus.py``.
+``test_topology_focus.py``, ``test_topology_focus_path.py`` and
+``test_topology_focus_unhealthy.py``.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     GraphEdge,
     GraphNode,
+    Sensor,
     ServicePrincipalReadScope,
     Target,
     Tenant,
@@ -32,6 +34,7 @@ from meho_backplane.db.models import (
 from meho_backplane.operations import _target_connector_limit
 from meho_backplane.operations._target_connector_limit import connector_limit
 from meho_backplane.targets.caller_view import NoTargetViewError
+from meho_backplane.topology import focus_unhealthy
 from meho_backplane.ui.auth.session_store import create_session
 from meho_backplane.ui.routes.topology import focus as focus_route
 from tests import test_ui_operator_read_floor as floor_tests
@@ -268,6 +271,73 @@ def test_a_node_of_another_tenant_looks_like_one_that_never_existed(
         assert response.json() == {"detail": "topology_node_not_found"}
 
 
+def test_a_path_goes_between_two_node_ids(graph: dict[str, uuid.UUID]) -> None:
+    ends = {"mode": "path", "node": graph["app1"], "to": graph["rack"]}
+    found = _get(_TENANT_A, **ends)
+    assert found.headers["cache-control"] == "no-store"
+    assert _names(found) == ["app-1", "host-1", "rack-1"]
+    body = found.json()
+    assert (body["mode"], body["status"], body["total_hops"]) == ("path", "found", 2)
+
+    near = _get(_TENANT_A, **ends, max_hops=1).json()
+    assert (near["status"], near["limit_reason"]) == ("limit_reached", "hop_limit")
+    none = _get(_TENANT_A, **ends, relation="mounts").json()
+    assert (none["status"], none["limit_reason"], none["nodes"]) == ("no_path", None, [])
+
+    # Either end of another tenant looks like one that never existed.
+    for tenant_id, node, to in (
+        (_TENANT_B, graph["app1"], graph["rack"]),
+        (_TENANT_A, graph["app1"], uuid.uuid4()),
+        (_TENANT_A, uuid.uuid4(), graph["rack"]),
+    ):
+        response = _get(tenant_id, mode="path", node=node, to=to)
+        assert response.status_code == 404
+        assert response.json() == {"detail": "topology_node_not_found"}
+
+
+def test_unhealthy_lists_failures_and_says_when_no_sensor_can_tell(
+    graph: dict[str, uuid.UUID],
+) -> None:
+    before = _get(_TENANT_A, mode="unhealthy")
+    assert _names(before) == []
+    assert before.json()["sensor_health"] == "unavailable"
+
+    async def _fail() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                Sensor(
+                    tenant_id=_TENANT_A,
+                    name="host-check",
+                    connector_id="vmware-rest-9.x",
+                    op_id="vmware.host.get",
+                    graph_node_id=graph["host"],
+                    target={},
+                    params={},
+                    assertion={"path": "$.status", "op": "eq", "value": "green"},
+                    cadence_kind="interval",
+                    interval_seconds=60,
+                    severity="critical",
+                    status="active",
+                    last_state="critical",
+                    created_by_sub="test-person",
+                )
+            )
+
+    asyncio.run(_fail())
+    after = _get(_TENANT_A, mode="unhealthy")
+    assert after.headers["cache-control"] == "no-store"
+    assert _names(after) == ["host-1", "app-1", "app-2", "rack-1", "secret-host"]
+    body = after.json()
+    assert (body["mode"], body["sensor_health"], body["complete"]) == (
+        "unhealthy",
+        "available",
+        True,
+    )
+    assert [node["context"] for node in body["nodes"]] == [False, False, False, True, True]
+    other = _get(_TENANT_B, mode="unhealthy")
+    assert (_names(other), other.json()["counts"]["critical"]) == ([], 0)
+
+
 def test_a_service_login_sees_only_its_read_scope(graph: dict[str, uuid.UUID]) -> None:
     async def _scope() -> None:
         async with get_sessionmaker()() as session, session.begin():
@@ -296,6 +366,44 @@ def test_a_service_login_sees_only_its_read_scope(graph: dict[str, uuid.UUID]) -
     assert _names(visible) == ["host-1", "app-1", "app-2"]
     for secret_text in ("secret-host", "vc-hidden", "rack-1", str(graph["hid_target"])):
         assert secret_text not in visible.text
+
+    # mode=path enforces the same read scope: hidden target/unassigned end is 404.
+    for hidden_id in (graph["hidden_host"], graph["rack"]):
+        denied_path = _get(_TENANT_A, kind="service", mode="path", node=graph["app1"], to=hidden_id)
+        assert denied_path.status_code == 404
+        assert denied_path.json() == {"detail": "topology_node_not_found"}
+    allowed_path = _get(
+        _TENANT_A, kind="service", mode="path", node=graph["app1"], to=graph["host"]
+    )
+    assert _names(allowed_path) == ["app-1", "host-1"]
+
+    # mode=unhealthy also excludes hidden targets and unassigned context nodes.
+    async def _seed_failing_sensor() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                Sensor(
+                    tenant_id=_TENANT_A,
+                    name="host-check",
+                    connector_id="vmware-rest-9.x",
+                    op_id="vmware.host.get",
+                    graph_node_id=graph["host"],
+                    target={},
+                    params={},
+                    assertion={"path": "$.status", "op": "eq", "value": "green"},
+                    cadence_kind="interval",
+                    interval_seconds=60,
+                    severity="critical",
+                    status="active",
+                    last_state="critical",
+                    created_by_sub="test-person",
+                )
+            )
+
+    asyncio.run(_seed_failing_sensor())
+    unhealthy = _get(_TENANT_A, kind="service", mode="unhealthy")
+    assert _names(unhealthy) == ["host-1", "app-1", "app-2"]
+    for secret_text in ("secret-host", "vc-hidden", "rack-1", str(graph["hid_target"])):
+        assert secret_text not in unhealthy.text
 
 
 def test_restricted_target_view_hides_targets_and_unassigned_on_the_route(
@@ -345,6 +453,63 @@ def test_wrong_parameters_get_422(graph: dict[str, uuid.UUID], params: dict[str,
     asked = {"node": str(graph["host"]), "mode": "blast_radius", **params}
     asked = {name: value for name, value in asked.items() if value is not None}
     assert _get(_TENANT_A, **asked).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("params", "said"),
+    [
+        ({"mode": "path"}, "mode=path needs: node"),
+        ({"mode": "path", "node": uuid.UUID(int=1)}, "mode=path needs: to"),
+        ({"mode": "dependencies"}, "mode=dependencies needs: node"),
+        (
+            {"mode": "blast_radius", "node": uuid.UUID(int=1), "to": uuid.UUID(int=2)},
+            "mode=blast_radius does not use: to",
+        ),
+        (
+            {"mode": "path", "node": uuid.UUID(int=1), "to": uuid.UUID(int=2), "hops": 2},
+            "mode=path does not use: hops",
+        ),
+        (
+            {"mode": "unhealthy", "node": uuid.UUID(int=1), "relation": "runs-on"},
+            "mode=unhealthy does not use: node, relation",
+        ),
+    ],
+)
+def test_a_parameter_that_is_missing_or_not_for_the_mode_is_named(
+    graph: dict[str, uuid.UUID], params: dict[str, object], said: str
+) -> None:
+    response = _get(_TENANT_A, **params)
+    assert response.status_code == 422
+    assert response.json() == {"detail": said}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"to": "rack-1"}, {"to": ""}, {"max_hops": "0"}, {"max_hops": "17"}, {"relation": "Runs-On"}],
+)
+def test_wrong_parameters_of_a_path_get_422(
+    graph: dict[str, uuid.UUID], params: dict[str, object]
+) -> None:
+    ends = {"mode": "path", "node": graph["app1"], "to": graph["rack"]}
+    assert _get(_TENANT_A, **{**ends, **params}).status_code == 422
+
+
+def test_health_that_cannot_be_read_has_its_own_503(
+    graph: dict[str, uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "made-up-password-4783"
+
+    async def _fail(*_args: object, **_kwargs: object) -> None:
+        raise OperationalError("SELECT 1", {"password": secret}, Exception(secret))
+
+    monkeypatch.setattr(focus_unhealthy, "load_estate_health", _fail)
+    with capture_logs() as logs:
+        response = _get(_TENANT_A, mode="unhealthy")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "topology_health_unavailable"}
+    (entry,) = [e for e in logs if e["event"] == "ui_topology_focus_unavailable"]
+    assert (entry["mode"], entry["error_class"]) == ("unhealthy", "OperationalError")
+    assert secret not in str(logs)
 
 
 @pytest.mark.parametrize("error", ["database", "network", "no_target_view"])

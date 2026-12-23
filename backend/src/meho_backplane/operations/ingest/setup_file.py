@@ -89,6 +89,10 @@ from meho_backplane.kb.secret_check import find_secret
 from meho_backplane.operations.attribute_rules import OperationFacts
 from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.group_attributes import stored_answers
+from meho_backplane.operations.ingest.setup_file_format import (
+    SETUP_FILE_FORMAT,
+    SETUP_FILE_VERSION,
+)
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 from meho_backplane.policy.classification import (
     RISK_LEVELS,
@@ -104,20 +108,16 @@ __all__ = [
     "KIND_CREDENTIAL",
     "KIND_SECRET_FIELD",
     "LEFT_OUT_AGENT_INSTRUCTIONS",
-    "SETUP_FILE_FORMAT",
-    "SETUP_FILE_VERSION",
     "InstallValueInTextError",
     "NoImportedOperationsError",
     "begin_one_snapshot",
     "build_setup_file",
+    "parameter_schema_sha256",
+    "refuse_credentials",
     "render_setup_file",
+    "scope_clauses",
     "setup_file_name",
 ]
-
-#: The name of the format, the first key a reader checks.
-SETUP_FILE_FORMAT: Final[str] = "meho-connector-setup"
-#: The version of the format. A change that a reader of version 1 cannot read raises it.
-SETUP_FILE_VERSION: Final[int] = 1
 
 #: The note for an override that turned approval off. It has no reason text.
 NOTE_APPROVAL_OFF: Final[str] = "approval_turned_off_at_source"
@@ -243,7 +243,7 @@ def render_setup_file(content: Mapping[str, Any]) -> bytes:
     return (json.dumps(content, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
 
 
-def _schema_sha256(schema: Mapping[str, object] | None) -> str:
+def parameter_schema_sha256(schema: Mapping[str, object] | None) -> str:
     text = json.dumps(schema or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -277,7 +277,7 @@ def _confirmed(group: OperationGroup) -> dict[str, str] | None:
     return {"at": _utc_text(group.attributes_confirmed_at), "by": kind}
 
 
-def _scope_clauses(model: Any, scope: ConnectorScope) -> list[Any]:
+def scope_clauses(model: Any, scope: ConnectorScope) -> list[Any]:
     """The rows of exactly *scope*: its product, version, impl id and tenant."""
     tenant = (
         model.tenant_id.is_(None) if scope.tenant_id is None else model.tenant_id == scope.tenant_id
@@ -380,7 +380,7 @@ def _operation(
     return {
         "method": row.method,
         "path": row.path,
-        "parameter_schema_sha256": _schema_sha256(row.parameter_schema),
+        "parameter_schema_sha256": parameter_schema_sha256(row.parameter_schema),
         "group": group_key,
         "is_enabled": row.is_enabled,
         "custom_description": row.custom_description,
@@ -396,7 +396,7 @@ def _operation(
 
 async def _imported_rows(session: AsyncSession, scope: ConnectorScope) -> list[EndpointDescriptor]:
     stmt = select(EndpointDescriptor).where(
-        *_scope_clauses(EndpointDescriptor, scope),
+        *scope_clauses(EndpointDescriptor, scope),
         EndpointDescriptor.source_kind == "ingested",
     )
     return list((await session.execute(stmt)).scalars().all())
@@ -1038,10 +1038,17 @@ def _check_no_install_values(
                 raise InstallValueInTextError(where=where, field=field, kind=kind)
 
 
+def refuse_credentials(content: Mapping[str, Any]) -> None:
+    """Raise :class:`InstallValueInTextError` when a text of the file looks like a credential.
+
+    The import runs the export's own check, so a file somebody edited by hand
+    brings no credential into the database. *content* is a checked file.
+    """
+    _check_no_install_values(content, [], set())
+
+
 async def _auth_scheme(session: AsyncSession, scope: ConnectorScope) -> str | None:
-    stmt = select(IngestedAuthProfile.auth_scheme).where(
-        *_scope_clauses(IngestedAuthProfile, scope)
-    )
+    stmt = select(IngestedAuthProfile.auth_scheme).where(*scope_clauses(IngestedAuthProfile, scope))
     return (await session.execute(stmt)).scalars().first()
 
 
@@ -1078,7 +1085,7 @@ async def build_setup_file(
         (
             await session.execute(
                 select(OperationGroup).where(
-                    OperationGroup.id.in_(group_ids), *_scope_clauses(OperationGroup, scope)
+                    OperationGroup.id.in_(group_ids), *scope_clauses(OperationGroup, scope)
                 )
             )
         )

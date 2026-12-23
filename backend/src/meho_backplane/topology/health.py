@@ -36,12 +36,12 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import JSON, and_, or_, select
+from sqlalchemy import JSON, ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 
@@ -54,6 +54,7 @@ __all__ = [
     "AttachedSensor",
     "EstateHealth",
     "HealthStatus",
+    "NodeFilter",
     "NodeHealth",
     "chunked",
     "compute_propagated_health",
@@ -221,6 +222,11 @@ class EstateHealth:
 
     by_node: dict[uuid.UUID, NodeHealth]
     sensor_count: int
+
+
+#: The condition for the nodes that a caller may see, for a (possibly aliased)
+#: :class:`~meho_backplane.db.models.GraphNode`.
+NodeFilter = Callable[[type[GraphNode]], ColumnElement[bool]]
 
 
 def chunked(ids: Collection[uuid.UUID]) -> Iterator[list[uuid.UUID]]:
@@ -392,7 +398,10 @@ DependencyLink = tuple[uuid.UUID, uuid.UUID]
 
 
 async def _links_near(
-    session: AsyncSession, tenant_id: uuid.UUID, failing: Collection[uuid.UUID]
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    failing: Collection[uuid.UUID],
+    visible: NodeFilter | None,
 ) -> set[DependencyLink]:
     """The links within :data:`PROPAGATION_HOPS` of the *failing* nodes.
 
@@ -419,6 +428,7 @@ async def _links_near(
                     node.tenant_id == tenant_id,
                     node.last_seen.is_not(None),
                     not_legacy_scope(node.source_scope),
+                    *((visible(node),) if visible else ()),
                 )
             ),
         )
@@ -508,17 +518,36 @@ async def load_estate_health(
     tenant_id: uuid.UUID,
     *,
     now: datetime | None = None,
+    visible: NodeFilter | None = None,
 ) -> EstateHealth:
     """Own and propagated health of the tenant's graph. A failed read raises.
 
     An entry can be for a node that is no longer live, when a sensor is still
     pinned to it. Its failure reaches no other node.
+
+    *visible* is for a caller that may not see every node. A node it leaves
+    out has no entry, and no failure starts at that node or passes through it.
+    ``sensor_count`` still counts every sensor of the tenant.
     """
     health = await _load_sensor_health(
         session, tenant_id, now if now is not None else datetime.now(UTC)
     )
+    if visible is not None:
+        shown: set[uuid.UUID] = set()
+        for chunk in chunked(health.by_node):
+            shown.update(
+                await session.scalars(
+                    select(GraphNode.id).where(
+                        GraphNode.tenant_id == tenant_id,
+                        GraphNode.id.in_(chunk),
+                        visible(GraphNode),
+                    )
+                )
+            )
+        for node_id in health.by_node.keys() - shown:
+            del health.by_node[node_id]
     failing = [nid for nid, nh in health.by_node.items() if nh.state in ("critical", "warning")]
-    links = await _links_near(session, tenant_id, failing)
+    links = await _links_near(session, tenant_id, failing, visible)
     if links:
         names: dict[uuid.UUID, str] = {}
         for chunk in chunked(failing):

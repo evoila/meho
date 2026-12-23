@@ -1,0 +1,69 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The chat channels of the tenant (``GET /ui/approvals/notifications``), for
+  a person with tenant_admin. A row shows the label and the provider only.
+
+  Context: ``channels`` (id, label, provider), ``cursor`` (of this page, or
+  empty), ``next_cursor`` (or None), ``csrf_token``.
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Chat channels &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="space-y-4" data-chat-channels-page>
+  <header class="space-y-1">
+    <a class="link text-sm" href="/ui/approvals">Back to approvals</a>
+    <h1 class="text-2xl font-semibold">Chat channels</h1>
+    <p class="text-sm text-muted">
+      The chat channels saved for approval notices in this tenant. A test
+      sends a fixed text and the link to the approvals page to the channel,
+      also when the channel is turned off. MEHO never shows the webhook
+      address. To add, change or delete a channel, use
+      <code>meho approvals notifications</code>.
+    </p>
+  </header>
+
+  {% if channels %}
+  <div class="overflow-x-auto">
+    <table class="table table-sm">
+      <thead><tr><th>Label</th><th>Provider</th><th>Test</th></tr></thead>
+      <tbody>
+        {% for channel in channels %}
+        <tr data-chat-channel="{{ channel.id }}">
+          <td>{{ channel.label }}</td>
+          <td>{{ channel.provider }}</td>
+          <td>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="btn btn-sm"
+                aria-label="Send test pointer to {{ channel.label }}"
+                hx-post="/ui/approvals/notifications/{{ channel.id }}/test"
+                hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+                hx-target="#channel-test-{{ channel.id }}"
+                hx-swap="innerHTML"
+                hx-disabled-elt="this"
+              >Send test pointer</button>
+              <span id="channel-test-{{ channel.id }}" class="text-sm" role="status"></span>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-sm text-muted" data-chat-channels-empty>No chat channels{% if cursor %} on this page{% endif %}.</p>
+  {% endif %}
+
+  {% if cursor or next_cursor %}
+  <nav class="flex gap-2 text-sm" aria-label="Pagination">
+    {% if cursor %}<a class="btn btn-xs" href="/ui/approvals/notifications" data-chat-channels-first>First page</a>{% endif %}
+    {% if next_cursor %}<a class="btn btn-xs" href="/ui/approvals/notifications?cursor={{ next_cursor | urlencode }}" data-chat-channels-next>Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

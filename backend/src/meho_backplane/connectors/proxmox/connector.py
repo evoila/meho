@@ -42,9 +42,10 @@ Inherited from :class:`HttpConnector`: the operator pins a CA
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 import httpx
 import structlog
@@ -65,6 +66,7 @@ from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
 )
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.http import (
     HttpConnector,
@@ -72,11 +74,15 @@ from meho_backplane.connectors.adapters.http import (
     _read_capped_json_response,
     follow_no_redirect,
 )
+from meho_backplane.connectors.proxmox.op_classes import path_reads_guest_or_secret
 from meho_backplane.connectors.proxmox.ops import (
+    API_BASE,
+    PLAIN_READ_REFUSAL,
     PROXMOX_READ_OPS,
     READ_METHODS,
     ProxmoxPathError,
     join_api_path,
+    secret_read_refusal,
     state_changing_read,
     validate_api_path,
     validate_method,
@@ -136,6 +142,85 @@ _IDENTITY_ERRORS: tuple[type[BaseException], ...] = (
     CredentialsReadError,
     ResponseTooLargeError,
 )
+
+
+#: Replacement for guest config fields that can hold inline secrets (``args``,
+#: ``cipassword``, ``lxc``) when read through ``proxmox.api.get``.
+_LEFT_OUT: Final[str] = "<left out by MEHO: can hold a secret>"
+
+#: Replacement in the flight recorder when a guest config body cannot be parsed
+#: or masked.
+_TRACE_BODY_WITHHELD: Final[str] = "<response body left out: MEHO could not mask it>"
+
+#: Guest config fields that can carry inline secrets (QEMU ``args`` secret
+#: objects, ``cipassword``, LXC raw ``lxc`` overrides).
+_GUEST_CONFIG_SECRET_KEYS: Final[frozenset[str]] = frozenset({"args", "cipassword", "lxc"})
+
+
+def _normalized_segments(rel_path: str) -> list[str]:
+    return rel_path.lower().rstrip("/").split("/")
+
+
+def _is_guest_config_path(rel_path: str) -> bool:
+    """True for QEMU/LXC config, pending, or snapshot config endpoints."""
+    segs = _normalized_segments(rel_path)
+    if len(segs) == 5:
+        return (
+            segs[0] == "nodes" and segs[2] in ("qemu", "lxc") and segs[4] in ("config", "pending")
+        )
+    if len(segs) == 7:
+        return (
+            segs[0] == "nodes"
+            and segs[2] in ("qemu", "lxc")
+            and segs[4] == "snapshot"
+            and segs[6] == "config"
+        )
+    return False
+
+
+def _is_agent_file_read_path(rel_path: str) -> bool:
+    """True for ``nodes/<node>/qemu/<vmid>/agent/file-read``."""
+    segs = _normalized_segments(rel_path)
+    return (
+        len(segs) == 6
+        and segs[0] == "nodes"
+        and segs[2] == "qemu"
+        and segs[4] == "agent"
+        and segs[5] == "file-read"
+    )
+
+
+def _scrub_guest_config_data(data: Any) -> Any:
+    """Mask secret-bearing keys (``args``, ``cipassword``, ``lxc``) in guest config data."""
+    if isinstance(data, dict):
+        return {
+            key: (
+                _LEFT_OUT
+                if isinstance(key, str) and key.lower() in _GUEST_CONFIG_SECRET_KEYS
+                else value
+            )
+            for key, value in data.items()
+        }
+    if isinstance(data, list):
+        out: list[dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict):
+                raise ProxmoxAnswerError(
+                    "proxmox guest config answer has an unexpected shape; the answer is not used"
+                )
+            key = item.get("key")
+            if isinstance(key, str) and key.lower() in _GUEST_CONFIG_SECRET_KEYS:
+                masked = dict(item)
+                for field in ("value", "pending"):
+                    if field in masked and masked[field] is not None:
+                        masked[field] = _LEFT_OUT
+                out.append(masked)
+            else:
+                out.append(item)
+        return out
+    raise ProxmoxAnswerError(
+        "proxmox guest config answer has an unexpected shape; the answer is not used"
+    )
 
 
 class ProxmoxConnector(HttpConnector):
@@ -471,11 +556,76 @@ class ProxmoxConnector(HttpConnector):
         payload (GET) or a ``{reachable, status_code}`` marker (HEAD).
         """
         rel_path = validate_api_path(str(params["path"]))
-        refusal = state_changing_read(rel_path)
+        refusal = state_changing_read(rel_path) or secret_read_refusal(rel_path)
         if refusal is not None:
             raise ProxmoxPathError(refusal)
         method = validate_method(str(params.get("method", "GET")), READ_METHODS)
-        query = params.get("query")
+        return await self._read_path(
+            operator,
+            target,
+            rel_path,
+            method,
+            params.get("query"),
+            scrub_guest_config=(method == "GET" and _is_guest_config_path(rel_path)),
+        )
+
+    def trace_response_body(self, response: httpx.Response) -> Any:
+        """Mask ``args``/``cipassword``/``lxc`` on guest config bodies in trace spans."""
+        try:
+            req = response.request
+            prefix = f"{API_BASE}/"
+            if req is not None and req.url.path.startswith(prefix):
+                rel_path = req.url.path[len(prefix) :]
+                if _is_guest_config_path(rel_path):
+                    if not response.content:
+                        return None
+                    parsed = json.loads(response.content.decode("utf-8"))
+                    if not isinstance(parsed, dict) or parsed.get("data") is None:
+                        return _TRACE_BODY_WITHHELD
+                    return json.dumps({**parsed, "data": _scrub_guest_config_data(parsed["data"])})
+        except Exception:
+            return _TRACE_BODY_WITHHELD
+        return super().trace_response_body(response)
+
+    async def api_get_secret(
+        self,
+        operator: Operator,
+        target: ProxmoxTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """``proxmox.api.get_secret`` — GET of a path whose answer can hold a secret.
+
+        Reads only the paths ``proxmox.api.get`` refuses
+        (:func:`~meho_backplane.connectors.proxmox.op_classes.path_reads_guest_or_secret`),
+        and never a path whose GET changes something.
+        """
+        rel_path = validate_api_path(str(params["path"]))
+        refusal = state_changing_read(rel_path)
+        if refusal is None and not path_reads_guest_or_secret({"path": rel_path}):
+            refusal = PLAIN_READ_REFUSAL
+        if refusal is not None:
+            raise ProxmoxPathError(refusal)
+        return await self._read_path(
+            operator,
+            target,
+            rel_path,
+            "GET",
+            params.get("query"),
+            require_data_envelope=True,
+        )
+
+    async def _read_path(
+        self,
+        operator: Operator,
+        target: ProxmoxTargetLike,
+        rel_path: str,
+        method: str,
+        query: Any,
+        *,
+        require_data_envelope: bool = False,
+        scrub_guest_config: bool = False,
+    ) -> dict[str, Any]:
+        """Send one GET or HEAD of the checked *rel_path* and return its ``data``."""
         query = query if isinstance(query, dict) else None
         wire_path = join_api_path(rel_path)
         # The call reads only the path it was given: a redirect answer
@@ -493,6 +643,25 @@ class ProxmoxConnector(HttpConnector):
                 resp.raise_for_status()
                 return {"reachable": True, "status_code": resp.status_code}
             payload = await self._get_json(target, wire_path, operator=operator, params=query)
+        if require_data_envelope:
+            if not isinstance(payload, dict) or payload.get("data") is None:
+                raise ProxmoxAnswerError(
+                    "proxmox secret read answer has no data; the answer is not used"
+                )
+            data = payload["data"]
+            if _is_agent_file_read_path(rel_path) and (
+                not isinstance(data, dict) or not isinstance(data.get("content"), str)
+            ):
+                raise ProxmoxAnswerError(
+                    "proxmox guest file-read answer has no content; the answer is not used"
+                )
+            return {"data": data}
+        if scrub_guest_config:
+            if not isinstance(payload, dict) or payload.get("data") is None:
+                raise ProxmoxAnswerError(
+                    "proxmox guest config answer has no data; the answer is not used"
+                )
+            return {"data": _scrub_guest_config_data(payload["data"])}
         data = payload.get("data") if isinstance(payload, dict) else payload
         return {"data": data}
 
@@ -570,7 +739,6 @@ class ProxmoxConnector(HttpConnector):
             PROXMOX_WHEN_TO_USE_WRITE_BY_GROUP,
             PROXMOX_WRITE_OPS,
         )
-        from meho_backplane.operations.typed_register import register_typed_operation
 
         read_count = len(PROXMOX_READ_OPS)
         write_count = len(PROXMOX_WRITE_OPS)
@@ -580,56 +748,12 @@ class ProxmoxConnector(HttpConnector):
             **PROXMOX_WHEN_TO_USE_WRITE_BY_GROUP,
         }
 
-        for op in (*PROXMOX_READ_OPS, *PROXMOX_WRITE_OPS):
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"ProxmoxConnector op {op.op_id!r} declares "
-                    f"handler_attr={op.handler_attr!r} but the class has no such attribute"
-                )
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = when_to_use_by_group.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"ProxmoxConnector op {op.op_id!r} declares "
-                        f"group_key={op.group_key!r} but no curated when_to_use "
-                        f"exists for that key. Add an entry to "
-                        f"PROXMOX_WHEN_TO_USE_BY_GROUP (ops.py) or "
-                        f"PROXMOX_WHEN_TO_USE_WRITE_BY_GROUP (ops_write.py)."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                hard_to_undo=op.hard_to_undo,
-                changes_rights=op.changes_rights,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                caller_address=op.caller_address,
-                llm_instructions=op.llm_instructions,
-            )
+        registered = await register_typed_op_specs(
+            cls, (*PROXMOX_READ_OPS, *PROXMOX_WRITE_OPS), when_to_use_by_group=when_to_use_by_group
+        )
         _log.info(
             "proxmox_operations_registered",
-            count=read_count + write_count,
+            count=registered,
             read_count=read_count,
             write_count=write_count,
             product=cls.product,

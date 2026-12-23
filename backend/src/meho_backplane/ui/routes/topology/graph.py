@@ -978,6 +978,7 @@ async def _render_path_overlay(
         path_node_ids=result.path_node_ids,
         csrf_token=csrf_token,
     )
+    context["overlay_path_limit"] = result.limit_reason or ""
     template_name = "topology/_graph_data_island.html" if htmx_fragment else "topology/graph.html"
     response = get_templates().TemplateResponse(request, template_name, context)
     set_csrf_cookie(response, csrf_token)

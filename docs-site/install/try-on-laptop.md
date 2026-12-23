@@ -27,7 +27,9 @@ and a name that only your laptop knows. For a real install, see
 - **macOS or Linux**, on x86-64 or ARM (for example Apple silicon).
 - **Docker**, running. Give it at least 4 CPUs, 8 GB of memory and
   25 GB of free disk. On Docker Desktop, set this under Settings,
-  Resources.
+  Resources. Docker may show a bit less than you set, for example
+  7.75 GiB for 8 GB. That is enough: an install test of v0.50.0 ran
+  with 7.75 GiB.
 - **The ports 80 and 443 of your laptop are free.** kind passes them to
   the cluster. Stop any local web server that uses them.
 - These tools on your `PATH`:
@@ -306,9 +308,11 @@ runs the copy you just installed, and you delete nothing.
 The CLI is installed only when the download works and the checksum
 matches. If the download fails, the block says so: check that your
 laptop can reach `github.com`, then run the block again. If the
-checksum file does not list the downloaded file, or the checksum does
-not match, the block says so and installs nothing. Then download the
-file again.
+checksum does not match, the block says so and installs nothing. Then
+run the block again: it downloads the file again. If the block says that
+the checksum file does not list the file, a new download does not help,
+because the list of that release has no line for it. Do not install the
+file, and [report it](https://github.com/evoila/meho/issues).
 
 ## Step 8: Log in
 
@@ -367,9 +371,9 @@ the same `admin` login.
 
     `meho status --first-start` lists more checks for a real install.
     On a laptop, the line `dns` is red. While it is red, the lines
-    `certificate` and `network` are skipped. The name
-    `meho.localhost` is only in the hosts file of your laptop, and the
-    certificate is self-signed. This does not stop your test.
+    `certificate` and `network` are skipped. Only your laptop knows
+    the name `meho.localhost`. MEHO checks the name from inside the
+    cluster, where it is not known. This does not stop your test.
 
 ## Next steps
 
@@ -422,16 +426,23 @@ Then undo the changes on your laptop:
 - Remove the login that the CLI saved. The CLI has no logout command.
   It keeps a settings file with the address of MEHO and the full path
   of `meho-ca.crt`, and it keeps your login tokens. `meho login`
-  printed where the tokens are:
-    - If it named a credentials file, remove both files:
-      `rm ~/.config/meho/config.json ~/.config/meho/credentials.json`.
-    - If it said "OS keyring" (this can happen on Linux), remove the
-      settings file and the tokens in the keyring:
-      `rm ~/.config/meho/config.json` and
-      `secret-tool clear service meho username https://meho.localhost`.
+  printed where the tokens are. The CLI also makes an empty lock file
+  next to each file. This command removes the files and their lock
+  files, and skips a file that is not there:
 
-    If you use the CLI with another MEHO too, log in to it again after
-    this.
+    ```bash
+    rm -f ~/.config/meho/config.json ~/.config/meho/config.json.lock \
+      ~/.config/meho/credentials.json ~/.config/meho/credentials.json.lock
+    ```
+
+    If `meho login` said "OS keyring" (this can happen on Linux), the
+    tokens are in the keyring. Remove them there too:
+    `secret-tool clear service meho username https://meho.localhost`.
+
+    Do not remove the whole folder `~/.config/meho`. Other MEHO clients
+    may keep a file there, for example `plugin.env` of the Claude Code
+    plugin. If you use the CLI with another MEHO too, log in to it again
+    after this.
 
 - Remove the file `meho-ca.crt`. Run this in the folder where you ran
   Step 5: `rm meho-ca.crt`.
@@ -451,10 +462,12 @@ trust the new `meho-ca.crt` then, and remove the old one.
   means the laptop cannot download an image. Fix it and run the same
   install command again.
 - **`curl` says "Could not resolve host" or "Failed to connect".** The
-  message names the host. For `meho.localhost`, the hosts line of Step 3
-  may be missing: an older `curl` says "Could not resolve host", a newer
-  one says "Failed to connect". "Failed to connect" also comes when the
-  cluster is not running. Do both checks, in this order. First, do the
+  message names the host. For `meho.localhost`, "Could not resolve host"
+  means that the hosts line of Step 3 is missing. "Failed to connect"
+  means that nothing answers at the address: most often the cluster is
+  not running. `curl` 7.85.0 and newer finds `meho.localhost` without a
+  hosts line, so there a missing line is not the reason. Your browser and
+  the CLI can still need it. Do both checks, in this order. First, do the
   `ping` check of Step 3. Then, in every
   case, run `docker ps -a --filter name=meho-control-plane`. Its
   `STATUS` says `Up ...` when the cluster runs, and `Exited ...` when

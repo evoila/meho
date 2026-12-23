@@ -100,7 +100,8 @@ fresh target with no asserted version still resolves.
   after the DELETE. The realm delete (#3886) has its row in the same table
   and its guards, approval card and handler in `ops_write_realm_delete.py`.
 - `KeycloakOp` + `READ_OPS` (`connectors/keycloak/ops_read.py`) — the
-  op-metadata dataclass and the ten-op read registration table (the bind9 /
+  shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local
+  name and the ten-op read registration table (the bind9 /
   pfSense `ops`-table precedent). `WHEN_TO_USE_BY_GROUP` maps each op
   group to its curated selection blurb.
 - `WRITE_OPS` (`connectors/keycloak/ops_write_schemas.py`, re-exported by
@@ -558,8 +559,11 @@ For such a write:
   `clientId` of one; a `client.create` with the `clientId` of one; a
   `client.delete` of one (the delete card names the client); a protocol
   mapper on one or of a sign-in claim; a scope mapper of a sign-in claim;
-  and a `realm.update` of other keys than names, mail, events and
-  languages;
+  a `realm.update` of other keys than names, mail, events and
+  languages; and every `authflow.ensure_approval_flow` and
+  `authflow.ensure_approval_touch`, at the first set-up and later. An
+  install with one platform admin still runs these two: that person asks
+  and then approves;
 - a standing grant, an older grant row and a run approval never cover it:
   each call that waits needs its own approval;
 - no operation setting turns its approval off. An edit that tries is

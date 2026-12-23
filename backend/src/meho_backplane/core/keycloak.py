@@ -73,6 +73,7 @@ from meho_backplane.core.company_login import (
 )
 from meho_backplane.core.company_login import (
     CompanyLoginPlan,
+    GroupLookup,
     ensure_company_login,
 )
 from meho_backplane.core.keycloak_api import (
@@ -83,6 +84,7 @@ from meho_backplane.core.keycloak_api import (
     Reply,
     expect,
     id_from,
+    json_objects,
 )
 from meho_backplane.core.keycloak_flows import (
     OVERRIDES,
@@ -118,6 +120,7 @@ __all__ = [
     "SecretStore",
     "TenantPlan",
     "finish_realm",
+    "group_lookup",
     "load_plan",
     "load_realm_file",
     "run",
@@ -320,14 +323,15 @@ class _Realm:
     async def group_id(self, name: str) -> str | None:
         if name in self._group_ids:
             return self._group_ids[name]
+        what = f"cannot look up group {name}"
         reply = expect(
             await self.admin.call(
                 "GET", f"{self.base}/groups", params={"search": name, "exact": "true"}
             ),
             200,
-            what=f"cannot look up group {name}",
+            what=what,
         )
-        for group in reply.data:
+        for group in json_objects(reply.data, "id", "name", what=what):
             if group["name"] == name:
                 self._group_ids[name] = group["id"]
                 return self._group_ids[name]
@@ -610,6 +614,11 @@ class _Realm:
             204,
             what="cannot grant client roles to a user",
         )
+
+
+def group_lookup(admin: Admin) -> GroupLookup:
+    """The lookup from a group name of realm ``meho`` to its id."""
+    return _Realm(admin).group_id
 
 
 async def _read_or_make(store: SecretStore, name: str, fresh: Mapping[str, str]) -> dict[str, str]:
@@ -928,7 +937,9 @@ async def finish_realm(
     if plan.company_login.enabled:
         _require_env(environ, COMPANY_SECRET_ENV)
         secret = environ[COMPANY_SECRET_ENV]
-        await ensure_company_login(admin, plan.company_login, secret, realm.group_id)
+        await ensure_company_login(
+            admin, plan.company_login, secret, realm.group_id, saved_addresses=True
+        )
     await _ensure_first_login(realm, plan, store)
     await _ensure_console_admin(admin, plan, store, session)
     if session == "bootstrap":

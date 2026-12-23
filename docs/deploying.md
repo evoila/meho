@@ -116,43 +116,64 @@ Two settings then make every pod pull from there (#4100):
 
 The steps:
 
-1. Get the chart. Its file `images.txt` lists every image of the chart
-   except MEHO's own. Each line holds the image, pinned by digest, and its
-   path in your registry, with a tag. The list also holds images you may
-   not need, for example the built-in parts when you bring your own;
-   copying them does no harm.
+1. Get the image list of the release, `meho-images-<image tag>.txt`. It
+   holds every image, MEHO's own too. Each line holds the image, pinned by
+   digest, and its path in your registry, with a tag. The list also holds
+   images you may not need, for example the built-in parts when you bring
+   your own; copying them does no harm.
 
    ```bash
-   helm pull oci://ghcr.io/evoila/meho-chart --version <version> --untar
-   cat meho-chart/images.txt
+   TAG=v<version>
+   curl -fLO "https://github.com/evoila/meho/releases/download/$TAG/meho-images-$TAG.txt"
+   cat "meho-images-$TAG.txt"
    ```
 
-2. Copy each image into your registry, and then the MEHO image of the
-   version you install (`image.tag`). First log in once: `skopeo login`
+   Check that MEHO's release pipeline signed the MEHO image of the list:
+
+   ```bash
+   MEHO_DIGEST=$(sed -n 's|^ghcr.io/evoila/meho@\(sha256:[0-9a-f]*\) .*|\1|p' "meho-images-$TAG.txt")
+   cosign verify \
+     --certificate-identity "https://github.com/evoila/meho/.github/workflows/image.yml@refs/tags/$TAG" \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     "ghcr.io/evoila/meho@$MEHO_DIGEST"
+   ```
+
+   The digests of the other images are fixed in the signed chart. A wrong
+   line for one of them cannot start another image: the pods ask for the
+   chart's digest, and the pull fails.
+
+   **An older release has no such file** (the download says `404`). Its
+   chart has the list without MEHO's own image: run
+   `helm pull oci://ghcr.io/evoila/meho-chart --version <version> --untar`,
+   use `meho-chart/images.txt` in step 2, and also copy
+   `ghcr.io/evoila/meho:<image tag>` to `evoila/meho:<image tag>`.
+
+2. Copy each image into your registry. First log in once: `skopeo login`
    asks for the password and writes the login to a file, so the password
    is never on a command line. `--all` copies every CPU type.
-   `--preserve-digests` keeps the digest, so the chart's `@sha256:`
-   addresses still work, even though you copy to a tag. The tag is only a
-   label in your registry; the pods pull by digest.
+   `--preserve-digests` keeps the digest, so the `@sha256:` addresses
+   still work, even though you copy to a tag. The tag is only a label in
+   your registry; the pods pull by digest.
 
    ```bash
    skopeo login --authfile registry-auth.json -u <user> harbor.example.com
    while read -r src dst; do
      skopeo copy --all --preserve-digests --dest-authfile registry-auth.json \
        "docker://$src" "docker://harbor.example.com/meho/$dst"
-   done < meho-chart/images.txt
-   skopeo copy --all --preserve-digests --dest-authfile registry-auth.json \
-     docker://ghcr.io/evoila/meho:<image tag> docker://harbor.example.com/meho/evoila/meho:<image tag>
+   done < "meho-images-$TAG.txt"
    ```
 
 3. Create the pull secret from the same login file, and install. If the
    pods should use a login that may only pull, log in with that one into a
-   second file and use that file here.
+   second file and use that file here. `image.digest` makes the MEHO pods
+   pull by digest too; it wins over `image.tag`, so set both to the same
+   release on every update.
 
    ```bash
    kubectl create secret generic registry-login -n <namespace> \
      --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=registry-auth.json
    helm install meho oci://ghcr.io/evoila/meho-chart --version <version> -n <namespace> -f values.yaml \
+     --set image.tag="$TAG" --set image.digest="$MEHO_DIGEST" \
      --set global.imageRegistry=harbor.example.com/meho \
      --set 'global.imagePullSecrets[0].name=registry-login'
    ```
@@ -1065,6 +1086,10 @@ The variables an installer gives, and what each add-on needs, are in
   messages, and a result may in rare cases arrive before its first
   message. See `docs/codebase/ui.md`, "Approval notifications", and the
   user guide `docs-site/guides/phone-and-laptop.md`.
+- **`APPROVAL_CHATOPS_HOSTS`** and **`APPROVAL_CHATOPS_PRIVATE_RANGES`** (via
+  `extraEnv`), with **`networkPolicy.extraEgress`** — which chat services a
+  tenant's chat channels may use, and the network rule for them. See
+  [Chat channels: network and hosts](#chat-channels-network-and-hosts).
 - **`APPROVAL_PRESENCE_TOUCH`** (via `extraEnv`) — `off` (the default) or
   `observe`. With `observe`, the approve of a `dangerous` or `destructive`
   request in the console's approval window also runs a passkey touch and
@@ -1101,6 +1126,72 @@ The variables an installer gives, and what each add-on needs, are in
     when test mode is on and this value is empty.
 
   See [test mode](codebase/test-mode.md).
+
+## Chat channels: network and hosts
+
+A tenant admin can save a Slack, Microsoft Teams (Workflows) or Mattermost
+channel for approval notices. MEHO reaches the chat service only when both
+of these are open:
+
+1. **The host, in MEHO.** Slack needs no entry. List a Teams or Mattermost
+   host for its tenant in `APPROVAL_CHATOPS_HOSTS`.
+2. **The network.** With `networkPolicy.enabled: true` (the default), the
+   chart blocks every chat service. Open it as below.
+
+Saving a channel checks the host and its address, but sends nothing. The test
+message also needs the network: send one with **Send test pointer** on the console page
+`/ui/approvals/notifications`, or with `meho approvals notifications test`.
+
+**A normal Kubernetes NetworkPolicy cannot filter by host name.** It knows
+only address ranges, pods and namespaces. So do not write a host name in
+`networkPolicy.extraEgress`, and do not open `0.0.0.0/0` or `::/0` for chat:
+MEHO could then reach every public address on that port.
+
+**Mattermost on your own server.** The address is yours and stays the same.
+Open this one address and port:
+
+<!-- chat-egress-example -->
+```yaml
+networkPolicy:
+  extraEgress:
+    # The Mattermost server, one address and one port.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.40/32
+      ports:
+        - port: 443
+          protocol: TCP
+extraEnv:
+  - name: APPROVAL_CHATOPS_HOSTS
+    value: "<tenant-uuid>=chat.example.com:443"
+```
+
+`extraEgress` and `extraEnv` are lists. A later values file replaces the
+whole list, so add these entries to the ones you have. For a server with a
+private address, also set `APPROVAL_CHATOPS_PRIVATE_RANGES`
+(`<tenant-uuid>=<range>`) and `config.targetSsrfProtectedRanges`.
+
+**Slack and Teams.** Their addresses are public and can change, so a list of
+addresses stops working without a warning. Use one of these:
+
+- **A network plugin that filters by host name.** For example, Cilium has
+  `toFQDNs` rules in its own `CiliumNetworkPolicy`. Add such a policy next to
+  the chart's policy, for the MEHO pods, port 443, and only the hosts you use:
+  `hooks.slack.com`, or the Teams host of your webhook address (it ends in
+  `.environment.api.powerplatform.com`). Cilium also needs a DNS rule in that
+  policy: see [its DNS policy guide](https://docs.cilium.io/en/stable/security/dns/).
+- **A firewall outside the cluster that filters by host name.** The chart's
+  policy must still let the traffic out of the cluster, and it can do that
+  only by address. Without a plugin as above, that means a wide rule in the
+  cluster. Your network team decides if the firewall alone is enough.
+
+MEHO connects to the chat service itself. It does not use `HTTPS_PROXY` for
+these messages, so an outgoing proxy does not help here.
+
+Without one of these, leave the network closed. A test message then fails
+with a clear text, and approvals work as before.
+
+The checks of the address are in [chatops.md](codebase/chatops.md).
 
 ## In-cluster webhook senders
 

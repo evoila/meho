@@ -23,8 +23,9 @@ Route inventory
   :class:`~meho_backplane.checks.schemas.SensorCreate`. Returns the row
   with HTTP 201. Role: ``tenant_admin``. The safe-only guard refuses a
   non-safe / unknown op with 422. A new sensor starts ``active``.
-* ``DELETE /api/v1/sensors/{sensor_id}`` -- hard-delete a sensor. Returns
-  204. Role: ``tenant_admin``.
+* ``DELETE /api/v1/sensors/{sensor_id}`` -- hard-delete a sensor. The audit
+  log keeps its settings (:mod:`meho_backplane.checks.sensor_delete`).
+  Returns 204. Role: ``tenant_admin``.
 * ``PATCH /api/v1/sensors/{sensor_id}`` -- edit a sensor in place: the id,
   the result history and the dashboard memberships stay, and the sensor
   runs once right after the change. Body:
@@ -88,6 +89,7 @@ from meho_backplane.checks.schemas import (
     SensorResultsQuery,
     SensorStatusFilter,
 )
+from meho_backplane.checks.sensor_delete import delete_sensor as apply_sensor_delete
 from meho_backplane.checks.sensor_edit import (
     SensorEditInvalidError,
     SensorUpdate,
@@ -303,8 +305,9 @@ async def delete_sensor(
 
     ``tenant_admin`` only. A cross-tenant / absent id returns 404
     ``sensor_not_found`` -- never 403 -- so the existence of a sensor is
-    not leaked across the tenant boundary. The delete is a hard ``DELETE``:
-    no tombstone row is retained.
+    not leaked across the tenant boundary. The delete runs at once and
+    removes the row and its result history. The audit log keeps the
+    sensor's settings.
     """
     target_tenant = authorize_tenant_scope(operator, tenant_filter)
     structlog.contextvars.bind_contextvars(
@@ -317,8 +320,12 @@ async def delete_sensor(
         operator_tenant_id=operator.tenant_id,
         target_tenant_id=target_tenant,
     )
-    service = SensorAdminService()
-    deleted = await service.delete(target_tenant, sensor_id)
+    deleted = await apply_sensor_delete(
+        operator,
+        target_tenant,
+        sensor_id,
+        route=("DELETE", f"{router.prefix}/{sensor_id}"),
+    )
     if not deleted:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,

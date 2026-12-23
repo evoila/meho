@@ -94,6 +94,313 @@ connector-related release-notes line.
 
 ## [Unreleased]
 
+**Chat notices for approvals, a guided start in the console, a topology map for
+large estates, and far fewer settings.** A chat channel can say that an
+approval waits, and the new "Get started" page leads a new person to the first
+read. More than sixty settings are gone: their values are fixed or their behaviour
+is always on. The appliance can be updated in place again without a failed CIS
+check, and a policy import no longer uses up the memory. **Action needed on
+upgrade** — see "Breaking changes" and the upgrade notes for v0.53.0. Five new
+database migrations, `0215` to `0219`. Connector kit 1.23.
+
+### Breaking changes
+- **Eleven Helm keys are gone, and the chart does not render while one is
+  set:** remove `config.databasePoolTimeout`,
+  `config.keycloakJwksCacheTtlSeconds`, `config.keycloakJwtLeewaySeconds`,
+  `config.vaultTimeoutSeconds`, `agent.maxOutputTokens`,
+  `config.knowledgeUpkeepIntervalSeconds`, `config.mcpClientPerToolKind`,
+  `config.mcpResourceUri`, `config.sessionStore.maxUploadBytes`,
+  `config.sessionStore.maxUnpackedBytes` and `config.sessionStore.maxFiles`
+  from your values file before the upgrade. The values are now fixed in the
+  code (#8479, #8480, #8482, #8432, #8529, #8542).
+- **The fields of a login token and the MCP audience have fixed names:** the
+  ten `JWT_*_CLAIM_NAME` and service-account variables and `MCP_RESOURCE_URI`
+  are gone. If you set one to another value, change your login server first:
+  tokens must carry the fixed names (`tenant_id`, `tenant_role`,
+  `principal_kind` and the others in the upgrade table), and the MCP audience
+  is always `BACKPLANE_URL` + `/mcp` (#8529).
+- **An MCP client must send `Mcp-Session-Id`** on every request after
+  `initialize`, or it gets `-32600`. Claude Code and Claude Desktop always
+  sign in with `meho-mcp-code` and `meho-mcp-desktop`. With your own Keycloak,
+  run `meho admin keycloak bootstrap-clients` before the upgrade.
+  `MCP_REQUIRE_SESSION_ID` and `MCP_CLIENT_PER_TOOL_KIND` are gone. In the
+  answer of `GET /api/v1/auth-config`, `mcp_clients` can now be null.
+  Reconnect your MCP client after the upgrade (#8432).
+- **A token counts as a person only with the sign-in time:** a token that
+  names a client and has no `principal_kind` needs `auth_time`. The shipped
+  Keycloak realm sends it. With another login server, check that a person's
+  access token has it (#8454).
+- **A Linux script as root is its own operation:** call
+  `linux.script.run_as_root` where a call used `use_sudo: true`. A person
+  approves each call, and no standing grant covers it. `linux.script.run` no
+  longer takes `use_sudo` (#8450).
+- **Proxmox reads that can hold a secret moved:** `proxmox.api.get` refuses
+  those paths; use `proxmox.api.get_secret` (#8532).
+- **Only a person may make admin changes by default:** an agent, service or
+  runner login gets 403 `human_principal_required`, also with `tenant_admin`.
+  This also covers the tenant policies for traces, mail recipients and model
+  prices (#8416, #8509).
+- **A tenant can no longer import an API file under the name of a connector
+  with built-in operations,** and only a person may import (#8468).
+- **A runner may send at most 1,000 items in one report:** both runner routes
+  answer a longer list with 422. Update your runners; a runner of this release
+  sends smaller batches (#8508).
+- **Many on/off switches are gone and their new behaviour is always on:**
+  `JSONFLUX_ANSWER_READY`, `CONNECTOR_LIST_PRODUCT_ALIASES`,
+  `RESULT_QUERY_SMALL_FORM`, `AUDIT_CLIENT_IDENTITY`, `AUDIT_SECRET_READ_AS`,
+  `AUDIT_SESSION_LINKS`, `AUDIT_WRAPPER_ROWS_RETIRED`, `CHECKS_AGENT_EVENTS`,
+  `RUNNER_CHECKS_ENABLED`, `SEARCH_CLEAR_LEAD`, `SEARCH_PLAIN_SENTENCES`,
+  `SEARCH_TYPED_FIRST`, `SEARCH_HIT_CALL_HINTS`,
+  `OPERATION_CONTRACT_GUIDANCE`, `GROUP_LISTING_OPERATIONS`,
+  `AGENT_OPERATION_TOOLS_FROM_MCP`, `AGENT_READS_CUSTOM_DESCRIPTION` and
+  `MEHO_NETDIAG_TIMEOUT_HINT`. `JWT_APPROVER_CLAIM_NAME`,
+  `JWT_SELF_APPROVER_GROUP` and `CORPUS_REQUIRE_FILTERS` are gone too. Remove
+  them all from `extraEnv` (#8405, #8404, #8429, #8460, #8478, #8481, #8486,
+  #8487, #8483, #8529).
+- **With request counting on, a routine request writes no audit row:** it is
+  in the request counts instead. Changes and refusals still write their audit
+  row before the answer. Use `KEEP_SEARCH_QUESTION_TEXT` in place of
+  `OPERATION_SEARCH_STORE_QUERY_TEXT` and `DOCS_DEBUG_LOG_QUERY_TEXT` (#8460).
+- **Background work always runs at fixed times:** the scheduler, the checks
+  runner, the event drain, the topology refresh and the knowledge upkeep.
+  Their eight variables are gone (#8482).
+- **More values are fixed at their defaults:** four database and scheduler
+  variables, nine runner, upload and knowledge variables, and eleven timeouts
+  and agent limits. A runner with another key folder must mount it at
+  `/var/lib/meho/runner-key` before the update. A proxy in front of the docs
+  add-on needs a read timeout above 60 seconds (#8479, #8480, #8542).
+
+### Added
+- **A chat channel can say that an approval waits:** a tenant admin saves a
+  Slack, Teams or Mattermost channel with REST, with `meho approvals
+  notifications` or on a console page, and sends a test message. The message
+  holds only "An approval waits" and a link. In this version only Slack
+  channels get the message for a waiting approval (#8515, #8527, #8543,
+  #8549).
+- **Connect Entra ID or authentik on the VMware appliance and the Linux
+  server** with one command, `sudo meho-host company-login on`. An install made
+  before this release needs one more Keycloak role first; the guide has the
+  steps. Not yet tested with a real Entra ID (#8561).
+- **"Get started" page in the web console:** five steps from the install
+  checks to the first read of a system (#8501).
+- **Approve asks for the passkey at once,** also on the page that a
+  command-line link opens (#8497).
+- **The approval window tells an approver when the requester is blocked**
+  (#8535).
+- **The topology map is ready for large estates:** targets fold into one node,
+  and the map can show what changed. The estate graph is on by default;
+  `TOPOLOGY_ESTATE_GRAPH=false` turns it off (#7897, #8477).
+- **Twelve more built-in connectors put their objects on the topology map**
+  (#7896).
+- **New topology reads for the console:** totals of the whole estate, what a
+  node depends on and what depends on it, the path between two nodes, only
+  what fails, health, and paging and search inside the tree. The console does
+  not use all of them yet (#8523, #8524, #8533, #8538, #8528, #8534, #8551,
+  #8536).
+- **A target can have a read-only background login** that only the hourly
+  topology refresh uses (#8502).
+- **Take an imported connector to another MEHO:** a person exports its groups,
+  texts and settings as a setup file, and another MEHO imports the file as
+  proposals. Every operation comes in switched off (#7905, #8507).
+- **Change the operations access of a paired add-on in place** with `meho
+  addon set-operations`. An Admin approves it (#8537).
+- **OpenShift's router can reach MEHO with every network rule on:**
+  `values-openshift.yaml` now turns all of them on (#8179).
+- **`bind9.record.add` takes a `ttl`,** MEHO keeps every policy revision, and
+  operations that can be undone are marked (#8411).
+- **`pfsense.openvpn.csc.sync` can set name servers, push reset and some extra
+  options** (#8407).
+- **Approval cards of credential operations can show chosen non-secret
+  inputs** (#8424).
+- **An approved Harbor robot shows its name, permissions and end date,** never
+  its secret. Slow reads can have their own time limit (#8462).
+- **One list with every image for an install with no internet:** each release
+  gets the file `meho-images-<tag>.txt`. Every line has a digest, MEHO's own
+  image and the OpenBao image for OpenShift too (#8552).
+- **Release notes link the Linux server download** by themselves, in a new
+  "Download" section (#8196).
+
+### Changed
+- **A large answer says more at once:** it carries counts per value and, when
+  they fit, every row in short columns (#8405).
+- **The Keycloak issuer, its audience and the Google project are set once** in
+  the Helm values (#8408).
+- **An API file import is much faster:** it reads, embeds and writes
+  operations in batches (#8379).
+- **A topology bulk import runs a fixed number of queries** (#8372).
+- **`ask_docs` uses the model server that `AGENT_MODEL_BACKEND` names**
+  (#8386).
+- **A hosted run that a person started is judged by two rules:** the agent's
+  and the person's (#8392).
+- **Every call that MEHO refuses before the policy check writes an audit row**
+  (#8433).
+- **A change that answers with a redirect is read back** where MEHO has a safe
+  read for it, so the result says what happened (#8473).
+- **Named file sources use one shared check in all connectors** (#8490).
+- **A long upstream error is kept in full, with secrets hidden, behind a
+  stored result** (#8467).
+- **Migration `0215` removes the empty tenant that an early migration made,**
+  only when it holds no data (#8475).
+- **A health check over an empty selection says `unknown`,** not healthy
+  (#8417).
+- **A deleted sensor leaves its settings in the audit log,** and approval
+  set-up never runs alone (#8548).
+
+### Fixed
+- **Policy import checks no longer use up the memory:** a check leaves out the
+  large columns it never reads, and one process makes one plan at a time.
+  Several checks at once could stop MEHO (#8494, #8499).
+- **The appliance keeps its CIS check after an update:** every file in
+  `/var/log` is at `0640` or less, and Ubuntu's daily automatic update is off
+  (#8456, #8492).
+- **The Linux server install works on Ubuntu 26.04:** it brings RKE2 v1.37.4,
+  so the built-in PostgreSQL starts, and the DNS check finds the machine's own
+  name (#8510, #8540).
+- **`meho login` prints the sign-in address with the code in it** (#8496).
+- **Sign-in to the console from a link on another site no longer loops**
+  (#8401).
+- **Lists are read to the end or say that they are not complete:** GitHub,
+  Harbor, Keycloak, Kubernetes and Proxmox (#8426, #8430).
+- **An answer in the wrong shape is an error, not an empty list:** Harbor,
+  Prometheus, Loki, Tempo, Argo CD and GitHub (#8380, #8382, #8373, #8374).
+- **The console keeps settings you did not touch when you edit a target,**
+  shows input errors in the window, and gives every target its own page
+  address (#8522, #8519, #8511).
+- **The import window of the console uses the configured model and keeps its
+  counts** (#8464).
+- **The install guides for macOS, OpenShift and VKS work as written,** and the
+  chart reports a failing database step (#8465).
+- **The chart's network rule for the broadcast store works with another port**
+  (#8503).
+- **Polling an async call reads the result after the approval** (#8410).
+- **`linux.file.write` stops a check after 40 seconds and undoes the write**
+  (#8388).
+- **Linux reads say why they failed:** a path outside the allowed folders, or
+  a log that cannot be read (#8389, #8451).
+- **MEHO checks the inputs that need Vault or sudo before a person approves:**
+  Linux scripts, Vault set-up and BIND zones (#8458, #8461, #8466).
+- **Kubernetes Secret writes keep line breaks,** and its errors name the true
+  HTTP status (#8459).
+- **`bind9.config.apply_views` refuses to remove a live view or ACL** (#8406).
+- **A DNS zone that MEHO cannot read keeps its records on the map** (#8060).
+- **A target without a login answers `target_no_login`** (#8457).
+- **Clearer errors:** RabbitMQ 401, Vault refusals, Windows storage reads and
+  `pfsense.config.show` with a small limit (#8421, #8442, #8439, #8393,
+  #8390).
+- **Old HTTP connections and idle SSH logins are closed,** never one in use
+  (#8377).
+- **`session_resent` in the audit log is true only when MEHO sent the call
+  again** (#8440).
+- **Command-line fixes:** the version check ignores a chart without a version,
+  `--target` works alone in `broadcast announce`, and suggested commands quote
+  stored values (#8520, #8516, #8470).
+- **Dashboards and Argo CD:** gaps in the "no answer" setting are closed, and
+  source values are hidden in application reads (#8472).
+- **A setup file no longer carries MEHO's internal names as logins** (#8513).
+- **Four small fixes in approvals and multi-step runs** (#8399).
+
+### Security
+- **A step of an approved run goes ahead only on the recorded target:** a step
+  on another target waits for its own approval (#8398).
+- **A target that changed after the decision stops the call** before it runs
+  (#8491).
+- **A request that MEHO refused before it ran cannot be run again** (#8441).
+- **A paired add-on's login cannot reach the MCP tools** (#8509).
+- **A bad entry in a login's tenant list refuses the login** when it names a
+  tenant that the list already has (#8384).
+- **A hosted agent run that an Admin starts gets no Vault login,** so it
+  cannot read with the Admin's rights (#8453).
+- **Agents cannot take part in a secret handoff,** and an imported operation
+  that makes a credential is refused (#8418).
+- **Agents no longer see where a target's secret is stored** (#8409).
+- **A session that is limited to some connectors gets no topology answer**
+  (#8395).
+- **Shared platform paths in Vault are refused as an input reference**
+  (#8439).
+- **A path value cannot reach another object:** Harbor refuses `..` and
+  encoded values, `sysctl` keys stay in `/proc/sys`, and Vault refuses dot
+  parts (#8378, #8420, #8400).
+- **Input gaps are closed in five connectors:** bind9, pfSense, phpIPAM, Linux
+  and PostgreSQL (#8423).
+- **A Proxmox read that makes the node call an address waits for a person**
+  (#8396).
+- **PostgreSQL reads refuse system tables and settings that hold secrets**
+  (#8438).
+- **A console write checks every tenant mark, the origin and the host**
+  (#8394, #8468).
+- **A group confirm needs a recent sign-in** and stores only what the person
+  saw (#8412).
+- **Secrets no longer show in more places:** script output, login errors,
+  `key=value` text, YAML, XML and INI text, SNMP and BIND keys, traces, runner
+  answers, and a target's own login (#8383, #8403, #8387, #8419, #8381, #8521,
+  #8500, #8508).
+- **Secrets are refused before MEHO stores them** in memory, broadcasts and
+  knowledge, and uploads hide secret JSON keys (#8435, #8434, #8437).
+- **The server log holds no text of a secret store's error,** and no vendor
+  text from an encoding header (#8413, #8402).
+- **The command line removes an old login file** once the login is in the
+  keyring. `bootstrap-clients` needs https and refuses a login in the address
+  (#8338, #8504).
+- **A key name that MEHO does not know is not repeated in a refusal** (#8541).
+- **Free text from a connected system reaches an agent between clear marks,**
+  so the agent can tell it from instructions (#8514, #8525).
+- **Very deep JSON is refused before it is read,** in knowledge files and API
+  files (#8371, #8375).
+- **One fresh sign-in removes only one block on your own login** (#8548).
+- **MEHO tracks the secret values of a call while it runs,** to hide them
+  (#8436).
+- **Fifteen more settings print as a mask** in logs and dumps (#8455).
+- **Target names and secret paths take only safe characters** (#8471).
+- **Probe answers name only the host of an address** (#8391).
+- **An upload with the end of a private key also puts its earlier parts in
+  quarantine** (#8397).
+- **Smaller checks:** the runner gateway logs hide more, and the chart warns
+  when no Google project is allowed (#8469).
+
+### Connector kit
+- Connector kit 1.23 (it was 1.19 in 0.52.0). No name was removed. New:
+  `follow_no_redirect`, `BaseTokenCache`, `refresh_rejected_session`,
+  `ConnectorInvalidParamsError`, `register_park_check` with `ParkCheck`,
+  `project_approval_params`, the readers with limits `safe_yaml_load` and
+  `read_zip_member_bounded`, the path checks `vendor_path` and
+  `vendor_segment`, and `register_untrusted_text_fields` (#8385, #8415, #8416,
+  #8422, #8476, #8514).
+
+### CI and tests
+- The approval table also pins what an agent sees in a preview, and shows the
+  root-shell mark (#8428, #8449).
+- The acceptance kit covers the web console part of the policy plan (#8425).
+- A script writes the page "plan against build" for each release (#8531).
+- The `:main` image tag only moves forward, and older docs can be published by
+  hand (#8445).
+- Every script test runs in CI, and cached tool files are checked (#8447).
+- More tests for tenant separation, topology discovery and a map with 10,000
+  nodes (#8427, #8444, #8443, #8518).
+- The unit and integration tests are split again by their real run time
+  (#8526, #8539, #8550).
+- The nightly run is green again: a redaction speed test has a limit that fits
+  the nightly runner, and the coverage run has 15 parts (#8563).
+- Test-only code left the shipped product (#8448).
+- Code moved into smaller modules with no change in behaviour (#8357, #8488,
+  #8489).
+- The built-in connectors share one row type and one way to register their
+  operations. The operations stay the same (#8556).
+- croniter 7.0.0 (#7924).
+
+### Documentation
+- New guides: "Add your first system in the web console", what an installer
+  gives and what each add-on needs, and OpenShift by hand with every network
+  rule on (#8544, #8546, #8495).
+- The README and the docs site link the public downloads of the VMware
+  appliance and the Linux server (#8196).
+- The default Kubernetes install no longer reads the OpenBao unseal key
+  (#8545).
+- How to remove MEHO from a cluster you keep, and corrected laptop, VKS and
+  FreeIPA pages (#8547).
+- What an empty `never_covered` means in a policy (#8530).
+- A proposal for the libraries of the topology map (#8517).
+- The notes of v0.52.0 were completed after its first cut (#8376).
+
 ## [0.52.0] - 2026-12-19
 
 **Approve with a passkey on the approvals page, standing grants with an

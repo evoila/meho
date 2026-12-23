@@ -22,8 +22,9 @@ that.
 ``deploy/charts/meho/images.txt`` is the list the customer copies: every
 image of the chart except MEHO's own (its tag is set per install). Each
 line holds the image as the chart renders it and its path in the
-customer's registry, with a tag. The last test fails when the list and the
-chart differ.
+customer's registry, with a tag. It also holds the OpenBao image that
+``values-openshift.yaml`` sets. A test fails when the list and the chart
+differ.
 
 Skips where ``helm`` is absent unless ``MEHO_REQUIRE_HELM=1``.
 """
@@ -43,6 +44,7 @@ import yaml
 _CHART_DIR = Path(__file__).resolve().parents[2] / "deploy" / "charts" / "meho"
 
 _IMAGES_TXT = _CHART_DIR / "images.txt"
+_VALUES_OPENSHIFT = _CHART_DIR.parents[1] / "values-examples" / "values-openshift.yaml"
 _MEHO_REPOSITORY = "ghcr.io/evoila/meho"
 _REGISTRY = "registry.example.com"
 _DIGEST = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -261,14 +263,16 @@ def test_registry_with_a_trailing_slash_is_schema_rejected() -> None:
 
 
 def test_images_txt_lists_every_image_of_the_chart() -> None:
-    before = _images(_pods(*_ALL_ON))
-    after = _images(_pods(*_ALL_ON, "--set", f"global.imageRegistry={_REGISTRY}"))
     # Each image as the chart renders it -> its path in the customer's registry.
-    expected = {
-        image: after[key].removeprefix(f"{_REGISTRY}/").split("@")[0]
-        for key, image in before.items()
-        if image.split("@")[0] != _MEHO_REPOSITORY
-    }
+    expected = {}
+    for values in ([], ["-f", str(_VALUES_OPENSHIFT)]):
+        before = _images(_pods(*_ALL_ON, *values))
+        after = _images(_pods(*_ALL_ON, *values, "--set", f"global.imageRegistry={_REGISTRY}"))
+        expected |= {
+            image: after[key].removeprefix(f"{_REGISTRY}/").split("@")[0]
+            for key, image in before.items()
+            if image.split("@")[0] != _MEHO_REPOSITORY
+        }
     listed = dict(line.split() for line in _IMAGES_TXT.read_text().splitlines())
     want = "\n".join(f"{source} {path}:<tag>" for source, path in sorted(expected.items()))
     assert set(listed) == set(expected), f"images.txt is out of date. The chart's images:\n{want}"
@@ -279,3 +283,28 @@ def test_images_txt_lists_every_image_of_the_chart() -> None:
         path, _, tag = destination.partition(":")
         assert path == expected[source], f"{source}: the path must be {expected[source]}"
         assert tag, f"{source}: {destination} needs a tag"
+
+
+@pytest.mark.parametrize(
+    "values", [[], ["-f", str(_VALUES_OPENSHIFT)]], ids=["default", "openshift"]
+)
+def test_every_image_is_pinned_when_the_meho_digest_is_set(values: list[str]) -> None:
+    """With ``image.digest`` of the release set, no pod pulls by a tag."""
+    images = _images(_pods(*_ALL_ON, *values))
+    assert f"{_MEHO_REPOSITORY}@{_DIGEST}" in images.values()
+    by_tag = {k: i for k, i in images.items() if not re.search(r"@sha256:[0-9a-f]{64}$", i)}
+    assert by_tag == {}
+
+
+def test_openshift_openbao_image_has_the_version_of_the_chart() -> None:
+    """The two OpenBao pins must move together: same version, another base image."""
+    chart = yaml.safe_load((_CHART_DIR / "charts/openbao/values.yaml").read_text())["image"]
+    openshift = yaml.safe_load(_VALUES_OPENSHIFT.read_text())["coreVault"]["image"]
+    assert openshift["repository"] == f"{chart['repository']}-ubi"
+    assert openshift["tag"] == chart["tag"]
+    # The digest wins over the tag, so it must be the UBI image's own.
+    assert openshift["digest"] != chart["digest"]
+    # The tag in images.txt is only a label for the pods, but people read it.
+    listed = dict(line.split() for line in _IMAGES_TXT.read_text().splitlines())
+    source = f"{openshift['repository']}@{openshift['digest']}"
+    assert listed[source] == f"openbao/openbao-ubi:{openshift['tag']}"

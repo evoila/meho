@@ -4,8 +4,9 @@
 """What a sign-in has already been used for.
 
 The removal of a person's own block needs a fresh sign-in that approved
-nothing (:mod:`meho_backplane.auth.principal_block`). Three kinds of audit
-row name a sign-in:
+nothing and removed no own block before
+(:mod:`meho_backplane.auth.principal_block`). Three kinds of audit row name
+a sign-in:
 
 * an approve of a waiting request (``approval.decision`` audit row, the
   sign-in is in ``payload["approval_auth"]``);
@@ -25,8 +26,9 @@ kinds. An approve asks nothing about its sign-in, so it does not read them.
 The unblock takes the advisory lock of the sign-in first
 (:func:`~meho_backplane.operations.approval_queue.take_approval_lock`, scope
 ``approval-sign-in``), and so does each of the two approves. Each approve
-commits its audit row together with the approve. So an own unblock and an
-approve with one sign-in at the same moment run one after the other.
+commits its audit row together with the approve, and the unblock commits
+its audit row together with the removal. So two uses of one sign-in at the
+same moment run one after the other.
 """
 
 from __future__ import annotations

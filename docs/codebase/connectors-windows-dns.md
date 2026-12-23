@@ -103,8 +103,8 @@ new op meaningfully expands surface beyond this posture sweep.
   the connector: `POWERSHELL_EXECUTABLE` (`powershell` here),
   `POWERSHELL_SCRIPT_PREFIX` (the `$ProgressPreference` guard here),
   `POWERSHELL_LOG_EVENT` (`windows_dns_pwsh_executed`).
-- **Op metadata** (`ops.py`) — `WindowsDnsOp` frozen dataclass (mirrors
-  `Bind9Op`) and `WINDOWS_DNS_OPS` (`about` + `ZONE_OPS` +
+- **Op metadata** (`ops.py`) — `WindowsDnsOp` (the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name) and `WINDOWS_DNS_OPS` (`about` + `ZONE_OPS` +
   `ZONE_SETTINGS_OPS` + `RECORD_OPS` + `FORWARDER_OPS`).
 - **Zone read** (`ops_zone.py`) — `windows_dns_zone_list` and
   `normalise_json_rows` (collapses `ConvertTo-Json`'s dict / list / null

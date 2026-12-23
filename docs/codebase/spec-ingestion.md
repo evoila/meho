@@ -1259,6 +1259,10 @@ at dispatch and no Sensor is parked — this is the platform-level
 half of the create-time-only trade-off documented in
 `checks/runner.py` (see `docs/codebase/sensor.md`).
 
+`setup_file` is what the import did with a setup file, or `None` without
+one. See [connector-setup-file.md](connector-setup-file.md), "Import a setup
+file".
+
 ### `GenericRestConnector` (`ingest/connector_registration.py`)
 
 Auto-generated `HttpConnector` subclass synthesised on first ingest
@@ -2167,20 +2171,32 @@ an operation that joined the group in this import (it had no group before
 the grouping step, also when it is older than the confirmation or the
 overlay declares it), or an operation added after the group was
 confirmed. An overlay that names every imported row of the group confirms
-it again.
+it again, when the stored answers of each row are the overlay's.
+
+**When the pack's mark holds.** A group counts as confirmed by the pack
+only when both are true: the overlay names every imported row of the group,
+and all nine stored answers of each row are the ones the overlay declares
+(`_pack_answers_in_force` in `ingest/group_attributes.py`). A connector can
+have several API files, and one import can bring only one of them. The rows
+of the other files then keep the answers they had, and those can differ from
+the overlay. In that case the group is not confirmed, and it waits for a
+person. When a person's mark goes this way, the audit row names each such
+operation with `fact: "differs_from_pack"`. A later import that brings the
+other files gives the group the pack's mark.
 
 **A person's answers stay theirs.** A group names a person only for
 answers that this person gave. When a new import brings an overlay entry
 that changes a stored answer of an unchanged row in a group a person
 confirmed, the row gets the overlay's value, and the group loses the
 person's mark in the same transaction. The group then waits for a new
-confirmation, or counts as confirmed by the pack when the overlay names
-every imported row of it. MEHO picks this over keeping the stricter of the
+confirmation, or counts as confirmed by the pack (see "When the pack's
+mark holds"). MEHO picks this over keeping the stricter of the
 two answers: the overlay is the pack's declaration, and a mix of two
 answers would be an answer that nobody gave. An overlay entry with the
 same answers as the person leaves the mark as it is, and so does a change
 in a group the same pack confirmed. An overlay that names every row of
-the group gives the group the pack's mark in place of the person's.
+the group, with the answers each row has, gives the group the pack's mark
+in place of the person's.
 
 This holds for all nine answers. The credential class and the
 caller-address mark come from the connector's code, not from the stored
@@ -2244,7 +2260,9 @@ the connector, the group, the person whose mark was cleared
   while the import ran counts too. When a changed operation clears its
   group's mark, `unconfirm_group` returns who held it, and this step uses
   that name like a mark it read. A changed operation with no overlay
-  entry lists its cleared answers with `value_after: null`. An import
+  entry lists its cleared answers with `value_after: null`. A changed
+  operation whose answers stay the same is named with
+  `fact: "operation_changed"`. An import
   that would clear a person's mark with no operator stops with
   `ImportNeedsOperatorError` and writes nothing.
 - The grouping step (`refresh_group_marks`, called after the grouping)
@@ -3373,7 +3391,8 @@ consume so the wire contract is defined once:
 
 * `IngestRequest` / `IngestResponse` — body for `POST /ingest` and
   its return shape. `IngestResponse.grouping` is `None` for the dry-
-  run path. `SpecSource` wraps one spec URI with room for future
+  run path and for an import with a setup file
+  (`IngestRequest.setup_file`). `SpecSource` wraps one spec URI with room for future
   per-spec knobs (auth headers, dialect pinning).
 * `ConnectorListItem` / `ConnectorListResponse` — one row per
   visible connector + the wrapper for the list endpoint. The wrapper
@@ -4339,6 +4358,7 @@ register_ingested_specs        # register_ingested_operations = one spec
 │  ├─ class(es) exist but none accepts label → raise UncoveredVersionLabel (→ HTTP 422)
 │  └─ at least one accepts → return
 ├─ _register_in_session         # caller-owned or helper-owned session, every spec
+│  ├─ refuse_wrong_setup_file   # only with a setup file, before the first write
 │  ├─ upsert_operations         # once per spec, all its protos
 │  │  ├─ build_embedding_text   # canonical text per typed-register parity
 │  │  ├─ compute_embedding_text_hash
@@ -4352,7 +4372,8 @@ register_ingested_specs        # register_ingested_operations = one spec
 │  │  ├─ re-embed path          # row exists, embedding text changed
 │  │  ├─ first-register path    # brand-new row
 │  │  └─ one flush              # for the whole spec
-│  └─ clear_marks_of_changed_answers  # once, all specs, before the commit
+│  ├─ clear_marks_of_changed_answers  # once, all specs, before the commit
+│  └─ apply_setup_file          # only with a setup file: groups, proposals, stricter levels
 └─ ensure_connector_class_registered  # after the commit (before it with a caller's session)
    ├─ all_connectors_v2()       # check v2 registry for (product, version, impl_id)
    ├─ type(cls_name, ...)       # synthesise GenericRestConnector subclass

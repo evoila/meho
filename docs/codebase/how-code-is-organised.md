@@ -146,6 +146,13 @@ rule. Each one names what to fix:
 
 ## Examples in this repo
 
+- **Typed operations of a connector.** The row type `TypedOpSpec` and the
+  registrar `register_typed_op_specs` live once, in
+  `connectors/_shared/typed_ops.py`. A connector keeps its own operation
+  table and group texts and calls the registrar. A new setting of
+  `register_typed_operation` goes into `TypedOpSpec` and the registrar, not
+  into each connector. A connector may give the row type its own name
+  (`Bind9Op = TypedOpSpec`).
 - **Kubernetes typed operations.** Each `ops_<feature>.py` module in
   `connectors/kubernetes/` exports `OPS`. `collect_ops` in `ops.py` finds
   the modules with `pkgutil` and collects their rows, sorted by op id. The

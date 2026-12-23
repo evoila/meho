@@ -1198,7 +1198,6 @@ about 32 ms, of which 25 ms is database time. Loading the graph with
 edges were measured too. They saved about 5 ms, so there are none.
 `tests/integration/test_topology_overview_pg.py` checks that both ways give
 the same numbers.
-
 ### Open a group or a node (`topology/expand.py`)
 
 `GET /ui/topology/api/expand` (console sign-in, role `operator`) lists what is
@@ -1240,6 +1239,46 @@ no clear difference: one of three shapes got faster, two got slower, all within
 the noise. `tests/integration/test_topology_expand_pg.py` fails when a page
 reads the whole edge table.
 
+### Find a node and open the tree to it (`topology/search.py`)
+
+An expand page lists at most 250 nodes, so nobody can page to machine 8,000 of
+10,000. Two JSON routes for the console (sign-in, role `operator`) go straight
+to it:
+
+- `GET /ui/topology/api/search?q=<text>` finds nodes in the whole estate. Each
+  match has its id, kind, name, group and `ancestors`: the nodes it is inside
+  of, outermost first.
+- `GET /ui/topology/api/branch?node=<node id>` gives the `branch` from the top
+  of the group down to one node. A view can draw it without the pages before
+  it, and then open any step with `/ui/topology/api/expand?parent=<id>`. The
+  nodes beside the branch are not counted, because there can be 10,000.
+
+**What matches,** best first (`matched_on`): `exact` is the whole name, node id
+or identity (IP, MAC, FQDN, BIOS UUID ..., however it is written), `name` is a
+name that contains the text, and `identity` an identity that contains it. `%`
+and `_` are plain characters. This is the order of `search_nodes`, with two
+differences: an exact identity does not hide the other matches, and the
+`properties` are not searched. They can hold a value that should not be there,
+and a match would tell the caller that it is.
+
+**The same name on many targets** gives one match for each. Tell them apart by
+`group`, and open the branch by id.
+
+**Is it all?** 25 matches on a page, or `?limit=` up to 100, with `total_count`,
+`returned_count`, `complete`, `limit_reason` and `next_cursor`. The cursor is
+the id of the last match. An id that does not match the text gets 400. A node
+under more than 50 others shows the nearest 50, and `ancestors_complete` or
+`branch_complete` is false.
+
+**Who sees what.** The bound view of the targets and the read scope of a
+service login both apply. A hidden node, a node of another tenant and one that
+is not live get the same 404. A database error gives 503, never an empty list.
+
+**No new index.** On PostgreSQL 16 with two tenants of 20,000 nodes and 30,000
+identities each, 95 of 100 searches take less than 170 ms, whatever the text
+(up to 280 ms while other tests use the machine), and a branch takes 3 ms. So
+there is no index for substrings.
+`tests/integration/test_topology_search_pg.py` fails when that goes over 500 ms.
 ### Cycle safety
 
 The `CYCLE` clause makes PostgreSQL track the visited-node set per
@@ -1421,7 +1460,9 @@ the full rows, snapshots included, are read through `result_query`.
 
 `GET /ui/topology/api/focus?node=<node id>&mode=...` (console sign-in, role
 `operator`) answers two questions about one node. It is JSON for the console,
-not a public API, and the console does not call it yet.
+not a public API, and the console does not call it yet. `mode=path` and
+`mode=unhealthy` are in the two sections below. A parameter that the mode does
+not use gets 422.
 
 | Side | What is on it | Asked with |
 |---|---|---|
@@ -1472,6 +1513,59 @@ All hops of one answer see one database snapshot. Each hop is one statement
 that reads edges by index. On PostgreSQL 16 with two tenants of 10,000 nodes
 and 30,000 edges, an answer with both sides takes 15 to 32 ms at the median
 and took 159 ms at most.
+
+### The connection between two nodes (`topology/focus_path.py`)
+
+`GET /ui/topology/api/focus?mode=path&node=<node id>&to=<node id>` gives a
+shortest connection. An edge counts in both directions, whatever it means.
+`max_hops` is 1 to 16 (8 if left out). `relation` works as above.
+
+| `status` | What it means |
+|---|---|
+| `found` | `nodes` and `edges` are a shortest connection, in order from `node` to `to`. |
+| `no_path` | Everything around one of the two nodes was read, and the other one is not there. |
+| `limit_reached` | The search stopped before it could tell. There may be a connection. |
+
+`limit_reason` says why the search stopped: `hop_limit` (there is more of the
+graph behind `max_hops`), `frontier_limit` (see below) or `time_limit`
+(3 seconds).
+
+- **Search:** from both ends, one statement for each step, always at the end
+  with fewer nodes to go on from.
+- **Limit per step:** one step gives at most 1000 new nodes. An end that would
+  get more stops, and the other end goes on. A node where the two ends meet
+  comes first in the statement, so a connection through a very busy node is
+  still found. When both ends have stopped, the reason is `frontier_limit`.
+- **Live rows only:** both nodes, and every node and edge on the way, by the
+  same rules as above. `no_path` speaks for what the caller may see.
+- **Links by name:** `/ui/topology?view=graph&from=<name>&to=<name>` still
+  works (`ui/routes/topology/path_queries.py`). It finds the two nodes by name
+  and runs the same search with the same limits. It also walks rows that the
+  latest refresh no longer reported, as `find_path` does. The page says "not
+  connected" only for `no_path`.
+
+### Only what fails (`topology/focus_unhealthy.py`)
+
+`GET /ui/topology/api/focus?mode=unhealthy` takes no other parameter. It lists
+the nodes with a failure and what each of them is on.
+
+- **Which nodes:** `status` is `critical` or `warning` (a check calls this
+  `degraded`) from the node's own sensors, or `impact` is set because such a
+  failure reaches it from something it depends on. The rules are those of
+  `load_estate_health`.
+- **Context:** the edges from each listed node to what it is in, runs on or
+  depends on, one hop far. A node that is there only for this has
+  `context: true`.
+- **Can the sensors tell?** `sensor_health` is `available`, `partial` (some
+  nodes with a sensor have no answer) or `unavailable` (no sensor gives an
+  answer). An empty list with `unavailable` does not mean that all is well.
+- **Is it all?** `counts` is always exact. At most 250 nodes with a failure are
+  listed, own failures first, then the worst, then by name. `limit_reason` is
+  `node_limit`, `edge_limit` (1000) or `time_limit`.
+- **Who sees what:** a failure of a node that the caller may not see is not
+  counted, also not as `impact` on a node that the caller sees.
+- **Errors:** 503 `topology_health_unavailable` when the sensor health cannot
+  be read, `topology_focus_unavailable` for any other failed read.
 
 ## Annotation control flow (write half — G9.2-T3 #595)
 

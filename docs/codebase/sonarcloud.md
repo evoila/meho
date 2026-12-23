@@ -15,7 +15,7 @@ without drowning in false positives.
 
 ```
 nightly schedule (02:17 UTC) ──► CI workflow on main
-                                   │   8 python-coverage shards + python-coverage-combine
+                                   │   15 python-coverage shards + python-coverage-combine
                                    │   upload the python-coverage artifact
                                    │   (backend/coverage.xml)          [schedule only]
                                    │
@@ -210,17 +210,18 @@ Nothing turns red because the coverage jobs are non-blocking by design.
    reports "finished". Pinned by `backend/tests/test_ci_coverage_shards.py`.
 2. **The shard hits its pytest step limit (45 minutes since #5642).** Then all of its processes are
    killed and every data file of that shard is lost (the shard uploads an
-   empty or missing artifact). The sweep runs as 10 shards, each with
+   empty or missing artifact). The sweep runs as 15 shards, each with
    three test workers (`-n 3`), like the unit shards. The heavy runner has
    a limit of 7 CPUs and 7 GiB. The C tracer of the test map makes each
    test slower. Measured in November 2026: a serial shard ran 35 to more
    than 45 minutes and used about 2 GiB of program memory. With three
    workers and 8 shards, pytest took 17 to 37 minutes and 3.4 to 3.8 GiB
    of program memory. A fourth worker would leave too little memory, so
-   10 shards give room below the 45-minute limit. Raise the shard count
-   before any shard gets near the limit; the matrix, `TOTAL`, and the
-   combine job's download steps must move together, and the same test
-   pins that lockstep.
+   the count went to 10 shards. In December 2026 those ran 33 to 47
+   minutes and about half of them hit the limit each night, so there are
+   now 15 shards. Raise the shard count before any shard gets near the
+   limit; the matrix, `TOTAL`, and the combine job's download steps must
+   move together, and the same test pins that lockstep.
 
 **Where to look.**
 

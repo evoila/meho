@@ -11,10 +11,12 @@
 # With the company login on, the bootstrap Job sets up the identity provider
 # as meho-admin, which then needs one more realm-management role. It is
 # added here, so the realm file itself stays the one of an install without
-# the company login (docs/codebase/core-bootstrap.md). The realm file
+# the company login (docs/codebase/core-bootstrap.md). companyLogin.allowLater
+# adds it too: Keycloak reads this file only at its first start, and install
+# forms 1 and 2 turn the company login on later, with meho-host. The realm file
 # already gives meho-admin manage-realm: the Job needs it for the login flows.
 {{- $realm := .Files.Get "files/meho-realm.json" }}
-{{- if .Values.companyLogin.enabled }}
+{{- if or .Values.companyLogin.enabled .Values.companyLogin.allowLater }}
 {{- $doc := fromJson $realm }}
 {{- $account := index $doc.users 0 }}
 {{- $roles := index $account.clientRoles "realm-management" }}

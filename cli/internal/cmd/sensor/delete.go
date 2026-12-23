@@ -19,7 +19,7 @@ import (
 //
 //	meho sensor delete <sensor_id> [--tenant T] [--json] [--backplane <url>]
 //
-// Role: tenant_admin. Hard-deletes the sensor row (no tombstone).
+// Role: tenant_admin. Hard-deletes the sensor row; the audit log keeps its settings.
 // A cross-tenant / absent id returns 404 sensor_not_found.
 func newDeleteCmd() *cobra.Command {
 	var (
@@ -31,7 +31,8 @@ func newDeleteCmd() *cobra.Command {
 		Use:   "delete <sensor_id>",
 		Short: "Delete one sensor by id (tenant_admin)",
 		Long: "delete calls DELETE /api/v1/sensors/{id} to hard-delete a " +
-			"sensor (no tombstone row is retained). Tenant_admin only — " +
+			"sensor and its result history. The audit log keeps the sensor's " +
+			"settings (`meho audit query --op-id sensor.delete`). Tenant_admin only — " +
 			"operator-role JWT lands as 403 insufficient_role.\n\n" +
 			"A cross-tenant / absent id returns 404 sensor_not_found " +
 			"(existence is not leaked across tenants).\n\n" +

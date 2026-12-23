@@ -109,6 +109,7 @@ from meho_backplane.connectors._shared.secret_echo import (
     type_only,
 )
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
     OperatorTokenRequiredError,
@@ -1610,11 +1611,6 @@ class KeycloakConnector(HttpConnector):
         ``authflow.ensure_approval_flow``, ``authflow.ensure_passkey_code_skip``,
         ``authflow.ensure_approval_touch`` and ``identity_provider.list``.
         """
-        # Lazy imports: the operations package pulls in the embedding
-        # pipeline (ONNX runtime + a 100 MB+ model on first touch) that a
-        # pure-fingerprint / pure-probe unit test should not pay. Lifespan
-        # callers already have the embedding service warmed by the time
-        # this runs.
         from meho_backplane.connectors.keycloak.ops_authflow import (
             APPROVAL_FLOW_OPS,
             WHEN_TO_USE_AUTHFLOW_BY_GROUP,
@@ -1652,7 +1648,6 @@ class KeycloakConnector(HttpConnector):
             WHEN_TO_USE_WRITE_BY_GROUP,
             WRITE_OPS,
         )
-        from meho_backplane.operations.typed_register import register_typed_operation
 
         # The two when_to_use maps are disjoint by group_key suffix
         # (read groups are bare nouns; write groups carry a ``_write``
@@ -1667,76 +1662,27 @@ class KeycloakConnector(HttpConnector):
             **WHEN_TO_USE_EVENTS_BY_GROUP,
         }
 
-        bindings: list[tuple[Any, Any]] = []
-        for op in (
-            *READ_OPS,
-            *WRITE_OPS,
-            *LOGIN_CHECK_OPS,
-            *APPROVAL_FLOW_OPS,
-            *PASSKEY_CODE_SKIP_OPS,
-            *TOUCH_OPS,
-            *IDENTITY_PROVIDER_OPS,
-            *USER_REQUIRED_ACTION_OPS,
-            *USER_STATE_OPS,
-            *LOCK_STATUS_OPS,
-            *FLOW_READ_OPS,
-            *EVENT_OPS,
-        ):
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"KeycloakConnector op {op.op_id!r} declares "
-                    f"handler_attr={op.handler_attr!r} but the class has no such attribute"
-                )
-            bindings.append((op, handler))
-
-        for op, handler in bindings:
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = when_to_use_by_group.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"KeycloakConnector op {op.op_id!r} declares "
-                        f"group_key={op.group_key!r} but no curated "
-                        f"when_to_use exists for that key. Add an entry to "
-                        f"WHEN_TO_USE_BY_GROUP in "
-                        f"meho_backplane.connectors.keycloak.ops_read so "
-                        f"list_operation_groups surfaces a real selection "
-                        f"signal instead of the auto-derive template."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                hard_to_undo=op.hard_to_undo,
-                changes_rights=op.changes_rights,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                caller_address=op.caller_address,
-                llm_instructions=op.llm_instructions,
-            )
-
+        registered = await register_typed_op_specs(
+            cls,
+            (
+                *READ_OPS,
+                *WRITE_OPS,
+                *LOGIN_CHECK_OPS,
+                *APPROVAL_FLOW_OPS,
+                *PASSKEY_CODE_SKIP_OPS,
+                *TOUCH_OPS,
+                *IDENTITY_PROVIDER_OPS,
+                *USER_REQUIRED_ACTION_OPS,
+                *USER_STATE_OPS,
+                *LOCK_STATUS_OPS,
+                *FLOW_READ_OPS,
+                *EVENT_OPS,
+            ),
+            when_to_use_by_group=when_to_use_by_group,
+        )
         _log.info(
             "keycloak_operations_registered",
-            count=len(bindings),
+            count=registered,
             product=cls.product,
             version=cls.version,
             impl_id=cls.impl_id,

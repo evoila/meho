@@ -35,11 +35,9 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-from dataclasses import dataclass
 from types import ModuleType
-from typing import Any, Literal
 
-from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 
 __all__ = ["KUBERNETES_OPS", "OPS_MODULE_PREFIX", "KubernetesOp", "collect_ops"]
 
@@ -47,50 +45,8 @@ __all__ = ["KUBERNETES_OPS", "OPS_MODULE_PREFIX", "KubernetesOp", "collect_ops"]
 OPS_MODULE_PREFIX = "ops_"
 
 
-@dataclass(frozen=True)
-class KubernetesOp:
-    """Metadata for one K8s op the connector registers at startup.
-
-    The fields mirror the keyword arguments
-    :func:`~meho_backplane.operations.typed_register.register_typed_operation`
-    accepts so the connector's ``register_operations()`` classmethod
-    can splat the dataclass into the helper without per-op
-    boilerplate.
-
-    ``handler_attr`` is the attribute name on
-    :class:`~meho_backplane.connectors.kubernetes.connector.KubernetesConnector`
-    that exposes the async handler. The connector resolves the bound
-    method against itself at registration time so
-    :func:`~meho_backplane.operations.typed_register.derive_handler_ref`
-    serialises a ``module.ClassName.method`` dotted path the dispatcher
-    can resolve back via :func:`importlib.import_module` + chained
-    :func:`getattr`.
-    """
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any] | None
-    group_key: str | None
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None
-    #: What a call can do for good (``register_typed_operation``): delete,
-    #: stop or overwrite something, and whether it gives or takes rights.
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool | None = None
-    #: What a call does (``register_typed_operation``). None means "not declared".
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
+#: The row type of the operation tables of this connector.
+KubernetesOp = TypedOpSpec
 
 
 def collect_ops(package: ModuleType) -> tuple[KubernetesOp, ...]:

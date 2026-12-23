@@ -26,8 +26,8 @@ Source: `backend/src/meho_backplane/connectors/loki/`.
   `supported_version_range=">=2.9,<4.0"`, `priority=1`. The priority outranks a
   future `GenericRestConnector` auto-shim (priority 0) if both somehow register
   for the same triple.
-- **`LokiOp`** (`ops.py`) — frozen dataclass carrying one op's registration
-  metadata (op id, handler attr, schemas, group key, safety level, tags,
+- **`LokiOp`** (`ops.py`) — the shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`)
+  under a local name: one op's registration metadata (op id, handler attr, schemas, group key, safety level, tags,
   `llm_instructions`). `LOKI_OPS` is the tuple the registrar walks;
   `LOKI_WHEN_TO_USE_BY_GROUP` supplies the per-group `when_to_use` blurb the
   registration helper requires.

@@ -125,6 +125,7 @@ from meho_backplane.operations._preview import (
 )
 from meho_backplane.operations._principal_block_gate import UNAVAILABLE_ERROR_CODE
 from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
     ReviewerContext,
     resolve_reviewer_context,
 )
@@ -1362,9 +1363,15 @@ async def get_approval_request(
             ) from exc
         # Resolve the redacted reviewer context (#3353) inside the same
         # session so the single-request view carries resolved names /
-        # subject / lineage for ``meho approvals show``. Fail-open: the
-        # resolver never raises, so a resolution miss just omits the block.
-        reviewer_context = _reviewer_context_view(await resolve_reviewer_context(session, row))
+        # subject / lineage for ``meho approvals show``. Display metadata
+        # fails open, while composite risk lookup fails closed with 503.
+        try:
+            reviewer_context = _reviewer_context_view(await resolve_reviewer_context(session, row))
+        except CompositeRiskLookupError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
         if not _reads_whole_card(operator):
             shown = (
                 None

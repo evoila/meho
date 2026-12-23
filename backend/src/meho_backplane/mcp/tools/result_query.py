@@ -103,7 +103,9 @@ async def _result_query_handler(
     Both branches wrap the same tenant/principal scoping and not-found
     semantics. The tenant comes from ``operator.tenant_id`` — the arguments
     carry no tenant, by design. Every answer carries ``data_notice``: the
-    rows hold text a vendor system returned, and that text is data.
+    rows hold text a vendor system returned, and that text is data. The
+    fields the operation declared as free text come in their envelope
+    (``for_agent``).
     """
     raw_handle = arguments["handle_id"]
     try:
@@ -125,7 +127,9 @@ async def _result_query_handler(
         return with_data_notice(await _run_query(operator, handle_id, raw_query, offset, limit))
 
     try:
-        return with_data_notice(await read_result_window(operator, handle_id, offset, limit))
+        return with_data_notice(
+            await read_result_window(operator, handle_id, offset, limit, for_agent=True)
+        )
     except ResultHandleNotFoundError as exc:
         raise _handle_not_found(handle_id) from exc
     except QueryContractError as exc:
@@ -165,7 +169,13 @@ async def _run_query(
         raise McpInvalidParamsError(spec_error_text(exc), data={"reason": "invalid_query"}) from exc
     try:
         return await run_result_query(
-            operator, handle_id, spec, offset=offset, limit=limit, small_form=True
+            operator,
+            handle_id,
+            spec,
+            offset=offset,
+            limit=limit,
+            small_form=True,
+            for_agent=True,
         )
     except ResultHandleNotFoundError as exc:
         raise _handle_not_found(handle_id) from exc

@@ -26,7 +26,7 @@ from uuid import UUID
 
 import jsonschema
 import pytest
-from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from sqlalchemy import select
@@ -54,7 +54,6 @@ from meho_backplane.operations._group_listing_operations import (
     compact_size,
     fit_group,
     fit_text,
-    group_listing_operations,
     page_groups,
     summary_line,
 )
@@ -220,10 +219,6 @@ def _output_schema() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_switch_is_off_by_default() -> None:
-    assert group_listing_operations() is False
-
-
 @pytest.mark.parametrize(
     ("summary", "line"),
     [
@@ -364,27 +359,30 @@ def test_page_groups_stops_under_the_limit_and_always_moves_on() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Switch off: nothing changes
+# Explicit list_operations=False override
 # ---------------------------------------------------------------------------
 
 
-async def test_switch_off_lists_no_operations_and_ignores_group(mixed_connector: None) -> None:
-    plain = await _groups()
+async def test_list_operations_false_omits_operations_and_ignores_group(
+    mixed_connector: None,
+) -> None:
+    plain = await list_operation_groups(
+        _operator(), {"connector_id": _CONNECTOR}, list_operations=False
+    )
     assert all("operations" not in g for g in plain["groups"])
     assert "note" not in plain
-    assert await _groups(group="library") == plain
-    assert await _groups(group="nope") == plain
-
-
-async def test_switch_on_but_list_operations_false_is_the_old_listing(
-    monkeypatch: pytest.MonkeyPatch, mixed_connector: None
-) -> None:
-    before = await _groups()
-    _switch_on(monkeypatch)
-    after = await list_operation_groups(
-        _operator(), {"connector_id": _CONNECTOR, "group": "library"}, list_operations=False
+    assert (
+        await list_operation_groups(
+            _operator(), {"connector_id": _CONNECTOR, "group": "library"}, list_operations=False
+        )
+        == plain
     )
-    assert after == before
+    assert (
+        await list_operation_groups(
+            _operator(), {"connector_id": _CONNECTOR, "group": "nope"}, list_operations=False
+        )
+        == plain
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -609,18 +607,17 @@ async def test_walk_from_listing_to_contract_without_a_query(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
-def test_tool_text_follows_the_switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    monkeypatch.setenv("GROUP_LISTING_OPERATIONS", "true" if on else "false")
+def test_tool_text_always_includes_group_operations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROUP_LISTING_OPERATIONS", "false")
     get_settings.cache_clear()
     registered = mcp_registry._TOOLS["list_operation_groups"][0]
     shown = group_operations_for_settings(registered)
     item = shown.outputSchema["properties"]["groups"]["items"]["properties"]  # type: ignore[index]
-    assert ("group" in shown.inputSchema["properties"]) is on
-    assert ("operations" in item) is on
-    assert ("operations_more" in item) is on
-    assert ("note" in shown.outputSchema["properties"]) is on  # type: ignore[index]
-    assert shown.description.count(GROUP_OPERATIONS_LINE) == (1 if on else 0)
+    assert "group" in shown.inputSchema["properties"]
+    assert "operations" in item
+    assert "operations_more" in item
+    assert "note" in shown.outputSchema["properties"]  # type: ignore[index]
+    assert shown.description.count(GROUP_OPERATIONS_LINE) == 1
     assert group_operations_for_settings(shown).description == shown.description
 
 
@@ -644,31 +641,11 @@ def _ctx() -> RunContext[Operator]:
     return RunContext(deps=_operator(), model=TestModel(), usage=RunUsage())
 
 
-async def test_hosted_hand_written_tool_keeps_the_old_listing(
+async def test_hosted_tool_from_mcp_always_supports_group_filter(
     monkeypatch: pytest.MonkeyPatch, mixed_connector: None
 ) -> None:
-    """The hand-written copy has no ``cursor`` input, so it gets no operation lines."""
-    _switch_on(monkeypatch)
-    tools = {t.name: t for t in resolve_agent_tools({}, _operator())}
-    answer = await tools["list_operation_groups"].function(_ctx(), connector_id=_CONNECTOR)
-    assert all("operations" not in g for g in answer["groups"])
-    with pytest.raises(ModelRetry, match="invalid arguments"):
-        await tools["list_operation_groups"].function(
-            _ctx(), connector_id=_CONNECTOR, group="library"
-        )
-
-
-async def test_hosted_tool_from_mcp_follows_the_switch(
-    monkeypatch: pytest.MonkeyPatch, mixed_connector: None
-) -> None:
-    monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", "true")
+    monkeypatch.setenv("GROUP_LISTING_OPERATIONS", "false")
     get_settings.cache_clear()
-    tools = {t.name: t for t in resolve_agent_tools({}, _operator())}
-    with pytest.raises(ModelRetry, match="invalid arguments"):
-        await tools["list_operation_groups"].function(
-            _ctx(), connector_id=_CONNECTOR, group="library"
-        )
-    _switch_on(monkeypatch)
     tools = {t.name: t for t in resolve_agent_tools({}, _operator())}
     answer = await tools["list_operation_groups"].function(
         _ctx(), connector_id=_CONNECTOR, group="library"

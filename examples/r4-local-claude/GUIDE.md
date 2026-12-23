@@ -43,7 +43,7 @@ You have, in this order:
 2. **A Keycloak realm wired per
    [`deploy/values-examples/README.md` § Auth onramp recipe (CLI + MCP)](../../deploy/values-examples/README.md#auth-onramp-recipe-cli--mcp).**
    You should already have an MCP client with the 5 mappers, the
-   4 default scopes, and an audience mapper for `MCP_RESOURCE_URI`.
+   4 default scopes, and an audience mapper for `BACKPLANE_URL` + `/mcp`.
 3. **The MEHO CLI installed and authenticated:**
    ```bash
    meho version           # > meho/v0.2.x ...
@@ -232,7 +232,7 @@ realm, or any client that can start a local command:
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote@0.1.38",
+        "mcp-remote@0.1.39",
         "https://meho.example.com/mcp",
         "8456",
         "--static-oauth-client-info", "{\"client_id\": \"meho-mcp\"}",
@@ -485,7 +485,7 @@ P1-hosted agent." It holds because:
 - The local Claude's token comes from the **same Keycloak realm**
   as the hosted agent's `client_credentials` token. Different `sub`
   (operator vs `agent:r4-alert-triage`) but the same issuer + the
-  same audience binding to `MCP_RESOURCE_URI` enforced by
+  same audience binding to `BACKPLANE_URL` + `/mcp` enforced by
   [`backend/src/meho_backplane/mcp/auth.py`](../../backend/src/meho_backplane/mcp/auth.py).
 - Every MCP call from either side runs through the **same
   `verify_mcp_jwt` dependency** before any handler sees it. There

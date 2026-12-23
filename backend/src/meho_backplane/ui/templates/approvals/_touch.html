@@ -37,7 +37,8 @@
     no_way_to_approve -- bool: MEHO could not tell whether the person has a
                      MEHO passkey; the card shows ``refused`` and no button
                      that approves (fail closed)
-    risk_level    -- str: ``dangerous`` or ``destructive``
+    composite_level -- str | None: the risk level of that composite operation
+    risk_level    -- str: the higher of that level and the request's own
     target_name   -- str | None: the name of the request's target
     match_code    -- str: the 6 characters of the touch challenge
     challenge_id  -- str: the id of the touch challenge row
@@ -122,7 +123,7 @@
       {% endif %}
       <div class="flex items-baseline justify-between gap-4">
         <dt class="shrink-0 text-subtle">Risk level</dt>
-        <dd class="text-right font-semibold" data-testid="approval-touch-risk">{{ risk_level }}</dd>
+        <dd class="text-right font-semibold" data-testid="approval-touch-risk">{{ risk_level }}{% if part_of and not composite_level %} (this step){% endif %}</dd>
       </div>
       <div class="flex items-baseline justify-between gap-4">
         <dt class="shrink-0 text-subtle">Asked by</dt>
@@ -207,6 +208,10 @@
     </div>
     {% if inline_touch %}
     <p class="mt-2 text-right text-sm" data-passkey-touch-status role="status" aria-live="polite"></p>
+    <p class="mt-2 text-sm text-muted" data-testid="approval-touch-other-device">
+      No passkey on this device yet? Add one on
+      <a class="link" href="/ui/account">your MEHO account page</a>.
+    </p>
     <div class="mt-4 border-t border-base-300 pt-3 text-sm" data-passkey-fallback data-testid="approval-touch-fallback" hidden>
       <p class="text-muted">This browser cannot ask for a passkey here. Use the sign-in page instead.</p>
       <div class="mt-2 flex justify-end">

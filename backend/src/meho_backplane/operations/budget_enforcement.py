@@ -46,8 +46,8 @@ it commits the durable ``agent_run`` row:
    :class:`~meho_backplane.agent.run.BudgetExceededError`; no run row
    is created.
 3. **Graceful degradation at the threshold.** When *any* window
-   crosses :attr:`Settings.agent_budget_degrade_threshold` (default 0.8
-   = 80%) on tokens or cost but no dimension is yet at the cap, the
+   crosses :data:`~meho_backplane.agent.limits.BUDGET_DEGRADE_THRESHOLD`
+   (80%) on tokens or cost but no dimension is yet at the cap, the
    policy *downgrades the resolved tier one step* along the
    :data:`TIER_DOWNGRADE_LADDER` (INVESTIGATE → SUMMARIZE → TRIAGE).
    :class:`BudgetDecision` ``ALLOW`` carries the (possibly
@@ -122,6 +122,7 @@ import structlog
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.models import AgentTier
 from meho_backplane.db.models import AgentRun, AgentRunStatus, BudgetWindowKind
 from meho_backplane.operations.identity_budget import BudgetReading, get_remaining
@@ -253,9 +254,8 @@ class EnforcementContext:
     The ``threshold`` is a fraction in ``[0, 1)``; the consumer
     compares ``ratio >= threshold`` so a 0 threshold means "every run
     degrades" and a value approaching 1 means "only degrade when
-    practically at the cap". A threshold of exactly 1 is rejected by
-    :class:`Settings` (would defeat the policy — use the kill switch
-    for "no agent runs" instead).
+    practically at the cap". The live value is
+    :data:`~meho_backplane.agent.limits.BUDGET_DEGRADE_THRESHOLD`.
     """
 
     degrade_threshold: float
@@ -276,7 +276,7 @@ class EnforcementContext:
         frozenset membership check.
         """
         return cls(
-            degrade_threshold=settings.agent_budget_degrade_threshold,
+            degrade_threshold=limits.BUDGET_DEGRADE_THRESHOLD,
             global_kill_switch=settings.agent_runs_disabled_global,
             disabled_tenants=parse_disabled_tenants(settings.agent_runs_disabled_tenants),
             cancel_charge_window_seconds=settings.agent_run_lease_ttl_seconds,

@@ -83,6 +83,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Final, Literal
 
 from meho_backplane.auth.operator import Operator
@@ -96,6 +97,11 @@ from meho_backplane.connectors._shared.cache_key import (
     target_cache_key,
 )
 from meho_backplane.connectors._shared.system_operator import is_system_operator
+from meho_backplane.redaction.call_secrets import CallSecrets
+from meho_backplane.redaction.target_secrets import (
+    kept_login_secrets,
+    restore_kept_login_secrets,
+)
 
 __all__ = ["DEFAULT_READ_TTL_SECONDS", "SecretReaders", "caller_id"]
 
@@ -107,6 +113,15 @@ SecretReaderKind = Literal["operator", "check-runner"]
 
 #: A caller, and the secret reference their read passed for.
 _ReadKey = tuple[str, tuple[SecretReaderKind, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ReaderEntry:
+    """One recorded secret read: login identity, timestamp, and kept login secrets."""
+
+    login: str | None
+    read_at: float
+    login_secrets: tuple[CallSecrets, ...] = ()
 
 
 def caller_id(operator: Operator) -> tuple[SecretReaderKind, str]:
@@ -157,7 +172,7 @@ class SecretReaders:
             )
         self._ttl = ttl_seconds
         self._clock = clock
-        self._callers: dict[tuple[str, str], dict[_ReadKey, tuple[str | None, float]]] = {}
+        self._callers: dict[tuple[str, str], dict[_ReadKey, _ReaderEntry]] = {}
 
     def _is_fresh(self, read_at: float) -> bool:
         return self._clock() - read_at < self._ttl
@@ -173,7 +188,8 @@ class SecretReaders:
         yes it notes the login that read the secret when it was kept, for the
         audit row of the call
         (:data:`~meho_backplane.auth.secret_read_as.KEPT_LOGIN_READER_UNKNOWN`
-        when that login is not known and the call has noted none). A store
+        when that login is not known and the call has noted none), and restores
+        the target's login secrets to the running call. A store
         read later in the same call replaces the note. The system operator
         never has read: it runs the loader every time.
         """
@@ -183,11 +199,12 @@ class SecretReaders:
         key = _read_key(target, operator)
         if key not in readers:
             return False
-        login, read_at = readers[key]
-        if not self._is_fresh(read_at):
+        entry = readers[key]
+        if not self._is_fresh(entry.read_at):
             del readers[key]
             return False
-        record_secret_read_as(login or KEPT_LOGIN_READER_UNKNOWN)
+        record_secret_read_as(entry.login or KEPT_LOGIN_READER_UNKNOWN)
+        restore_kept_login_secrets(target, entry.login_secrets)
         return True
 
     def now(self) -> float:
@@ -213,10 +230,14 @@ class SecretReaders:
         if is_system_operator(operator):
             return
         readers = self._callers.setdefault(target_cache_key(target), {})
-        for key in [key for key, (_, read_at) in readers.items() if not self._is_fresh(read_at)]:
+        for key in [key for key, entry in readers.items() if not self._is_fresh(entry.read_at)]:
             del readers[key]
         when = self._clock() if read_at is None else read_at
-        readers[_read_key(target, operator)] = (current_secret_read_as(), when)
+        readers[_read_key(target, operator)] = _ReaderEntry(
+            login=current_secret_read_as(),
+            read_at=when,
+            login_secrets=kept_login_secrets(target),
+        )
 
     async def ensure_read(
         self,
@@ -253,6 +274,6 @@ class SecretReaders:
         reads = self._callers.get(target_cache_key(target), {})
         return frozenset(
             caller
-            for (read_ref, caller), (_, read_at) in reads.items()
-            if read_ref == ref and self._is_fresh(read_at)
+            for (read_ref, caller), entry in reads.items()
+            if read_ref == ref and self._is_fresh(entry.read_at)
         )

@@ -61,7 +61,7 @@ import time
 import warnings
 from collections import OrderedDict
 from collections.abc import Iterable
-from typing import Any, NoReturn
+from typing import Any, Final, NoReturn
 from uuid import UUID
 
 import httpx
@@ -89,6 +89,18 @@ from authlib.jose.errors import (
 )
 from fastapi import Header, HTTPException, status
 
+from meho_backplane.auth.claim_names import (
+    CAPABILITIES_CLAIM,
+    PLATFORM_ADMIN_CLAIM,
+    PRINCIPAL_KIND_CLAIM,
+    RUNNER_ID_CLAIM,
+    SCOPES_CLAIM,
+    SERVICE_ACCOUNT_USERNAME_CLAIM,
+    SERVICE_ACCOUNT_USERNAME_PREFIX,
+    TENANT_CLAIM,
+    TENANT_ROLE_CLAIM,
+    TENANTS_CLAIM,
+)
 from meho_backplane.auth.current_tenant import (
     TENANT_HEADER,
     reject_duplicate_tenants,
@@ -125,6 +137,9 @@ from meho_backplane.settings import Settings, get_settings
 
 __all__ = [
     "AUDIENCE_NOT_CONFIGURED_REMEDIATION",
+    "JWKS_CACHE_TTL_SECONDS",
+    "JWT_LEEWAY_SECONDS",
+    "OLD_SA_OPERATORS_GROUP",
     "clear_jwks_cache",
     "keycloak_readiness_probe",
     "mark_token_checked",
@@ -141,20 +156,29 @@ __all__ = [
 #: starving request capacity.
 _HTTP_TIMEOUT_SECONDS: float = 5.0
 
+#: How long MEHO keeps the signing keys of the login server. A token with an
+#: unknown key id also loads them again, so this limit is for a key that
+#: changed under the same id. The console keeps the login server's discovery
+#: document for the same time.
+JWKS_CACHE_TTL_SECONDS: Final[int] = 300
+
+#: How much the clocks of MEHO and the login server may differ when MEHO
+#: checks ``exp`` and ``nbf`` of a token.
+JWT_LEEWAY_SECONDS: Final[int] = 30
+
 #: Operator-facing remediation appended to the ``audience_not_configured``
 #: 401. The bare ``audience_not_configured`` token told an operator *that*
 #: the MCP audience was unset but not *what to do* — the consumer dogfood
 #: signal (#633) was an operator staring at a context-free 401 with the
-#: ``/mcp`` surface dark. The text names the two settings that resolve the
+#: ``/mcp`` surface dark. The text names the setting that resolves the
 #: audience and the Keycloak audience-mapper step, and links the operator
 #: runbook. Static (no token/claim/secret interpolation) so it stays safe
 #: to surface in an unauthenticated 401 body and to log verbatim from
 #: :func:`meho_backplane.mcp.auth.verify_mcp_jwt`.
 AUDIENCE_NOT_CONFIGURED_REMEDIATION: str = (
     "audience_not_configured: the MCP resource URI is unset, so every /mcp "
-    "request fails closed. Set MCP_RESOURCE_URI (e.g. https://<host>/mcp, no "
-    "trailing slash) or BACKPLANE_URL (the URI is then derived as "
-    "${BACKPLANE_URL}/mcp), and add a Keycloak oidc-audience-mapper carrying "
+    "request fails closed. Set BACKPLANE_URL (e.g. https://<host>); the URI is "
+    "always ${BACKPLANE_URL}/mcp. Then add a Keycloak oidc-audience-mapper carrying "
     "that exact value on the client that issues the caller's token. See "
     "docs/cross-repo/mcp-client-setup.md Step 1."
 )
@@ -271,7 +295,7 @@ async def _fetch_jwks(*, force_refresh: bool = False) -> dict[str, Any]:
     global _jwks_cache, _jwks_fetched_at
 
     settings = get_settings()
-    ttl = settings.keycloak_jwks_cache_ttl_seconds
+    ttl = JWKS_CACHE_TTL_SECONDS
 
     if (
         not force_refresh
@@ -372,7 +396,7 @@ def _decode_with_jwks(
                 "exp": {"essential": True},
             },
         )
-        claims.validate(leeway=settings.keycloak_jwt_leeway_seconds)
+        claims.validate(leeway=JWT_LEEWAY_SECONDS)
         return claims
 
 
@@ -790,7 +814,7 @@ _MISSING_TENANT_CLAIM_DETAIL = (
 )
 
 
-def _extract_tenant_id(claims: Any, settings: Settings) -> UUID:
+def _extract_tenant_id(claims: Any) -> UUID:
     """Pull ``tenant_id`` out of *claims* and parse it as a :class:`UUID`.
 
     Two distinct failure modes, each surfaced with its own structlog
@@ -801,12 +825,11 @@ def _extract_tenant_id(claims: Any, settings: Settings) -> UUID:
 
     The bare claim value is included in the malformed log line — it is
     a value the trusted issuer signed, so it belongs to the issuer's
-    claim namespace, not to the caller. The configured claim *name* is
-    always logged so operators with non-default ``JWT_TENANT_CLAIM_NAME``
-    can grep their settings without re-deriving the contract.
+    claim namespace, not to the caller. The claim *name* is always logged,
+    so an operator sees which claim the login server must send.
     """
     log = structlog.get_logger(__name__)
-    claim_name = settings.jwt_tenant_claim_name
+    claim_name = TENANT_CLAIM
     raw = claims.get(claim_name)
     if raw is None:
         log.warning("missing_tenant_claim", claim_name=claim_name)
@@ -822,7 +845,7 @@ def _extract_tenant_id(claims: Any, settings: Settings) -> UUID:
         raise _http_401("malformed_tenant_claim") from exc
 
 
-def _extract_tenant_role(claims: Any, settings: Settings) -> TenantRole:
+def _extract_tenant_role(claims: Any) -> TenantRole:
     """Pull ``tenant_role`` out of *claims* and resolve it to a :class:`TenantRole`.
 
     Like :func:`_extract_tenant_id`, distinguishes the two failure
@@ -834,7 +857,7 @@ def _extract_tenant_role(claims: Any, settings: Settings) -> TenantRole:
     typo or a future role that needs the enum widened first).
     """
     log = structlog.get_logger(__name__)
-    claim_name = settings.jwt_tenant_role_claim_name
+    claim_name = TENANT_ROLE_CLAIM
     raw = claims.get(claim_name)
     if raw is None:
         log.warning("missing_tenant_role_claim", claim_name=claim_name)
@@ -875,9 +898,7 @@ def parse_tenant_entry(entry: object) -> TenantMembership | None:
         return None
 
 
-def _extract_tenants(
-    claims: Any, settings: Settings, principal_kind: PrincipalKind
-) -> tuple[TenantMembership, ...]:
+def _extract_tenants(claims: Any, principal_kind: PrincipalKind) -> tuple[TenantMembership, ...]:
     """Read the person's tenants from the ``meho_tenants`` claim (#5236).
 
     The claim is optional. No claim gives ``()``. A value that is not a
@@ -897,7 +918,7 @@ def _extract_tenants(
     """
     if principal_kind in MACHINE_PRINCIPAL_KINDS:
         return ()
-    claim_name = settings.jwt_tenants_claim_name
+    claim_name = TENANTS_CLAIM
     raw = claims.get(claim_name)
     if raw is None:
         return ()
@@ -916,8 +937,7 @@ def _extract_tenants(
 
 
 #: Claim the Keycloak group-membership mapper writes (the ``groups-claim``
-#: mapper of the shipped realm). Fixed here rather than in Settings: the
-#: five-group login recipe fixes the claim name.
+#: mapper of the shipped realm). The five-group login recipe fixes the name.
 _GROUPS_CLAIM_NAME: str = "groups"
 
 
@@ -990,7 +1010,7 @@ def _reject_multiple_role_groups(claims: Any, settings: Settings) -> None:
     )
 
 
-def _is_service_account_token(claims: Any, settings: Settings) -> bool:
+def _is_service_account_token(claims: Any) -> bool:
     """Positively identify an IdP service-account (client-credentials) token.
 
     Fix for #3178. An OAuth2 ``client_credentials`` grant carries no
@@ -1014,32 +1034,10 @@ def _is_service_account_token(claims: Any, settings: Settings) -> bool:
     principal waits unless a standing grant covers the op (#3152, #3980).
     A false positive, conversely,
     would silently upgrade an ordinary user into the unattended-dispatch
-    surface, so this marker must stay a positive prefix signal only. An
-    empty configured prefix disables *this* marker; the shape test still
-    classifies a real client-credentials token as ``service``, while an
-    ordinary user stays ``user`` unless it carries an explicit
-    ``principal_kind`` claim.
-
-    Both the claim name (``JWT_SERVICE_ACCOUNT_USERNAME_CLAIM``) and the
-    prefix (``JWT_SERVICE_ACCOUNT_USERNAME_PREFIX``) are configurable so a
-    realm that surfaces the marker differently is accommodated without a
-    code change — mirroring the configurable-claim convention every other
-    extractor here follows.
+    surface, so this marker must stay a positive prefix signal only.
     """
-    prefix = settings.jwt_service_account_username_prefix
-    if not prefix:
-        return False
-    username = claims.get(settings.jwt_service_account_username_claim)
-    return isinstance(username, str) and username.startswith(prefix)
-
-
-#: Claims Keycloak stamps on a token minted from an *interactive* user
-#: session (authorization-code / direct-access grants) and never on a pure
-#: ``client_credentials`` token, which creates no user session. Their
-#: absence — paired with a positive client-identity claim — positively marks
-#: a non-interactive service token (standard OIDC / RFC 9068 claim names, not
-#: realm-configurable, so they are fixed here rather than in Settings).
-_INTERACTIVE_SESSION_CLAIMS: tuple[str, ...] = ("auth_time", "session_state", "sid")
+    username = claims.get(SERVICE_ACCOUNT_USERNAME_CLAIM)
+    return isinstance(username, str) and username.startswith(SERVICE_ACCOUNT_USERNAME_PREFIX)
 
 
 def _is_client_credentials_token(claims: Any) -> bool:
@@ -1047,8 +1045,7 @@ def _is_client_credentials_token(claims: Any) -> bool:
 
     Fail-close backstop for the #3152 gate (security review S11). The #3178
     username-prefix marker (:func:`_is_service_account_token`) is the
-    *preferred* service-account signal, but it is disabled outright by an
-    empty ``JWT_SERVICE_ACCOUNT_USERNAME_PREFIX`` and silent when a realm
+    *preferred* service-account signal, but it is silent when a realm
     omits or renames the ``preferred_username`` mapper — leaving a
     client-credentials principal to default to ``user`` and auto-execute the
     mutating ``caution`` / ``dangerous`` ops a ``service`` classification
@@ -1057,29 +1054,42 @@ def _is_client_credentials_token(claims: Any) -> bool:
     This marker keys on the token shape instead, independent of the username
     mapper: an OAuth2 ``client_credentials`` grant carries a client-identity
     claim (``azp`` — the authorized party — or the RFC 9068 ``client_id``)
-    but no interactive user session, so it never carries the session claims
-    Keycloak stamps on an authorization-code / direct-grant token
-    (:data:`_INTERACTIVE_SESSION_CLAIMS`). A positive client-identity claim
-    together with the absence of **every** interactive-session claim is a
-    positive signal of a non-interactive service token.
+    but no person signed in, so it carries no ``auth_time`` (the time a
+    person signed in, OIDC Core §2). A token that names a client counts as a
+    person only when it has a positive whole-number ``auth_time``. A session id
+    (``sid``) or ``session_state`` alone does not count: a machine sign-in
+    can carry them too (a client option or another sign-in system), and a
+    person's sign-in always has the sign-in time (Keycloak puts it in every
+    token of a person through the ``basic`` scope, which also gives ``sub``,
+    and MEHO refuses a token with no ``sub``).
 
-    Fail-closed by construction: it returns ``True`` only on that positive
-    shape. An interactive human token always carries a session claim, so it
-    is never upgraded — it stays a ``user``. A
-    degenerate token with no client-identity claim stays ``user`` too (the
-    absence of session claims alone never upgrades).
+    A degenerate token with no client-identity claim stays ``user`` (the
+    absence of ``auth_time`` alone never upgrades).
     """
     has_client_identity = any(
         isinstance(claims.get(name), str) and claims.get(name) for name in ("azp", "client_id")
     )
     if not has_client_identity:
         return False
-    return not any(claims.get(name) is not None for name in _INTERACTIVE_SESSION_CLAIMS)
+    return _read_auth_time(claims) is None
+
+
+def _read_auth_time(claims: Any) -> int | None:
+    """Read ``auth_time``, the time a person signed in, or ``None``.
+
+    It must be a positive whole number (OIDC Core §2 says NumericDate;
+    Keycloak sends an integer). A bool is not a time, even though Python
+    counts it as an ``int``. Zero or below is never a real sign-in time: it
+    is the empty value some sign-in systems write for "not set".
+    """
+    raw_time = claims.get("auth_time")
+    if isinstance(raw_time, int) and not isinstance(raw_time, bool) and raw_time > 0:
+        return raw_time
+    return None
 
 
 def _extract_client_id(
     claims: Any,
-    settings: Settings,
     principal_kind: PrincipalKind = PrincipalKind.USER,
 ) -> str | None:
     """Recover the OAuth ``clientId`` of a client-credentials / agent token.
@@ -1089,7 +1099,7 @@ def _extract_client_id(
     1. **Service-account username marker (#3178).** Keycloak names a
        client's service-account user ``service-account-<clientId>`` and stamps
        it on the username claim (the same marker :func:`_is_service_account_token`
-       keys on). Stripping the configured prefix recovers the ``clientId``,
+       keys on). Stripping the prefix recovers the ``clientId``,
        which for a paired add-on equals ``addon_pairing.keycloak_client_id`` —
        the seam the #3028 add-on parent-linkage matches a dispatch's principal
        against. This path is unchanged, so ``service`` principals keep their
@@ -1115,18 +1125,15 @@ def _extract_client_id(
        part of the signed token), so it is as trustworthy as the marker.
 
     Returns ``None`` for an interactive user, a ``runner`` client whose
-    username lacks the #3178 marker (or whose realm disabled the marker with
-    an empty prefix), and an agent or service token carrying neither the
-    marker nor ``azp`` / ``client_id``. The claim fallback is gated on
+    username lacks the #3178 marker, and an agent or service token
+    carrying neither the marker nor ``azp`` / ``client_id``. The claim fallback is gated on
     ``principal_kind`` so no ``user`` / ``runner`` token changes its
     ``client_id`` value: a human's ``azp`` is the public login client, never
     a service identity.
     """
-    prefix = settings.jwt_service_account_username_prefix
-    if prefix:
-        username = claims.get(settings.jwt_service_account_username_claim)
-        if isinstance(username, str) and username.startswith(prefix):
-            return username[len(prefix) :] or None
+    username = claims.get(SERVICE_ACCOUNT_USERNAME_CLAIM)
+    if isinstance(username, str) and username.startswith(SERVICE_ACCOUNT_USERNAME_PREFIX):
+        return username.removeprefix(SERVICE_ACCOUNT_USERNAME_PREFIX) or None
     # Agent clients (client_credentials, no profile scope) carry the clientId
     # only in the standard authorized-party / client_id claim, never in the
     # #3178 username marker (#3795). A service token classified by shape alone
@@ -1140,7 +1147,7 @@ def _extract_client_id(
     return None
 
 
-def _extract_principal_kind(claims: Any, settings: Settings) -> PrincipalKind:
+def _extract_principal_kind(claims: Any) -> PrincipalKind:
     """Extract ``principal_kind`` from *claims*.
 
     G11.2-T1 (#815): the ``principal_kind`` claim is **optional**. An
@@ -1165,21 +1172,16 @@ def _extract_principal_kind(claims: Any, settings: Settings) -> PrincipalKind:
     Keycloak mapper update). Two positive markers are consulted, either
     sufficient: the #3178 username-prefix marker
     (:func:`_is_service_account_token`), and — because that marker is
-    disabled by an empty prefix and silent when the ``preferred_username``
-    mapper is absent or renamed — the marker-independent token-shape test
+    silent when the ``preferred_username`` mapper is absent or renamed —
+    the marker-independent token-shape test
     (:func:`_is_client_credentials_token`, S11) that classifies a
     client-credentials token by its ``azp`` / ``client_id`` claim and the
-    absence of interactive-session claims. The inference runs **only** for
+    absence of a whole-number ``auth_time``. The inference runs **only** for
     the absent-claim case and only *upgrades* on a positive marker, so it
     never overrides an explicit claim and never downgrades — the fail-closed
     direction for the policy path.
-
-    The claim name is configurable via ``JWT_PRINCIPAL_KIND_CLAIM_NAME``
-    (default ``principal_kind``) in :class:`~meho_backplane.settings.Settings`
-    so realms that surface the discriminator under a different attribute
-    can be accommodated without code changes.
     """
-    claim_name = settings.jwt_principal_kind_claim_name
+    claim_name = PRINCIPAL_KIND_CLAIM
     raw = claims.get(claim_name)
     if raw is None:
         # Claim absent. An explicit Keycloak ``principal_kind`` mapper is
@@ -1187,9 +1189,9 @@ def _extract_principal_kind(claims: Any, settings: Settings) -> PrincipalKind:
         # often lacks it — so positively test for a service-account token
         # before defaulting to the legacy human-``user`` fallback. Either
         # the #3178 username-prefix marker or the marker-independent
-        # token-shape test (S11, correct when the prefix is cleared or the
-        # ``preferred_username`` mapper is absent/renamed) is sufficient.
-        if _is_service_account_token(claims, settings) or _is_client_credentials_token(claims):
+        # token-shape test (S11, correct when the ``preferred_username``
+        # mapper is absent/renamed) is sufficient.
+        if _is_service_account_token(claims) or _is_client_credentials_token(claims):
             return PrincipalKind.SERVICE
         return PrincipalKind.USER
     try:
@@ -1204,7 +1206,7 @@ def _extract_principal_kind(claims: Any, settings: Settings) -> PrincipalKind:
         raise _http_401("unknown_principal_kind") from exc
 
 
-def _extract_capabilities(claims: Any, settings: Settings) -> frozenset[str]:
+def _extract_capabilities(claims: Any) -> frozenset[str]:
     """Extract the tenant-provisioned capability set from *claims*.
 
     G4.5-T1 (#1519): the ``capabilities`` claim is **optional** and
@@ -1230,12 +1232,8 @@ def _extract_capabilities(claims: Any, settings: Settings) -> frozenset[str]:
 
     Any other JSON type (number, object, bool) is logged under
     ``malformed_capabilities_claim`` and resolves to the empty set.
-
-    The claim name is configurable via ``JWT_CAPABILITIES_CLAIM_NAME``
-    (default ``capabilities``) so realms that surface provisioning under
-    a different attribute are accommodated without a code change.
     """
-    claim_name = settings.jwt_capabilities_claim_name
+    claim_name = CAPABILITIES_CLAIM
     raw = claims.get(claim_name)
     if raw is None:
         return frozenset()
@@ -1260,7 +1258,7 @@ def _extract_capabilities(claims: Any, settings: Settings) -> frozenset[str]:
     return frozenset()
 
 
-def _extract_scopes(claims: Any, settings: Settings) -> frozenset[str]:
+def _extract_scopes(claims: Any) -> frozenset[str]:
     """Extract the session's OAuth 2.0 scope set from *claims*.
 
     Initiative #3153 / #3154: the ``scope`` claim carries the scopes
@@ -1287,12 +1285,8 @@ def _extract_scopes(claims: Any, settings: Settings) -> frozenset[str]:
 
     Any other JSON type (number, object, bool) is logged under
     ``malformed_scope_claim`` and resolves to the empty set.
-
-    The claim name is configurable via ``JWT_SCOPES_CLAIM_NAME`` (default
-    ``scope``) so realms that surface the grant under a different attribute
-    are accommodated without a code change.
     """
-    claim_name = settings.jwt_scopes_claim_name
+    claim_name = SCOPES_CLAIM
     raw = claims.get(claim_name)
     if raw is None:
         return frozenset()
@@ -1379,8 +1373,7 @@ def _extract_platform_admin(claims: Any, settings: Settings) -> bool:
 
     Two sources are OR-combined:
 
-    1. **Boolean claim** (always active). The claim named by
-       ``JWT_PLATFORM_ADMIN_CLAIM_NAME`` (default ``platform_admin``)
+    1. **Boolean claim** (always active). The claim ``platform_admin``
        carrying a JSON boolean ``true`` / ``false`` or the case-
        insensitive strings ``"true"`` / ``"false"`` (for realms whose
        mapper emits the claim as a string). Only an explicit truthy value
@@ -1399,7 +1392,7 @@ def _extract_platform_admin(claims: Any, settings: Settings) -> bool:
        :func:`_realm_access_has_platform_admin_role` for the fail-closed
        shape handling.
     """
-    claim_name = settings.jwt_platform_admin_claim_name
+    claim_name = PLATFORM_ADMIN_CLAIM
     raw = claims.get(claim_name)
     if isinstance(raw, bool):
         if raw:
@@ -1422,12 +1415,14 @@ def _extract_platform_admin(claims: Any, settings: Settings) -> bool:
 
 
 #: The old default group that MEHO reads as Readers.
-_OLD_APPROVERS_GROUP: str = "MEHO-Approvers"
+_OLD_APPROVERS_GROUP: Final[str] = "MEHO-Approvers"
+
+#: The old default group that MEHO reads as Operators.
+OLD_SA_OPERATORS_GROUP: Final[str] = "MEHO-SA-Operators"
 
 
 def _old_group(
     claims: Any,
-    settings: Settings,
     principal_kind: PrincipalKind,
     tenants: tuple[TenantMembership, ...],
 ) -> RoleGroup | None:
@@ -1440,20 +1435,19 @@ def _old_group(
     * A token with a tenant list: the group of the first entry, when it is
       an old kind. A list that MEHO could not read gives ``None``.
     * A token without a tenant list: the ``groups`` claim. The group
-      ``JWT_SELF_APPROVER_GROUP`` (default ``MEHO-SA-Operators``) gives
-      ``SA-Operators``, ``MEHO-Approvers`` gives ``Approvers``. A leading
-      ``/`` and upper or lower case do not count; a sub-group does not
+      ``MEHO-SA-Operators`` gives ``SA-Operators``, ``MEHO-Approvers`` gives
+      ``Approvers``. A leading ``/`` and upper or lower case do not count; a sub-group does not
       match. A ``groups`` claim that is not a list of texts gives ``None``.
     """
     if principal_kind in MACHINE_PRINCIPAL_KINDS:
         return None
-    if settings.jwt_tenants_claim_name in claims:
+    if TENANTS_CLAIM in claims:
         return old_group_of(tenants[0].group) if tenants else None
     raw = claims.get(_GROUPS_CLAIM_NAME)
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         return None
     names = {_group_key(item) for item in raw}
-    if _group_key(settings.jwt_self_approver_group) in names:
+    if _group_key(OLD_SA_OPERATORS_GROUP) in names:
         return RoleGroup.SA_OPERATORS
     if _group_key(_OLD_APPROVERS_GROUP) in names:
         return RoleGroup.APPROVERS
@@ -1534,7 +1528,7 @@ def _extract_conventions_drift_only(claims: Any) -> bool:
     return True
 
 
-def _tenants_claim_malformed(claims: Any, settings: Settings) -> bool:
+def _tenants_claim_malformed(claims: Any) -> bool:
     """Return ``True`` when the ``meho_tenants`` claim is there but not all good.
 
     A value that is not a list, or a list with any entry that
@@ -1545,14 +1539,14 @@ def _tenants_claim_malformed(claims: Any, settings: Settings) -> bool:
     :func:`~meho_backplane.auth.current_tenant.select_current_tenant`
     switches the tenant. No claim gives ``False``.
     """
-    if settings.jwt_tenants_claim_name not in claims:
+    if TENANTS_CLAIM not in claims:
         return False
-    raw = claims[settings.jwt_tenants_claim_name]
+    raw = claims[TENANTS_CLAIM]
     return not isinstance(raw, list) or any(parse_tenant_entry(entry) is None for entry in raw)
 
 
 def _self_approver_from_tenants(
-    claims: Any, settings: Settings, tenants: tuple[TenantMembership, ...], tenant_id: UUID
+    claims: Any, tenants: tuple[TenantMembership, ...], tenant_id: UUID
 ) -> bool:
     """Decide the SA-Operators flag from the ``meho_tenants`` claim as sent.
 
@@ -1560,7 +1554,7 @@ def _self_approver_from_tenants(
     *tenants* holds the good entries of the claim. Exactly one of them
     must name *tenant_id*, and its group must give ``self_approval``.
     """
-    if _tenants_claim_malformed(claims, settings):
+    if _tenants_claim_malformed(claims):
         return False
     current = [t for t in tenants if t.tenant_id == tenant_id]
     return len(current) == 1 and group_grant(current[0].group).self_approval
@@ -1568,7 +1562,6 @@ def _self_approver_from_tenants(
 
 def _extract_self_approver(
     claims: Any,
-    settings: Settings,
     principal_kind: PrincipalKind,
     tenant_id: UUID,
     tenants: tuple[TenantMembership, ...],
@@ -1581,27 +1574,27 @@ def _extract_self_approver(
     is off by default and fails closed: anything unclear gives ``False``.
 
     * A machine login (agent, service, runner) always gets ``False``.
-    * The token has a ``meho_tenants`` claim (``JWT_TENANTS_CLAIM_NAME``):
-      only the list counts. The flag is on when the list has exactly one
-      entry for *tenant_id* and that entry's group gives ``self_approval``
+    * The token has a ``meho_tenants`` claim: only the list counts.
+      The flag is on when the list has exactly one entry for
+      *tenant_id* and that entry's group gives ``self_approval``
       (:func:`~meho_backplane.auth.operator.group_grant`). A claim with
       any bad entry gives ``False``. When the request names another tenant of the list,
       :func:`~meho_backplane.auth.current_tenant.with_membership` reads
       the flag again from that tenant's entry, under the same rule.
     * The token has no ``meho_tenants`` claim: the ``groups`` claim does
-      not set the flag; ``JWT_SELF_APPROVER_GROUP`` is not read.
+      not set the flag.
 
     The flag is only ever read from the signed token, never from a
     request field or header.
     """
     if principal_kind in MACHINE_PRINCIPAL_KINDS:
         return False
-    if settings.jwt_tenants_claim_name in claims:
-        return _self_approver_from_tenants(claims, settings, tenants, tenant_id)
+    if TENANTS_CLAIM in claims:
+        return _self_approver_from_tenants(claims, tenants, tenant_id)
     return False
 
 
-def _extract_runner_id(claims: Any, settings: Settings) -> UUID | None:
+def _extract_runner_id(claims: Any) -> UUID | None:
     """Extract the optional ``runner_id`` claim as a :class:`UUID`.
 
     Initiative #2415 (#2502): the ``runner_id`` claim carries the
@@ -1618,12 +1611,8 @@ def _extract_runner_id(claims: Any, settings: Settings) -> UUID | None:
     already-extracted principal kind. Keeping this extractor kind-agnostic
     mirrors the other optional-claim extractors (``capabilities`` /
     ``platform_admin``) that also do not couple to ``principal_kind``.
-
-    The claim name is configurable via ``JWT_RUNNER_ID_CLAIM_NAME``
-    (default ``runner_id``) so realms that surface the id under a
-    different attribute are accommodated without a code change.
     """
-    claim_name = settings.jwt_runner_id_claim_name
+    claim_name = RUNNER_ID_CLAIM
     raw = claims.get(claim_name)
     if raw is None:
         return None
@@ -1644,12 +1633,9 @@ def _extract_sign_in_claims(claims: Any) -> tuple[int | None, str | None, str | 
 
     The fresh sign-in check (#4711) and the approve check (#3979) need
     them. A value of the wrong type reads as missing, so the check refuses
-    (fail closed). ``auth_time`` must be a whole number (OIDC Core §2 says
-    NumericDate; Keycloak sends an integer). A bool is not a time, even
-    though Python counts it as an ``int``.
+    (fail closed). ``auth_time`` is read by :func:`_read_auth_time`.
     """
-    raw_time = claims.get("auth_time")
-    auth_time = raw_time if isinstance(raw_time, int) and not isinstance(raw_time, bool) else None
+    auth_time = _read_auth_time(claims)
     acr = claims.get("acr")
     sid = claims.get("sid")
     return (
@@ -1666,6 +1652,14 @@ def _extract_exp(claims: Any) -> int | None:
     a time, even though Python counts it as an ``int``.
     """
     raw = claims.get("exp")
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    return int(raw)
+
+
+def _extract_iat(claims: Any) -> int | None:
+    """Read the ``iat`` claim as whole seconds; ``None`` when absent or not a number."""
+    raw = claims.get("iat")
     if isinstance(raw, bool) or not isinstance(raw, int | float):
         return None
     return int(raw)
@@ -1749,7 +1743,7 @@ def bad_entries_of_listed_tenants(raw: Iterable[object], listed: set[UUID]) -> l
 
 
 def _reject_bad_entry_of_a_listed_tenant(
-    claims: Any, settings: Settings, tenants: tuple[TenantMembership, ...]
+    claims: Any, tenants: tuple[TenantMembership, ...]
 ) -> None:
     """Refuse a login whose bad list entry names a tenant of a good entry.
 
@@ -1763,14 +1757,14 @@ def _reject_bad_entry_of_a_listed_tenant(
     The entries come from the trusted issuer's signed token, so they are
     safe to log and to send back.
     """
-    raw = claims.get(settings.jwt_tenants_claim_name)
+    raw = claims.get(TENANTS_CLAIM)
     if not isinstance(raw, list):
         return
     bad = bad_entries_of_listed_tenants(raw, {entry.tenant_id for entry in tenants})
     if not bad:
         return
     log = structlog.get_logger(__name__)
-    log.warning("multiple_role_groups", claim_name=settings.jwt_tenants_claim_name, groups=bad)
+    log.warning("multiple_role_groups", claim_name=TENANTS_CLAIM, groups=bad)
     raise _http_401(
         f"multiple_role_groups: this login is in more than one MEHO role group "
         f"of the same tenant, and MEHO cannot read the group of {', '.join(bad)}. "
@@ -1795,13 +1789,13 @@ def _start_tenant(
     """
     if tenants:
         reject_duplicate_tenants(tenants)
-        _reject_bad_entry_of_a_listed_tenant(claims, settings, tenants)
+        _reject_bad_entry_of_a_listed_tenant(claims, tenants)
         grant = group_grant(tenants[0].group)
         return tenants[0].tenant_id, grant.role, grant.approver
     _reject_multiple_role_groups(claims, settings)
     return (
-        _extract_tenant_id(claims, settings),
-        _extract_tenant_role(claims, settings),
+        _extract_tenant_id(claims),
+        _extract_tenant_role(claims),
         False,
     )
 
@@ -1887,22 +1881,22 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
     sub = _extract_sub(claims)
     name = claims.get("name")
     email = _extract_email(claims, sub)
-    principal_kind = _extract_principal_kind(claims, settings)
-    tenants = _extract_tenants(claims, settings, principal_kind)
+    principal_kind = _extract_principal_kind(claims)
+    tenants = _extract_tenants(claims, principal_kind)
     tenant_id, token_role, approver = _start_tenant(claims, settings, tenants)
     tenant_role = _cap_agent_role(principal_kind, token_role)
-    client_id = _extract_client_id(claims, settings, principal_kind)
-    capabilities = _extract_capabilities(claims, settings)
-    scopes = _extract_scopes(claims, settings)
+    client_id = _extract_client_id(claims, principal_kind)
+    capabilities = _extract_capabilities(claims)
+    scopes = _extract_scopes(claims)
     # The platform admin fact counts for a person only: an agent, a service
     # and a runner login keep the rights of their own role in their own
     # tenant, whatever their token says (the test of ``is_human_principal``).
     platform_admin = (
         _extract_platform_admin(claims, settings) and principal_kind not in MACHINE_PRINCIPAL_KINDS
     )
-    runner_id = _extract_runner_id(claims, settings)
-    tenants_claim_malformed = _tenants_claim_malformed(claims, settings)
-    self_approver = _extract_self_approver(claims, settings, principal_kind, tenant_id, tenants)
+    runner_id = _extract_runner_id(claims)
+    tenants_claim_malformed = _tenants_claim_malformed(claims)
+    self_approver = _extract_self_approver(claims, principal_kind, tenant_id, tenants)
     auth_time, acr, sid = _extract_sign_in_claims(claims)
     if principal_kind is PrincipalKind.RUNNER and runner_id is None:
         # Fail-closed pairing (Initiative #2415, #2502): a runner-kind
@@ -1912,7 +1906,7 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
         # ``runner_id`` mapper is rejected here rather than roaming the
         # gateway with an unbindable identity.
         log = structlog.get_logger(__name__)
-        log.warning("missing_runner_id_claim", claim_name=settings.jwt_runner_id_claim_name)
+        log.warning("missing_runner_id_claim", claim_name=RUNNER_ID_CLAIM)
         raise _http_401("missing_runner_id_claim")
     try:
         return Operator(
@@ -1934,10 +1928,11 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
             runner_id=runner_id,
             tenants=tenants,
             self_approver=self_approver,
-            old_group=_old_group(claims, settings, principal_kind, tenants),
+            old_group=_old_group(claims, principal_kind, tenants),
             tenants_claim_malformed=tenants_claim_malformed,
             auth_time=auth_time,
             token_exp=_extract_exp(claims),
+            token_iat=_extract_iat(claims),
             acr=acr,
             sid=sid,
             azp=_extract_azp(claims),
@@ -2036,11 +2031,10 @@ async def verify_jwt_for_audience(
     short-circuits to a 401 whose ``detail`` is
     :data:`AUDIENCE_NOT_CONFIGURED_REMEDIATION` — it still starts with
     the ``audience_not_configured`` token (callers that match the prefix
-    keep working) but now also names ``MCP_RESOURCE_URI`` /
-    ``BACKPLANE_URL`` + the Keycloak audience-mapper step and links the
-    operator runbook, so the failure is actionable rather than opaque
-    (#633). The MCP route derives the audience from ``MCP_RESOURCE_URI``
-    / ``BACKPLANE_URL`` and returns an empty string when neither is set;
+    keep working) but now also names ``BACKPLANE_URL`` + the Keycloak
+    audience-mapper step and links the operator runbook, so the failure is
+    actionable rather than opaque (#633). The MCP route makes the audience
+    from ``BACKPLANE_URL`` and returns an empty string when it is not set;
     without this guard the fail-closed property would rely on the
     *issuer* never emitting a token with an empty ``aud`` claim — a true
     assumption against any real Keycloak deployment but one external

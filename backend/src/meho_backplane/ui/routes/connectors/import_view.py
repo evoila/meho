@@ -27,7 +27,7 @@ Mapping rules (parity with ``import.go``)
 
 * **Known top-level keys** -- ``name``, ``aliases``, ``product``,
   ``version``, ``host``, ``port``, ``fqdn``, ``secret_ref``,
-  ``secret_field_map``, ``auth_model``, ``verify_tls``, ``tls_ca_pin``,
+  ``secret_field_map``, ``background_secret_ref``, ``auth_model``, ``verify_tls``, ``tls_ca_pin``,
   ``tls_server_name``, ``vpn_required``, ``flight_recorder_capture``,
   ``notes``, ``preferred_impl_id``, ``extras`` -- map 1:1 to
   :class:`~meho_backplane.targets.schemas.TargetCreate` /
@@ -100,6 +100,7 @@ _KNOWN_TOP_LEVEL: frozenset[str] = frozenset(
     {
         "aliases",
         "auth_model",
+        "background_secret_ref",
         "extras",
         "flight_recorder_capture",
         "fqdn",

@@ -544,8 +544,6 @@ def test_backplane_settings_come_from_the_built_in_keycloak() -> None:
         "KEYCLOAK_CLI_CLIENT_ID": "meho-cli",
         "KEYCLOAK_CLI_APPROVE_CLIENT_ID": "meho-cli-approve",
         "UI_KEYCLOAK_CLIENT_ID": "meho-web",
-        "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": "300",
-        "KEYCLOAK_JWT_LEEWAY_SECONDS": "30",
     }
     assert env["KEYCLOAK_ADMIN_URL"]["value"] == "http://test-keycloak:8080/auth/admin/realms/meho"
     assert env["KEYCLOAK_ADMIN_CLIENT_ID"]["value"] == "meho-admin"

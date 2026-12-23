@@ -74,10 +74,10 @@ a route to `require_human_admin` removes its line in the same change.
 
 ## Known issues
 
-- The list holds the 14 routes that were still open to machine logins when
-  this default came in (December 2026). Each one keeps its behavior. Moving one
-  to `require_human_admin` is its own reviewed change, because MCP tools
-  and scripts may call it.
+- The list holds the routes that were open to machine logins when this
+  default came in (December 2026) and have not moved since. Each one keeps
+  its behavior. Moving one to `require_human_admin` is its own reviewed
+  change, because MCP tools and scripts may call it.
 - The guard finds the admin role through `require_role(TenantRole.TENANT_ADMIN)`.
   A route that checks the role some other way, and has no person check, is
   not seen.

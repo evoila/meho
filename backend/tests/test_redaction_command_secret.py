@@ -476,10 +476,15 @@ def test_a_line_without_a_secret_is_the_same_as_on_main(line: str) -> None:
 
 @pytest.mark.parametrize("brk", ["\n", "\r\n", "\n\n", " \n\t"])
 def test_a_working_folder_after_a_command_on_the_line_above_stays(brk: str) -> None:
-    text = f"cd /srv;{brk}pwd=/tmp\nnext line"
+    text = f"cd /srv;{brk}PWD=/tmp\nnext line"
     trace, _fired = scrub_content(text)
     for out in (*_answers(text), trace):
         assert out == text
+
+    lower_text = f"cd /srv;{brk}pwd=/tmp\nnext line"
+    lower_trace, lower_fired = scrub_content(lower_text)
+    assert lower_fired is True
+    assert "/tmp" not in lower_trace
 
 
 #: (line, the whole answer and trace): a word starts a program only in

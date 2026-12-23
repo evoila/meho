@@ -781,7 +781,7 @@ needs a platform admin too):
 |---|---|
 | `user.create` | the new user's attributes, its `groups` (same group rule as above, the path is looked up level by level), realm or client roles |
 | `user.reset_password`, `user.update`, `user.credential.delete` | whether the login has platform admin rights: the attribute on the user, a group that gives them, or the platform admin realm role among all its realm roles (`users/{id}/role-mappings/realm/composite`) |
-| `protocol_mapper.create`, `client.create`, `client.update`, `client_scope.create` | whether a mapper has the claim name `platform_admin` (or `JWT_PLATFORM_ADMIN_CLAIM_NAME`), is a script mapper (a type that starts with `script-`, or `oidc-script-based-protocol-mapper`), or, with `JWT_PLATFORM_ADMIN_ROLE_NAME` set, writes `realm_access` or names that role. A claim name with escaped dots (`a\.b`) counts as the same name with plain dots (`a.b`) |
+| `protocol_mapper.create`, `client.create`, `client.update`, `client_scope.create` | whether a mapper has the claim name `platform_admin`, is a script mapper (a type that starts with `script-`, or `oidc-script-based-protocol-mapper`), or, with `JWT_PLATFORM_ADMIN_ROLE_NAME` set, writes `realm_access` or names that role |
 | `client_scope.protocol_mapper.update` | the same, for the mapper now and after the change |
 | `realm.update` | new `defaultGroups`, `defaultRole`, `defaultRoles`, `users`, `groups`, `roles`, `clients` or `clientScopes` |
 
@@ -1477,8 +1477,7 @@ check is `ops_user_meho_access_guard.py` for user writes and
   is sure to be `true`: their own value is `true`, or they have no own
   value and every group of theirs with a value has `true`. For the user
   that a write changes, and for refusing an odd value, MEHO reads every
-  attribute named `platform_admin` or named in
-  `JWT_PLATFORM_ADMIN_CLAIM_NAME`, in any letter case. For another
+  attribute named `platform_admin`, in any letter case. For another
   person to count, the value must be sure both that way and when MEHO
   reads only the attribute its login reads: `platform_admin`, in exactly
   this letter case, with the value `true` in any letter case and no white
@@ -1491,7 +1490,13 @@ check is `ops_user_meho_access_guard.py` for user writes and
   It counts the enabled members who are not a client's service-account
   user. A person with the rights only from their own user value is not
   found this way, so such a person is not counted as another platform
-  admin. For a group write, MEHO first reads the group and the groups
+  admin. For `group.member.remove`, MEHO checks whether the removed group
+  (or any of its ancestor groups) grants platform admin rights through
+  either a `platform_admin=true` attribute or a configured realm role
+  (`JWT_PLATFORM_ADMIN_ROLE_NAME`, direct or composite); removing a
+  platform admin from an unrelated group that grants neither is allowed
+  even when platform admin rights come from a realm role (#8071). For a
+  group write, MEHO first reads the group and the groups
   under it; when no group there loses the value `true` or gets the value
   `false`, it reads nothing more.
 - **On doubt MEHO refuses.** A failed or odd Keycloak read (also a row
@@ -1504,7 +1509,9 @@ check is `ops_user_meho_access_guard.py` for user writes and
   let through to wait; the run checks again. When
   `JWT_PLATFORM_ADMIN_ROLE_NAME` is set, the rights can come from a realm
   role in ways MEHO cannot count, so such a write on a platform admin is
-  always refused. When MEHO finds no realm in its own settings, every
+  refused unless it is `group.member.remove` from a group (and ancestor
+  chain) that grants neither the realm role nor a `platform_admin`
+  attribute (#8071). When MEHO finds no realm in its own settings, every
   realm counts as its login realm.
 - **The refusal.** `MehoAccessRefusedError` (a `KeycloakDeleteRefusedError`)
   with the reason `meho_service_login`, `last_platform_admin`,

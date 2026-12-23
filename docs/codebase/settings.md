@@ -184,7 +184,8 @@ spec:
   `secret_field_map` (#3711) maps the field names a connector reads to the
   field names in the secret; names only, never values. The file holds the
   whole map: an import removes stored entries the file leaves out, and an
-  empty map clears it. The checks of the target routes all apply. For a new
+  empty map clears it. `background_secret_ref` (#7447) is the path of the
+  read-only login of the hourly topology refresh. The checks of the target routes all apply. For a new
   target, the preview and the apply run the same checks, in one function
   (`_validate_create_body_fields` in `api/v1/targets.py`): the product,
   `preferred_impl_id`, the Keycloak realm, the Vault login mount, and the
@@ -212,8 +213,8 @@ are in `instance_settings/console_only.py`.
 |---|---|---|
 | `run_approval_target_kinds` | Yes: `true` lets one run approval cover a whole target kind ([run-approvals.md](run-approvals.md)) | `false` -> `true` refused; `true` -> `false` applies |
 | `announce_gate_enabled` | Yes: `false` turns the announce gate off | `true` -> `false` refused; `false` -> `true` applies |
-| `flight_recorder.*` | No. Its own route `PATCH /api/v1/tenants/flight-recorder-policy` writes at once for a token | applies |
-| `mail_recipient_allowlist` | No. Its own route `PATCH /api/v1/tenants/mail-recipient-policy` writes at once for a token | applies |
+| `flight_recorder.*` | No. Its own route `PATCH /api/v1/tenants/flight-recorder-policy` writes at once for a person's token | applies |
+| `mail_recipient_allowlist` | No. Its own route `PATCH /api/v1/tenants/mail-recipient-policy` writes at once for a person's token | applies |
 | `knowledge_wiki_collection` | No. It names a docs collection that knowledge search also reads, and each read still checks the caller's own entitlement to that collection | applies |
 
 The file has no install-level part, so an import writes no install setting.

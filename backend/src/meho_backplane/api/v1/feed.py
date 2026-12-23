@@ -65,7 +65,7 @@ Stream end
 A stream ends when the login that opened it ends. The caller passes a
 :class:`StreamLiveness`; the generator asks it before each frame, each
 heartbeat and each wait. ``/api/v1/feed`` ends the stream at the token's
-``exp`` plus the JWT leeway, and after ``feed_stream_max_seconds`` at
+``exp`` plus the JWT leeway, and after one hour at
 the latest (:func:`token_liveness`). That end also stops an archive
 read that is still running, so a slow Valkey or database call does not
 keep the stream open. The console bridge checks its
@@ -109,6 +109,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.jwt import JWT_LEEWAY_SECONDS
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.principal_block import (
     PrincipalBlockUnavailableError,
@@ -127,7 +128,6 @@ from meho_backplane.broadcast.archive_reader import (
     latest_announcements,
     watch_announcement_rows,
 )
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "FeedStart",
@@ -146,6 +146,11 @@ _log = structlog.get_logger(__name__)
 
 #: Operator-minimum gate at module scope (ruff B008).
 _REQUIRE_OPERATOR = Depends(require_role(TenantRole.OPERATOR))
+
+#: Longest time one ``GET /api/v1/feed`` stream stays open, also for a token
+#: that lasts longer. The client then opens a new stream with a fresh token
+#: and ``Last-Event-Id``, so it misses no announcement.
+_STREAM_MAX_SECONDS: Final[int] = 3600
 
 #: Longest single archive wait. Also bounds how long a client disconnect
 #: takes to land in the generator.
@@ -254,15 +259,14 @@ def token_liveness(operator: Operator) -> StreamLiveness:
     """The end of a ``GET /api/v1/feed`` stream: token expiry, a block, or the longest time.
 
     The stream ends at the token's ``exp`` plus the JWT leeway, the same
-    leeway the token check allows, and after ``feed_stream_max_seconds``
+    leeway the token check allows, and after :data:`_STREAM_MAX_SECONDS`
     at the latest. It also ends when an admin blocks the login, or when the
     block list cannot be read (:func:`login_not_blocked`).
     """
-    settings = get_settings()
     now = time.monotonic()
-    ends_at = now + settings.feed_stream_max_seconds
+    ends_at = now + _STREAM_MAX_SECONDS
     if operator.token_exp is not None:
-        left = operator.token_exp + settings.keycloak_jwt_leeway_seconds - time.time()
+        left = operator.token_exp + JWT_LEEWAY_SECONDS - time.time()
         ends_at = min(ends_at, now + left)
     return StreamLiveness(ends_at=ends_at, still_valid=lambda: login_not_blocked(operator))
 

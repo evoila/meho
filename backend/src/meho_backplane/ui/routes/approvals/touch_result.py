@@ -45,7 +45,7 @@ __all__ = ["TOUCH_NOT_APPROVED_TEXT", "TOUCH_RESULT_TEXT", "render_touch_page", 
 
 #: One plain sentence for each result of a touch, for the result page.
 TOUCH_RESULT_TEXT: Final[dict[str, str]] = {
-    TOUCH_OK: "Keycloak confirmed your passkey touch.",
+    TOUCH_OK: "Your passkey touch was confirmed.",
     "keycloak_refused": "Keycloak did not finish the passkey touch.",
     "code_exchange_failed": "MEHO could not get the result of the passkey touch from Keycloak.",
     "keycloak_unreachable": "MEHO could not reach Keycloak to check the passkey touch.",
@@ -86,7 +86,7 @@ TOUCH_NOT_APPROVED_TEXT: Final[str] = (
 )
 
 #: The sentence of a good touch for a person who did not make the approve.
-_OTHER_PERSON_OK_TEXT: Final[str] = "Keycloak confirmed the passkey touch of the approver."
+_OTHER_PERSON_OK_TEXT: Final[str] = "The passkey touch of the approver was confirmed."
 
 
 def touch_page(request_id: uuid.UUID) -> str:

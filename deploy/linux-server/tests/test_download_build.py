@@ -292,7 +292,7 @@ class LicenceTests(PackagingTestCase):
             result.stdout,
         )
         self.assertIn("Licence: Apache-2.0.txt and MEHO-NOTICE.txt", result.stdout)
-        self.assertIn("Source:  https://github.com/rancher/rke2/tree/v1.37.1+rke2r1", result.stdout)
+        self.assertIn("Source:  https://github.com/rancher/rke2/tree/v1.37.4+rke2r1", result.stdout)
         self.assertIn("Licences and source code of meho-linux-0.36.0-amd64", result.stdout)
 
     def test_an_image_without_a_licence_line_stops_the_build(self) -> None:

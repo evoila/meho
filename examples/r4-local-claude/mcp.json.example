@@ -14,7 +14,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote@0.1.38",
+        "mcp-remote@0.1.39",
         "https://meho.example.com/mcp",
         "8456",
         "--static-oauth-client-info",

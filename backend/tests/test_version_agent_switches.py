@@ -38,14 +38,11 @@ from tests.mcp_test_fixtures import (
 #: Settings that change what an AI agent sees. ``GET /version`` lists them.
 AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     {
-        "agent_operation_tools_from_mcp",
-        "agent_reads_custom_description",
         "agent_target_high_risk",
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",
         "checks_failed_call_details",
         "embedding_model_health_check",
-        "group_listing_operations",
         "k8s_apply_one_approval_hint",
         "k8s_apply_preview_dry_run",
         "k8s_node_list_resources",
@@ -65,11 +62,9 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "mcp_run_approved_request",
         "mcp_short_tool_texts",
         "mcp_topology_off_default_list",
-        "operation_contract_guidance",
         "preview_typed_writes",
         "redirect_on_change_result",
         "retrieval_ivfflat_probes",
-        "search_hit_call_hints",
         "secret_move_linux_target_card",
         "targets_probe_reason",
         "team_knowledge_recall",
@@ -78,8 +73,9 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-#: The nine agent-facing switches that are on when nothing sets them.
-#: Every other agent-facing switch is off.
+#: The ten agent-facing switches that are on when nothing sets them.
+#: ``topology_estate_graph`` is on by default per owner decision (6 Dec 2026);
+#: every other agent-facing switch is off.
 ON_BY_DEFAULT: frozenset[str] = frozenset(
     {
         "approval_retry_own_audit_row",
@@ -91,17 +87,14 @@ ON_BY_DEFAULT: frozenset[str] = frozenset(
         "kb_search_word_hint",
         "kb_wiki_filtered_search",
         "kb_wiki_interleave",
+        "topology_estate_graph",
     }
 )
 
 #: Settings that do not change what an AI agent sees.
 NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     {
-        "agent_approval_wait_timeout_seconds",
-        "agent_budget_degrade_threshold",
         "agent_default_model",
-        "agent_invoke_max_depth",
-        "agent_max_output_tokens",
         "agent_model_backend",
         "agent_run_lease_ttl_seconds",
         "agent_run_reaper_enabled",
@@ -109,8 +102,9 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "agent_run_reaper_tick_interval_seconds",
         "agent_runs_disabled_global",
         "agent_runs_disabled_tenants",
-        "agent_sync_timeout_seconds",
         "anthropic_api_key",
+        "approval_chatops_hosts",
+        "approval_chatops_private_ranges",
         "approval_decide_limit",
         "approval_default_ttl_seconds",
         "approval_expiry_enabled",
@@ -145,11 +139,8 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "composite_max_depth",
         "console_ca_file",
         "corpus_allowed_hosts",
-        "corpus_answer_timeout_seconds",
         "corpus_audience",
-        "corpus_require_filters",
         "corpus_service_token",
-        "corpus_timeout_seconds",
         "corpus_url",
         "credential_backend",
         "database_pool_size",
@@ -160,10 +151,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "dispatch_max_concurrent_ops_overrides",
         "dispatch_rate_limit_per_minute",
         "dispatch_rate_limit_per_minute_overrides",
-        "event_drain_enabled",
-        "event_drain_tick_interval_seconds",
         "events_ingest_rate_per_minute",
-        "feed_stream_max_seconds",
         "flight_recorder_enabled",
         "flight_recorder_reaper_enabled",
         "flight_recorder_reaper_max_per_tick",
@@ -187,20 +175,8 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "gsm_wif_subject_token_type",
         "http_max_request_body_bytes",
         "jsonflux_sample_byte_budget",
-        "jwt_approver_claim_name",
-        "jwt_capabilities_claim_name",
-        "jwt_platform_admin_claim_name",
         "jwt_platform_admin_role_name",
-        "jwt_principal_kind_claim_name",
         "jwt_role_groups",
-        "jwt_runner_id_claim_name",
-        "jwt_scopes_claim_name",
-        "jwt_self_approver_group",
-        "jwt_service_account_username_claim",
-        "jwt_service_account_username_prefix",
-        "jwt_tenant_claim_name",
-        "jwt_tenant_role_claim_name",
-        "jwt_tenants_claim_name",
         "kb_ingest_root",
         "kb_shared_tenant_ids",
         "keep_search_question_text",
@@ -212,9 +188,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "keycloak_cli_client_id",
         "keycloak_discovery_url",
         "keycloak_issuer_url",
-        "keycloak_jwks_cache_ttl_seconds",
-        "keycloak_jwt_leeway_seconds",
-        "knowledge_upkeep_interval_seconds",
         "mail_from",
         "mail_recipient_allowlist",
         "mail_smtp_ca_bundle",
@@ -224,7 +197,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "mail_smtp_starttls",
         "mail_smtp_username",
         "mcp_connector_profiles",
-        "mcp_resource_uri",
         "mcp_session_start_limit_per_minute",
         "mcp_session_start_limit_per_minute_overrides",
         "memory_expiry_enabled",
@@ -271,19 +243,14 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "satellite_write_signing_key",
         "satellite_write_verify_key",
         "scheduler_agent_vault_path_pattern",
-        "scheduler_enabled",
-        "scheduler_tick_interval_seconds",
         "sensor_auth_failure_park_threshold",
-        "sensor_runner_enabled",
         "sensor_runner_stall_after_ticks",
-        "sensor_runner_tick_interval_seconds",
         "shutdown_drain_seconds",
         "spaces_enabled",
         "test_fail_start_after_registration",
         "topology_history_prune_enabled",
         "topology_history_prune_interval_seconds",
         "topology_history_retention_days",
-        "topology_refresh_interval_seconds",
         "ui_keycloak_approve_client_id",
         "ui_keycloak_client_id",
         "ui_keycloak_client_secret",
@@ -302,7 +269,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "vault_oidc_role_tenants",
         "vault_scheduler_token",
         "vault_scheduler_token_file",
-        "vault_timeout_seconds",
         "vcf_paif_base_url",
         "vcf_paif_model",
         "vcf_paif_oidc_client_id",
@@ -393,7 +359,7 @@ def test_version_lists_each_switch_at_its_default(
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 9
+    assert len(ON_BY_DEFAULT) == 10
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 

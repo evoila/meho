@@ -578,7 +578,8 @@ Authorization Grant (RFC 8628). End-to-end shape:
    [`golang.org/x/oauth2`](https://pkg.go.dev/golang.org/x/oauth2)'s
    `Config.DeviceAuth`, the CLI POSTs `client_id` + `scope` (default
    `openid`) to the device-authorization endpoint and receives a
-   `device_code`, `user_code`, `verification_uri`, and `interval`.
+   `device_code`, `user_code`, `verification_uri`, `interval`, and
+   (optional, Keycloak sends it) `verification_uri_complete`.
    `--offline` (on by default since #5516) appends the OIDC
    `offline_access` scope (ensuring `openid` alongside) so Keycloak
    mints a long-lived refresh token that survives the SSO idle timeout.
@@ -590,11 +591,19 @@ Authorization Grant (RFC 8628). End-to-end shape:
    after a request is accepted, so the person sees one prompt. A scope
    the person named in `--scope` is never dropped. `--offline=false`
    asks for the short login.
-4. **Prompt.** The CLI prints the verification URL and `user_code` to
-   stdout (`stdoutPrompter`). The operator opens the URL on any device
-   with a browser, enters the `user_code`, signs in, and approves the
-   request. The CLI opens no browser, and the browser sends nothing back
+4. **Prompt.** `stdoutPrompter` prints to stdout, in this order: the
+   address with the code in it (`verification_uri_complete`), when the
+   login server sends one; the short address (`verification_uri`); and the
+   code (`user_code`). The person opens the first address and signs in, or
+   opens the short address on any device with a browser, enters the code,
+   and signs in.
+   If the page asks you to grant access, click Yes.
+   The CLI opens no browser, and the browser sends nothing back
    to the CLI: the CLI learns of the login only by polling (step 5).
+   A script that posts a typed code to the short address must send
+   `Accept: text/html`, as a browser does. Keycloak serves the device
+   request of a client at the same address, and picks it for
+   `Accept: */*`: the answer is then HTTP 401 `invalid_client`.
    Under `--print-token`
    this prompt is written to stderr instead, so stdout stays reserved
    for the token — see step 7.
@@ -736,7 +745,8 @@ implementations. `NewTokenStore` picks the backend at runtime:
 Every file the CLI writes for one person only goes through
 `internal/privatefile`: the token file, the config file, the
 migration marker, `settings export --out`, `targets export --out`,
-`dashboard export`, `policy export`, `sessions get`, the receipt of
+`dashboard export`, `policy export`, `sessions get`, the text that
+`conventions edit` opens in the editor, the receipt of
 `sessions push` (`meho-receipt.json`) and
 `connector ingest --save-converted`.
 
@@ -757,6 +767,9 @@ migration marker, `settings export --out`, `targets export --out`,
   kind of file (a named pipe, or a device such as `/dev/stdout`) gives
   an error and nothing is changed. The export commands then say that
   leaving out `--out` (or `--output`) prints the file to standard output.
+- An export command refuses `--out ""` (or `--output ""`) before it calls
+  MEHO (`privatefile.CheckOutFlag`), so a script with an unset variable
+  does not print the file into a log.
 - A link at `path` is checked through to its target. The write goes on
   when the target does not exist. Any other failure of that check (for
   example a target in a folder the person may not search) gives an
@@ -1258,7 +1271,8 @@ versions:
   The CLI and the backplane share release tags, so the backplane's
   version names the CLI release to install.
 - No warning when the comparison makes no sense: a `dev` CLI build, a
-  backplane without `chart_version`, or any version that is not a plain
+  backplane without `chart_version`, an unstamped source chart
+  placeholder (`0.1.0` or `0.2.0`), or any version that is not a plain
   `X.Y.Z` release (a release candidate, a main-branch build such as
   `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`, or a number too large
   to read).
@@ -1822,6 +1836,15 @@ own structured code:
 - **400** → `unexpected_response` (exit 4) with the body's detail
   string. The only realistic 400 today is an invalid SSE cursor
   the operator hand-edited in a wrapper script.
+
+A `403` can carry a plain sentence next to its code, for example for a
+Reader who asks for a change: `{"detail": "insufficient_role", "message":
+"You have the Reader role. ..."}`. Every command prints that sentence
+after the code, and with `--json` the error object has it as `message`.
+The error codes and the exit codes stay. One helper does it for all
+commands: `StructuredError.WithRefusal` (`internal/output/format.go`). A
+new command that prints a server refusal must call it;
+`internal/cmd/refusal_message_test.go` checks the source.
 
 ### Output discipline
 
@@ -3403,7 +3426,7 @@ boundary:
   `meho-backplane` is the confidential resource-server client and is
   out of scope.
 - `--mcp-resource-uri` with a trailing slash → refuses, because the
-  backplane normalises `MCP_RESOURCE_URI` server-side and the
+  backplane expects `BACKPLANE_URL` + `/mcp`, and the
   audience claim in the token must match the no-slash form.
 - `--skip-user-provisioning` omitted but `--admin-user-username` /
   password unset → refuses with the specific missing-flag name.
@@ -3457,7 +3480,10 @@ the CA cert is available.
 any request). A plain `http://` URL is taken only with
 `--insecure-allow-http` and only when the host is this machine
 (`localhost`, `127.0.0.0/8`, `::1`) — the same rule `meho login` uses
-for the backplane URL. `Bootstrap` also wraps its HTTP client with
+for the backplane URL. A URL with a user part, a query or a fragment
+is refused with a fixed error that does not repeat it, because each can
+hold a password or token and `--dry-run` prints the base URL.
+`Bootstrap` also wraps its HTTP client with
 `withoutRedirects`: any 3xx answer stops the run with a fixed error,
 because a 307/308 would resend the admin password form to the redirect
 target. The error names neither the redirect target nor the answer
@@ -3499,7 +3525,9 @@ in-memory state maps) through these scenarios, among others:
   login flow. A real re-run on a matching realm sends no client PUT.
 - Skip-user-provisioning: 2 clients land, 5 groups, 0 users.
 - `baseurl_test.go`: `http://` to a routed host is refused even with
-  `--insecure-allow-http`, loopback `http://` needs the flag, and a
+  `--insecure-allow-http`, loopback `http://` needs the flag, a URL
+  with a user part, query or fragment is refused with no request and no
+  made-up secret in the output, and a
   301/302/307/308 on the admin login or on a later admin API call
   stops the run with no request to the redirect target and no
   password or `Location` secret in the output.

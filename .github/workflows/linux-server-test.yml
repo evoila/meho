@@ -84,6 +84,8 @@ on:
       - 'scripts/acceptance/policy_plan_*.py'
       - 'scripts/acceptance/policy_plan_pinned.json'
       - 'scripts/acceptance/policy-plan-e2e.example.yaml'
+      - 'scripts/release/policy_plan_against_build.py'
+      - 'backend/scripts/write_policy_plan_tables.py'
       - 'backend/tests/policy_plan/plan_tables.yaml'
       - 'backend/tests/test_policy_approve_rule.py'
       - 'backend/tests/test_policy_model.py'

@@ -34,7 +34,7 @@ The policy gate no longer runs the evaluator. It decides every call with
   the real call is refused: a person below the operation's role floor
   (rule `model:role_floor`), and an agent login, a hosted agent run or a
   service login that the operation's own check refuses (rule
-  `gate:requester_check`, for example `policy.apply`, `policy.classify`,
+  `gate:requester_check`, for example `addon.set_operations`, `policy.apply`, `policy.classify`,
   `policy.op_edit`, `policy.op_remove_override` and `tools.sign_out`).
   The role floor refuses people. An agent login or a service login below
   the role waits for a person who has it; no agent rule, no standing grant

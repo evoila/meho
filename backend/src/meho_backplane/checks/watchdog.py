@@ -33,9 +33,9 @@ Why a separate task
 ===================
 
 The runner loop cannot watch itself — it is the thing that dies. The
-watchdog is a sibling asyncio task (same lifespan gate,
-``SENSOR_RUNNER_ENABLED``) that only reads the stamp and compares
-clocks. It shares the runner's fate on whole-event-loop starvation, but
+watchdog is a sibling asyncio task (always started alongside the runner)
+that only reads the stamp and compares clocks. It shares the runner's fate
+on whole-event-loop starvation, but
 that failure mode is what the *external* prober against the health facet
 catches (its symptom: the facet goes stale or unreachable).
 
@@ -180,19 +180,22 @@ def reset_watchdog_state() -> None:
     _STALLED_SINCE = None
 
 
+def _runner_tick_interval_seconds() -> int:
+    from meho_backplane.checks import runner as checks_runner
+
+    return checks_runner.TICK_INTERVAL_SECONDS
+
+
 def _stall_threshold_seconds() -> float:
     """Quiet time that counts as a stall: ``stall_after_ticks x tick interval``.
 
-    Both factors are deployment settings (``SENSOR_RUNNER_STALL_AFTER_TICKS``,
-    default 6, and ``SENSOR_RUNNER_TICK_INTERVAL_SECONDS``, default 10 —
-    60 s by default), re-read per call so a settings-cache reset takes
-    effect without a restart. The threshold scales with the tick grid,
-    matching the reporter's "N x cadence" framing.
+    Uses ``SENSOR_RUNNER_STALL_AFTER_TICKS`` (default 6) times the fixed 10 s
+    runner tick interval (60 s by default), re-read per call so a
+    settings-cache reset takes effect without a restart. The threshold scales
+    with the tick grid, matching the reporter's "N x cadence" framing.
     """
     settings = get_settings()
-    return float(
-        settings.sensor_runner_stall_after_ticks * settings.sensor_runner_tick_interval_seconds
-    )
+    return float(settings.sensor_runner_stall_after_ticks * _runner_tick_interval_seconds())
 
 
 def _staleness_reference() -> datetime | None:
@@ -284,7 +287,7 @@ async def evaluate_stall_watchdog(now: datetime | None = None) -> bool:
     if _STALLED_SINCE is not None:
         return True
     _STALLED_SINCE = reference
-    tick_interval = get_settings().sensor_runner_tick_interval_seconds
+    tick_interval = _runner_tick_interval_seconds()
     _log().error(
         "checks_scheduler_stalled",
         seconds_since_last_tick=quiet_seconds,
@@ -297,21 +300,20 @@ async def evaluate_stall_watchdog(now: datetime | None = None) -> bool:
 async def _watchdog_loop() -> None:
     """The forever loop: sleep one runner cadence, check the stamp, repeat.
 
-    Rides the runner's own tick interval (re-read per iteration, like the
-    runner loop) rather than a cadence of its own — the check is one
-    in-memory clock comparison, and a finer grid would not tighten the
-    detection bound below ``threshold + one interval``. Per-check ``try``
-    / ``except`` so a transient failure is logged and the loop continues;
-    ``CancelledError`` propagates so lifespan shutdown stops the task
-    cleanly (memory-expiry / gateway-deadman mould).
+    Rides the runner's own tick interval rather than a cadence of its own —
+    the check is one in-memory clock comparison, and a finer grid would not
+    tighten the detection bound below ``threshold + one interval``. Per-check
+    ``try`` / ``except`` so a transient failure is logged and the loop
+    continues; ``CancelledError`` propagates so lifespan shutdown stops the
+    task cleanly (memory-expiry / gateway-deadman mould).
     """
     _log().info(
         "checks_watchdog_started",
-        interval_seconds=get_settings().sensor_runner_tick_interval_seconds,
+        interval_seconds=_runner_tick_interval_seconds(),
         stall_threshold_seconds=_stall_threshold_seconds(),
     )
     while True:
-        await asyncio.sleep(get_settings().sensor_runner_tick_interval_seconds)
+        await asyncio.sleep(_runner_tick_interval_seconds())
         try:
             await evaluate_stall_watchdog()
         except asyncio.CancelledError:
@@ -320,15 +322,15 @@ async def _watchdog_loop() -> None:
             _log().warning("checks_watchdog_check_failed", exc_info=True)
         # Liveness gauge for the watchdog loop itself — complements, does not
         # replace, its stall detection for the runner.
-        note_loop_tick("sensor_watchdog", get_settings().sensor_runner_tick_interval_seconds)
+        note_loop_tick("sensor_watchdog", _runner_tick_interval_seconds())
 
 
 def start_checks_watchdog() -> asyncio.Task[None]:
     """Start the watchdog loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind the same
-    ``SENSOR_RUNNER_ENABLED`` gate as the runner it watches — a watchdog
-    with its own kill switch is how the stall class stays invisible.
+    Always started in :func:`meho_backplane.main.lifespan` alongside the
+    runner it watches — a watchdog with its own kill switch is how the
+    stall class stays invisible.
     Sets the staleness baseline to *now* so the pre-first-tick window is
     graced but a loop that never completes a tick still trips. Returning
     the task keeps a strong reference alive (the "Task was destroyed but

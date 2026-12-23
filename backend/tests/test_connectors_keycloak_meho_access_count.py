@@ -35,7 +35,6 @@ import respx
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ServicePrincipalGrant
-from meho_backplane.settings import get_settings
 from tests.test_connectors_keycloak_meho_access_guard import (  # noqa: F401  (fixtures)
     _ADMIN_UUID,
     _BOT_CLIENT,
@@ -198,25 +197,6 @@ async def test_a_group_value_with_white_space_makes_no_one_another_platform_admi
         api.group(_OTHER_ADMIN_GROUP, "white-space", None)
         api.groups[_OTHER_ADMIN_GROUP]["attributes"] = {"platform_admin": [value]}
         api.add(_user(_SECOND_ADMIN_UUID, "white-space-member"), _OTHER_ADMIN_GROUP)
-        call = await _call("keycloak.user.disable", {"id": _ADMIN_UUID})
-        result = await _run("keycloak.user.disable", {"id": _ADMIN_UUID})
-        written = _writes(mock)
-    _refused_before_approval(call, "the last active platform admin")
-    _refused_on_run(result, "last_platform_admin")
-    assert written == []
-
-
-async def test_a_group_value_under_the_claim_setting_makes_no_one_another_platform_admin(
-    kc: KeycloakConnector,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("JWT_PLATFORM_ADMIN_CLAIM_NAME", "made_up_admin_flag")
-    get_settings.cache_clear()
-    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
-        api = _realm(mock)
-        api.group(_OTHER_ADMIN_GROUP, "claim-name", None)
-        api.groups[_OTHER_ADMIN_GROUP]["attributes"] = {"made_up_admin_flag": ["true"]}
-        api.add(_user(_SECOND_ADMIN_UUID, "claim-name-member"), _OTHER_ADMIN_GROUP)
         call = await _call("keycloak.user.disable", {"id": _ADMIN_UUID})
         result = await _run("keycloak.user.disable", {"id": _ADMIN_UUID})
         written = _writes(mock)

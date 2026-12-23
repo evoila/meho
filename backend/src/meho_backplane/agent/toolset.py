@@ -158,6 +158,7 @@ from typing import Any, Literal
 import structlog
 from pydantic_ai import RunContext, Tool
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
 from meho_backplane.agent.hosted_context import (
     READ_CONTEXT_RESOURCE,
@@ -179,13 +180,8 @@ from meho_backplane.agent.toolset_discovery import (
     build_write_meta_tools,
     keep_allowed_connectors,
 )
-from meho_backplane.agent.toolset_operations import (
-    INCLUDE_RAW_TOOLS,
-    build_operation_meta_tools,
-    check_arguments,
-    with_include_raw_input,
-)
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.agent.toolset_operations import build_operation_meta_tools
+from meho_backplane.auth.operator import Operator
 from meho_backplane.mcp.registry import capability_satisfied, role_at_least
 from meho_backplane.mcp.tools._preview_typed_writes_text import k8s_apply_dry_run_description
 from meho_backplane.mcp.tools.connector_admin import reduce_connector_list
@@ -196,12 +192,8 @@ from meho_backplane.operations.deny_reasons import (
     INSUFFICIENT_ROLE,
     ROLE_INSUFFICIENT,
 )
-from meho_backplane.operations.meta_tools import (
-    call_operation,
-    list_operation_groups,
-    search_operations,
-)
 from meho_backplane.operations.role_floors import reader_change_refusal
+from meho_backplane.operations.untrusted_fields import wrapped_answer
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import caller_view
 
@@ -247,153 +239,11 @@ def _outside_connector_list(tool_name: str, allowed_connectors: frozenset[str] |
     return allowed_connectors is not None and tool_name in _NOT_WITH_CONNECTOR_LIST
 
 
-def _with_argument_check(*specs: MetaToolSpec) -> tuple[MetaToolSpec, ...]:
-    """Return *specs* with each handler behind a check of its own schema.
-
-    ``pydantic_ai.Tool.from_schema`` does not check the arguments against the
-    schema, so :func:`check_arguments` does it before the handler runs. A
-    bad argument, or a field the schema does not name, goes back to the model
-    as a retry (#4754).
-    """
-    return tuple(
-        MetaToolSpec(
-            name=spec.name,
-            handler=check_arguments(spec.name, spec.parameter_schema, spec.handler),
-            description=spec.description,
-            parameter_schema=spec.parameter_schema,
-            required_role=spec.required_role,
-            required_capability=spec.required_capability,
-        )
-        for spec in specs
-    )
-
-
-#: The connector-execution meta-tools. These three form the agent's working
-#: surface over the G0.6 substrate (CLAUDE.md "the load-bearing pattern":
-#: pick connector → list operation groups → search operations → call). These
-#: are the older hand-written copies. They differ from the MCP tools in
-#: :mod:`meho_backplane.mcp.tools.operations` (no exact-op mode, no
-#: ``preview_hash``). With the ``agent_operation_tools_from_mcp`` setting on,
-#: :func:`_active_catalog` uses the tools of
-#: :func:`~meho_backplane.agent.toolset_operations.build_operation_meta_tools`
-#: in their place (#4754). The full :data:`_META_TOOL_CATALOG` appends the discovery,
-#: broadcast and context tools.
-#:
-#: Each handler first checks the arguments against the tool's own
-#: ``parameter_schema`` (:func:`_with_argument_check`), the same check the
-#: tools built from the MCP tools run. Each schema has
-#: ``additionalProperties: false``, so a field it does not name goes back to
-#: the model as a retry and never reaches the handler.
-async def _list_groups_without_operations(
-    operator: Operator, arguments: dict[str, Any]
-) -> dict[str, Any]:
-    """Run :func:`list_operation_groups` without the operation lines (#4713).
-
-    The hand-written copy has no ``cursor`` input. The operation lines can
-    end an answer early to keep it small, and this copy could not ask for
-    the rest, so it keeps the listing as it was.
-    """
-    return await list_operation_groups(operator, arguments, list_operations=False)
-
-
-_HAND_WRITTEN_OPERATION_TOOLS: tuple[MetaToolSpec, ...] = (
-    MetaToolSpec(
-        name="list_operation_groups",
-        handler=_list_groups_without_operations,
-        description=(
-            "List a connector's enabled operation groups so you can scope a "
-            "later operation search. Call this FIRST when you don't yet know "
-            "which operation to invoke: it narrows hundreds of operations to "
-            "a handful of relevant groups, each with a `when_to_use` blurb. "
-            "Argument: `connector_id` in `<impl_id>-<version>` form (e.g. "
-            '"k8s-1.x", "vault-1.x") — not the bare product name.'
-        ),
-        parameter_schema={
-            "type": "object",
-            "properties": {
-                "connector_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": (
-                        "Connector identifier in `<impl_id>-<version>` form "
-                        '(e.g. "k8s-1.x", "vault-1.x").'
-                    ),
-                },
-            },
-            "required": ["connector_id"],
-            "additionalProperties": False,
-        },
-        required_role=TenantRole.OPERATOR,
-    ),
-    MetaToolSpec(
-        name="search_operations",
-        handler=search_operations,
-        description=(
-            "Hybrid lexical + semantic search over a connector's enabled "
-            "operations. Use this AFTER `list_operation_groups` has narrowed "
-            "the surface to one group, or directly when the query is specific "
-            "enough. Returns ranked operations; inspect each hit's "
-            "`safety_level` and `requires_approval` before calling it. "
-            "Check `outcome` first: call a hit only when it is `matched`. "
-            "For any other outcome, including `ambiguous`, do not call; "
-            "follow `advisory` and `narrowing` and narrow the search first. "
-            "Arguments: `connector_id` (required), `query` (required, "
-            "free-form), `group` (optional group_key), `limit` (default 10, "
-            "max 50)."
-        ),
-        parameter_schema={
-            "type": "object",
-            "properties": {
-                "connector_id": {"type": "string", "minLength": 1},
-                "query": {"type": "string", "minLength": 1},
-                "group": {"type": ["string", "null"]},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
-            },
-            "required": ["connector_id", "query"],
-            "additionalProperties": False,
-        },
-        required_role=TenantRole.OPERATOR,
-    ),
-    MetaToolSpec(
-        name="call_operation",
-        handler=call_operation,
-        description=(
-            "Invoke an operation through MEHO's governed dispatch path. Use "
-            "ONLY after `search_operations` returned an `op_id` you've "
-            "confirmed is appropriate (check `safety_level` and "
-            "`requires_approval`). The dispatcher validates `params` against "
-            "the operation's parameter schema and returns either the result "
-            '(`status="ok"`) or a structured error in the same envelope. '
-            "Arguments: `connector_id` (required), `op_id` (required), "
-            '`target` (optional `{"name": "<slug>"}` for ops acting on a '
-            "managed target), `params` (operation-specific)."
-        ),
-        parameter_schema={
-            "type": "object",
-            "properties": {
-                "connector_id": {"type": "string", "minLength": 1},
-                "op_id": {"type": "string", "minLength": 1},
-                "target": {
-                    "type": ["object", "null"],
-                    "properties": {
-                        "name": {"type": "string", "minLength": 1},
-                        "fqdn": {"type": "string", "minLength": 1},
-                    },
-                },
-                "params": {"type": "object"},
-            },
-            "required": ["connector_id", "op_id"],
-            "additionalProperties": False,
-        },
-        required_role=TenantRole.OPERATOR,
-    ),
-)
-_OPERATIONS_META_TOOLS: tuple[MetaToolSpec, ...] = _with_argument_check(
-    *(
-        with_include_raw_input(spec) if spec.name in INCLUDE_RAW_TOOLS else spec
-        for spec in _HAND_WRITTEN_OPERATION_TOOLS
-    )
-)
+#: The connector-execution meta-tools, built from the registered MCP tools
+#: (:func:`~meho_backplane.agent.toolset_operations.build_operation_meta_tools`).
+#: :func:`_active_catalog` rebuilds them per run so switches that change tool
+#: inputs take effect.
+_OPERATIONS_META_TOOLS: tuple[MetaToolSpec, ...] = build_operation_meta_tools(apply_settings=False)
 
 
 #: The full agent meta-tool catalog: the connector-execution tools, the
@@ -413,32 +263,39 @@ _META_TOOL_CATALOG: tuple[MetaToolSpec, ...] = (
 )
 
 
+_OPERATIONS_DEFAULTS: dict[str, tuple[MetaToolSpec, Any, Any]] = {
+    spec.name: (spec, spec.handler, spec.required_role) for spec in _OPERATIONS_META_TOOLS
+}
+
 #: The hosted tool whose text follows ``K8S_APPLY_PREVIEW_DRY_RUN``.
 _PREVIEW_OPERATION = "preview_operation"
 
 
+def _is_stock_operation_spec(spec: MetaToolSpec) -> bool:
+    """Return ``True`` when *spec* is still the untouched catalog entry."""
+    default = _OPERATIONS_DEFAULTS.get(spec.name)
+    if default is None:
+        return False
+    orig_spec, orig_handler, orig_role = default
+    return spec is orig_spec and spec.handler is orig_handler and spec.required_role is orig_role
+
+
 def _active_catalog() -> tuple[MetaToolSpec, ...]:
-    """Return the catalog for a run, with the operation tools the setting picks.
+    """Return the catalog for a run, building dynamic operation and discovery tools.
 
-    With ``K8S_APPLY_PREVIEW_DRY_RUN`` on, ``preview_operation`` gets the
-    text that names the dry run of ``k8s.apply``
-    (:func:`_preview_with_k8s_apply_dry_run`). With ``TOPOLOGY_ESTATE_GRAPH``
-    on, ``query_topology`` is built again with the facets the switch adds.
-    With ``KB_WIKI_INTERLEAVE`` or ``KB_SEARCH_WORD_HINT`` on,
-    ``search_knowledge`` is built again with the texts these switches set.
-
-    With these switches and ``AGENT_OPERATION_TOOLS_FROM_MCP`` off:
-    :data:`_META_TOOL_CATALOG` as it is.
-    With ``AGENT_OPERATION_TOOLS_FROM_MCP`` on: the same catalog, with the
-    three operation tools built from the MCP tools in the place of the
-    hand-written copies. Tool names and order do not change.
+    The three operation tools are always built from the registered MCP tools
+    (:func:`build_operation_meta_tools`), while preserving any entry replaced
+    or patched in :data:`_META_TOOL_CATALOG` (for example in unit tests). With
+    ``K8S_APPLY_PREVIEW_DRY_RUN`` on, ``preview_operation`` gets the text that
+    names the dry run of ``k8s.apply`` (:func:`_preview_with_k8s_apply_dry_run`).
+    With ``TOPOLOGY_ESTATE_GRAPH`` on, ``query_topology`` is built again with
+    the facets the switch adds. With ``KB_WIKI_INTERLEAVE`` or
+    ``KB_SEARCH_WORD_HINT`` on, ``search_knowledge`` is built again with the
+    texts these switches set.
     """
     settings = get_settings()
-    swap: dict[str, MetaToolSpec]
-    if settings.agent_operation_tools_from_mcp:
-        swap = {spec.name: spec for spec in build_operation_meta_tools()}
-    else:
-        swap = {}
+    op_swap: dict[str, MetaToolSpec] = {spec.name: spec for spec in build_operation_meta_tools()}
+    swap: dict[str, MetaToolSpec] = {}
     if settings.k8s_apply_preview_dry_run:
         swap[_PREVIEW_OPERATION] = _preview_with_k8s_apply_dry_run()
     if settings.topology_estate_graph:
@@ -447,9 +304,12 @@ def _active_catalog() -> tuple[MetaToolSpec, ...]:
     if settings.kb_wiki_interleave or settings.kb_search_word_hint:
         search_knowledge = build_search_knowledge_meta_tool()
         swap[search_knowledge.name] = search_knowledge
-    if not swap:
-        return _META_TOOL_CATALOG
-    return tuple(swap.get(m.name, m) for m in _META_TOOL_CATALOG)
+    return tuple(
+        op_swap[m.name]
+        if m.name in op_swap and _is_stock_operation_spec(m)
+        else swap.get(m.name, m)
+        for m in _META_TOOL_CATALOG
+    )
 
 
 def _preview_with_k8s_apply_dry_run() -> MetaToolSpec:
@@ -792,14 +652,15 @@ def _make_meta_tool(
             if is_connector_list:
                 result = await _finish_connector_list(ctx.deps, result, allowed_connectors)
             if is_call_operation and result.get("status") == "awaiting_approval":
-                settings = get_settings()
-                return await resume_or_surface_awaiting_approval(
+                result = await resume_or_surface_awaiting_approval(
                     operator=ctx.deps,
                     call_arguments=call_arguments,
                     awaiting_envelope=result,
-                    timeout_seconds=settings.agent_approval_wait_timeout_seconds,
+                    timeout_seconds=limits.APPROVAL_WAIT_TIMEOUT_SECONDS,
                 )
-            return result
+            # The shared handler gives the plain answer; the model gets
+            # declared free text in its envelope, as an MCP client does.
+            return wrapped_answer(result) if is_call_operation else result
 
     return Tool.from_schema(
         _tool,

@@ -489,49 +489,6 @@ def test_result_cache_url_rejects_unsupported_scheme() -> None:
 
 
 # ---------------------------------------------------------------------------
-# #3178 — service-account marker claim / prefix env round-trips
-# ---------------------------------------------------------------------------
-
-
-def test_service_account_marker_defaults_when_env_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unset markers → Keycloak's ``preferred_username`` / ``service-account-`` defaults."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("JWT_SERVICE_ACCOUNT_USERNAME_CLAIM", raising=False)
-    monkeypatch.delenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", raising=False)
-    get_settings.cache_clear()
-    try:
-        settings = get_settings()
-        assert settings.jwt_service_account_username_claim == "preferred_username"
-        assert settings.jwt_service_account_username_prefix == "service-account-"
-    finally:
-        get_settings.cache_clear()
-
-
-def test_service_account_marker_env_overrides_take_effect(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``JWT_SERVICE_ACCOUNT_USERNAME_CLAIM`` / ``_PREFIX`` flow through ``get_settings()``.
-
-    The same inert-mapping trap the other round-trips pin: ``Settings`` is a
-    plain ``BaseModel`` whose ``get_settings()`` hand-maps every env var, so
-    a field declared without its mapping would leave the #3178 service-account
-    classification knobs a silent no-op.
-    """
-    _base_env(monkeypatch)
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_CLAIM", "client_id")
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "svc:")
-    get_settings.cache_clear()
-    try:
-        settings = get_settings()
-        assert settings.jwt_service_account_username_claim == "client_id"
-        assert settings.jwt_service_account_username_prefix == "svc:"
-    finally:
-        get_settings.cache_clear()
-
-
-# ---------------------------------------------------------------------------
 # G11.5-T6 #1080 — AGENT_RUNS_DISABLED_TENANTS UUID validation
 # ---------------------------------------------------------------------------
 
@@ -596,55 +553,6 @@ def test_agent_runs_disabled_tenants_rejects_non_uuid(raw: str) -> None:
             agent_runs_disabled_tenants=raw,
         )
     assert "AGENT_RUNS_DISABLED_TENANTS" in str(exc_info.value)
-
-
-# ---------------------------------------------------------------------------
-# #3997 — AGENT_MAX_OUTPUT_TOKENS output limit for the agent's model requests
-# ---------------------------------------------------------------------------
-
-
-def test_agent_max_output_tokens_defaults_to_4096_when_env_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unset ``AGENT_MAX_OUTPUT_TOKENS`` keeps the old 4096 limit."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("AGENT_MAX_OUTPUT_TOKENS", raising=False)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().agent_max_output_tokens == 4096
-    finally:
-        get_settings.cache_clear()
-
-
-@pytest.mark.parametrize("raw", ["1", "8192", "128000"])
-def test_agent_max_output_tokens_env_override_takes_effect(
-    monkeypatch: pytest.MonkeyPatch,
-    raw: str,
-) -> None:
-    """A value inside [1, 128000] flows through ``get_settings()``."""
-    _base_env(monkeypatch)
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", raw)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().agent_max_output_tokens == int(raw)
-    finally:
-        get_settings.cache_clear()
-
-
-@pytest.mark.parametrize("raw", ["0", "-1", "128001"])
-def test_agent_max_output_tokens_out_of_bounds_stops_start(
-    monkeypatch: pytest.MonkeyPatch,
-    raw: str,
-) -> None:
-    """A value outside [1, 128000] fails with an error that names the setting."""
-    _base_env(monkeypatch)
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", raw)
-    get_settings.cache_clear()
-    try:
-        with pytest.raises(ValidationError, match="agent_max_output_tokens"):
-            get_settings()
-    finally:
-        get_settings.cache_clear()
 
 
 # ---------------------------------------------------------------------------
@@ -1193,18 +1101,7 @@ def test_ui_session_lifetimes_default_to_the_login_server_session(
         get_settings.cache_clear()
 
 
-def test_agent_reads_custom_description_is_off_unless_set(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The ``AGENT_READS_CUSTOM_DESCRIPTION`` switch is off by default (#4753)."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("AGENT_READS_CUSTOM_DESCRIPTION", raising=False)
-    assert Settings.model_fields["agent_reads_custom_description"].default is False
-    get_settings.cache_clear()
-    try:
-        assert get_settings().agent_reads_custom_description is False
-        monkeypatch.setenv("AGENT_READS_CUSTOM_DESCRIPTION", "true")
-        get_settings.cache_clear()
-        assert get_settings().agent_reads_custom_description is True
-    finally:
-        get_settings.cache_clear()
+def test_retired_agent_tool_and_custom_description_settings_removed() -> None:
+    """Retired agent-facing switches are no longer Settings fields."""
+    assert "agent_reads_custom_description" not in Settings.model_fields
+    assert "agent_operation_tools_from_mcp" not in Settings.model_fields

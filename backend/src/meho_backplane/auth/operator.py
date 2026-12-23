@@ -70,8 +70,8 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   approvals plane. The ``sub``-keyed self-approval refusal (#1401) is
   unchanged — an approver still cannot approve a request it parked.
 * ``scopes`` — the OAuth 2.0 scopes granted to *this session*, lifted
-  from the standard ``scope`` claim (RFC 9068 §2.2.3; space-delimited,
-  configurable via ``JWT_SCOPES_CLAIM_NAME``). Drives the MCP
+  from the standard ``scope`` claim (RFC 9068 §2.2.3; space-delimited).
+  Drives the MCP
   agent-surface filter (Initiative #3153, #3154): the default working
   surface is always listed, and the operator planes are additionally
   listed only when the set carries ``mcp:admin``
@@ -85,7 +85,7 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   carries no ``scope`` claim sees only the working surface (fail-closed —
   a missing/garbage claim never elevates).
 * ``runner_id`` — the satellite runner principal's row UUID, lifted from
-  a configurable JWT claim (default ``runner_id``) when
+  the ``runner_id`` claim when
   ``principal_kind`` is :attr:`PrincipalKind.RUNNER`. Optional and
   defaults to ``None`` so every non-runner token (user / service /
   agent) materialises with ``runner_id is None``. The claim/kind pair is
@@ -97,9 +97,11 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
 * ``check_runner_dispatch`` — internal-only marker that this operator is the
   in-process check-runner's synthetic *background-dispatch* identity
   (#2757). Set to ``True`` by
-  :func:`~meho_backplane.checks.runner._sensor_operator` and by the inbound
+  :func:`~meho_backplane.checks.runner._sensor_operator`, by the inbound
   event intake's :func:`~meho_backplane.events.ingest.service._build_ingest_operator`
-  (both present the check runner's token, so both log in under its role);
+  and by the topology refresh with a background login
+  (:func:`~meho_backplane.topology.scheduler._background_operator`)
+  (all present the check runner's token, so all log in under its role);
   defaults ``False`` for every other construction site (fail-closed). It
   selects the dedicated
   :attr:`~meho_backplane.settings.Settings.vault_check_runner_role`, when one
@@ -114,8 +116,7 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   ``principal_kind=user`` so the policy gate still auto-executes the ``safe``
   ops sensors are restricted to.
 * ``tenants`` — every tenant the person is in, with the login group
-  (and so the role) in each (#5236). Read from the ``meho_tenants`` claim
-  (``JWT_TENANTS_CLAIM_NAME``) by
+  (and so the role) in each (#5236). Read from the ``meho_tenants`` claim by
   :func:`~meho_backplane.auth.jwt._extract_tenants`. One login can list
   several tenants (``docs/decisions/2026-10-28-several-tenants-per-person.md``).
   Empty for a token without the claim and always empty for a machine
@@ -414,6 +415,11 @@ class Operator(BaseModel):
     #: ``None`` for an Operator that MEHO builds without a token. An open
     #: ``GET /api/v1/feed`` stream ends at this time (plus the JWT leeway).
     token_exp: int | None = None
+    #: The ``iat`` claim: when the token was issued (seconds since the epoch).
+    #: ``None`` when absent or for an Operator built without a token. Used by
+    #: :mod:`meho_backplane.auth.addon_routes` to refuse stale add-on tokens
+    #: issued before an operations-access change.
+    token_iat: int | None = None
     #: Every tenant the person is in, with the login group in each, in
     #: token order (#5236). Empty when the token has no ``meho_tenants``
     #: claim, and always empty for a machine login. The current tenant is

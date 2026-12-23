@@ -37,6 +37,7 @@ from meho_backplane.auth.permissions import _no_grant_refusal
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors.resolver import stale_openbao_probe_hint
 from meho_backplane.connectors.targets.ops import _probe_next_step
@@ -54,7 +55,10 @@ from meho_backplane.operations._errors.connector_auth import (
     _restage_vault_put,
 )
 from meho_backplane.operations._errors.vault_access import result_connector_vault_forbidden
-from meho_backplane.operations._errors_target_secret import result_target_secret_not_found
+from meho_backplane.operations._errors_target_secret import (
+    result_target_no_login,
+    result_target_secret_not_found,
+)
 from meho_backplane.operations._preview_steps import _how_to_change_grant
 from meho_backplane.operations.ingest.exceptions import LegacyTenantConnectorCopyError
 from meho_backplane.operations.ingest.list_connectors import _legacy_tenant_copy_hint
@@ -377,6 +381,26 @@ def test_target_secret_not_found_hides_command_for_unsafe_target_name(bad: str) 
     assert "no ready-to-paste command is shown" in res.error
     assert f"\n{escape_hint_value(bad)}\n" in res.error
     assert "\x1b" not in res.error
+
+
+@pytest.mark.parametrize("bad", _UNSAFE_VALUES)
+def test_target_no_login_hides_command_for_unsafe_target_name(bad: str) -> None:
+    exc = TargetSecretUnconfiguredError(target_name=bad)
+    res = result_target_no_login("demo.op", exc, duration_ms=1.0)
+    assert res.error is not None
+    assert "`meho targets update" not in res.error
+    assert "no ready-to-paste command is shown" in res.error
+    assert f"\n{escape_hint_value(bad)}\n" in res.error
+    assert "\x1b" not in res.error
+    assert "\x00" not in res.error
+
+
+def test_target_no_login_keeps_command_for_safe_target_name() -> None:
+    exc = TargetSecretUnconfiguredError(target_name="kc-prod")
+    res = result_target_no_login("demo.op", exc, duration_ms=1.0)
+    assert res.error is not None
+    assert "`meho targets update kc-prod --secret-ref <path>`" in res.error
+    assert "no ready-to-paste command is shown" not in res.error
 
 
 @pytest.mark.parametrize("bad", _UNSAFE_VALUES)

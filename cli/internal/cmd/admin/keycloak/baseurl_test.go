@@ -40,6 +40,17 @@ func TestCheckKeycloakBaseURL(t *testing.T) {
 		{"port but no host", "https://:8443", false, "not a full URL"},
 		{"http port but no host", "http://:8080", true, "not a full URL"},
 		{"bad URL", "https://%zz", false, "not a full URL"},
+		{"trailing slash", "https://keycloak.example.com/", false, ""},
+		{"at sign in path", "https://keycloak.example.com/a@b", false, ""},
+		{"user and password", "https://admin:pw@keycloak.example.com", false, "must not carry"},
+		{"user only", "https://admin@keycloak.example.com", false, "must not carry"},
+		{"empty user part", "https://@keycloak.example.com", false, "must not carry"},
+		{"query", "https://keycloak.example.com/auth?token=x", false, "must not carry"},
+		{"empty query", "https://keycloak.example.com?", false, "must not carry"},
+		{"fragment", "https://keycloak.example.com/#token=x", false, "must not carry"},
+		{"empty fragment", "https://keycloak.example.com/#", false, "must not carry"},
+		{"http loopback with flag and user", "http://admin:pw@127.0.0.1:8080", true, "must not carry"},
+		{"http remote with user", "http://admin:pw@keycloak.example.com", false, "must not carry"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,6 +85,56 @@ func TestCheckKeycloakBaseURL_BadURLErrorEchoesNoSecret(t *testing.T) {
 			if strings.Contains(err.Error(), secret) {
 				t.Errorf("%q: error text %q carries %q", raw, err, secret)
 			}
+		}
+	}
+}
+
+// A well-formed URL with a user part, query or fragment is refused by the
+// command, with and without --dry-run: nothing is sent, and the made-up
+// secret shows in neither the error nor the output.
+func TestBootstrapClientsCmd_RefusesSecretsInURL(t *testing.T) {
+	const secret = "made-up-url-secret-5b8d"
+	t.Setenv("KEYCLOAK_ADMIN_PASSWORD", "pw") //nolint:gosec // test-only literal
+	counter := &countingTransport{}
+	prev := httpClientOverride
+	httpClientOverride = &http.Client{Transport: counter}
+	t.Cleanup(func() { httpClientOverride = prev })
+
+	urls := map[string]string{
+		"password": "https://admin:" + secret + "@keycloak.example.com",
+		"user":     "https://" + secret + "@keycloak.example.com",
+		"query":    "https://keycloak.example.com/?token=" + secret,
+		"fragment": "https://keycloak.example.com/#" + secret,
+	}
+	for name, raw := range urls {
+		for _, dryRun := range []string{"true", "false"} {
+			t.Run(name+" dry-run="+dryRun, func(t *testing.T) {
+				counter.calls.Store(0)
+				var out, errOut bytes.Buffer
+				cmd := newBootstrapClientsCmd()
+				cmd.SetOut(&out)
+				cmd.SetErr(&errOut)
+				cmd.SetArgs([]string{
+					"--keycloak-base-url", raw,
+					"--realm", "example",
+					"--admin-username", "admin",
+					"--mcp-resource-uri", "https://meho.example.com/mcp",
+					"--skip-user-provisioning",
+					"--dry-run=" + dryRun,
+				})
+				err := cmd.Execute()
+				if err == nil || !strings.Contains(err.Error(), "must not carry") {
+					t.Fatalf("err = %v, want a must-not-carry error", err)
+				}
+				if n := counter.calls.Load(); n != 0 {
+					t.Errorf("%d requests were sent, want 0", n)
+				}
+				for _, s := range []string{err.Error(), out.String(), errOut.String()} {
+					if strings.Contains(s, secret) {
+						t.Errorf("output carries the made-up secret: %s", s)
+					}
+				}
+			})
 		}
 	}
 }

@@ -98,6 +98,10 @@ from meho_backplane.api.v1.targets import (
     soft_delete_target,
 )
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors.targets.card_view import (
+    reads_whole_target_preview,
+    strip_restricted_secret_ref_keys,
+)
 from meho_backplane.connectors.targets.register_secret_ref import machine_secret_ref_refusal
 from meho_backplane.connectors.targets.schemas import (
     TARGETS_REGISTER_PARAMETER_SCHEMA,
@@ -113,7 +117,7 @@ from meho_backplane.connectors.vault.target_auth import (
 from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.input_refusal import placed_path, refusal_entries, refusal_text
+from meho_backplane.input_refusal import marked_path, refusal_entries, refusal_text
 from meho_backplane.operations._cli_hint import format_meho_command
 from meho_backplane.operations._preview import _redact_echoed_params
 from meho_backplane.operations._validate import params_problem, register_params_check
@@ -227,7 +231,7 @@ def model_refusal(exc: ValidationError, sent: Mapping[str, Any]) -> str:
 
     The text reaches the answer, the stored result and the audit row, and
     the input can hold a value of ``extras``. A map key in *sent* (the
-    checked fields) is named by its place, not by its text.
+    checked fields) is a fixed mark, not its text.
     """
     return f"invalid target parameters: {refusal_text(exc, sent=sent)}"
 
@@ -237,8 +241,8 @@ def model_params_problem(model: type[BaseModel], fields: dict[str, Any]) -> dict
 
     Returns the :func:`params_problem` entry of the first error, without
     the input, or ``None``. The check runs again when an approved call
-    starts, and its answer is then stored, so the path names a sent map
-    key by its place (:func:`~meho_backplane.input_refusal.placed_path`).
+    starts, and its answer is then stored, so a sent map key in the
+    path is a fixed mark (:func:`~meho_backplane.input_refusal.marked_path`).
     The destination screen with the port is skipped
     (:data:`~meho_backplane.targets.schemas.NO_DESTINATION_SCREEN`), because
     it can do a DNS lookup; the handler runs it.
@@ -249,7 +253,7 @@ def model_params_problem(model: type[BaseModel], fields: dict[str, Any]) -> dict
         error = exc.errors(include_input=False, include_url=False)[0]
         first = refusal_entries([error])[0]
         return params_problem(
-            placed_path(error["loc"], fields, kind=str(first["type"])),
+            marked_path(error["loc"], fields, kind=str(first["type"])),
             f"{first['msg']} ({first['type']})",
             "Fix this field and send the call again. Nothing was stored.",
         )
@@ -388,15 +392,16 @@ async def build_targets_register_preview(ctx: PreviewContext) -> dict[str, Any]:
     target of the caller's tenant has the name already, the preview says the
     call would fail. Reads only.
     """
+    restricted = ctx.agent_preview and not reads_whole_target_preview(ctx.operator)
     shown = _redact_echoed_params(
-        dict(ctx.params),
+        strip_restricted_secret_ref_keys(ctx.params) if restricted else dict(ctx.params),
         connector_id=ctx.connector_id,
         tenant=str(ctx.operator.tenant_id),
         op_id=TARGETS_REGISTER_OP_ID,
     )
     name = ctx.params.get("name")
     derived = "secret_ref" not in ctx.params and isinstance(name, str)
-    if derived:
+    if derived and not restricted:
         shown["secret_ref"] = tenant_secret_ref(ctx.operator.tenant_id, str(name))
     preview: dict[str, Any] = {
         "action": TARGETS_REGISTER_OP_ID,

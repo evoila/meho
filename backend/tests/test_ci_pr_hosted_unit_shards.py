@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, cast
@@ -39,8 +40,11 @@ from tests.test_ci_second_runner_site import (
     _bash_step,
     _ci_jobs,
     _expression,
+    _fake,
+    _iso,
     _job_text,
     _run,
+    _smoke_run,
     _step,
     _without_comments,
 )
@@ -371,7 +375,12 @@ def test_the_required_check_keeps_its_name_and_needs_the_hosted_job() -> None:
 # --- The decision: pick_pr_hosted.sh ------------------------------------------
 
 
-def _pick(tmp_path: Path, **overrides: str | None) -> tuple[str, str]:
+def _pick(
+    tmp_path: Path, *, hosted_file_content: str | None = "ok 0 1 1 1\n", **overrides: str | None
+) -> tuple[str, str]:
+    hosted_file = tmp_path / "hosted-waiting.txt"
+    if hosted_file_content is not None:
+        hosted_file.write_text(hosted_file_content)
     env: dict[str, str | None] = {
         "MEHO_CI_PR_HOSTED": "on",
         "EVENT_NAME": "pull_request",
@@ -381,6 +390,7 @@ def _pick(tmp_path: Path, **overrides: str | None) -> tuple[str, str]:
         "BACKEND_PYTHON": "true",
         "SINGLE_CONNECTOR": "",
         "TEST_MAP": "false",
+        "HOSTED_WAITING_FILE": str(hosted_file),
         **overrides,
     }
     output = tmp_path / "output"
@@ -440,6 +450,517 @@ def test_pick_step_can_never_break_the_changes_job() -> None:
     assert step["run"] == "bash scripts/ci/pick_pr_hosted.sh"
     assert step["env"]["MEHO_CI_PR_HOSTED"] == "${{ vars.MEHO_CI_PR_HOSTED }}"
     assert changes["outputs"]["pr_hosted"] == "${{ steps.pr-hosted.outputs.pr_hosted }}"
+    # Shares the hosted-waiting count file with the runner-site pick (zero extra reads).
+    site_step = _step("changes", "Pick the runner sites for unit shards 2-6")
+    assert step["env"]["HOSTED_WAITING_FILE"] == site_step["env"]["HOSTED_WAITING_FILE"]
+    assert step["env"]["HOSTED_WAITING_FILE"].startswith("${{ runner.temp }}/")
+
+
+# --- Queue-count gate: shared job lists from pick_second_site.sh --------------
+
+_SITE_PICK = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "pick_second_site.sh"
+_SMOKE2 = "second-site-smoke.yml"
+_SMOKE3 = "third-site-smoke.yml"
+
+
+def _run_both_picks(
+    tmp_path: Path,
+    *,
+    site_runs: dict[str, str] | None = None,
+    site_jobs: dict[str, str] | None = None,
+    second_site: str = "on",
+    third_site: str = "on",
+    pr_hosted: str = "on",
+    run_site_pick: bool = True,
+) -> tuple[str, str, list[str]]:
+    """Run ``pick_second_site.sh`` then ``pick_pr_hosted.sh`` sharing one file."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    answers = tmp_path / "answers"
+    answers.mkdir(parents=True, exist_ok=True)
+    (answers / f"smoke-{_SMOKE2}").write_text(
+        json.dumps({"workflow_runs": [_smoke_run(600, run_id=4242)]})
+    )
+    (answers / f"smoke-{_SMOKE3}").write_text(
+        json.dumps({"workflow_runs": [_smoke_run(600, run_id=4343)]})
+    )
+    (answers / "pass-4242").write_text(
+        json.dumps(
+            {"jobs": [{"name": "Smoke check of the second runner site", "conclusion": "success"}]}
+        )
+    )
+    (answers / "pass-4343").write_text(
+        json.dumps(
+            {"jobs": [{"name": "Smoke check of the third runner site", "conclusion": "success"}]}
+        )
+    )
+    for workflow, text in (site_runs or {}).items():
+        (answers / f"runs-{workflow}").write_text(text)
+    for run_id, text in (site_jobs or {}).items():
+        (answers / f"jobs-{run_id}").write_text(text)
+    calls = tmp_path / "calls.log"
+    _fake(
+        bin_dir,
+        "gh",
+        f"""echo "$*" >> "{calls}"
+args="$*"
+case "$args" in
+  *"status=completed"*)
+    rest="${{args#*/actions/workflows/}}"
+    file="{answers}/smoke-${{rest%%/*}}"; empty='{{"workflow_runs": []}}' ;;
+  *"/attempts/"*)
+    rest="${{args#*/actions/runs/}}"
+    file="{answers}/pass-${{rest%%/*}}"; empty='{{"jobs": []}}' ;;
+  *"/actions/workflows/"*)
+    rest="${{args#*/actions/workflows/}}"
+    file="{answers}/runs-${{rest%%/*}}"; empty='{{"workflow_runs": []}}' ;;
+  *"/actions/runs/"*)
+    rest="${{args#*/actions/runs/}}"
+    file="{answers}/jobs-${{rest%%/*}}"; empty='{{"jobs": []}}' ;;
+  *) exit 1 ;;
+esac
+case "$args" in *"&page="*) page="${{args##*&page=}}"; page="${{page%%&*}}" ;; *) page=1 ;; esac
+if [ -f "$file.p$page" ]; then file="$file.p$page"; fi
+if [ ! -f "$file" ]; then echo "$empty"; exit 0; fi
+if [ "$(cat "$file")" = FAIL ]; then exit 1; fi
+cat "$file"
+""",
+    )
+    hosted_file = tmp_path / "pr-hosted-waiting.txt"
+    base_env = {
+        "EVENT_NAME": "pull_request",
+        "HEAD_REPO": _REPO,
+        "ACTOR": "someone",
+        "COVERAGE_LABEL": "false",
+        "RUN_ATTEMPT": "1",
+        "DOCS_ONLY": "false",
+        "BACKEND_PYTHON": "true",
+        "SINGLE_CONNECTOR": "",
+        "TEST_MAP": "false",
+        "HOSTED_WAITING_FILE": str(hosted_file),
+    }
+    if run_site_pick:
+        site_output = tmp_path / "site-output"
+        site_output.write_text("")
+        site_res = _run(
+            _SITE_PICK,
+            tmp_path,
+            {
+                **base_env,
+                "GITHUB_OUTPUT": str(site_output),
+                "MEHO_CI_SECOND_SITE": second_site,
+                "MEHO_CI_THIRD_SITE": third_site,
+            },
+        )
+        assert site_res.returncode == 0, site_res.stderr
+
+    hosted_output = tmp_path / "hosted-output"
+    hosted_output.write_text("")
+    hosted_res = _run(
+        _PICK,
+        tmp_path,
+        {
+            **base_env,
+            "GITHUB_OUTPUT": str(hosted_output),
+            "MEHO_CI_PR_HOSTED": pr_hosted,
+        },
+    )
+    assert hosted_res.returncode == 0, hosted_res.stderr
+    found = calls.read_text().splitlines() if calls.exists() else []
+    return hosted_output.read_text(), hosted_res.stdout, found
+
+
+def _ci_open_runs(*run_ids: int) -> str:
+    return json.dumps(
+        {
+            "workflow_runs": [
+                {"id": run_id, "status": "in_progress", "event": "pull_request"}
+                for run_id in run_ids
+            ]
+        }
+    )
+
+
+def _jobs_payload(*jobs: dict[str, Any]) -> str:
+    return json.dumps({"jobs": list(jobs)})
+
+
+def test_max_hosted_waiting_default_is_three() -> None:
+    match = re.search(r"^max_hosted_waiting=(\d+)$", _PICK.read_text(), re.MULTILINE)
+    assert match is not None
+    assert int(match.group(1)) == 3
+
+
+@pytest.mark.parametrize("waiting", [0, 1, 2, 3])
+def test_pick_on_when_hosted_waiting_is_at_most_limit(tmp_path: Path, waiting: int) -> None:
+    output, notice = _pick(tmp_path, hosted_file_content=f"ok {waiting} 2 2 1\n")
+    assert output == "pr_hosted=on\n"
+    assert f"{waiting} jobs wait for a GitHub-hosted runner (limit 3" in notice
+
+
+@pytest.mark.parametrize("waiting", [4, 12, 51])
+def test_pick_keeps_today_s_pool_when_hosted_waiting_exceeds_limit(
+    tmp_path: Path, waiting: int
+) -> None:
+    output, notice = _pick(tmp_path, hosted_file_content=f"ok {waiting} 2 2 1\n")
+    assert output == "pr_hosted=\n"
+    assert f"today's pool: {waiting} jobs wait for a GitHub-hosted runner (limit 3)" in notice
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "",
+        "fail 1\n",
+        "fail 2\n",
+        "ok 0 0 0 1\n",
+        "ok 1 1 3 0\n",
+        "ok -1 1 1 1\n",
+        "ok abc 1 1 1\n",
+        "ok 0 1 1 2\n",
+        "ok 0 1 1 1 extra\n",
+        "garbage\n",
+    ],
+    ids=[
+        "missing-file",
+        "empty-file",
+        "read-failed",
+        "read-budget-exhausted",
+        "zero-runs-read",
+        "stopped-early-incomplete",
+        "negative-waiting",
+        "non-integer-waiting",
+        "bad-complete-flag",
+        "extra-tokens",
+        "garbage",
+    ],
+)
+def test_pick_fails_closed_on_missing_failed_or_malformed_hosted_count(
+    tmp_path: Path, content: str | None
+) -> None:
+    output, notice = _pick(tmp_path, hosted_file_content=content)
+    assert output == "pr_hosted=\n"
+    assert "today's pool" in notice
+
+
+def test_pick_fails_closed_when_hosted_waiting_file_env_is_unset(tmp_path: Path) -> None:
+    output, notice = _pick(tmp_path, HOSTED_WAITING_FILE=None)
+    assert output == "pr_hosted=\n"
+    assert "today's pool" in notice
+
+
+def test_pick_rejects_over_limit_even_when_site_pick_stopped_early(tmp_path: Path) -> None:
+    output, notice = _pick(tmp_path, hosted_file_content="ok 4 1 3 0\n")
+    assert output == "pr_hosted=\n"
+    assert "today's pool: 4 jobs wait for a GitHub-hosted runner (limit 3)" in notice
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_switch_on_and_zero_hosted_waiting_picks_on(tmp_path: Path) -> None:
+    output, notice, calls = _run_both_picks(
+        tmp_path,
+        site_runs={"ci.yml": _ci_open_runs(7)},
+        site_jobs={
+            "7": _jobs_payload(
+                {"status": "in_progress", "labels": ["ubuntu-latest"]},
+                {"status": "completed", "labels": ["ubuntu-latest"]},
+                {"status": "queued", "labels": [_HEAVY]},
+                {"status": "queued", "labels": ["self-hosted", "ubuntu-latest"]},
+            )
+        },
+    )
+    assert output == "pr_hosted=on\n"
+    assert "0 jobs wait for a GitHub-hosted runner (limit 3" in notice
+    assert calls  # site pick ran
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_switch_on_and_four_hosted_waiting_keeps_today_s_pool(tmp_path: Path) -> None:
+    output, notice, _calls = _run_both_picks(
+        tmp_path,
+        site_runs={"ci.yml": _ci_open_runs(7, 8)},
+        site_jobs={
+            "7": _jobs_payload(
+                {"status": "queued", "labels": ["ubuntu-latest"]},
+                {"status": "waiting", "labels": ["ubuntu-24.04"]},
+            ),
+            "8": _jobs_payload(
+                {"status": "requested", "labels": ["windows-latest"]},
+                {"status": "pending", "labels": ["macos-latest"]},
+            ),
+        },
+    )
+    assert output == "pr_hosted=\n"
+    assert "today's pool: 4 jobs wait for a GitHub-hosted runner (limit 3)" in notice
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_switch_on_and_unreadable_job_lists_keeps_today_s_pool(tmp_path: Path) -> None:
+    output, notice, _calls = _run_both_picks(
+        tmp_path,
+        site_runs={"ci.yml": _ci_open_runs(7)},
+        site_jobs={"7": "FAIL"},
+    )
+    assert output == "pr_hosted=\n"
+    assert "today's pool: could not count the jobs that wait for a GitHub-hosted runner" in notice
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_switch_on_and_site_pick_off_or_empty_keeps_today_s_pool(
+    tmp_path: Path,
+) -> None:
+    # Both runner sites off: site pick makes no job reads -> hosted stays on today's pool.
+    output_off, notice_off, calls_off = _run_both_picks(
+        tmp_path / "sites-off",
+        second_site="",
+        third_site="",
+        pr_hosted="on",
+    )
+    assert output_off == "pr_hosted=\n"
+    assert "today's pool" in notice_off
+    assert calls_off == []
+
+    # Site pick ran but read zero open ci.yml runs -> hosted stays on today's pool.
+    output_empty, notice_empty, _calls_empty = _run_both_picks(
+        tmp_path / "empty-runs",
+        site_runs={"ci.yml": json.dumps({"workflow_runs": []})},
+        pr_hosted="on",
+    )
+    assert output_empty == "pr_hosted=\n"
+    assert "today's pool" in notice_empty
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_switch_off_keeps_today_s_pool_with_no_read(tmp_path: Path) -> None:
+    output, notice, calls = _run_both_picks(
+        tmp_path,
+        run_site_pick=False,
+        pr_hosted="",
+    )
+    assert output == "pr_hosted=\n"
+    assert "not switched on" in notice
+    assert calls == []
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_all_switches_on_stays_within_sixteen_reads(tmp_path: Path) -> None:
+    """With all switches on and 16 open runs, reads stay <= 16 and hosted fails closed.
+
+    Only the 8 newest open runs fit in the read cap, so runs 19-26 go unread
+    and hosted shards must stay on today's pool rather than treat a cut-off
+    count as complete.
+    """
+    first_page = json.dumps(
+        {"workflow_runs": [{"id": i, "status": "completed"} for i in range(100, 200)]}
+    )
+    second_page = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": run_id,
+                    "status": "queued",
+                    "event": "pull_request",
+                    "created_at": _iso((run_id - 10) * 60),
+                }
+                for run_id in range(11, 27)
+            ]
+        }
+    )
+    output, notice, calls = _run_both_picks(
+        tmp_path,
+        site_runs={
+            "ci.yml.p1": first_page,
+            "ci.yml.p2": second_page,
+            _SMOKE2: json.dumps(
+                {"workflow_runs": [{"id": 9, "status": "queued", "created_at": _iso(30 * 60)}]}
+            ),
+            _SMOKE3: json.dumps(
+                {"workflow_runs": [{"id": 10, "status": "queued", "created_at": _iso(40 * 60)}]}
+            ),
+        },
+        site_jobs={
+            str(run_id): _jobs_payload({"status": "in_progress", "labels": ["ubuntu-latest"]})
+            for run_id in range(11, 19)
+        },
+    )
+    assert output == "pr_hosted=\n"
+    assert "could not finish counting" in notice
+    assert "read 8 of 16 open runs" in notice
+    assert len(calls) == 16
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_all_switches_on_with_eight_open_runs_picks_on(tmp_path: Path) -> None:
+    """When all 8 open ci.yml runs are read cleanly, hosted turns on within <= 16 reads."""
+    first_page = json.dumps(
+        {"workflow_runs": [{"id": i, "status": "completed"} for i in range(100, 200)]}
+    )
+    second_page = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": run_id,
+                    "status": "queued",
+                    "event": "pull_request",
+                    "created_at": _iso((run_id - 10) * 60),
+                }
+                for run_id in range(11, 19)
+            ]
+        }
+    )
+    output, notice, calls = _run_both_picks(
+        tmp_path,
+        site_runs={
+            "ci.yml.p1": first_page,
+            "ci.yml.p2": second_page,
+            _SMOKE2: json.dumps(
+                {"workflow_runs": [{"id": 9, "status": "queued", "created_at": _iso(30 * 60)}]}
+            ),
+            _SMOKE3: json.dumps(
+                {"workflow_runs": [{"id": 10, "status": "queued", "created_at": _iso(40 * 60)}]}
+            ),
+        },
+        site_jobs={
+            str(run_id): _jobs_payload({"status": "in_progress", "labels": ["ubuntu-latest"]})
+            for run_id in range(11, 19)
+        },
+    )
+    assert output == "pr_hosted=on\n"
+    assert "0 jobs wait for a GitHub-hosted runner (limit 3, read 8 open run(s))" in notice
+    assert len(calls) == 16
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_unread_older_runs_with_waiting_hosted_jobs_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Waiting hosted jobs hidden in unread older open runs must not produce pr_hosted=on."""
+    nine_open_runs = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": run_id,
+                    "status": "queued",
+                    "event": "pull_request",
+                    "created_at": _iso((run_id - 10) * 60),
+                }
+                for run_id in range(11, 20)
+            ]
+        }
+    )
+    jobs = {
+        str(run_id): _jobs_payload({"status": "in_progress", "labels": ["ubuntu-latest"]})
+        for run_id in range(11, 19)
+    }
+    jobs["19"] = _jobs_payload(*[{"status": "queued", "labels": ["ubuntu-latest"]}] * 40)
+    output, notice, _calls = _run_both_picks(
+        tmp_path,
+        site_runs={"ci.yml": nine_open_runs},
+        site_jobs=jobs,
+    )
+    assert output == "pr_hosted=\n"
+    assert "could not finish counting" in notice
+    assert "read 8 of 9 open runs" in notice
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_early_stop_fails_closed_when_count_is_within_limit(tmp_path: Path) -> None:
+    """When both sites stop early on run 7, run 8 is unread -> fail closed."""
+    site2_full = [{"status": "queued", "labels": ["meho-runners-ci-heavy-site2"]}] * 8
+    site3_full = [{"status": "queued", "labels": ["meho-runners-ci-heavy-site3"]}] * 6
+    output, notice, _calls = _run_both_picks(
+        tmp_path / "under-limit",
+        site_runs={"ci.yml": _ci_open_runs(7, 8)},
+        site_jobs={
+            "7": _jobs_payload(
+                *site2_full,
+                *site3_full,
+                {"status": "queued", "labels": ["ubuntu-latest"]},
+            ),
+            "8": _jobs_payload({"status": "queued", "labels": ["ubuntu-latest"]}),
+        },
+    )
+    assert output == "pr_hosted=\n"
+    assert "could not finish counting" in notice
+
+    # If the runs already read already exceed the limit, report the limit hit.
+    output_over, notice_over, _calls_over = _run_both_picks(
+        tmp_path / "over-limit",
+        site_runs={"ci.yml": _ci_open_runs(7, 8)},
+        site_jobs={
+            "7": _jobs_payload(
+                *site2_full,
+                *site3_full,
+                *[{"status": "queued", "labels": ["ubuntu-latest"]}] * 4,
+            ),
+            "8": _jobs_payload(),
+        },
+    )
+    assert output_over == "pr_hosted=\n"
+    assert "today's pool: 4 jobs wait for a GitHub-hosted runner (limit 3)" in notice_over
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_stale_hosted_file_is_cleared_when_sites_are_off(tmp_path: Path) -> None:
+    """A leftover hosted count file cannot leak across runs when sites are off."""
+    hosted_file = tmp_path / "pr-hosted-waiting.txt"
+    hosted_file.write_text("ok 0 1 1 1\n")
+    output, notice, calls = _run_both_picks(
+        tmp_path,
+        second_site="",
+        third_site="",
+        pr_hosted="on",
+    )
+    assert not hosted_file.exists()
+    assert output == "pr_hosted=\n"
+    assert "today's pool" in notice
+    assert calls == []
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_unknown_hosted_job_status_fails_closed(tmp_path: Path) -> None:
+    """An unknown status on a GitHub-hosted job fails closed to today's pool."""
+    output, notice, _calls = _run_both_picks(
+        tmp_path,
+        site_runs={"ci.yml": _ci_open_runs(7)},
+        site_jobs={"7": _jobs_payload({"status": "mystery", "labels": ["ubuntu-latest"]})},
+    )
+    assert output == "pr_hosted=\n"
+    assert "today's pool: could not count the jobs that wait for a GitHub-hosted runner" in notice
 
 
 # --- A change of only the pick script runs these tests ------------------------

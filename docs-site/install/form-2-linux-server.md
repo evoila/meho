@@ -548,6 +548,10 @@ console is away for about a minute.
 
 ### Add your first target
 
+The easy way is the web console:
+[Add your first system in the web console](../guides/first-system-in-the-console.md).
+The steps below do the same with the `meho` command.
+
 A target is one system that MEHO manages, for example a Linux server or
 a Kubernetes cluster. Each target names a product: the first part of the
 id of the connector that serves it. For example, the connector
@@ -665,6 +669,8 @@ you need it.
 4. Pick the realm `meho` and add the people. The steps are in
    [Local users](login/local-users.md), or in
    [AD / LDAP](login/ad-ldap.md) for the people of your directory.
+   Give each person you add by hand the required action **Configure OTP**,
+   so the first login sets up a one-time code app.
    For a second admin, join the person to the group **MEHO-Admins**. In
    MEHO's own login realm only a platform admin approves a change of
    rights. If this person should do that, also join them to the group

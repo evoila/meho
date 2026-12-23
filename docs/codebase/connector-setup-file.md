@@ -77,7 +77,7 @@ The export has no MCP tool and no setting.
   import.
 - `operations/ingest/setup_proposals.py`: `load_proposals` for the review
   read, `drop_proposal` when an import changes the operation.
-- `OperationSetupProposal` (`db/models/operations.py`, migration `0216`): one
+- `OperationSetupProposal` (`db/models/operations.py`, migration `0219`): one
   proposal per imported operation, in the table `operation_setup_proposal`.
 
 ## Import a setup file
@@ -275,8 +275,17 @@ of value:
    - the id and the secret path (`secret_ref`) of each target of the tenant;
    - the login id of each person of the tenant MEHO holds: the caller, and
      the ids in the audit rows of the tenant, in the API file and sign-in
-     records of its imports, in the group confirmations (not a connector
-     package), in the overrides and in the policy document;
+     records of its imports, in the group confirmations (not a `pack:`
+     connector package confirmer), in the overrides and in the policy
+     document. On `audit_log`, a row is left out only when its `caller_kind`
+     is `"system"` or empty (pre-0.50 rows written before `caller_kind`
+     existed) and both `operator_sub` and `method` match a built-in MEHO
+     internal writer: `system` / `system:<job>` with `INTERNAL`, `REFRESH`,
+     `SERVICE`, or `CUTOVER` (never HTTP verbs, `MCP`, or `DISPATCH`),
+     `__sensor__` with `DISPATCH`, `__ingest__` with `INGEST`, or
+     `__checks_investigator__` with `INTERNAL`. Any real user, service,
+     agent, or runner row — and any HTTP, MCP, or mislabelled row whose
+     subject matches `system` — still counts;
    - the login id on each install row (no tenant) of the same connector
      (product, version and implementation): its API file and sign-in
      records, group confirmations and overrides. So a built-in import does
@@ -366,6 +375,7 @@ file. A new name does not change this.
 - `redaction/secret_fields.py` (`scrub_secret_fields`, the rule for
   secret-named fields).
 - `api/v1/_errors.py` (`register_error`, `http_for`, the one `422` shape).
+- `auth/caller_record.py` (`is_system_name`, MEHO's own `system` / `system:<job>` names).
 - `auth/rbac.py` (`require_role(TenantRole.TENANT_ADMIN)`, the role check of
   the operation detail read).
 - The tables `endpoint_descriptor`, `operation_group`,

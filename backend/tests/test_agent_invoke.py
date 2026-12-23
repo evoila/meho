@@ -12,7 +12,7 @@ criteria map onto the tests as:
   invokes another definition; the child runs under the same operator and its
   output flows back. Proves the composition path end to end.
 * ``test_cascade_terminates_on_depth_cap`` -- a self-invoking cascade is stopped
-  by ``agent_invoke_max_depth``; the over-depth call never starts a child and
+  by ``limits.INVOKE_MAX_DEPTH``; the over-depth call never starts a child and
   the model receives a structured retry, not unbounded spend.
 * ``test_cascade_terminates_on_budget`` -- the child's turns count against the
   shared ``usage`` budget, so a cascade exceeding the turn budget trips
@@ -62,6 +62,7 @@ from meho_backplane.agent import (
     ChildRunResult,
     agent_invoke_depth_var,
     current_agent_run_id_var,
+    limits,
     make_invoke_agent_tool,
 )
 from meho_backplane.agent.run import AgentRunEventKind, PydanticAgentRun
@@ -207,7 +208,7 @@ async def test_running_agent_invokes_child_under_same_identity() -> None:
 
 
 async def test_cascade_terminates_on_depth_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A self-invoking cascade is stopped by ``agent_invoke_max_depth``.
+    """A self-invoking cascade is stopped by ``limits.INVOKE_MAX_DEPTH``.
 
     Cap is set to 2: depth-1 and depth-2 invocations start children; the
     depth-3 invocation never starts -- it raises
@@ -220,8 +221,7 @@ async def test_cascade_terminates_on_depth_cap(monkeypatch: pytest.MonkeyPatch) 
     did not spend unbounded. The ``child_starts == 2`` assertion proves the
     over-depth child never resolved or ran.
     """
-    monkeypatch.setenv("AGENT_INVOKE_MAX_DEPTH", "2")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "INVOKE_MAX_DEPTH", 2)
 
     child_starts = 0
 
@@ -261,8 +261,7 @@ async def test_depth_check_rejects_before_spend(monkeypatch: pytest.MonkeyPatch)
     the cap, then assert the tool's resolver + child_runner are never reached and
     the model sees a ``ModelRetry``.
     """
-    monkeypatch.setenv("AGENT_INVOKE_MAX_DEPTH", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "INVOKE_MAX_DEPTH", 1)
 
     resolver_calls = 0
     runner_calls = 0

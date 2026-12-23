@@ -64,7 +64,7 @@ ADMIN_LOGIN_VALUE = "fake-admin-login-7f3a"
 UNSEAL_KEY = "fake-unseal-key-5e2b8a4c"
 SECRET_VALUES = (ADMIN_LOGIN_VALUE, UNSEAL_KEY)
 
-# RKE2's kernel settings file for the CIS profile, as RKE2 v1.37.1 ships it,
+# RKE2's kernel settings file for the CIS profile, as RKE2 v1.37.4 ships it,
 # and the place where its tarball installer puts it.
 RKE2_CIS_SYSCTL = (FIXTURES / "rke2-cis-sysctl.conf").read_text()
 RKE2_SHARE_DIR = "/usr/local/share/rke2"
@@ -410,7 +410,7 @@ DOWNLOAD_PAYLOAD = {
         "MEHO_VERSION=0.36.0\n"
         "MEHO_IMAGE_TAG=v0.36.0\n"
         "CHART_VERSION=0.36.0\n"
-        "RKE2_VERSION=v1.37.1+rke2r1\n"
+        "RKE2_VERSION=v1.37.4+rke2r1\n"
         "HELM_VERSION=v3.16.4\n"
         "BUILD_DATE=2026-10-23T00:00:00Z\n"
     ),
@@ -532,7 +532,7 @@ class FakeMachine:
         the install before."""
         self.host_path("/etc/meho/install.json").unlink()
 
-    def set_download_version(self, meho: str, rke2: str = "v1.37.1+rke2r1") -> None:
+    def set_download_version(self, meho: str, rke2: str = "v1.37.4+rke2r1") -> None:
         """Turn the fake download into the download of another version. The
         chart, the image archive and the meho CLI then name that version."""
         for chart in (self.download / "chart").glob("meho-*.tgz"):

@@ -6,7 +6,7 @@
 
   Rendered two ways:
     * Included by ``detail.html`` with no ``check``: the button only.
-    * Returned by ``POST /ui/connectors/{name}/test-connection`` with
+    * Returned by ``POST /ui/connectors/target/{name}/test-connection`` with
       ``check``: the three steps (credential, product and version, first
       read), each ok or failed, plus the result of the read or the list of
       reads to pick from.
@@ -27,7 +27,7 @@
       <button
         type="button"
         class="btn btn-primary btn-xs"
-        hx-post="/ui/connectors/{{ _name | urlencode }}/test-connection"
+        hx-post="/ui/connectors/target/{{ _name | urlencode }}/test-connection"
         hx-target="#test-connection-card"
         hx-swap="outerHTML"
         hx-disabled-elt="this"
@@ -66,7 +66,7 @@
           {% for choice in check.choices %}
             <li>
               <form
-                hx-post="/ui/connectors/{{ check.target_name | urlencode }}/test-connection"
+                hx-post="/ui/connectors/target/{{ check.target_name | urlencode }}/test-connection"
                 hx-target="#test-connection-card"
                 hx-swap="outerHTML"
                 hx-disabled-elt="find button"

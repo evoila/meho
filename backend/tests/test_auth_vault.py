@@ -80,7 +80,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -216,7 +215,6 @@ def test_settings_carry_vault_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     """Vault settings load from env with the documented defaults."""
     monkeypatch.delenv("VAULT_OIDC_ROLE", raising=False)
     monkeypatch.delenv("VAULT_OIDC_MOUNT_PATH", raising=False)
-    monkeypatch.delenv("VAULT_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     settings = get_settings()
@@ -224,7 +222,6 @@ def test_settings_carry_vault_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.vault_oidc_role == "meho-mcp"
     assert settings.vault_oidc_mount_path == "jwt"
     assert settings.vault_namespace is None
-    assert settings.vault_timeout_seconds == 10.0
 
 
 def test_settings_vault_namespace_empty_string_normalises_to_none(

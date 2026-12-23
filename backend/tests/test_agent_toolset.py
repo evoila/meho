@@ -197,41 +197,48 @@ def test_read_only_role_excludes_operator_floor_tools(
 ) -> None:
     """An op outside the identity's perms is NOT callable (#810 AC).
 
-    The meta-tools carry an ``OPERATOR`` floor, except ``preview_operation``,
-    which every role may call (the policy gate decides). A ``read_only``
-    identity ranks below the rest, so even with every tool explicitly listed
-    in the spec, only the preview registers. To prove the gate is
-    *role-driven*, one more catalog entry is patched down to a ``READ_ONLY``
-    floor and must then register for the same identity.
+    The meta-tools carry an ``OPERATOR`` floor, except ``call_operation`` and
+    ``preview_operation``, which every role may call (the policy gate decides).
+    A ``read_only`` identity ranks below the rest, so even with every tool
+    explicitly listed in the spec, only those two register. To prove the gate
+    is *role-driven*, one more catalog entry (``list_targets``) is patched
+    down to a ``READ_ONLY`` floor and must then register for the same identity.
     """
     spec = {"meta_tools": list(META_TOOL_NAMES)}
     read_only = _make_operator(role=TenantRole.READ_ONLY, sub="op-read-only")
 
-    # Every other catalog tool floors at OPERATOR -> read_only sees only the preview.
-    assert _tool_names(resolve_agent_tools(spec, read_only)) == {"preview_operation"}
+    # Every other catalog tool floors at OPERATOR -> read_only sees only
+    # call_operation and preview_operation (where the policy gate decides).
+    assert _tool_names(resolve_agent_tools(spec, read_only)) == {
+        "call_operation",
+        "preview_operation",
+    }
 
     # An OPERATOR identity, same spec -> full surface (the tools ARE callable
     # for a role that meets the floor).
     operator_tools = resolve_agent_tools(spec, _make_operator(capabilities=_DOCS_CAPABILITY))
     assert _tool_names(operator_tools) == set(META_TOOL_NAMES)
 
-    # Drop one tool's floor to READ_ONLY and confirm it now registers for the
-    # read_only identity — proving the gate keys off the role, not the tool.
+    # Drop one static tool's floor to READ_ONLY and confirm it now registers
+    # for the read_only identity — proving the gate keys off the role, not the
+    # tool.
     patched = tuple(
         toolset_mod.MetaToolSpec(
             name=m.name,
             handler=m.handler,
             description=m.description,
             parameter_schema=m.parameter_schema,
-            required_role=(
-                TenantRole.READ_ONLY if m.name == "list_operation_groups" else m.required_role
-            ),
+            required_role=(TenantRole.READ_ONLY if m.name == "list_targets" else m.required_role),
         )
         for m in toolset_mod._META_TOOL_CATALOG
     )
     monkeypatch.setattr(toolset_mod, "_META_TOOL_CATALOG", patched)
     relaxed_tools = resolve_agent_tools(spec, read_only)
-    assert _tool_names(relaxed_tools) == {"list_operation_groups", "preview_operation"}
+    assert _tool_names(relaxed_tools) == {
+        "call_operation",
+        "list_targets",
+        "preview_operation",
+    }
 
 
 def test_tenant_admin_sees_all_operator_floor_tools() -> None:

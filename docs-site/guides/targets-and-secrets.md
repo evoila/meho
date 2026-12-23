@@ -29,7 +29,7 @@ which is why this is the first guide.
 | Path | What it is | When to use it |
 |---|---|---|
 | **CLI — `meho targets import`** | Bulk-import from a `targets.yaml` file you keep in version control. | The canonical path. Your target registry becomes a reviewable, re-runnable file. |
-| **Operator console — "Targets" in the menu (`/ui/connectors`)** | Create/edit forms plus a paste-or-upload `targets.yaml` import with a preview table. | Console-first operators. Produces byte-identical writes to the CLI import. |
+| **Operator console — "Get started" or "Targets" in the menu** | Create/edit forms plus a paste-or-upload `targets.yaml` import with a preview table. Step by step: [Add your first system in the web console](first-system-in-the-console.md). | Console-first operators. Produces byte-identical writes to the CLI import. |
 | **REST — `POST /api/v1/targets`** | The API the other two paths call. | Scripts that a person runs with their own login. |
 
 Create, edit and delete on REST are for people only. A service login
@@ -98,7 +98,7 @@ Mapping rules the importer applies:
   `aliases`, `product`, `host`, `port`, `fqdn`, `secret_ref`,
   `auth_model`, `vpn_required`, `notes`, `preferred_impl_id`,
   `verify_tls`, `tls_ca_pin`, `tls_server_name`, `secret_field_map`,
-  `version` (a quoted string, for example `version: "9.0"`),
+  `background_secret_ref`, `version` (a quoted string, for example `version: "9.0"`),
   `flight_recorder_capture`, `extras`.
 - **`name`, `product`, and `host` are required** and validated
   locally before any HTTP request.
@@ -390,10 +390,14 @@ built-in OpenBao. It is not for Google Secret Manager (see below).
     anyway. Fix the cause the person gave, make the file again (step 2)
     and send it again (step 3).
 
-**The same in the web console.** Open the page **Vault** (`/ui/vault`),
-press **Write secret**, and fill in the mount `secret`, the path from
-step 1, and the JSON body. The form shows that the write waits for
-approval. Approve it on the page **Approvals**.
+**The same in the web console.** Open the page of the target and use its
+**Credential** card. It asks for the fields the connector needs, so you
+type no path and no JSON:
+[Add your first system in the web console, Step 4](first-system-in-the-console.md#step-4-store-its-credential).
+When the card has no form, use the page **Vault** (`/ui/vault`): press
+**Write secret**, and fill in the mount `secret`, the path from step 1, and
+the JSON body. This write waits for approval too. Approve it on the page
+**Approvals**.
 
 !!! warning "An agent must not send a password"
     Never send a password through `call_operation` or any other agent

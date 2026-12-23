@@ -58,11 +58,12 @@ from meho_backplane.audit_query import AuditQueryFilters, query_audit
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
 from meho_backplane.health import readiness_snapshot
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
-from meho_backplane.ui.roles import is_ui_operator
 from meho_backplane.ui.routes.settings import SETTINGS_PATH, lands_on_settings
 from meho_backplane.ui.templating import get_templates
+from meho_backplane.ui.tested_system import has_tested_system
 
 __all__ = ["build_dashboard_router"]
 
@@ -144,7 +145,7 @@ async def audit_read_allowed(session: UISessionContext = _require_ui_session_dep
     and for a role lift that cannot complete. Mirrors the audit API's
     minimum role so the tray never shows rows the API would refuse.
     """
-    return await is_ui_operator(session)
+    return await ui_roles.is_ui_operator(session)
 
 
 _audit_read_allowed_dep = Depends(audit_read_allowed)
@@ -259,8 +260,12 @@ async def _render_dashboard(
     recent_ops = (
         await _recent_ops_context(session) if audit_allowed else _recent_ops_forbidden_context()
     )
+    # The "Get started" card shows until one system of the tenant is tested.
+    # The answer comes from audit rows, so it needs the same role as the tray.
+    show_get_started = audit_allowed and not await has_tested_system(session.tenant_id)
     context = {
         "page_title": "Dashboard",
+        "show_get_started": show_get_started,
         "ready": readiness["ready"],
         "readiness_checks": readiness["checks"],
         "surface_tiles": _SURFACE_TILES,

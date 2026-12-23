@@ -137,6 +137,11 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureReason
 from meho_backplane.flight_recorder import typed as flight_recorder_typed
+from meho_backplane.redaction.call_secrets import CallSecrets
+from meho_backplane.redaction.target_secrets import (
+    kept_login_secrets,
+    restore_kept_login_secrets,
+)
 
 logger = structlog.get_logger()
 
@@ -581,6 +586,9 @@ class SshConnector(Connector):
         # was opened noted (``secret_read_as``). A reuse notes it again for the
         # audit row of the call that uses the connection.
         self._read_as: dict[PoolKey, str | None] = {}
+        # Per pool key: the login secrets kept when the connection was opened,
+        # restored on reuse even if the global LRU evicted the target.
+        self._login_secrets: dict[PoolKey, tuple[CallSecrets, ...]] = {}
         # Short-lived lock protecting only _connections and _connect_locks dicts.
         self._pool_lock = asyncio.Lock()
         # Per-key connect locks — SSH handshakes for distinct callers or
@@ -705,7 +713,7 @@ class SshConnector(Connector):
         if entry is not None:
             conn, last_used = entry
             if not conn.is_closed() and not self._is_idle(conn, last_used, time.monotonic()):
-                return self._reuse(cache_key, conn, operator)
+                return self._reuse(cache_key, conn, operator, target=target)
 
         # Get or create the per-target connect lock, and take out what any
         # caller left idle.
@@ -741,12 +749,13 @@ class SshConnector(Connector):
         if entry is not None:
             conn, last_used = entry
             if not conn.is_closed() and not self._is_idle(conn, last_used, now):
-                return self._reuse(cache_key, conn, operator)
+                return self._reuse(cache_key, conn, operator, target=target)
             # Evict closed or idle-expired entry. It leaves the pool
             # before the wait, so a drop that runs meanwhile finds it gone.
             async with self._pool_lock:
                 popped = self._connections.pop(cache_key, None)
                 self._read_as.pop(cache_key, None)
+                self._login_secrets.pop(cache_key, None)
                 taken = self._take_to_close([popped] if popped is not None else [])
             await self._close_taken(taken)
 
@@ -796,6 +805,7 @@ class SshConnector(Connector):
             raise SshTargetChangedError(target.name)
         self._connections[cache_key] = (conn, time.monotonic())
         self._read_as[cache_key] = current_secret_read_as()
+        self._login_secrets[cache_key] = kept_login_secrets(target)
         logger.info("ssh_connected", target=target.name, host=target.host)
         return conn
 
@@ -818,6 +828,7 @@ class SshConnector(Connector):
             if conn.is_closed() or self._is_idle(conn, last_used, now):
                 del self._connections[key]
                 self._read_as.pop(key, None)
+                self._login_secrets.pop(key, None)
                 taken.append(conn)
         return taken
 
@@ -877,6 +888,7 @@ class SshConnector(Connector):
             dropped = [self._connections.pop(key) for key in older]
             for key in older:
                 self._read_as.pop(key, None)
+                self._login_secrets.pop(key, None)
             taken = self._take_to_close(dropped)
         await self._close_taken(taken)
 
@@ -918,6 +930,8 @@ class SshConnector(Connector):
         cache_key: PoolKey,
         conn: asyncssh.SSHClientConnection,
         operator: Operator | None,
+        *,
+        target: Target | None = None,
     ) -> asyncssh.SSHClientConnection:
         """Hand back a pooled connection and note who read its secret.
 
@@ -930,6 +944,8 @@ class SshConnector(Connector):
         self._connections[cache_key] = (conn, time.monotonic())
         if operator is not None and not is_system_operator(operator):
             record_secret_read_as(self._read_as.get(cache_key) or KEPT_LOGIN_READER_UNKNOWN)
+            if target is not None:
+                restore_kept_login_secrets(target, self._login_secrets.get(cache_key, ()))
         return conn
 
     async def _run_command(
@@ -1029,6 +1045,8 @@ class SshConnector(Connector):
             ]
             for key in [key for key in self._read_as if key[:2] == target_key]:
                 del self._read_as[key]
+            for key in [key for key in self._login_secrets if key[:2] == target_key]:
+                del self._login_secrets[key]
             self._pool_generations[target_key] = self._pool_generations.get(target_key, 0) + 1
             taken = self._take_to_close(dropped)
         await self._close_taken(taken)
@@ -1041,6 +1059,7 @@ class SshConnector(Connector):
             to_close += self._closing
             self._connections.clear()
             self._read_as.clear()
+            self._login_secrets.clear()
             self._close_when_free.clear()
             self._closing.clear()
             self._pool_generations.clear()

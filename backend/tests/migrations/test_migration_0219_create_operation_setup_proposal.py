@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Migration ``0216`` on a real PostgreSQL.
+"""Migration ``0219`` on a real PostgreSQL.
 
 The upgrade makes ``operation_setup_proposal``. A proposal belongs to its
 operation: the database removes it with the operation. The downgrade drops
@@ -51,7 +51,7 @@ def _alembic(async_url: str, action: str, revision: str) -> None:
 
 @pytest.fixture(scope="module")
 def async_url() -> Iterator[str]:
-    """One PostgreSQL migrated to ``0216``."""
+    """One PostgreSQL migrated to ``0219``."""
     from testcontainers.postgres import PostgresContainer
 
     image = pgvector_test_image()
@@ -60,7 +60,7 @@ def async_url() -> Iterator[str]:
         url = container.get_connection_url().replace(
             "postgresql+psycopg2://", "postgresql+asyncpg://"
         )
-        _alembic(url, "upgrade", "0216")
+        _alembic(url, "upgrade", "0219")
         yield url
     finally:
         container.stop()
@@ -88,7 +88,7 @@ def test_a_proposal_goes_with_its_operation(async_url: str) -> None:
 def test_downgrade_drops_the_table_and_upgrade_makes_it_again(async_url: str) -> None:
     exists = "SELECT to_regclass('public.operation_setup_proposal') IS NOT NULL"
     assert asyncio.run(_scalar(async_url, exists)) is True
-    _alembic(async_url, "downgrade", "0215")
+    _alembic(async_url, "downgrade", "0218")
     assert asyncio.run(_scalar(async_url, exists)) is False
-    _alembic(async_url, "upgrade", "0216")
+    _alembic(async_url, "upgrade", "0219")
     assert asyncio.run(_scalar(async_url, exists)) is True

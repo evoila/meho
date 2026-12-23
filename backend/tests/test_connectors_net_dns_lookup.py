@@ -361,9 +361,8 @@ async def test_lookup_failure_is_ok_status_with_reason(
 
 
 async def test_timeout_maps_to_timeout_reason(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A query deadline elapsing returns reason='timeout' (handler-direct)."""
+    """A query deadline elapsing returns reason='timeout' with the route hint."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "slow.example")
-    monkeypatch.setenv(net_ops.TIMEOUT_HINT_ENV, "true")
 
     async def _raise_timeout(*_a: object, **_kw: object) -> object:
         raise dns.exception.Timeout()
@@ -377,10 +376,12 @@ async def test_timeout_maps_to_timeout_reason(monkeypatch: pytest.MonkeyPatch) -
     assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
-async def test_timeout_has_no_hint_when_switch_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch unset, a timeout keeps its old answer."""
+async def test_timeout_keeps_hint_when_removed_env_is_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With removed MEHO_NETDIAG_TIMEOUT_HINT=false, a timeout still carries the hint."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "slow.example")
-    monkeypatch.delenv(net_ops.TIMEOUT_HINT_ENV, raising=False)
+    monkeypatch.setenv("MEHO_NETDIAG_TIMEOUT_HINT", "false")
 
     async def _raise_timeout(*_a: object, **_kw: object) -> object:
         raise dns.exception.Timeout()
@@ -390,7 +391,7 @@ async def test_timeout_has_no_hint_when_switch_is_off(monkeypatch: pytest.Monkey
     result = await net_dns_lookup(_make_operator(), None, {"name": "slow.example", "type": "A"})
 
     assert result["reason"] == "timeout"
-    assert "hint" not in result
+    assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
 # ---------------------------------------------------------------------------

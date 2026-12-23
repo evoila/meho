@@ -144,6 +144,11 @@ _TRUNCATE_TABLES: tuple[str, ...] = (
     # errors at setup with ``cannot truncate a table referenced in a
     # foreign key constraint``.
     "agent_run",
+    # ``approval_chatops_channel.tenant_id`` is a real ``REFERENCES tenant(id)``
+    # FK from migration ``0216`` (saved chat channels for approval notices).
+    # PG rejects truncating ``tenant`` unless every referencing table is listed
+    # in the same statement.
+    "approval_chatops_channel",
     # ``approval_execution_payload.request_id`` references
     # ``approval_request(id)``. It holds the encrypted credential-write
     # handoff, so the non-cascading reset must list it with its parent.
@@ -175,7 +180,7 @@ _TRUNCATE_TABLES: tuple[str, ...] = (
     # ``operation_policy_override`` (migration ``0120``, #4711) holds the
     # operator's stricter risk levels; reset it with the descriptors.
     "operation_policy_override",
-    # ``operation_setup_proposal`` (migration ``0216``) carries a real
+    # ``operation_setup_proposal`` (migration ``0219``) carries a real
     # ``REFERENCES endpoint_descriptor(id) ON DELETE CASCADE`` FK. PG
     # rejects truncating ``endpoint_descriptor`` unless every referencing
     # table is listed in the same statement.

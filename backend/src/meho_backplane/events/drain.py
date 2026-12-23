@@ -4,8 +4,8 @@
 """Drain loop -- claim + dispatch ``event_outbox`` rows (G11.3-T3 #824).
 
 The lifespan-owned background ``asyncio`` task at the heart of the
-event-subscription trigger. On each cadence (default 10s, settable via
-``EVENT_DRAIN_TICK_INTERVAL_SECONDS``):
+event-subscription trigger. On each fixed 10 s cadence
+(:data:`TICK_INTERVAL_SECONDS`):
 
 1. **Claim the process-wide advisory lock**
    (``pg_try_advisory_lock``) so only one replica's drain is running
@@ -98,7 +98,7 @@ import contextlib
 import os
 import socket
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 from sqlalchemy import select, update
@@ -108,7 +108,6 @@ from meho_backplane.db.advisory import advisory_lock
 from meho_backplane.db.engine import get_engine, get_sessionmaker
 from meho_backplane.db.models import EVENT_OUTBOX_NOTIFY_CHANNEL, EventOutbox
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     # Type-only: the concrete import (and the matcher import in
@@ -433,6 +432,10 @@ async def _listen_for_notify(wake: asyncio.Event) -> None:
 # ---------------------------------------------------------------------------
 
 
+#: Fixed event-outbox drain tick interval in seconds (10 s).
+TICK_INTERVAL_SECONDS: Final[int] = 10
+
+
 async def _drain_loop() -> None:
     """The forever loop: sleep one cadence (or wake on NOTIFY), tick, repeat.
 
@@ -442,7 +445,7 @@ async def _drain_loop() -> None:
     cadence-sleep against the NOTIFY ``wake`` event so a fresh
     publish wakes the loop in sub-second time.
     """
-    interval = get_settings().event_drain_tick_interval_seconds
+    interval = TICK_INTERVAL_SECONDS
     wake = asyncio.Event()
     listener_task = asyncio.create_task(
         _listen_for_notify(wake),
@@ -489,11 +492,10 @@ async def _drain_loop() -> None:
 def start_event_drain() -> asyncio.Task[None]:
     """Start the background drain loop; return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind the
-    ``EVENT_DRAIN_ENABLED`` setting. The returned task is cancelled on
-    lifespan shutdown; the caller awaits the cancellation so the loop
-    unwinds cleanly. Returning the task (rather than fire-and-forget)
-    keeps a strong reference alive -- an un-referenced
+    Always started in :func:`meho_backplane.main.lifespan`. The returned
+    task is cancelled on lifespan shutdown; the caller awaits the
+    cancellation so the loop unwinds cleanly. Returning the task (rather
+    than fire-and-forget) keeps a strong reference alive -- an un-referenced
     :class:`asyncio.Task` can be GC'd mid-flight, producing the "Task
     was destroyed but it is pending!" warnings pytest-asyncio shutdown
     fails on.

@@ -72,6 +72,7 @@ from meho_backplane.connectors.kubernetes.ops_listparams import (
     NAMESPACE_PARAM,
     NAMESPACE_XOR_ALL_NAMESPACES,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from kubernetes_asyncio.client.models import V1ConfigMap
@@ -395,6 +396,9 @@ CONFIG_OPS: tuple[KubernetesOp, ...] = (
         llm_instructions=K8S_CONFIGMAP_INFO_LLM_INSTRUCTIONS,
     ),
 )
+
+# Anyone who may edit a ConfigMap can write its annotations.
+register_untrusted_text_fields("k8s.configmap.info", ("annotations",))
 
 #: Collected by :func:`~meho_backplane.connectors.kubernetes.ops.collect_ops`.
 OPS: tuple[KubernetesOp, ...] = CONFIG_OPS

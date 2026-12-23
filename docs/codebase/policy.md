@@ -305,7 +305,10 @@ of `docs-site/guides/policy-file.md`.
   of another tenant, goes to the database as before. Outside the card,
   `load_overrides` reads at most 250 connectors per query.
   `_visible_rows` leaves out a connector whose code is missing with one
-  read (`code_missing_connectors`). The card drops the gate's info lines
+  read (`code_missing_connectors`), and loads the rows without the large
+  columns no decision reads (`_COLUMNS_NOT_READ`: the response schema, the
+  hints, the description and the search vector), because each open approval
+  window of an import makes the plan again. The card drops the gate's info lines
   (`quiet_info_lines` in `logging.py`), logs one `policy_card_planned`
   line, and gives the event loop a turn every 250 operations, so the
   health check still answers. `POST /api/v1/policy/validate` and
@@ -505,17 +508,19 @@ mark of the call's target (`is_high_risk`).
    changes rights, or whose `credential` is `write` or `mint`, is
    `destructive`. A `changes_rights` that is not declared counts as yes.
    Every other operation keeps its level, and the raise never lowers. The
-   reason is added only when the raise changes the level. Today eight
-   built-in operations of MEHO itself move: `policy.apply`,
-   `policy.classify`, `secret.handoff.export`, `secret.handoff.import`,
-   `secret.move`, `targets.remove`, `targets.update` and `tools.sign_out`.
+   reason is added only when the raise changes the level. Today eleven
+   built-in operations of MEHO itself move: `addon.set_operations`,
+   `policy.apply`, `policy.classify`, `policy.op_edit`,
+   `policy.op_remove_override`, `secret.handoff.export`,
+   `secret.handoff.import`, `secret.move`, `targets.remove`, `targets.update`
+   and `tools.sign_out`.
    A change and a removal of a target count as a change of rights: a
    target's address and sign-in settings decide where MEHO sends its
    logins. So only an Admin or a Platform Admin approves them, also for a
    target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
-   connector whose handlers live in one of eight packages under
-   `meho_backplane.connectors` is missing from the list: `audit`,
+   connector whose handlers live in one of nine packages under
+   `meho_backplane.connectors` is missing from the list: `addon`, `audit`,
    `inventory` (without its inventory sources of vendor systems), `policy`,
    `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
    MEHO itself must be added to the package list of that test too.
@@ -1160,6 +1165,18 @@ text as the import refusal. The entries are data: no call reads them
   operation (`operation_policy_override`), made after the plan. The run
   plans again, so the floors and conflict checks still use the policy of
   that moment; only the diff the approver saw can be out of date.
+- One process makes one plan at a time (`_MAX_PLANS_AT_ONCE` in
+  `policy/service.py`). The preview, the import, `validate`, each opened
+  approval window of an import, the approve click and the run all make a
+  plan, and each plan loads every operation the tenant can see. The others
+  wait in `build_plan`, before their first read. Without the limit, ten
+  windows opened at once with 9,213 made-up operations went from about 430 MB
+  to 3,700 MB of memory; with it the peak is about 830 MB, below the chart's default
+  limit of 1 GiB. The last window is ready at about the same time either
+  way, because a plan is mostly CPU work in one thread. A plan that hangs
+  holds up the other plans of its process. Code that runs inside a plan must
+  not call `build_plan`: it would wait for itself. The approve click still
+  makes a new plan and compares it with the card.
 - The same file twice, or a file with the same meaning, is "No change.":
   nothing waits, and no version is written. So is the file that
   `export_policy` wrote, for each scope: a tenant's file

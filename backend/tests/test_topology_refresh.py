@@ -279,6 +279,15 @@ class _NoPopulatorConnector(Connector):
         raise NotImplementedError
 
 
+async def _audited_target_read(target_id: uuid.UUID) -> object:
+    """``target_read`` of the one refresh audit row of the target."""
+    async with get_sessionmaker()() as session:
+        row = await session.scalar(select(AuditLog).where(AuditLog.target_id == target_id))
+    assert row is not None
+    assert row.path == "topology.refresh"
+    return row.payload["target_read"]
+
+
 @pytest.mark.asyncio
 async def test_no_populator_refresh_carries_explicit_signal() -> None:
     """A populator-less product's all-zero refresh names the coverage gap.
@@ -319,6 +328,8 @@ async def test_no_populator_refresh_carries_explicit_signal() -> None:
     assert result.removed_edges == 0
     assert result.no_populator_for_product == "nopop"
     assert result.populated_products == ("faketopo",)
+    # The audit row says so too: this run is no successful discovery.
+    assert await _audited_target_read(nopop_target.id) is False
 
 
 @pytest.mark.asyncio
@@ -334,6 +345,7 @@ async def test_populated_refresh_omits_signal_even_with_gaps_registered() -> Non
     assert result.added_nodes == 3
     assert result.no_populator_for_product is None
     assert result.populated_products is None
+    assert await _audited_target_read(target.id) is True
 
 
 # ---------------------------------------------------------------------------

@@ -3,8 +3,8 @@
 
 """Create ``operation_setup_proposal``.
 
-Revision ID: 0216
-Revises: 0215
+Revision ID: 0219
+Revises: 0218
 Create Date: 2026-12-22
 
 An import with a setup file stores the answers of the other install here, one
@@ -23,8 +23,8 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = "0216"
-down_revision: str | None = "0215"
+revision: str = "0219"
+down_revision: str | None = "0218"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

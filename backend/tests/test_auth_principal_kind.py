@@ -18,8 +18,6 @@ Coverage matrix (per acceptance criteria):
   with HTTP 401 (detail ``unknown_principal_kind``) after a
   structured-log warning — fail-closed, mirroring the unknown
   ``tenant_role`` handling at the same layer.
-* A custom ``JWT_PRINCIPAL_KIND_CLAIM_NAME`` env-var shifts the claim
-  lookup to the renamed field.
 """
 
 from __future__ import annotations
@@ -41,6 +39,7 @@ with warnings.catch_warnings():
 
 from meho_backplane.auth.jwt import clear_jwks_cache, verify_jwt
 from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.rbac import ensure_human_principal
 from meho_backplane.settings import get_settings
 
 _ISSUER: str = "https://keycloak.test/realms/meho"
@@ -55,8 +54,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin env vars required by :class:`~meho_backplane.settings.Settings`."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -79,7 +76,6 @@ def _mint(
     key: Any,
     *,
     principal_kind: str | None = None,
-    claim_name: str = "principal_kind",
     extra_claims: dict[str, Any] | None = None,
 ) -> str:
     with warnings.catch_warnings():
@@ -97,7 +93,7 @@ def _mint(
             "tenant_role": "operator",
         }
         if principal_kind is not None:
-            payload[claim_name] = principal_kind
+            payload["principal_kind"] = principal_kind
         if extra_claims is not None:
             payload.update(extra_claims)
         header = {"alg": "RS256", "kid": key.as_dict()["kid"], "typ": "JWT"}
@@ -288,87 +284,24 @@ def test_explicit_user_claim_overrides_service_marker() -> None:
     assert _classify(token, key) == "user"
 
 
-def test_custom_service_account_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_SERVICE_ACCOUNT_USERNAME_PREFIX`` retargets the marker prefix."""
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "svc:")
-    key = _make_key("kid-custom-prefix")
-    token = _mint(
-        key,
-        principal_kind=None,
-        extra_claims={"preferred_username": "svc:deploy-bot"},
-    )
-    assert _classify(token, key, monkeypatch=monkeypatch) == "service"
-
-
-def test_custom_service_account_username_claim(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_SERVICE_ACCOUNT_USERNAME_CLAIM`` retargets which claim carries the marker."""
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_CLAIM", "client_id")
-    key = _make_key("kid-custom-claim")
-    token = _mint(
-        key,
-        principal_kind=None,
-        extra_claims={"client_id": "service-account-deploy-bot"},
-    )
-    assert _classify(token, key, monkeypatch=monkeypatch) == "service"
-
-
-def test_empty_prefix_disables_marker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An empty prefix disables the username marker.
-
-    A token carrying only the service-account username (and none of the
-    client-credentials shape markers the S11 backstop keys on — no ``azp`` /
-    ``client_id``) then stays ``user``.
-    """
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "")
-    key = _make_key("kid-empty-prefix")
-    token = _mint(
-        key,
-        principal_kind=None,
-        extra_claims={"preferred_username": "service-account-deploy-bot"},
-    )
-    assert _classify(token, key, monkeypatch=monkeypatch) == "user"
-
-
 # ---------------------------------------------------------------------------
 # Marker-independent client-credentials shape classification (security review S11)
 # ---------------------------------------------------------------------------
 #
-# The #3178 username-prefix marker is disabled by an empty
-# JWT_SERVICE_ACCOUNT_USERNAME_PREFIX and silent when a realm omits or
+# The #3178 username-prefix marker is silent when a realm omits or
 # renames the preferred_username mapper. A client-credentials token must
-# still classify as ``service`` in those configs — otherwise it defaults to
+# still classify as ``service`` there — otherwise it defaults to
 # ``user`` and auto-executes the mutating caution/dangerous ops the #3152
 # gate would park (the S11 fail-open). The fail-close backstop keys on the
-# token *shape*: a client-identity claim (``azp`` / ``client_id``) with none
-# of the interactive-session claims (``auth_time`` / ``session_state`` /
-# ``sid``) a human authorization-code / direct-grant token carries.
-
-
-def test_client_credentials_shape_classifies_service_empty_prefix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Empty prefix + client-credentials shape (``azp``, no session claims) → ``service``."""
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "")
-    key = _make_key("kid-ccred-empty-prefix")
-    token = _mint(
-        key,
-        principal_kind=None,
-        extra_claims={
-            "azp": "deploy-bot",
-            "client_id": "deploy-bot",
-            # Prefix disabled: the #3178 username marker cannot fire, so the
-            # shape test alone must classify this as a service token.
-            "preferred_username": "service-account-deploy-bot",
-        },
-    )
-    assert _classify(token, key, monkeypatch=monkeypatch) == "service"
+# token *shape*: a client-identity claim (``azp`` / ``client_id``) with no
+# positive whole-number ``auth_time`` (the time a person signed in). A session id
+# (``sid`` / ``session_state``) alone does not make a person.
 
 
 def test_client_credentials_shape_classifies_service_absent_username() -> None:
     """No username claim at all + ``azp``, no session claims → ``service``.
 
-    Default settings (prefix enabled) but the realm omits the
-    ``preferred_username`` mapper, so the #3178 marker is silent; the
+    The realm omits the ``preferred_username`` mapper, so the #3178 marker is silent; the
     shape test still resolves ``service``.
     """
     key = _make_key("kid-ccred-no-username")
@@ -383,22 +316,119 @@ def test_client_credentials_shape_via_client_id_only() -> None:
     assert _classify(token, key) == "service"
 
 
-@pytest.mark.parametrize("session_claim", ["auth_time", "session_state", "sid"])
-def test_interactive_token_with_session_claim_stays_user(session_claim: str) -> None:
-    """A token with a client id but an interactive-session claim stays ``user``.
+def test_person_token_with_sign_in_time_stays_user() -> None:
+    """A token that names a client and has a positive whole-number ``auth_time`` stays ``user``.
 
-    An authorization-code / direct-grant human token carries ``azp`` (the
-    client it logged into) *and* a user-session claim. The shape test must
-    not upgrade it — the human-``user`` default-allow is preserved.
+    A person's sign-in (browser, device, CLI) carries ``azp`` (the client it
+    signed in to) and the time the person signed in.
     """
-    key = _make_key(f"kid-interactive-{session_claim}")
-    value: Any = 1700000000 if session_claim == "auth_time" else "sess-xyz"
+    key = _make_key("kid-interactive-auth-time")
     token = _mint(
         key,
         principal_kind=None,
-        extra_claims={"azp": "meho-cli", "preferred_username": "alice", session_claim: value},
+        extra_claims={
+            "azp": "meho-cli",
+            "preferred_username": "alice",
+            "auth_time": 1700000000,
+            "sid": "sess-xyz",
+            "session_state": "sess-xyz",
+        },
     )
     assert _classify(token, key) == "user"
+
+
+@pytest.mark.parametrize(
+    "session_claims",
+    [
+        {"sid": "sess-xyz"},
+        {"session_state": "sess-xyz"},
+        {"sid": "sess-xyz", "session_state": "sess-xyz"},
+    ],
+    ids=["sid", "session_state", "both"],
+)
+def test_machine_token_with_session_id_but_no_sign_in_time_is_service(
+    session_claims: dict[str, str],
+) -> None:
+    """A token that names a client and has a session id but no sign-in time is not a person.
+
+    A session id alone shows no person signed in: a machine sign-in can carry
+    one too. Only the sign-in time (``auth_time``) counts.
+    """
+    key = _make_key("kid-machine-with-session")
+    token = _mint(
+        key,
+        principal_kind=None,
+        extra_claims={"azp": "deploy-bot", "client_id": "deploy-bot", **session_claims},
+    )
+    assert _classify(token, key) == "service"
+
+
+@pytest.mark.parametrize(
+    "bad_auth_time",
+    [None, "1700000000", 1700000000.5, True, False, [1700000000], {"t": 1}, 0, -1],
+    ids=["null", "string", "float", "true", "false", "list", "object", "zero", "negative"],
+)
+def test_sign_in_time_of_wrong_type_does_not_make_a_person(bad_auth_time: Any) -> None:
+    """``auth_time`` that is null, zero or below, or not a whole number is no sign-in time."""
+    key = _make_key("kid-bad-auth-time")
+    token = _mint(
+        key,
+        principal_kind=None,
+        extra_claims={"azp": "deploy-bot", "sid": "sess-xyz", "auth_time": bad_auth_time},
+    )
+    assert _classify(token, key) == "service"
+
+
+def test_token_with_no_client_and_no_sign_in_time_stays_user() -> None:
+    """With no ``azp`` / ``client_id`` the shape test does not apply; the old default holds."""
+    key = _make_key("kid-no-client")
+    token = _mint(key, principal_kind=None, extra_claims={"sid": "sess-xyz"})
+    assert _classify(token, key) == "user"
+
+
+@pytest.mark.parametrize(
+    "tenant_id",
+    [_TENANT_ID, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"],
+    ids=["tenant-a", "tenant-b"],
+)
+def test_machine_token_with_session_id_is_refused_on_a_person_only_route(
+    tenant_id: str,
+) -> None:
+    """A person-only check refuses the machine token with a session id, in each tenant.
+
+    Before this rule the token passed as a person. A real person's token
+    (same claims plus ``auth_time``) still passes.
+    """
+    key = _make_key("kid-person-only-route")
+    mini = FastAPI()
+
+    @mini.get("/person-only")
+    async def person_only(operator: Operator = Depends(verify_jwt)) -> dict[str, str]:
+        ensure_human_principal(operator)
+        return {"tenant_id": str(operator.tenant_id)}
+
+    claims: dict[str, Any] = {
+        "azp": "deploy-bot",
+        "client_id": "deploy-bot",
+        "sid": "sess-xyz",
+        "session_state": "sess-xyz",
+        "tenant_id": tenant_id,
+        "tenant_role": "tenant_admin",
+    }
+    machine = _mint(key, principal_kind=None, extra_claims=claims)
+    person = _mint(key, principal_kind=None, extra_claims={**claims, "auth_time": 1700000000})
+    with respx.mock as r:
+        r.get(_DISCOVERY_URL).mock(
+            return_value=httpx.Response(200, json={"issuer": _ISSUER, "jwks_uri": _JWKS_URL})
+        )
+        r.get(_JWKS_URL).mock(return_value=httpx.Response(200, json=_public_jwks(key)))
+        with TestClient(mini) as client:
+            refused = client.get("/person-only", headers={"Authorization": f"Bearer {machine}"})
+            allowed = client.get("/person-only", headers={"Authorization": f"Bearer {person}"})
+    assert refused.status_code == 403, refused.text
+    assert "human_principal_required" in refused.text
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["tenant_id"] == tenant_id
 
 
 def test_explicit_user_claim_overrides_client_credentials_shape() -> None:
@@ -457,32 +487,6 @@ def test_unknown_claim_value_rejected_with_401(
 
 
 # ---------------------------------------------------------------------------
-# Custom claim name via env var
-# ---------------------------------------------------------------------------
-
-
-def test_custom_claim_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_PRINCIPAL_KIND_CLAIM_NAME`` renames the claim the extractor reads."""
-    monkeypatch.setenv("JWT_PRINCIPAL_KIND_CLAIM_NAME", "kind")
-    get_settings.cache_clear()
-    clear_jwks_cache()
-
-    key = _make_key("kid-custom")
-    app = _make_app()
-    with respx.mock as r:
-        r.get(_DISCOVERY_URL).mock(
-            return_value=httpx.Response(200, json={"issuer": _ISSUER, "jwks_uri": _JWKS_URL})
-        )
-        r.get(_JWKS_URL).mock(return_value=httpx.Response(200, json=_public_jwks(key)))
-        # Use the custom claim name "kind" in the token.
-        token = _mint(key, principal_kind="agent", claim_name="kind")
-        with TestClient(app) as client:
-            resp = client.get("/whoami", headers={"Authorization": f"Bearer {token}"})
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["principal_kind"] == "agent"
-
-
-# ---------------------------------------------------------------------------
 # clientId recovery for the add-on parent-linkage seam (#3028)
 # ---------------------------------------------------------------------------
 #
@@ -528,33 +532,18 @@ def test_client_id_absent_for_ordinary_user() -> None:
     assert _client_id(token, key) == ""
 
 
-def test_client_id_uses_custom_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The clientId derivation strips the configured (custom) prefix."""
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "svc:")
-    get_settings.cache_clear()
-    clear_jwks_cache()
-    key = _make_key("kid-cid-prefix")
-    token = _mint(
-        key,
-        principal_kind=None,
-        extra_claims={"preferred_username": "svc:addon:ssp"},
-    )
-    assert _client_id(token, key) == "addon:ssp"
-
-
 def test_extract_client_id_unit() -> None:
     """``_extract_client_id`` reads the marker directly off a claims mapping."""
     from meho_backplane.auth.jwt import _extract_client_id
 
-    settings = get_settings()
     assert (
-        _extract_client_id({"preferred_username": "service-account-addon:automation"}, settings)
+        _extract_client_id({"preferred_username": "service-account-addon:automation"})
         == "addon:automation"
     )
-    assert _extract_client_id({"preferred_username": "alice"}, settings) is None
-    assert _extract_client_id({}, settings) is None
+    assert _extract_client_id({"preferred_username": "alice"}) is None
+    assert _extract_client_id({}) is None
     # A bare prefix with no clientId body resolves to None, not "".
-    assert _extract_client_id({"preferred_username": "service-account-"}, settings) is None
+    assert _extract_client_id({"preferred_username": "service-account-"}) is None
 
 
 # ---------------------------------------------------------------------------
@@ -645,29 +634,20 @@ def test_extract_client_id_agent_azp_unit() -> None:
     """``_extract_client_id`` reads ``azp`` / ``client_id`` for the AGENT and SERVICE kinds."""
     from meho_backplane.auth.jwt import _extract_client_id
 
-    settings = get_settings()
     # AGENT kind: azp is recovered; client_id claim is the fallback of the fallback.
-    assert (
-        _extract_client_id({"azp": "agent:scout"}, settings, PrincipalKind.AGENT) == "agent:scout"
-    )
-    assert (
-        _extract_client_id({"client_id": "agent:scout"}, settings, PrincipalKind.AGENT)
-        == "agent:scout"
-    )
+    assert _extract_client_id({"azp": "agent:scout"}, PrincipalKind.AGENT) == "agent:scout"
+    assert _extract_client_id({"client_id": "agent:scout"}, PrincipalKind.AGENT) == "agent:scout"
     # The #3178 username marker still wins when present, even for an agent.
     assert (
         _extract_client_id(
             {"preferred_username": "service-account-agent:scout", "azp": "ignored"},
-            settings,
             PrincipalKind.AGENT,
         )
         == "agent:scout"
     )
     # SERVICE shares the fallback (#3446); USER / RUNNER ignore azp / client_id.
-    assert (
-        _extract_client_id({"azp": "deploy-bot"}, settings, PrincipalKind.SERVICE) == "deploy-bot"
-    )
+    assert _extract_client_id({"azp": "deploy-bot"}, PrincipalKind.SERVICE) == "deploy-bot"
     for kind in (PrincipalKind.USER, PrincipalKind.RUNNER):
-        assert _extract_client_id({"azp": "agent:scout"}, settings, kind) is None
+        assert _extract_client_id({"azp": "agent:scout"}, kind) is None
     # An agent token with no client-identity claim resolves to None.
-    assert _extract_client_id({}, settings, PrincipalKind.AGENT) is None
+    assert _extract_client_id({}, PrincipalKind.AGENT) is None

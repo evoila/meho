@@ -24,7 +24,7 @@
       to swap only the table body, ``hx-push-url`` so the browser URL
       reflects the active filter and a copy/paste reproduces it.
     * Row "View" buttons: plain ``<a href>`` to
-      ``/ui/connectors/{name}`` -- the detail page is a full
+      ``/ui/connectors/target/{name}`` -- the detail page is a full
       navigation (not a drawer) because the detail surface carries
       its own SSE subscription and multiple per-card hx-targets.
 -#}
@@ -78,8 +78,13 @@
 
   {# HTMX modal mount point -- the create modal fragment is swapped in
      here; the shared modal controller opens the inserted
-     ``<dialog class="modal">`` via ``showModal()`` on swap (#1803). #}
-  <div id="connectors-modal-container"></div>
+     ``<dialog class="modal">`` via ``showModal()`` on swap (#1803).
+     A refused create answers 422 with the re-rendered HTML modal;
+     the hx-on handler swaps that answer in (only HTML from POST/PATCH,
+     and clearing isError so the shared error bar does not speak over
+     the field errors), while non-HTML 422s and other error statuses
+     keep htmx's default no-swap. #}
+  <div id="connectors-modal-container" hx-on::before-swap="if (event.detail.requestConfig && ['post', 'patch'].includes(event.detail.requestConfig.verb) && event.detail.xhr.status === 422 && (event.detail.xhr.getResponseHeader('Content-Type') || '').startsWith('text/html')) { event.detail.shouldSwap = true; event.detail.isError = false; }"></div>
 
   {# ---------- Filter & quick-search toolbar ---------- #}
   <form

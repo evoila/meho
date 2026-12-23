@@ -23,8 +23,8 @@ def slack_payload(page: str) -> dict[str, Any]:
     """
     link = page.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "%7C")
     return {
-        # Slack shows this text in the notification on the phone or desktop.
-        "text": NOTICE,
+        # Slack shows this text in notifications and to screen readers.
+        "text": f"{NOTICE}: {link}",
         "blocks": [
             {"type": "section", "text": {"type": "plain_text", "text": NOTICE}},
             {"type": "section", "text": {"type": "mrkdwn", "text": f"<{link}|{_LINK_TITLE}>"}},

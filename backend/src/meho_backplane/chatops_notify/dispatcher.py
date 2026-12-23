@@ -41,8 +41,9 @@ from datetime import UTC, datetime
 from typing import Final
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.chatops.channels import StoredAddressError, open_webhook_url, webhook_rules
 from meho_backplane.chatops.webhooks import (
@@ -161,9 +162,29 @@ def notify_approval_waits(
             coro.close()
             raise
         _TASKS.add(task)
-        task.add_done_callback(_TASKS.discard)
+        task.add_done_callback(_TASKS.discard, context=contextvars.Context())
     except Exception as exc:
         _warn_in_empty_context("chatops_notice_skipped", error=type(exc).__name__)
+
+
+def _remaining_ms(deadline: float) -> int:
+    """Milliseconds left until *deadline*, clamped to at least 1 ms (0 disables PG timeouts)."""
+    remaining = deadline - asyncio.get_running_loop().time()
+    return max(1, int(remaining * 1000))
+
+
+async def _set_pg_timeouts(session: AsyncSession, timeout_ms: int) -> None:
+    """Bound PostgreSQL lock and statement waits for the current transaction."""
+    conn = await session.connection()
+    if conn.dialect.name != "postgresql":
+        return
+    value = f"{max(1, timeout_ms)}ms"
+    await session.execute(
+        text("SELECT set_config('lock_timeout', :timeout, true)"), {"timeout": value}
+    )
+    await session.execute(
+        text("SELECT set_config('statement_timeout', :timeout, true)"), {"timeout": value}
+    )
 
 
 async def _next_channel_batch(
@@ -182,8 +203,11 @@ async def _next_channel_batch(
     )
     if after_id is not None:
         query = query.where(ApprovalChatopsChannel.id > after_id)
-    async with _sends, get_sessionmaker()() as session:
-        return list((await session.scalars(query)).all())
+    async with _sends:
+        deadline = asyncio.get_running_loop().time() + SEND_TIMEOUT_SECONDS
+        async with asyncio.timeout_at(deadline), get_sessionmaker()() as session:
+            await _set_pg_timeouts(session, _remaining_ms(deadline))
+            return list((await session.scalars(query)).all())
 
 
 async def _send_batch(step: _Step, channel_ids: list[uuid.UUID], page: str) -> None:
@@ -226,14 +250,29 @@ async def _notify(step: _Step) -> None:
 async def _send(step: _Step, channel_id: uuid.UUID, page: str) -> None:
     """Send the notice to one channel. A failure stays with this channel."""
     try:
+        channel: ApprovalChatopsChannel | None = None
         async with _sends:
-            channel = await _claim(step, channel_id)
-            if channel is None:
-                return
-            status_code, delivery, reason = await _post(channel, page)
-            async with get_sessionmaker()() as session:
-                session.add(_audit_row(step, channel, uuid.uuid4(), status_code, delivery, reason))
-                await session.commit()
+            deadline = asyncio.get_running_loop().time() + SEND_TIMEOUT_SECONDS
+            try:
+                async with asyncio.timeout_at(deadline):
+                    channel = await _claim(step, channel_id, deadline)
+                    if channel is None:
+                        return
+                    status_code, delivery, reason = await _post(step, channel, page, deadline)
+            except TimeoutError:
+                if channel is None:
+                    raise
+                status_code, delivery, reason = (
+                    502,
+                    "failed",
+                    "The chat service did not answer in time.",
+                )
+        # Write the outcome audit row after releasing the send slot, still bounded.
+        audit_timeout = max(SEND_TIMEOUT_SECONDS, 1.0)
+        async with asyncio.timeout(audit_timeout), get_sessionmaker()() as session:
+            await _set_pg_timeouts(session, int(audit_timeout * 1000))
+            session.add(_audit_row(step, channel, uuid.uuid4(), status_code, delivery, reason))
+            await session.commit()
     except Exception as exc:
         # Only the type: the text of an error can hold an address.
         _log.warning(
@@ -249,9 +288,17 @@ def _claim_id(step: _Step, channel_id: uuid.UUID) -> uuid.UUID:
     return uuid.uuid5(_CLAIM_NAMESPACE, f"{step.tenant_id}/{channel_id}/{step.audit_id}")
 
 
-async def _claim(step: _Step, channel_id: uuid.UUID) -> ApprovalChatopsChannel | None:
+async def _claim(
+    step: _Step, channel_id: uuid.UUID, deadline: float | None = None
+) -> ApprovalChatopsChannel | None:
     """Commit the audit row "started"; ``None`` when nothing may be sent."""
+    limit = (
+        deadline
+        if deadline is not None
+        else asyncio.get_running_loop().time() + SEND_TIMEOUT_SECONDS
+    )
     async with get_sessionmaker()() as session:
+        await _set_pg_timeouts(session, _remaining_ms(limit))
         channel = await session.scalar(
             select(ApprovalChatopsChannel)
             .where(
@@ -294,21 +341,45 @@ async def _claim(step: _Step, channel_id: uuid.UUID) -> ApprovalChatopsChannel |
     return channel
 
 
-async def _post(channel: ApprovalChatopsChannel, page: str) -> tuple[int, str, str | None]:
+async def _channel_unchanged_before_send(
+    step: _Step, claimed: ApprovalChatopsChannel, deadline: float
+) -> bool:
+    """Re-verify the channel row before opening the HTTP connection (never locks across I/O)."""
+    async with get_sessionmaker()() as session:
+        await _set_pg_timeouts(session, _remaining_ms(deadline))
+        current = await session.scalar(
+            select(ApprovalChatopsChannel)
+            .where(
+                ApprovalChatopsChannel.id == claimed.id,
+                ApprovalChatopsChannel.tenant_id == step.tenant_id,
+                ApprovalChatopsChannel.enabled.is_(True),
+                ApprovalChatopsChannel.provider == WebhookProvider.SLACK.value,
+            )
+            .with_for_update(read=True)
+        )
+    if current is None:
+        return False
+    return current.webhook_ciphertext == claimed.webhook_ciphertext and step.reaches(
+        current.min_risk_level
+    )
+
+
+async def _post(
+    step: _Step, channel: ApprovalChatopsChannel, page: str, deadline: float
+) -> tuple[int, str, str | None]:
     """Send the notice; the status code, the result and the reason for the audit row."""
     try:
+        if not await _channel_unchanged_before_send(step, channel, deadline):
+            return 409, "not_sent", "channel_changed_before_send"
         url = open_webhook_url(channel).get_secret_value()
         rules = webhook_rules(channel.tenant_id)
-        async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
-            await send_webhook(channel.provider, url, rules, slack_payload(page))
+        await send_webhook(channel.provider, url, rules, slack_payload(page))
     except (ApprovalHandoffKeyError, StoredAddressError):
         return 503, "not_sent", "stored_address_unreadable"
     except WebhookRefusedError as exc:
         return 422, "refused", exc.reason
     except WebhookSendError as exc:
         return 502, "failed", str(exc)
-    except TimeoutError:
-        return 502, "failed", "The chat service did not answer in time."
     return 200, "delivered", None
 
 

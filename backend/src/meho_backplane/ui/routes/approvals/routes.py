@@ -161,6 +161,7 @@ from meho_backplane.auth.approval_sign_in import (
 )
 from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block import is_principal_blocked
 from meho_backplane.auth.rbac import may_read_approvals
 from meho_backplane.connectors.linux.script_preview import ScriptPageOutOfRangeError
 from meho_backplane.db.engine import get_sessionmaker
@@ -203,6 +204,7 @@ from meho_backplane.operations.approval_queue import (
     SelfApprovalForbiddenError,
     UnauthorizedApprovalError,
     approve_request,
+    asker_agent_name,
     count_pending_since,
     get_decision_delegation,
     get_request,
@@ -1186,6 +1188,34 @@ async def _who_decides(
     return refusal_when_change_cannot_run(right, nobody), deciders, None
 
 
+async def _is_asker_blocked(approval: ApprovalRequest, tenant_id: uuid.UUID) -> bool:
+    """Whether the login that asked for a pending *approval* is blocked in *tenant_id*.
+
+    One cached read per modal open (:func:`is_principal_blocked`), checking
+    ``principal_sub`` and, for an agent or a hosted agent acting for a person,
+    its agent name (:func:`asker_agent_name`). Decided requests return
+    ``False`` without touching the block list.
+
+    A failed block-list read logs only the error class and request id and
+    shows nothing new in the window (approve and run still check fail-closed).
+    """
+    if approval.status != ApprovalRequestStatus.PENDING.value:
+        return False
+    try:
+        return await is_principal_blocked(
+            approval.principal_sub,
+            tenant_id,
+            agent_name=asker_agent_name(approval),
+        )
+    except Exception as exc:
+        log.warning(
+            "approval_modal_asker_block_check_failed",
+            request_id=str(approval.id),
+            error_type=type(exc).__name__,
+        )
+        return False
+
+
 async def _render_detail_modal(
     request: Request,
     session: UISessionContext,
@@ -1253,6 +1283,7 @@ async def _render_detail_modal(
         # The row is not in a database session: nothing is written.
         set_committed_value(approval, "proposed_effect", {})
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
+    asker_blocked = await _is_asker_blocked(approval, session.tenant_id)
     approve_needs_sign_in, sign_in_url = approve_sign_in_state(operator, approval, _APPROVALS_PATH)
     csrf_token = mint_csrf_token(str(session.session_id))
     operations = await operations_for(
@@ -1321,6 +1352,7 @@ async def _render_detail_modal(
         "approve_cannot_run": approve_cannot_run,
         # The person asked for this request themselves: they can withdraw it.
         "own_request": operator.sub == approval.principal_sub,
+        "asker_blocked": asker_blocked,
         "self_approval_blocked": self_approval_blocked,
         "self_approval_error": self_approval_error,
         "fresh_sign_in_error": fresh_sign_in_error,

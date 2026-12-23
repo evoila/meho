@@ -75,6 +75,9 @@ from meho_backplane.api.v1.agent_principals import (
 )
 from meho_backplane.api.v1.agent_runs import router as api_v1_agent_runs_router
 from meho_backplane.api.v1.agents import router as api_v1_agents_router
+from meho_backplane.api.v1.approval_chatops_channels import (
+    router as api_v1_approval_chatops_channels_router,
+)
 from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
@@ -379,10 +382,10 @@ def _assert_mcp_resource_uri_configured() -> None:
     """Fail loudly at startup when the MCP audience can't be resolved.
 
     The ``/mcp`` router is mounted unconditionally (no enable flag), so
-    a deploy that sets neither ``MCP_RESOURCE_URI`` nor ``BACKPLANE_URL``
-    leaves the resolved audience empty and **every** ``/mcp`` request
-    fails closed with a 401 — the MCP surface is dark with no signal
-    pointing at the cause (consumer dogfood signal #633). Per-request
+    a deploy that does not set ``BACKPLANE_URL`` leaves the resolved
+    audience empty and **every** ``/mcp`` request fails closed
+    with a 401 — the MCP surface is dark with no signal pointing at the
+    cause (consumer dogfood signal #633). Per-request
     fail-closed is correct security posture but a context-free 401 is a
     terrible operability posture: an operator following the published
     runbooks cannot tell the surface is misconfigured rather than down.
@@ -1247,8 +1250,7 @@ app.include_router(api_v1_retrieve_operation_picks_router)
 # G4.5-T3 (#1521) — federated vendor-document retrieval at
 # `POST /api/v1/search_docs` (the `meho-docs` add-on, Initiative #1518).
 # Operator role minimum; tenant-scoped via the forwarded operator JWT.
-# Enforces the mandatory binary product+version scope (422 fail-closed
-# under `corpus_require_filters`, default on), federates to the external
+# Enforces the mandatory collection scope (422 without one), federates to the external
 # corpus via the T2 client (`CorpusUnavailable` → 503, never an empty
 # 200), and binds the central audit row under the canonical op_id
 # `meho.docs.search` + `read` class via the `audit_op_id` /
@@ -1583,6 +1585,10 @@ app.include_router(api_v1_sensor_acknowledgements_router)
 app.include_router(api_v1_checks_dashboards_router)
 # Export a Dashboard and its Sensors to a file, and import it at another site.
 app.include_router(api_v1_checks_dashboard_files_router)
+# Chat channels for approval notices: /approvals/chatops-channels, for a person
+# with the tenant_admin role. Before the approvals router, so the fixed path
+# is never read as an /approvals/{request_id}.
+app.include_router(api_v1_approval_chatops_channels_router)
 # G11.2-T4/T5 (#817/#818) -- approval queue + surfacing channel.
 # GET /approvals (list pending), GET /approvals/{id} (inspect — T5 #818),
 # POST /approvals/{id}/approve (approve + re-dispatch via the ``_approved``

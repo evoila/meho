@@ -72,7 +72,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_AUDIENCE)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     get_settings.cache_clear()
     clear_jwks_cache()
     reset_block_cache()

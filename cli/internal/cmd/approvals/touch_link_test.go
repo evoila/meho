@@ -185,6 +185,23 @@ func runTouchApprove(t *testing.T, s *touchServer, opts decisionOpts, reason str
 	return touchRun{stdout.String(), stderr.String(), err, *signIns, srv.URL}
 }
 
+func TestTouchCardNamesTheCompositeOperation(t *testing.T) {
+	composite := "vmware.composite.folder.delete"
+	waiting := view(t, "dangerous", "pending", "")
+	waiting.ReviewerContext = &api.ReviewerContextView{ParentCompositeOpId: &composite}
+	s := &touchServer{
+		linkHT: http.StatusOK, linkBody: goodLink(),
+		reads: []api.ApprovalRequestView{waiting, view(t, "dangerous", "approved", "alice@example.com")},
+	}
+	run := runTouchApprove(t, s, decisionOpts{}, "")
+	if run.err != nil {
+		t.Fatalf("runDecision: %v\nstderr:\n%s", run.err, run.stderr)
+	}
+	if !strings.Contains(run.stderr, "Part of:      "+composite) {
+		t.Errorf("stderr does not name the composite operation:\n%s", run.stderr)
+	}
+}
+
 func TestTouchRequiredHandsOverAndNeverOpensTheSignIn(t *testing.T) {
 	for _, level := range []string{"dangerous", "destructive", ""} {
 		t.Run("level="+level, func(t *testing.T) {

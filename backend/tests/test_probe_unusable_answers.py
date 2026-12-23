@@ -340,7 +340,6 @@ def _prepare(
         lambda: SimpleNamespace(
             vault_addr=f"http://127.0.0.1:{stand_ins.http}",
             vault_namespace=None,
-            vault_timeout_seconds=3,
         ),
     )
     settings: dict[str, Any] = {

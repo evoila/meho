@@ -987,7 +987,8 @@ def test_a_good_touch_approves_and_is_recorded_ok(
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
 
     assert response.status_code == 302, response.text
-    assert response.headers["location"] == f"/ui/approvals/{touch.rid}/touch"
+    # Back to the approvals list with the request open, not to a page of its own.
+    assert response.headers["location"] == f"/ui/approvals?open={touch.rid}"
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() == {"result": "ok", "challenge_id": str(challenge.id)}
     touch.resume.assert_awaited_once()
@@ -1685,7 +1686,7 @@ def test_the_fresh_sign_in_of_your_own_change_of_rights_still_decides(
     assert "MEHO did not approve the request: your sign-in is too old for an approval." in (
         response.text
     )
-    assert "Keycloak confirmed your passkey touch." in response.text
+    assert "Your passkey touch was confirmed." in response.text
     assert "MEHO approved the request" not in response.text
     assert _request_status(touch.rid) == _PENDING
     touch.resume.assert_not_awaited()
@@ -1857,7 +1858,7 @@ def test_the_result_page_of_a_waiting_request_takes_nothing_from_the_address(que
     assert 'data-testid="approval-touch-outcome"' not in page
     assert 'data-testid="approval-touch-refused"' not in page
     assert "approved" not in page
-    assert "Keycloak confirmed your passkey touch." not in page
+    assert "Your passkey touch was confirmed." not in page
     assert "The passkey touch took too long." not in page
     assert "not-a-result" not in page
     assert _challenges() == []
@@ -1868,13 +1869,27 @@ def test_the_result_page_shows_the_stored_result_of_a_good_touch(
 ) -> None:
     touch = _Touch()
     challenge = touch.begin()
-    response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
-    page = _page(touch, urlparse(response.headers["location"]).query)
+    touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
+    page = _page(touch, "")
     assert 'data-testid="approval-touch-status">approved<' in page
-    assert "Keycloak confirmed your passkey touch." in page
+    assert "Your passkey touch was confirmed." in page
     assert "as before" not in page
     # A changed value in the address changes nothing.
     assert _page(touch, "?touch=expired&refused=401") == page
+
+
+def test_the_approvals_list_opens_the_window_of_the_named_request() -> None:
+    touch = _Touch()
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        opened = touch.client.get(f"/ui/approvals?open={touch.rid}")
+        plain = touch.client.get("/ui/approvals")
+        bad = touch.client.get("/ui/approvals?open=%3Cscript%3E")
+    assert opened.status_code == 200, opened.text
+    container = opened.text.split('<div id="meho-approvals-modal-container">')[1]
+    assert container.lstrip().startswith("<div")
+    assert f'hx-get="/ui/approvals/{touch.rid}"' in container.split("</div>")[0]
+    assert "approvals-open-request" not in plain.text
+    assert bad.status_code == 422
 
 
 def test_the_result_page_shows_the_stored_result_of_a_failed_touch(
@@ -1887,7 +1902,7 @@ def test_the_result_page_shows_the_stored_result_of_a_failed_touch(
     assert 'data-testid="approval-touch-status">approved<' in page
     assert "The sign-in did not reach the passkey touch level." in page
     assert "MEHO approved the request with your sign-in, as before." in page
-    assert "Keycloak confirmed your passkey touch." not in page
+    assert "Your passkey touch was confirmed." not in page
 
 
 def _second_operator(touch: _Touch) -> None:
@@ -1908,11 +1923,11 @@ def test_the_result_page_credits_the_touch_only_to_the_person_who_approved(
     touch = _Touch()
     challenge = touch.begin()
     touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
-    assert "Keycloak confirmed your passkey touch." in _page(touch, "")
+    assert "Your passkey touch was confirmed." in _page(touch, "")
     _second_operator(touch)
     page = _page(touch, "")
     assert 'data-testid="approval-touch-status">approved<' in page
-    assert "Keycloak confirmed the passkey touch of the approver." in page
+    assert "The passkey touch of the approver was confirmed." in page
     assert "your" not in _result_section(page)
 
 

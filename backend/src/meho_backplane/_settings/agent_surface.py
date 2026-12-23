@@ -166,23 +166,6 @@ class AgentSurfaceSettings(BaseModel):
     #: address does not count. Empty ("") allows the host of ``corpus_url``
     #: alone. Read via :func:`~meho_backplane.auth.corpus.corpus_allowed_hosts`.
     corpus_allowed_hosts: str = ""
-    #: Bound on the corpus HTTP request (connect / read / write), in
-    #: seconds. A slow corpus raises ``CorpusUnavailable`` rather than
-    #: blocking the event loop.
-    corpus_timeout_seconds: float = Field(default=10.0, gt=0)
-    #: Bound on the corpus **answer** request (connect / read / write), in
-    #: seconds (#3911). Separate from ``corpus_timeout_seconds`` because a
-    #: grounded answer runs retrieval plus one or more model calls on the
-    #: backend: a collection that opts in to the backend's answer endpoint
-    #: (``backend.ref["answer"] == "upstream"``) would time out at the 10 s
-    #: search bound. Keep it below any proxy read timeout in front of the
-    #: corpus, so the backplane gives up first and maps it to a typed 503.
-    corpus_answer_timeout_seconds: float = Field(default=60.0, gt=0)
-    #: Whether the ``search_docs`` route (T3, #1521) must reject a query
-    #: that carries no product/version filter (REQUIRE_FILTERS). Default
-    #: ``True`` — fail-closed scope discipline. Consumed by T3, not by the
-    #: transport in this Task.
-    corpus_require_filters: bool = True
     #: Keep the words of a search question (#3915, #4750). Off by default:
     #: MEHO keeps only a SHA-256 hash of the question, because the words
     #: can show what someone was working on. When true, the record of a
@@ -344,15 +327,6 @@ def agent_surface_env() -> dict[str, Any]:
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
         corpus_service_token=SecretStr(os.environ.get("CORPUS_SERVICE_TOKEN", "").strip()),
         corpus_allowed_hosts=os.environ.get("CORPUS_ALLOWED_HOSTS", "").strip(),
-        corpus_timeout_seconds=float(
-            os.environ.get("CORPUS_TIMEOUT_SECONDS", "10.0"),
-        ),
-        corpus_answer_timeout_seconds=float(
-            os.environ.get("CORPUS_ANSWER_TIMEOUT_SECONDS", "60.0"),
-        ),
-        corpus_require_filters=parse_bool_env(
-            os.environ.get("CORPUS_REQUIRE_FILTERS", "true"),
-        ),
         keep_search_question_text=parse_bool_env(
             os.environ.get("KEEP_SEARCH_QUESTION_TEXT"),
         ),

@@ -3,8 +3,8 @@
 
 """The credential card on a target's page: show it, and store a credential.
 
-``GET /ui/connectors/{name}/credential`` returns the card. The target page
-loads it when it opens. ``POST /ui/connectors/{name}/credential`` stores the
+``GET /ui/connectors/target/{name}/credential`` returns the card. The target page
+loads it when it opens. ``POST /ui/connectors/target/{name}/credential`` stores the
 credential the person typed.
 
 While a submitted write waits for approval, the card asks again every few
@@ -79,11 +79,12 @@ _MAX_NAME_LENGTH: Final[int] = 200
 #: How often a waiting card asks again.
 _POLL_SECONDS: Final[int] = 5
 _GUIDE_URL: Final[str] = (
-    "https://evoila.github.io/meho/guides/targets-and-secrets/#store-the-credential-through-meho"
+    "https://evoila.github.io/meho/latest/guides/targets-and-secrets/"
+    "#store-the-credential-through-meho"
 )
 #: The section "Google Secret Manager (`credentialBackend: gsm`)" of the same guide.
 _GSM_GUIDE_URL: Final[str] = (
-    "https://evoila.github.io/meho/guides/targets-and-secrets/"
+    "https://evoila.github.io/meho/latest/guides/targets-and-secrets/"
     "#google-secret-manager-credentialbackend-gsm"
 )
 
@@ -275,7 +276,7 @@ def build_credential_router() -> APIRouter:
         session_ctx: UISessionContext = _require_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> Response:
-        """``GET /ui/connectors/{name}/credential``.
+        """``GET /ui/connectors/target/{name}/credential``.
 
         With ``approval``, the card follows that approval request. With
         ``seen`` too, an unchanged state that still waits answers 204.
@@ -298,18 +299,18 @@ def build_credential_router() -> APIRouter:
         session_ctx: UISessionContext = _require_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> HTMLResponse:
-        """``POST /ui/connectors/{name}/credential``."""
+        """``POST /ui/connectors/target/{name}/credential``."""
         return await _store_credential(request, session_ctx, db_session, name)
 
     router.add_api_route(
-        "/ui/connectors/{name}/credential",
+        "/ui/connectors/target/{name}/credential",
         _card_handler,
         methods=["GET"],
         name="ui_connectors_credential_card",
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}/credential",
+        "/ui/connectors/target/{name}/credential",
         _store_handler,
         methods=["POST"],
         name="ui_connectors_credential_store",

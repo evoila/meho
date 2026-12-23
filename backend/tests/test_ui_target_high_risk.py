@@ -174,7 +174,9 @@ def _click(
     """Send the form of one button; *shown* is the id of the target the window shows."""
     if shown is not None:
         data["target_id"] = str(shown)
-    return client.post(f"/ui/connectors/{name}/high-risk/{action}", data=data, headers=headers)
+    return client.post(
+        f"/ui/connectors/target/{name}/high-risk/{action}", data=data, headers=headers
+    )
 
 
 def _approve(client: TestClient, headers: dict[str, str], request_id: uuid.UUID) -> Any:
@@ -198,8 +200,8 @@ async def test_the_edit_window_shows_the_button_that_fits_the_mark(client: TestC
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         await _sign_in(client, key, sub="admin-a")
-        plain = client.get("/ui/connectors/plain-box/edit")
-        marked = client.get("/ui/connectors/marked-box/edit")
+        plain = client.get("/ui/connectors/target/plain-box/edit")
+        marked = client.get("/ui/connectors/target/marked-box/edit")
 
     assert plain.status_code == 200, plain.text
     assert "Mark as high risk" in plain.text
@@ -394,7 +396,7 @@ async def test_the_link_loads_the_approval_request_into_the_dialog_of_the_page(
         loads = re.search(r'hx-get="([^"]+)"', link.group(0))
         into = re.search(r'hx-target="#([^"]+)"', link.group(0))
         assert loads is not None and into is not None, link.group(0)
-        page = client.get(f"/ui/connectors/{row.name}")
+        page = client.get(f"/ui/connectors/target/{row.name}")
         dialog = client.get(loads.group(1), headers={"HX-Request": "true"})
 
     assert loads.group(1) == f"/ui/approvals/{request.id}"

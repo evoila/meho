@@ -599,7 +599,7 @@ class KubernetesConnector(Connector):
         ``operator`` is the request-scoped operator when the fingerprint
         runs from an authenticated probe route (the REST
         ``POST /api/v1/targets/{name}/probe`` route and the UI
-        ``POST /ui/connectors/{name}/probe`` re-probe button both lift
+        ``POST /ui/connectors/target/{name}/probe`` re-probe button both lift
         an :class:`~meho_backplane.auth.operator.Operator` from the
         chassis JWT chain and pass it here). Forwarding the operator
         means the underlying :class:`KubeconfigLoader` reads the

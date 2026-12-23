@@ -82,16 +82,6 @@ class RuntimeSettings(BaseModel):
         (``anthropic:claude-sonnet-5-5``), never a moving ``-latest`` tag,
         so a model swap is a deliberate config push. Set via
         ``AGENT_DEFAULT_MODEL``.
-    agent_max_output_tokens:
-        Most output tokens the agent asks the model for in one answer
-        (``max_tokens`` on each request). Output tokens are the text the
-        model writes back. Used by the two Anthropic agent builders only;
-        the Bedrock and OpenAI-compatible backends keep their model's own
-        default. Default 4096, the value MEHO has always sent. Range
-        [1, 128000]; a value outside it stops the start. A higher value
-        costs more and can make one answer take much longer; above about
-        21,000 the request is sent as a stream. Set via
-        ``AGENT_MAX_OUTPUT_TOKENS``.
     agent_model_backend:
         Which model server MEHO's own agent runs use: hosted runs,
         scheduled runs, event-triggered runs, agents started by an
@@ -125,26 +115,6 @@ class RuntimeSettings(BaseModel):
         ``-v1:0`` suffix (e.g. ``us.anthropic.claude-sonnet-4-5-v1:0``),
         never an alias — same posture as :attr:`agent_default_model`.
         Set via ``BEDROCK_DEFAULT_MODEL``.
-    agent_sync_timeout_seconds:
-        Server-side timeout for a *synchronous* agent invocation
-        (G11.1-T4 #811). A sync ``POST /api/v1/agents/{name}/run`` blocks
-        up to this many seconds; a run still executing at the deadline
-        converts to async — the call returns the run handle, the loop keeps
-        running in the background, and the operator polls. Bounds how long
-        the surface holds an HTTP connection open for a short interactive
-        run before degrading to the pollable shape. Set via
-        ``AGENT_SYNC_TIMEOUT_SECONDS``.
-    agent_approval_wait_timeout_seconds:
-        Overall wall-clock cap on the agent runtime's wait for a
-        ``requires_approval`` operation's decision broadcast event
-        (G11.1-T9 #1117). When an in-loop ``call_operation`` returns
-        ``awaiting_approval``, the wrapped tool subscribes to
-        ``approval.{approved,rejected}`` on the per-tenant Valkey stream
-        and blocks until the decision arrives, this cap elapses, or the
-        run is cancelled. Default 1800s = 30 minutes: long enough for
-        human review across timezone-distant teams without tying up an
-        agent loop indefinitely on a forgotten request. Set via
-        ``AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS``.
     openai_api_key:
         Bearer token the OpenAI-compatible backend builder
         (G11.5-T3 #1077) authenticates with. Empty (the default) is
@@ -183,16 +153,6 @@ class RuntimeSettings(BaseModel):
         Same posture as ``agent_default_model``: a full id,
         never a moving alias, so model swaps are deliberate config
         pushes. Set via ``OPENAI_DEFAULT_MODEL``.
-    agent_budget_degrade_threshold:
-        Fraction of a per-identity budget window's limit at which the
-        graceful-degradation policy (G11.5-T6 #1080) downgrades the
-        resolved tier one step before the model is built. Default
-        ``0.8`` per Initiative #806 ("at 80% drop to a cheaper tier; at
-        100% refuse"). Set via ``AGENT_BUDGET_DEGRADE_THRESHOLD``. The
-        downgrade ladder is INVESTIGATE → SUMMARIZE → TRIAGE; TRIAGE
-        cannot downgrade further (it is the cheapest tier) and is
-        allowed to run until the hard cap fires. Values outside
-        ``[0, 1)`` are rejected.
     agent_runs_disabled_global:
         Global kill switch (G11.5-T6 #1080). When ``true``, every agent
         run is refused before any model is resolved or any DB row is
@@ -357,11 +317,6 @@ class RuntimeSettings(BaseModel):
     # not override it (full id in config, not a moving ``-latest`` tag).
     anthropic_api_key: SecretStr = SecretStr("")
     agent_default_model: str = Field(default="anthropic:claude-sonnet-5-5", min_length=1)
-    # #3997 -- output-token limit for each Anthropic agent request. Since
-    # pydantic-ai 2.52 an unset ``max_tokens`` means the model's maximum
-    # (128,000 for claude-sonnet-5-5), sent as a stream, so the builders
-    # always send this value. 4096 keeps requests as they were before.
-    agent_max_output_tokens: int = Field(default=4096, ge=1, le=128_000)
     # #5850 -- which backend MEHO's own agent runs use. Every risk level
     # goes to this one backend; there is no fallback to another one.
     agent_model_backend: str = "anthropic"
@@ -383,23 +338,6 @@ class RuntimeSettings(BaseModel):
         default="us.anthropic.claude-sonnet-4-5-v1:0",
         min_length=1,
     )
-    # G11.1-T4 #811 — server-side timeout for a *synchronous* agent run.
-    # A sync ``POST /api/v1/agents/{name}/run`` blocks up to this many
-    # seconds; a run still going at the deadline converts to async (the
-    # call returns the run handle, the loop keeps running, the operator
-    # polls). Bounds how long the surface holds an HTTP connection open
-    # for a short interactive run before degrading to the pollable shape.
-    agent_sync_timeout_seconds: float = Field(default=30.0, gt=0)
-    # G11.1-T9 #1117 — overall wall-clock cap on the agent runtime's wait
-    # for a ``requires_approval`` operation's decision broadcast event.
-    # When an in-loop ``call_operation`` returns ``awaiting_approval``, the
-    # wrapped tool subscribes to ``approval.{approved,rejected}`` on the
-    # per-tenant Valkey stream and blocks until the decision arrives, this
-    # cap elapses, or the run is cancelled. Default 1800s = 30 minutes:
-    # long enough for human review across timezone-distant teams without
-    # tying up an agent loop indefinitely on a forgotten request. Set via
-    # ``AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS``.
-    agent_approval_wait_timeout_seconds: float = Field(default=1800.0, gt=0)
     # G11.5-T3 #1077 — OpenAI-compatible backend configuration for the
     # agent runtime's multi-provider resolver. Sources the credentials
     # the settings-driven default OpenAI backend builder consumes; tenants
@@ -411,18 +349,6 @@ class RuntimeSettings(BaseModel):
     openai_api_key: SecretStr = SecretStr("")
     openai_base_url: str = ""
     openai_default_model: str = Field(default="openai:gpt-4o-mini", min_length=1)
-    # G11.5-T6 #1080 — pre-execution budget enforcement knobs. The
-    # threshold is the fraction of a window's limit at which the
-    # graceful-degradation policy fires: at or above this ratio the
-    # runtime downgrades the resolved tier one step (INVESTIGATE →
-    # SUMMARIZE → TRIAGE) before resolving, so a high-cost backend
-    # stops getting picked while there is still some headroom. Default
-    # 0.8 mirrors the Initiative #806 acceptance criteria ("at 80% drop
-    # to a cheaper tier; at 100% refuse"). Set via
-    # ``AGENT_BUDGET_DEGRADE_THRESHOLD``; values outside [0, 1) are
-    # rejected (0 = always-degrade, useless; ≥1 = never-degrade, defeats
-    # the point — use the global kill switch for "no agent runs" instead).
-    agent_budget_degrade_threshold: float = Field(default=0.8, ge=0, lt=1)
     # G11.5-T6 #1080 — global kill switch. When ``true``, every
     # ``AgentInvoker.run`` / ``run_scheduled`` / ``stream_events`` call
     # is refused before any model is resolved or any DB row is created,
@@ -473,7 +399,7 @@ class RuntimeSettings(BaseModel):
     # diagnose-only agent run via ``AgentInvoker.run_scheduled`` against the
     # tenant's enabled definition whose name matches ``checks_investigator_agent``
     # (opt-in: absent/disabled ⇒ the wiring logs and skips). A deep investigation
-    # routinely outlives ``agent_sync_timeout_seconds`` (converts to async), so
+    # routinely outlives ``agent.limits.SYNC_TIMEOUT_SECONDS`` (converts to async), so
     # ``checks_investigation_poll_timeout_seconds`` bounds the background poll that
     # waits for the terminal finding before the memory write-back. Set via
     # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
@@ -717,29 +643,17 @@ def runtime_env() -> dict[str, Any]:
             "AGENT_DEFAULT_MODEL",
             "anthropic:claude-sonnet-5-5",
         ),
-        agent_max_output_tokens=int(
-            os.environ.get("AGENT_MAX_OUTPUT_TOKENS", "4096"),
-        ),
         agent_model_backend=os.environ.get("AGENT_MODEL_BACKEND", "anthropic").strip().lower(),
         bedrock_region=os.environ.get("BEDROCK_REGION", "").strip(),
         bedrock_default_model=os.environ.get(
             "BEDROCK_DEFAULT_MODEL",
             "us.anthropic.claude-sonnet-4-5-v1:0",
         ),
-        agent_sync_timeout_seconds=float(
-            os.environ.get("AGENT_SYNC_TIMEOUT_SECONDS", "30.0"),
-        ),
-        agent_approval_wait_timeout_seconds=float(
-            os.environ.get("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "1800.0"),
-        ),
         openai_api_key=SecretStr(os.environ.get("OPENAI_API_KEY", "").strip()),
         openai_base_url=os.environ.get("OPENAI_BASE_URL", "").strip(),
         openai_default_model=os.environ.get(
             "OPENAI_DEFAULT_MODEL",
             "openai:gpt-4o-mini",
-        ),
-        agent_budget_degrade_threshold=float(
-            os.environ.get("AGENT_BUDGET_DEGRADE_THRESHOLD", "0.8"),
         ),
         agent_runs_disabled_global=parse_bool_env(
             os.environ.get("AGENT_RUNS_DISABLED_GLOBAL"),

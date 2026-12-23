@@ -245,7 +245,12 @@ interactive controls for larger multi-target estates and visual drift:
   ignoring heartbeat-only `last_seen` bumps), and **removed** (red dashed ghost)
   nodes and edges. A ghost is a faded copy of a removed node or edge, so you can
   see what is gone. Active `?kind=` and `?q=` filters apply to removed ghost
-  nodes as well.
+  nodes as well. The numbers in the banner count every changed node and edge
+  that matches the filters, also those the map does not draw. A note in the
+  banner tells you when the numbers are not complete: **(window capped)** means
+  too many changes, so pick a shorter window; **(starts before kept history)**
+  means MEHO no longer keeps history that old. **(not all removed drawn)** means
+  the numbers are right, but the map shows only the newest removed ones.
 
 ## Getting resources into the graph
 

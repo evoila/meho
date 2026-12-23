@@ -52,7 +52,7 @@ The v0.2 op surface (Initiative
 | harbor-repositories | `meho harbor repository info <project> <repo>` | `harbor.repository.info` | Repository detail |
 | harbor-artifacts | `meho harbor artifact list <project> <repo>` | `harbor.artifact.list` | Artifacts (tags + digests + SBOM/sig status) |
 | harbor-artifacts | `meho harbor artifact info <project> <repo> <ref>` | `harbor.artifact.info` | Full artifact metadata |
-| harbor-robots | `meho harbor robot list` | `harbor.robot.list` | System-level robots (no secret returned) |
+| harbor-robots | `meho harbor robot list` | `harbor.robot.list` | System-level robots, or the robots of one project with `--project` (no secret returned) |
 | robot | `meho harbor robot create …` | `harbor.robot.create` | Mint a project-scoped robot credential (`dangerous`, waits for approval) |
 | robot | `meho harbor robot delete …` | `harbor.robot.delete` | Delete a robot account (`destructive`, waits for approval) |
 
@@ -263,10 +263,10 @@ Neither command above prints these fields. `meho approvals approve`
 prints the state of the approval request and how the run ended.
 `meho approvals result` prints the status of the run and its audit id:
 the approval request keeps no copy of the answer of a run that makes a
-credential. Do not look for the robot in `meho harbor robot list`: it
-lists system-level robots only, and this robot is a project robot. To
-find the robot later, use Harbor's own web interface: the Robot Accounts
-page of the project. The secret is at the Vault place in
+credential. To find the robot and its id later, list the robots of the
+project: `meho harbor robot list --project myproject --target prod-harbor`.
+Without `--project` the command lists system-level robots only, and this
+robot is a project robot. The secret is at the Vault place in
 `--vault-target`. The machine that uses the robot (for example a CI/CD
 job) reads it from there.
 
@@ -278,9 +278,9 @@ The secret also does **not** appear in:
 ### Delete a robot
 
 ```bash
-# --id = the numeric id of the project robot. It is a field of the
-# answer of harbor.robot.create. 'meho harbor robot list' lists
-# system-level robots only, so it does not show this id.
+# --id = the numeric id of the project robot. Find it in the id column:
+meho harbor robot list --project myproject --target prod-harbor
+
 meho harbor robot delete \
   --project myproject \
   --id 42 \
@@ -290,7 +290,10 @@ meho harbor robot delete \
 ### List robots (audit)
 
 ```bash
+# System-level robots:
 meho harbor robot list --target prod-harbor
+# The robots of one project:
+meho harbor robot list --project myproject --target prod-harbor
 # Shows id, name, enabled status, and expiry timestamp.
 # Never returns the secret.
 
@@ -364,6 +367,12 @@ Dispatches `harbor.robot.list`. Renders `id`, `name`, `enabled`,
 and `expires_at` (Unix timestamp; `-1` = never). **Never returns the
 robot secret** — Harbor's list endpoint does not include it.
 
+Without `--project` it lists the system-level robots. With
+`--project <name>` it lists the robots of that project. The command first
+reads the project by its name (`harbor.project.info`), because Harbor
+filters robots only by the project's id. A project that does not exist
+gives an error, not an empty list.
+
 ### `meho harbor robot create`
 
 Dispatches `harbor.robot.create` (typed op). Required flags:
@@ -376,9 +385,8 @@ it. MEHO writes the new secret to the Vault place in `--vault-target`.
 The answer of the operation has the robot `id` and `name` and the stored
 place (`stored_to`), never the secret. `meho approvals approve` and
 `meho approvals result` print how the run ended, not these fields.
-`meho harbor robot list` lists system-level robots only, so it does not
-show this robot. To find the robot later, use the Robot Accounts page of
-the project in Harbor's own web interface. The machine that uses the
+To find the robot and its id later, use
+`meho harbor robot list --project <name>`. The machine that uses the
 robot reads the secret from that Vault place.
 
 ### `meho harbor robot delete`

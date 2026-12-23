@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``POST /ui/connectors/{name}/probe`` -- tenant_admin re-probe action.
+"""``POST /ui/connectors/target/{name}/probe`` -- tenant_admin re-probe action.
 
 Initiative #340 (G10.3 Connectors + Targets UI), Task #873 (T1) work
 item #6. The re-probe button on the detail page (fingerprint card)
@@ -83,6 +83,7 @@ from meho_backplane.connectors._shared.fingerprint import (
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
@@ -170,6 +171,10 @@ async def _probe(
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
         raise
+    except TargetSecretUnconfiguredError:
+        if not any(f.fault == "store_error" for f in failed_reads):
+            raise
+        failed = CaughtSecretReadError(failed_reads[-1])
     except Exception as exc:
         if not failed_reads:
             raise
@@ -243,7 +248,11 @@ async def _do_probe(
             message=str(check_detail["message"]),
             status_code=422,
         )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.
         detail = target_secret_error_detail(secret_exc, tenant_id=session_ctx.tenant_id)
@@ -255,10 +264,15 @@ async def _do_probe(
             error_code=detail["error"],
             secret_ref=detail.get("secret_ref"),
         )
+        title = (
+            "This target has no login"
+            if isinstance(secret_exc, TargetSecretUnconfiguredError)
+            else "MEHO cannot read the target's secret"
+        )
         return _render_alert(
             request,
             target_name=target.name,
-            title="MEHO cannot read the target's secret",
+            title=title,
             message=str(detail["message"]),
             status_code=422,
         )
@@ -300,7 +314,7 @@ async def _do_probe(
 def build_probe_router() -> APIRouter:
     """Construct the re-probe :class:`APIRouter`.
 
-    Registers the single ``POST /ui/connectors/{name}/probe`` route.
+    Registers the single ``POST /ui/connectors/target/{name}/probe`` route.
     The chassis :class:`~meho_backplane.ui.csrf.CSRFMiddleware`
     enforces the double-submit cookie chain on every state-changing
     UI verb; the template's ``hx-headers`` directive (set on the
@@ -316,7 +330,7 @@ def build_probe_router() -> APIRouter:
         db_session: AsyncSession = _get_session_dep,
         operator: Operator = _require_admin_operator_dep,
     ) -> HTMLResponse:
-        """``POST /ui/connectors/{name}/probe``."""
+        """``POST /ui/connectors/target/{name}/probe``."""
         if not name or len(name) > 200:
             raise HTTPException(status_code=404, detail=f"target {name!r} not found")
         return await _do_probe(
@@ -328,7 +342,7 @@ def build_probe_router() -> APIRouter:
         )
 
     router.add_api_route(
-        "/ui/connectors/{name}/probe",
+        "/ui/connectors/target/{name}/probe",
         _handler,
         methods=["POST"],
         name="ui_connectors_reprobe",

@@ -94,7 +94,7 @@ The tool descriptions are load-bearing agent UX (`search_knowledge` is one of th
 | `meho kb search <query> [--limit N] [--json]` | `POST /api/v1/retrieve` (`source="kb"` pinned) | `operator` |
 | `meho kb list [--filter P] [--limit N] [--offset N] [--json]` | `GET /api/v1/kb` | `operator` |
 | `meho kb show <slug> [--json]` | `GET /api/v1/kb/{slug}` | `operator` |
-| `meho kb add <slug> --body @file\|@-\|<text> [--metadata k=v,...] [--json]` | `POST /api/v1/kb` | `tenant_admin` |
+| `meho kb add <slug> --body @file\|@-\|<text> [--metadata k=v,...] [--tag T] [--json]` | `POST /api/v1/kb` | `tenant_admin` |
 | `meho kb delete <slug> [--confirm] [--json]` | `DELETE /api/v1/kb/{slug}` | `tenant_admin` |
 
 `meho kb search` exists as an operator convenience; the agent reaches the same data via the `search_knowledge` meta-tool (CLI `list` / `show` are not MCP tools — the agent reaches `list` via a broad `search_knowledge`, and `show` is implicit once it picks a hit).

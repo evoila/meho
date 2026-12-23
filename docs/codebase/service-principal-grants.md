@@ -82,26 +82,25 @@ the `user` default and left this whole gate — and any standing grants —
 silently inert. `_extract_principal_kind` therefore infers `service` for
 the **absent-claim** case on either of two positive markers:
 
-1. **Username-prefix marker (#3178).** The token's username claim (default
-   `preferred_username`, `JWT_SERVICE_ACCOUNT_USERNAME_CLAIM`) bears
-   Keycloak's reserved `service-account-<clientId>` prefix (default
-   `service-account-`, `JWT_SERVICE_ACCOUNT_USERNAME_PREFIX`).
+1. **Username-prefix marker (#3178).** The token's `preferred_username` claim bears
+   Keycloak's reserved `service-account-<clientId>` prefix.
 2. **Token-shape marker (security review S11, `_is_client_credentials_token`).**
    Independent of the username mapper: the token carries a client-identity
-   claim (`azp` or the RFC 9068 `client_id`) and **none** of the
-   interactive-session claims (`auth_time` / `session_state` / `sid`) that
-   Keycloak stamps on an authorization-code / direct-grant token. This
-   backstops marker 1 for a realm that clears the prefix
-   (`JWT_SERVICE_ACCOUNT_USERNAME_PREFIX=""`) or omits/renames the
+   claim (`azp` or the RFC 9068 `client_id`) and no positive whole-number
+   `auth_time` (the time a person signed in). A session id (`sid` or
+   `session_state`) alone does not make a person: a machine sign-in can
+   carry one too. Keycloak puts `auth_time` in every token of a person
+   through its `basic` scope, which also gives `sub`. This
+   backstops marker 1 for a realm that omits/renames the
    `preferred_username` mapper — the config-dependent fail-open S11 closed
    (a false negative on marker 1 alone would have let a client-credentials
    principal auto-execute a mutating `caution`/`dangerous` op).
 
 Fail-closed for the policy path: only a positive marker *upgrades*; any
-unrecognised shape stays `user`, and an interactive human token (which
-always carries a session claim) is never upgraded, so a person keeps
-the person rule. As a residual-drift signal, `_non_agent_verdict`
-emits a WARN (`policy_gate_grant_holder_classified_non_service`) whenever a
+unrecognised shape stays `user`, and a person's token (which always
+carries `auth_time`) is never upgraded, so a person keeps the person
+rule. As a residual-drift signal, `_non_agent_verdict` emits a WARN
+(`policy_gate_grant_holder_classified_non_service`) whenever a
 **parking** non-service principal still holds ≥1 live grant.
 
 **"Mutating" is grounded in existing descriptor fields** (no new column,

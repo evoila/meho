@@ -204,7 +204,9 @@ sign-in for that request. It hands the approve over to the console:
    console works.
 3. On the touch page, check that it shows the same match code. Type a
    reason there if you want one (`--reason` is not sent with the link),
-   then click **Touch to approve** and touch your passkey.
+   then click **Touch to approve**. The device asks for your passkey on
+   that page, and the page shows how the approve went. This needs a
+   [passkey on your MEHO account page](#add-your-passkey).
 4. The command asks MEHO every 3 seconds and prints how the request
    ended, the same way as any approve. It waits at most until the link
    has ended (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`, 120 seconds by
@@ -235,19 +237,36 @@ operations keeps the sign-in.
 
 An admin can turn on a passkey touch for the approvals that matter most.
 You then touch your passkey (Face ID, Touch ID, a fingerprint, Windows
-Hello or a security key) right before you approve. The touch names the
-one request you approve. Keycloak checks the touch. MEHO stores no
-passkeys.
+Hello or a security key) to approve, right on the approvals page. The
+touch names the one request you approve. MEHO checks the touch. It
+stores only the public part of your passkey.
 
 !!! note "Recorded or required"
 
     With `observe` the touch is **recorded, not required**. The sign-in
-    check decides, as it does without the touch. A failed or skipped
-    touch never blocks the approval: the audit row says what happened.
+    check decides, as it does without the touch. You can always approve
+    without a touch (**Other ways to approve**): the audit row says what
+    happened.
     With `required` the touch decides: a `dangerous` or `destructive`
     request, a change of rights, a standing grant change and a run
     approval list with a `dangerous` operation go through only with a
     good touch made for them.
+
+### Add your passkey
+
+Do this once per device, unless your devices share passkeys through the
+same Apple or Google account:
+
+1. On the device, open your MEHO account page,
+   `https://<meho-host>/ui/account`.
+2. Under **Approval passkeys**, type a name for the device and click
+   **Add passkey**. Confirm on the device.
+
+This passkey is for approvals. It is not the passkey you
+[sign in with](phone-and-laptop.md#sign-in-with-a-passkey): that one is
+in Keycloak. Without a passkey on this page, the touch still works, but
+it goes through the sign-in page (see
+[Without a passkey on your MEHO account page](#without-a-passkey-on-your-meho-account-page)).
 
 ### Which approvals ask for it
 
@@ -290,26 +309,16 @@ These approvals do not ask for a touch:
 
 ### Approve in the console
 
-1. Open the request on the approvals page and click **Approve**. The
-   confirm step says "You will confirm with your passkey. The next step
-   shows the match code." Type your reason and confirm.
-2. The touch card opens. It shows the request: operation, connector,
-   target, risk level and who asked. It also shows a 6-character
-   **match code**. The match code names this request. It is good for
-   120 seconds by default.
-3. Check that the card shows the request you mean. The card also says
-   what approving does: most requests run at once.
-4. Click **Touch to approve**. Keycloak's sign-in page opens and asks
-   for your passkey. Touch it on your device.
-5. You come back to a result page. It shows where the request is now,
-   and one sentence about the touch, for example "Keycloak confirmed
-   your passkey touch."
+1. Open the request on the approvals page. Check that it is the one you
+   mean. Type a reason if you want one.
+2. Click **Approve**. Your device asks for your passkey right there.
+   Most requests run at once after the touch.
+3. The window shows the result. You stay on the approvals page.
 
-If you cancel on the sign-in page, MEHO approves with the sign-in check,
-and the audit row says the touch did not finish. With `required`, a
-cancel or a failed touch approves nothing: click **Approve** again. If the match code has
-run out when you click **Touch to approve**, the card comes back with a
-new match code. Check it and click again.
+If you cancel, or the touch fails, MEHO does not approve. If the request
+changed after you opened it, MEHO says so and asks for no passkey: open
+it again and check it. When an earlier step of the same change ticket
+still waits, the window asks you to confirm that first.
 
 **On your phone.** Open the console on the phone and approve there, as
 above: the phone's passkey does the touch. A tap on the notification
@@ -323,16 +332,24 @@ With `observe` the command line runs no touch. To approve with a touch,
 open the request in the console on any device where you are signed in:
 `https://<meho-host>/ui/approvals`. A phone works best.
 
-### Without a passkey
+### Without a passkey on your MEHO account page
 
-With `observe`, the touch card has a part for this. Use **Approve
-without a passkey**: it is the normal approve, and the sign-in check
-decides. The audit row then has no touch. With `required` the card has
-no such button: add a passkey first, or ask another person to approve.
+**Approve** then goes on to a card with the request and a 6-character
+**match code**, good for 120 seconds by default. **Touch to approve**
+opens the sign-in page, which asks for the passkey you sign in with.
+After a good touch you are back on the approvals page, with the request
+open. The same card opens in a browser that cannot ask for a passkey.
 
-To add a passkey, open your account page,
-`https://<meho-host>/auth/realms/meho/account`, and follow
-[Add a passkey, once per device](phone-and-laptop.md#add-a-passkey-once-per-device).
+With `observe`, a cancel on the sign-in page still approves, with the
+sign-in check, and the audit row says the touch did not finish. The card
+also has **Approve without a passkey**: it is the normal approve, and the
+audit row then has no touch. If you do have a passkey on your account
+page, **Other ways to approve** in the approval window opens this card.
+With `required` there is no way around the touch: add a passkey first,
+or ask another person to approve.
+
+These touches still go through the sign-in page, also with a passkey on
+your account page: a run approval list, and a standing grant change.
 
 ### What the touch proves, and what it does not
 
@@ -358,7 +375,8 @@ The touch does not prove:
 
 With `required`, the `approval.decision` row of an approve records the
 touch as the proof: its `approval_auth` block has the method
-`passkey_touch`, a `presence` part (what Keycloak said about the touch)
+`passkey_touch`, a `presence` part (which passkey was touched, or what
+Keycloak said about a touch on the sign-in page)
 and a `binding` part (the hash the touch was bound to, the request ids
 and the touch's `challenge_id`). A grant change keeps the same parts in
 `grant_touch` on its own audit row. There the touch is bound to the
@@ -385,8 +403,9 @@ its login flow. On your own Keycloak (26.4 or newer),
 `meho admin keycloak bootstrap-clients` makes them, or you add them by
 hand. See [The passkey touch level](../install/keycloak-realm.md#the-passkey-touch-level)
 and [On your own Keycloak](../install/keycloak-realm.md#on-your-own-keycloak).
-People need a passkey on their devices too
-(see [Sign in with a passkey](phone-and-laptop.md#sign-in-with-a-passkey)).
+Each person also [adds a passkey](#add-your-passkey) on the MEHO account
+page. For that, `BACKPLANE_URL` must be the `https` address of the
+console.
 
 **2. Set the switch.** Set `APPROVAL_PRESENCE_TOUCH` with `extraEnv` in
 your chart values, then restart MEHO:

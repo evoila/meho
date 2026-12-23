@@ -609,7 +609,7 @@ uses:
   `require_operator` dependency lifts the chassis-validated operator
   and the handler forwards it via
   `cls().fingerprint(target, operator=operator)`.
-- **UI re-probe route** (`POST /ui/connectors/{name}/probe`) —
+- **UI re-probe route** (`POST /ui/connectors/target/{name}/probe`) —
   `resolve_operator_or_403` lifts an operator gated on
   `TENANT_ADMIN`, and the handler forwards it identically.
 - **Dispatch path** (`POST /api/v1/operations/call`) — the dispatcher

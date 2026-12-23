@@ -327,7 +327,12 @@ func uploadOne(ctx context.Context, authed *api.AuthedClient, p preparedSession)
 		return nil, nil, fmt.Errorf("upload: %v", err)
 	}
 	if resp.StatusCode() != http.StatusOK || resp.JSON200 == nil {
-		return nil, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode(), decodeDetail(resp.Body))
+		detail := decodeDetail(resp.Body)
+		refused := output.InsufficientRole(detail).WithRefusal(resp.StatusCode(), string(resp.Body))
+		if refused.Message != "" {
+			detail += ": " + refused.Message
+		}
+		return nil, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode(), detail)
 	}
 	return resp.JSON200, resp.Body, nil
 }

@@ -734,7 +734,7 @@ persisted definition (T2 `AgentDefinitionService`), and the durable run row
   durable `agent_run` row (`create_run` → `start_run`, committed before the
   loop starts so the run is pollable immediately), and launches the loop as
   a background `asyncio.Task` anchored in the invoker's **run store**. Sync
-  awaits the run up to `agent_sync_timeout_seconds`; on timeout the loop
+  awaits the run up to `limits.SYNC_TIMEOUT_SECONDS` (30 s); on timeout the loop
   keeps running and the call returns the still-running handle with
   `converted_to_async=True`. Async returns the handle immediately.
 - **`poll(operator, run_id) -> AgentRunStatusView`** — reads the durable
@@ -1018,46 +1018,37 @@ Callers probe the refusal on the run outcome object
 
 ### Server-side sync timeout
 
-`agent_sync_timeout_seconds` (settings; default 30s, `AGENT_SYNC_TIMEOUT_SECONDS`)
+`SYNC_TIMEOUT_SECONDS` (30 s, fixed in `agent/limits.py`)
 bounds how long a sync run holds the HTTP connection. `run` awaits
 `asyncio.wait_for(asyncio.shield(task), timeout)` — the shield means the
 timeout abandons the *wait*, not the run, so a long run degrades to a
 pollable async run rather than being cancelled.
 
-### Output limit per answer (`AGENT_MAX_OUTPUT_TOKENS`)
+### Output limit per answer
 
 Each model request carries `max_tokens`: the most output tokens the
-model may write back in one answer. The setting
-`agent_max_output_tokens` (env `AGENT_MAX_OUTPUT_TOKENS`, Helm
-`agent.maxOutputTokens`) sets it.
+model may write back in one answer. The value is `MAX_OUTPUT_TOKENS`
+(4096, fixed in `agent/limits.py`).
 
-- Default 4096. This is the value MEHO has always sent, so an install
-  that does not set it sees no change.
-- Allowed range 1 to 128000. A value outside the range stops the
-  backplane at start with an error that names
-  `agent_max_output_tokens`. The chart schema checks the same range at
-  `helm template` time.
-- Both Anthropic builders read it: `anthropic_backend_builder`
+- Both Anthropic builders send it: `anthropic_backend_builder`
   (`agent/models.py`, used through the tier resolver) and
-  `default_model_factory` (`agent/run.py`). They send it as
+  `default_model_factory` (`agent/run.py`), as
   `AnthropicModelSettings(max_tokens=...)`.
 - The Bedrock and OpenAI-compatible backends do **not** use it. They
-  send no output limit, so the model's own default applies, as before.
-  Applying the setting there would change their requests on upgrade,
-  and this setting must not change anything by default.
+  send no output limit, so the model's own default applies.
 
 Why the builders always send a value: since pydantic-ai 2.52, an unset
 `max_tokens` means the model's maximum (128,000 for
 `claude-sonnet-5-5`), and pydantic-ai then sends the request as a
 stream.
 
-What a higher value costs:
+What a higher value would cost:
 
 - **Money.** A longer answer uses more output tokens, and output
   tokens are the most expensive part of a request.
 - **Time.** One answer can take much longer. A sync run still converts
-  to async at `AGENT_SYNC_TIMEOUT_SECONDS`, but the loop holds the
-  model call for the whole answer.
+  to async after 30 seconds, but the loop holds the model call for the
+  whole answer.
 - **Streaming.** The `anthropic` SDK refuses a non-streamed request it
   expects to take more than 10 minutes. With the SDK's default timeout
   that is any `max_tokens` above about 21,333. pydantic-ai then sends
@@ -1111,7 +1102,7 @@ whichever it hits first:
 - **Depth** — the *height* of the invocation tree. A per-task contextvar
   (`agent_invoke_depth_var`) tracks how many `invoke_agent` frames the current
   asyncio task is nested inside. The tool pre-increments + checks it against
-  `Settings.agent_invoke_max_depth` (default 4, env `AGENT_INVOKE_MAX_DEPTH`)
+  `INVOKE_MAX_DEPTH` (4, fixed in `agent/limits.py`)
   *before* the child run starts, so an over-depth invocation never spends. This
   mirrors the composite-recursion cap exactly (`composite_depth_var` +
   `Settings.composite_max_depth`).
@@ -1231,10 +1222,9 @@ agent sees is the dispatcher's own envelope: success, error, or an
 uncertain outcome. If the agent run is cancelled while it waits, the
 cancel propagates and nothing retries later.
 
-The wait cap is `Settings.agent_approval_wait_timeout_seconds` (default
-1800s = 30 min, env `AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS`). It bounds how
-long an agent loop ties up its turn budget on a forgotten review; pick a
-value long enough for human review across timezone-distant teams.
+The wait cap is `APPROVAL_WAIT_TIMEOUT_SECONDS` (1800 s = 30 min, fixed in
+`agent/limits.py`). It bounds how long an agent loop ties up its turn budget
+on a forgotten review.
 
 ### Operator / agent split
 
@@ -1805,10 +1795,10 @@ the architecture grounding it links back to.
   `test_agent_model_resolver.py` each send one real request through the
   `anthropic` SDK with only the HTTP transport replaced
   (`tests/_anthropic_request_capture.py`). They check that both
-  Anthropic builders send `max_tokens == 4096` by default, not
-  streamed, and that `AGENT_MAX_OUTPUT_TOKENS=8192` reaches the
-  request. `test_settings.py` checks the default, an override, and that
-  a value outside [1, 128000] stops the start.
+  Anthropic builders send `max_tokens == 4096`, not streamed, also with
+  an old `AGENT_MAX_OUTPUT_TOKENS` set.
+- Fixed limits — `test_timeouts_and_agent_limits_fixed.py`: an old
+  variable changes none of the values in `agent/limits.py`.
 - `backend/tests/test_agent_model_backend_setting.py` (#5850) — the live
   invoker with `AGENT_MODEL_BACKEND`: direct, scheduled and streamed
   runs finish on a fake OpenAI-compatible server that answers "model not

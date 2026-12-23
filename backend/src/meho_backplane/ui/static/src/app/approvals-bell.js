@@ -31,12 +31,13 @@
 //   * When the tab becomes visible again, refresh at once.
 //   * After a decision (the approve/deny POST returns
 //     ``HX-Trigger: meho:approval-decided``), close the modal and refresh.
-// New requests (#6932): the poll does not fetch the history list (that
-// would drop its "Load more" pages). The server draws the bell's count,
-// taken before the rows were read, as ``data-baseline`` on the list's
-// new-requests line. When a badge swap brings another count, the line
-// shows "N new requests." (or "The waiting list changed.") with a "Show"
-// button that fetches the list. This file keeps no count of its own and
+// New requests (#6932, #7020): the poll does not fetch the history list
+// (that would drop its "Load more" pages). The server draws a mark of WHICH
+// requests waited, taken before the rows were read, as
+// ``data-baseline-mark`` on the list's new-requests line, and the bell's
+// count next to it. When a badge swap brings another mark, the line shows
+// "N new requests." (or "The waiting list changed.") with a "Show" button
+// that fetches the list. This file keeps no count or mark of its own and
 // sends no request of its own.
 // Plain JS timers, not ``hx-trigger="every 5s [filter]"``: htmx evaluates
 // trigger filters with ``eval``, which the console's CSP does not allow.
@@ -87,35 +88,29 @@ document.addEventListener("alpine:init", () => {
 });
 
 // Show the new-requests line of the Approvals page when a bell badge swap
-// brings a count that differs from the count the list was drawn with.
+// brings a mark that differs from the mark the list was drawn with. The
+// count alone is not enough: it stays the same when one request arrives and
+// another is decided between two polls.
 document.addEventListener("htmx:afterSwap", (event) => {
   const target = event.detail && event.detail.target;
   if (!target || typeof target.id !== "string" || !target.id.endsWith("-approvals-badge")) {
     return;
   }
-  const counter = target.querySelector("[data-pending-count]");
+  const badge = target.querySelector("[data-pending-count]");
   const notice = document.querySelector("[data-approvals-new-notice]");
-  if (!counter || !notice) {
+  // Without both marks there is nothing to compare; the line stays as it is.
+  if (!badge || !notice || !badge.dataset.pendingMark || !notice.dataset.baselineMark) {
     return;
   }
-  const count = Number(counter.dataset.pendingCount);
-  if (Number.isNaN(count)) {
-    return;
-  }
-  // A line without the server's count stays hidden.
-  if (notice.dataset.baseline === undefined) {
-    return;
-  }
-  const baseline = Number(notice.dataset.baseline);
-  if (Number.isNaN(baseline)) {
-    return;
-  }
-  const text = notice.querySelector("[data-approvals-new-notice-text]");
-  if (count === baseline) {
+  if (badge.dataset.pendingMark === notice.dataset.baselineMark) {
     notice.hidden = true;
     return;
   }
-  const added = count - baseline;
+  const added = Number(badge.dataset.pendingCount) - Number(notice.dataset.baseline);
+  const text = notice.querySelector("[data-approvals-new-notice-text]");
+  if (!text) {
+    return;
+  }
   text.textContent =
     added > 0
       ? `${added} new request${added === 1 ? "" : "s"}.`

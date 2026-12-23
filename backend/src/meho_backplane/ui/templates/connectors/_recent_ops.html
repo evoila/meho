@@ -5,7 +5,7 @@
   Recent operations card (Task #873 work item #6, #3758). Lists the last
   10 ``operation_execution`` audit rows on this target, rendered on the
   server. Used both inside the detail page and as the response of
-  ``GET /ui/connectors/{name}/recent-operations``.
+  ``GET /ui/connectors/target/{name}/recent-operations``.
 
   Refresh: ``recent-ops-refresh.js`` finds this card by its
   ``data-recent-ops-refresh`` attribute and, every 5 seconds while the

@@ -43,8 +43,8 @@ from contextlib import contextmanager
 
 import structlog
 
+from meho_backplane.auth.claim_names import TENANT_ROLE_CLAIM
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, group_grant
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "ACTOR_SUB_KEY",
@@ -189,4 +189,4 @@ def _flat_role_claim(token: str) -> object:
         return None
     if not isinstance(claims, dict):
         return None
-    return claims.get(get_settings().jwt_tenant_role_claim_name)
+    return claims.get(TENANT_ROLE_CLAIM)

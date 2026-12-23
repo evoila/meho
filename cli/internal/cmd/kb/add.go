@@ -65,6 +65,7 @@ func newAddCmd() *cobra.Command {
 	var (
 		body              string
 		metadata          string
+		tags              []string
 		expectedRevision  string
 		jsonOut           bool
 		createAnyway      bool
@@ -83,10 +84,11 @@ func newAddCmd() *cobra.Command {
 			"doesn't carry a gratuitous final newline through the " +
 			"JSON body); embedded newlines are preserved.\n\n" +
 			"--metadata accepts a comma-separated list of key=value " +
-			"pairs (`--metadata source=runbook,owner=ops`). Values " +
-			"are stored as strings; operators needing richer metadata " +
-			"types (lists, nested objects) should construct the JSON " +
-			"body via the REST surface directly.\n\n" +
+			"pairs (`--metadata source=runbook,owner=ops`). Most values " +
+			"are stored as strings; `tags=...` is split on spaces or " +
+			"semicolons into a list of strings (`--metadata 'tags=a b c'`). " +
+			"You can also pass repeatable `--tag` flags (`--tag a --tag b`), " +
+			"which land under `metadata.tags` as a list.\n\n" +
 			"To update an existing entry, name the revision you read: " +
 			"--expected-revision <revision_id> (from `meho kb show <slug> " +
 			"--json`). Without it, add only creates; if the slug exists, " +
@@ -113,6 +115,7 @@ func newAddCmd() *cobra.Command {
 				Slug:              args[0],
 				BodyArg:           body,
 				MetadataArg:       metadata,
+				TagsArg:           tags,
 				ExpectedRevision:  expectedRevision,
 				JSONOut:           jsonOut,
 				CreateAnyway:      createAnyway,
@@ -124,7 +127,9 @@ func newAddCmd() *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "",
 		"entry body: inline text, @<path> to read a file, or @- to read from stdin")
 	cmd.Flags().StringVar(&metadata, "metadata", "",
-		"comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook)")
+		"comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook; tags=... splits on spaces or semicolons into a list)")
+	cmd.Flags().StringSliceVar(&tags, "tag", nil,
+		"tag to attach under metadata.tags; repeat for multiple tags")
 	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "",
 		"revision_id of the entry as you read it (required to update an existing slug)")
 	cmd.Flags().BoolVar(&createAnyway, "create-anyway", false,
@@ -142,6 +147,7 @@ type addOptions struct {
 	Slug              string
 	BodyArg           string
 	MetadataArg       string
+	TagsArg           []string
 	ExpectedRevision  string
 	JSONOut           bool
 	CreateAnyway      bool
@@ -167,6 +173,7 @@ func runAdd(cmd *cobra.Command, opts addOptions) error {
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected(err.Error()), opts.JSONOut)
 	}
+	metadata = mergeTags(metadata, opts.TagsArg)
 	expected, err := parseExpectedRevision(opts.ExpectedRevision)
 	if err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),

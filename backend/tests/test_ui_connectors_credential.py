@@ -3,7 +3,7 @@
 
 """Tests of the credential card on the target page.
 
-The card (``GET /ui/connectors/{name}/credential``) shows the path the
+The card (``GET /ui/connectors/target/{name}/credential``) shows the path the
 credential is stored at, whether one is stored, and a form built from the
 ``credential_ways`` the connector declares. The submit (``POST`` of the same
 path) runs ``vault.kv.put`` with only the fields of the chosen way.
@@ -291,7 +291,7 @@ def test_card_shows_the_ways_and_their_fields(monkeypatch: pytest.MonkeyPatch) -
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        response = client.get("/ui/connectors/web-1/credential")
+        response = client.get("/ui/connectors/target/web-1/credential")
     assert response.status_code == 200, response.text
     body = response.text
     assert f"secret/tenants/{_TENANT_A}/web-1" in body
@@ -314,7 +314,7 @@ def test_a_several_lines_field_is_a_hidden_text_area_with_a_file_pick() -> None:
     client, mock, _csrf = _client()
     with mock, pytest.MonkeyPatch.context() as mp:
         _patch_ops(mp, versions=_fault("InvalidPath"))
-        response = client.get("/ui/connectors/web-1/credential")
+        response = client.get("/ui/connectors/target/web-1/credential")
     body = response.text
     assert "<textarea" in body
     assert "-webkit-text-security: disc" in body
@@ -332,7 +332,7 @@ def test_submit_sends_put_with_only_the_chosen_way(monkeypatch: pytest.MonkeyPat
     client, mock, csrf = _client()
     with mock:
         response = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data={
                 "way": "password",
@@ -361,7 +361,7 @@ def test_a_mapped_field_is_written_where_the_loader_reads_it(
     client, mock, csrf = _client()
     with mock:
         response = client.post(
-            "/ui/connectors/reg-1/credential",
+            "/ui/connectors/target/reg-1/credential",
             headers=_csrf_headers(csrf),
             data={
                 "way": "password",
@@ -402,7 +402,7 @@ def test_two_fields_mapped_to_one_stored_name_are_refused(
     client, mock, csrf = _client()
     with mock:
         response = client.post(
-            "/ui/connectors/reg-2/credential",
+            "/ui/connectors/target/reg-2/credential",
             headers=_csrf_headers(csrf),
             data={
                 "way": "password",
@@ -428,7 +428,7 @@ def test_a_blank_optional_field_on_the_stored_name_of_another_is_refused(
     client, mock, csrf = _client()
     with mock:
         response = client.post(
-            "/ui/connectors/opt-1/credential",
+            "/ui/connectors/target/opt-1/credential",
             headers=_csrf_headers(csrf),
             data={
                 "way": "password",
@@ -450,7 +450,7 @@ def test_the_answer_never_holds_the_value(monkeypatch: pytest.MonkeyPatch) -> No
     client, mock, csrf = _client()
     with mock, structlog.testing.capture_logs() as logs:
         ok = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data={
                 "way": "password",
@@ -460,7 +460,7 @@ def test_the_answer_never_holds_the_value(monkeypatch: pytest.MonkeyPatch) -> No
         )
         # A missing required field (the key way: its key text is empty).
         bad = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data={
                 "way": "key",
@@ -482,10 +482,10 @@ def test_the_form_posts_to_the_card_address_without_htmx(monkeypatch: pytest.Mon
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     form_tag = card.text.split("<form", 1)[1].split(">", 1)[0]
     assert 'method="post"' in form_tag
-    assert 'action="/ui/connectors/web-1/credential"' in form_tag
+    assert 'action="/ui/connectors/target/web-1/credential"' in form_tag
 
 
 def test_a_get_with_values_in_the_query_stores_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,7 +494,7 @@ def test_a_get_with_values_in_the_query_stores_nothing(monkeypatch: pytest.Monke
     calls = _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential", params=_PASSWORD_FORM)
+        card = client.get("/ui/connectors/target/web-1/credential", params=_PASSWORD_FORM)
     assert card.status_code == 200
     assert _puts(calls) == []
     assert _approval_rows() == []
@@ -507,7 +507,7 @@ def test_unknown_way_is_refused_without_a_call(monkeypatch: pytest.MonkeyPatch) 
     client, mock, csrf = _client()
     with mock:
         response = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data={"way": "nope", "field__password__password": "x"},
         )
@@ -522,9 +522,9 @@ def test_no_declaration_shows_no_form_and_the_guide_link(monkeypatch: pytest.Mon
     calls = _patch_ops(monkeypatch)
     client, mock, csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/old-1/credential")
+        card = client.get("/ui/connectors/target/old-1/credential")
         post = client.post(
-            "/ui/connectors/old-1/credential",
+            "/ui/connectors/target/old-1/credential",
             headers=_csrf_headers(csrf),
             data=_PASSWORD_FORM,
         )
@@ -543,7 +543,7 @@ def test_a_preferred_class_without_fields_never_takes_a_sibling_form(
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/pref-1/credential")
+        card = client.get("/ui/connectors/target/pref-1/credential")
     assert 'data-credential-state="cli"' in card.text
     assert "This connector is set up with the command line for now" in card.text
     assert "<form" not in card.text
@@ -557,7 +557,7 @@ def test_a_preferred_class_named_with_its_version_gives_its_fields(
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/pair-1/credential")
+        card = client.get("/ui/connectors/target/pair-1/credential")
     assert 'data-credential-state="form"' in card.text
     assert 'name="field__key__private_key"' in card.text
     assert 'name="field__password__password"' not in card.text
@@ -571,7 +571,7 @@ def test_no_declaration_still_shows_the_vault_path_and_status(
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/old-1/credential")
+        card = client.get("/ui/connectors/target/old-1/credential")
     assert 'data-credential-state="cli"' in card.text
     assert f"secret/tenants/{_TENANT_A}/old-1" in card.text
     assert 'data-credential-status="stored"' in card.text
@@ -588,7 +588,7 @@ def test_no_declaration_with_a_gsm_reference_shows_the_gsm_text(
     calls = _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/old-1/credential")
+        card = client.get("/ui/connectors/target/old-1/credential")
     assert 'data-credential-state="cli"' in card.text
     assert "data-credential-gsm" in card.text
     assert "old-1-cred" in card.text
@@ -604,7 +604,7 @@ def test_declared_no_credential_shows_no_form(monkeypatch: pytest.MonkeyPatch) -
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/free-1/credential")
+        card = client.get("/ui/connectors/target/free-1/credential")
     assert "This connector needs no credential" in card.text
     assert "<form" not in card.text
 
@@ -617,7 +617,7 @@ def test_a_way_with_no_fields_says_no_credential_and_has_no_submit(
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/none-1/credential")
+        card = client.get("/ui/connectors/target/none-1/credential")
     assert card.status_code == 200, card.text
     assert "This connector needs no credential." in card.text
     assert 'type="submit"' not in card.text
@@ -635,12 +635,12 @@ def test_admin_gets_approve_now_and_operator_gets_the_text(
     admin, mock, csrf = _client(TenantRole.TENANT_ADMIN, _OP_ADMIN)
     with mock:
         as_admin = admin.post(
-            "/ui/connectors/web-1/credential", headers=_csrf_headers(csrf), data=data
+            "/ui/connectors/target/web-1/credential", headers=_csrf_headers(csrf), data=data
         )
     operator, mock2, csrf2 = _client()
     with mock2:
         as_operator = operator.post(
-            "/ui/connectors/web-1/credential", headers=_csrf_headers(csrf2), data=data
+            "/ui/connectors/target/web-1/credential", headers=_csrf_headers(csrf2), data=data
         )
     assert 'data-credential-result="awaiting_approval"' in as_admin.text
     assert "data-credential-approve-now" in as_admin.text
@@ -668,7 +668,9 @@ def test_a_platform_admin_gets_approve_now_whatever_their_role_group_is(
     )
     with mock:
         card = client.post(
-            "/ui/connectors/web-1/credential", headers=_csrf_headers(csrf), data=_PASSWORD_FORM
+            "/ui/connectors/target/web-1/credential",
+            headers=_csrf_headers(csrf),
+            data=_PASSWORD_FORM,
         )
     assert 'data-credential-result="awaiting_approval"' in card.text
     assert "data-credential-approve-now" in card.text
@@ -686,9 +688,9 @@ def test_a_path_outside_the_tenant_folder_is_refused_with_the_clear_message(
     )
     client, mock, csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
         post = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data=_PASSWORD_FORM,
         )
@@ -706,7 +708,7 @@ def test_real_dispatch_refuses_a_path_outside_the_tenant_folder_before_approval(
         fake = install_fake_client(mp, secret={"password": "old"})
         fake.sys.default_capabilities = ["create", "read", "update"]
         post = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data={**_PASSWORD_FORM, "field__password__password": _SECRET_VALUE},
         )
@@ -727,7 +729,7 @@ def test_a_failed_status_read_is_not_shown_as_no_credential(
     _patch_ops(monkeypatch, versions=_fault("Forbidden"))
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     assert "MEHO cannot tell if a credential is stored." in card.text
     assert "No credential is stored yet." not in card.text
 
@@ -740,7 +742,7 @@ def test_a_deleted_version_counts_as_no_credential(monkeypatch: pytest.MonkeyPat
     _patch_ops(monkeypatch, versions=gone)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     assert "No credential is stored yet." in card.text
 
 
@@ -755,7 +757,7 @@ def test_a_deletion_set_for_tomorrow_still_counts_as_stored(
     _patch_ops(monkeypatch, versions=later)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     assert 'data-credential-status="stored"' in card.text
     assert "version 3" in card.text
     assert "No credential is stored yet." not in card.text
@@ -767,9 +769,9 @@ def test_gsm_install_shows_the_secret_name_and_no_form(monkeypatch: pytest.Monke
     calls = _patch_ops(monkeypatch)
     client, mock, csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
         post = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data=_PASSWORD_FORM,
         )
@@ -789,7 +791,7 @@ def test_gsm_secret_name_leaves_out_the_version_and_the_field(
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     assert "data-credential-gsm-project>my-project</code>" in card.text
     assert "data-credential-gsm-secret>db-creds</code>" in card.text
     assert "versions/3" not in card.text
@@ -804,7 +806,7 @@ def test_gsm_default_backend_with_a_plain_ref(monkeypatch: pytest.MonkeyPatch) -
     _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     assert "MEHO cannot store credentials yet" in card.text
     assert "data-credential-gsm-project>proj-x</code>" in card.text
     assert "data-credential-gsm-secret>web-1-cred</code>" in card.text
@@ -821,7 +823,7 @@ def test_gsm_install_with_a_path_the_loader_refuses_asks_to_fix_the_path(
     calls = _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     assert "data-credential-gsm-invalid" in card.text
     assert f"tenants/{_TENANT_A}/web-1</code>" in card.text
     assert "is not a Google Secret Manager path" in card.text
@@ -840,7 +842,7 @@ def test_vault_install_with_a_gsm_path_the_loader_refuses_keeps_the_gsm_part(
     calls = _patch_ops(monkeypatch)
     client, mock, _csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
     assert "data-credential-gsm-invalid" in card.text
     assert "proj-x/web-1-cred/extra</code>" in card.text
     assert "gsm:&lt;project&gt;/&lt;secret&gt;" in card.text
@@ -856,7 +858,7 @@ def test_post_without_the_csrf_token_is_403(monkeypatch: pytest.MonkeyPatch) -> 
     client, mock, _csrf = _client()
     with mock:
         response = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers={"HX-Request": "true"},
             data=_PASSWORD_FORM,
         )
@@ -870,9 +872,9 @@ def test_read_only_gets_403_on_the_card_and_the_post(monkeypatch: pytest.MonkeyP
     calls = _patch_ops(monkeypatch)
     client, mock, csrf = _client(TenantRole.READ_ONLY, _OP_READ_ONLY)
     with mock:
-        card = client.get("/ui/connectors/web-1/credential")
+        card = client.get("/ui/connectors/target/web-1/credential")
         post = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data=_PASSWORD_FORM,
         )
@@ -888,9 +890,9 @@ def test_a_target_of_another_tenant_is_a_404(monkeypatch: pytest.MonkeyPatch) ->
     _patch_ops(monkeypatch)
     client, mock, csrf = _client()
     with mock:
-        card = client.get("/ui/connectors/web-b/credential")
+        card = client.get("/ui/connectors/target/web-b/credential")
         post = client.post(
-            "/ui/connectors/web-b/credential",
+            "/ui/connectors/target/web-b/credential",
             headers=_csrf_headers(csrf),
             data=_PASSWORD_FORM,
         )
@@ -903,8 +905,8 @@ def test_the_detail_page_loads_the_card_and_the_script() -> None:
     _seed_target(_TENANT_A, "web-1")
     client, mock, _csrf = _client()
     with mock:
-        page = client.get("/ui/connectors/web-1")
-    assert 'hx-get="/ui/connectors/web-1/credential"' in page.text
+        page = client.get("/ui/connectors/target/web-1")
+    assert 'hx-get="/ui/connectors/target/web-1/credential"' in page.text
     assert "credential-card.js" in page.text
 
 
@@ -917,7 +919,7 @@ def test_real_dispatch_waits_for_approval_and_leaks_no_value() -> None:
         fake = install_fake_client(mp, secret={"password": "old"})
         fake.sys.default_capabilities = ["create", "read", "update"]
         response = client.post(
-            "/ui/connectors/web-1/credential",
+            "/ui/connectors/target/web-1/credential",
             headers=_csrf_headers(csrf),
             data={
                 "way": "password",

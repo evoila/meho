@@ -777,7 +777,7 @@ needs a platform admin too):
 |---|---|
 | `user.create` | the new user's attributes, its `groups` (same group rule as above, the path is looked up level by level), realm or client roles |
 | `user.reset_password`, `user.update`, `user.credential.delete` | whether the login has platform admin rights: the attribute on the user, a group that gives them, or the platform admin realm role among all its realm roles (`users/{id}/role-mappings/realm/composite`) |
-| `protocol_mapper.create`, `client.create`, `client.update`, `client_scope.create` | whether a mapper has the claim name `platform_admin` (or `JWT_PLATFORM_ADMIN_CLAIM_NAME`), is a script mapper (a type that starts with `script-`, or `oidc-script-based-protocol-mapper`), or, with `JWT_PLATFORM_ADMIN_ROLE_NAME` set, writes `realm_access` or names that role. A claim name with escaped dots (`a\.b`) counts as the same name with plain dots (`a.b`) |
+| `protocol_mapper.create`, `client.create`, `client.update`, `client_scope.create` | whether a mapper has the claim name `platform_admin`, is a script mapper (a type that starts with `script-`, or `oidc-script-based-protocol-mapper`), or, with `JWT_PLATFORM_ADMIN_ROLE_NAME` set, writes `realm_access` or names that role |
 | `client_scope.protocol_mapper.update` | the same, for the mapper now and after the change |
 | `realm.update` | new `defaultGroups`, `defaultRole`, `defaultRoles`, `users`, `groups`, `roles`, `clients` or `clientScopes` |
 
@@ -1473,8 +1473,7 @@ check is `ops_user_meho_access_guard.py` for user writes and
   is sure to be `true`: their own value is `true`, or they have no own
   value and every group of theirs with a value has `true`. For the user
   that a write changes, and for refusing an odd value, MEHO reads every
-  attribute named `platform_admin` or named in
-  `JWT_PLATFORM_ADMIN_CLAIM_NAME`, in any letter case. For another
+  attribute named `platform_admin`, in any letter case. For another
   person to count, the value must be sure both that way and when MEHO
   reads only the attribute its login reads: `platform_admin`, in exactly
   this letter case, with the value `true` in any letter case and no white

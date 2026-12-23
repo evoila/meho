@@ -362,7 +362,7 @@ async def run_agent(
 ) -> JSONResponse:
     """Run the named agent for the operator's tenant.
 
-    Sync (default) blocks up to ``agent_sync_timeout_seconds`` and returns
+    Sync (default) blocks up to 30 seconds and returns
     the final output at 200; a longer run converts to async and returns a
     handle at 202. ``async=true`` returns the handle immediately. A
     cross-tenant / absent name is 404; a disabled definition is 409; an

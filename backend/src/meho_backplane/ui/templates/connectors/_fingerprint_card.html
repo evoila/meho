@@ -6,7 +6,7 @@
 
   Rendered in two contexts:
     * Included by ``detail.html`` on the initial full-page render.
-    * Returned standalone by ``POST /ui/connectors/{name}/probe`` so
+    * Returned standalone by ``POST /ui/connectors/target/{name}/probe`` so
       a re-probe action swaps this fragment into ``#fingerprint-card``
       without a full-page reload.
 
@@ -33,7 +33,7 @@
         <button
           type="button"
           class="btn btn-primary btn-xs"
-          hx-post="/ui/connectors/{{ target.name | urlencode }}/probe"
+          hx-post="/ui/connectors/target/{{ target.name | urlencode }}/probe"
           hx-target="#fingerprint-card"
           hx-swap="outerHTML"
           hx-disabled-elt="this"

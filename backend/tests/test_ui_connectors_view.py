@@ -9,7 +9,7 @@ The acceptance criteria on issue #873 are:
 * ``/ui/connectors`` lists tenant targets (name, aliases, product,
   host, auth_model, vpn icon, last_probed_at relative, status); HTMX
   column-sort + product filter re-render the table.
-* ``/ui/connectors/<name>`` shows the full row + fingerprint card +
+* ``/ui/connectors/target/<name>`` shows the full row + fingerprint card +
   recent-ops + the available-operations matrix grouped by
   ``operation_group`` (collapsed; expandable) with ``when_to_use``
   subtitles + per-op ``safety_level`` + ``requires_approval``.
@@ -585,10 +585,10 @@ def test_list_unauthenticated_redirects_to_login() -> None:
 
 
 def test_detail_unauthenticated_redirects_to_login() -> None:
-    """``GET /ui/connectors/<name>`` without a session 302s to login."""
+    """``GET /ui/connectors/target/<name>`` without a session 302s to login."""
     with respx.mock(assert_all_called=False):
         client = TestClient(_build_app(), follow_redirects=False)
-        response = client.get("/ui/connectors/some-target")
+        response = client.get("/ui/connectors/target/some-target")
     assert response.status_code == 302
     assert response.headers["location"].startswith("/ui/auth/login?return_to=")
 
@@ -652,7 +652,7 @@ def test_list_row_identity_cell_is_visible_link() -> None:
     # keep link-hover and are out of scope).
     assert 'class="link link-primary font-mono"' in body
     # Both the identity link and the trailing View button hit the detail URL.
-    assert body.count('href="/ui/connectors/vmware-prod"') == 2
+    assert body.count('href="/ui/connectors/target/vmware-prod"') == 2
 
 
 def test_list_shows_the_high_risk_mark() -> None:
@@ -805,7 +805,7 @@ def test_detail_warns_for_a_target_that_has_never_answered() -> None:
 
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        before = client.get("/ui/connectors/silent")
+        before = client.get("/ui/connectors/target/silent")
     assert before.status_code == 200, before.text
     assert "data-never-answered" in before.text
     assert "This target has never answered." in before.text
@@ -813,7 +813,7 @@ def test_detail_warns_for_a_target_that_has_never_answered() -> None:
     _seed_call(tenant_id=_TENANT_A, target_id=target_id)
 
     with respx.mock(assert_all_called=False):
-        after = client.get("/ui/connectors/silent")
+        after = client.get("/ui/connectors/target/silent")
     assert after.status_code == 200, after.text
     assert "data-never-answered" not in after.text
     assert "This target has never answered." not in after.text
@@ -846,15 +846,15 @@ def test_reprobe_that_works_removes_the_warning_without_a_reload() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        before = client.get("/ui/connectors/silent")
-        probe = client.post("/ui/connectors/silent/probe", headers=_csrf_headers(csrf))
-        after = client.get("/ui/connectors/silent", headers={"HX-Request": "true"})
+        before = client.get("/ui/connectors/target/silent")
+        probe = client.post("/ui/connectors/target/silent/probe", headers=_csrf_headers(csrf))
+        after = client.get("/ui/connectors/target/silent", headers={"HX-Request": "true"})
     finally:
         mock.stop()
     assert before.status_code == 200, before.text
     slot = _never_answered_slot(before.text)
     assert "data-never-answered" in slot
-    assert 'hx-get="/ui/connectors/silent"' in slot
+    assert 'hx-get="/ui/connectors/target/silent"' in slot
     assert 'hx-trigger="htmx:afterSwap from:#fingerprint-card-slot"' in slot
     assert 'hx-select="#never-answered-slot"' in slot
     assert 'hx-swap="outerHTML"' in slot
@@ -862,7 +862,7 @@ def test_reprobe_that_works_removes_the_warning_without_a_reload() -> None:
     # its answer fires the event there.
     card_slot = re.search(r'<div id="fingerprint-card-slot".*?</article>', before.text, re.S)
     assert card_slot is not None
-    assert 'hx-post="/ui/connectors/silent/probe"' in card_slot.group(0)
+    assert 'hx-post="/ui/connectors/target/silent/probe"' in card_slot.group(0)
 
     assert probe.status_code == 200, probe.text
     assert after.status_code == 200, after.text
@@ -1058,7 +1058,7 @@ def test_detail_renders_target_properties_and_aliases() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/vmware-prod")
+        response = client.get("/ui/connectors/target/vmware-prod")
     assert response.status_code == 200, response.text
     body = response.text
     assert "vmware-prod" in body
@@ -1084,7 +1084,7 @@ def test_detail_resolves_target_by_alias() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/alias-1")
+        response = client.get("/ui/connectors/target/alias-1")
     assert response.status_code == 200, response.text
     assert "canonical-name" in response.text
 
@@ -1095,7 +1095,7 @@ def test_detail_returns_404_for_unknown_target() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/nonexistent")
+        response = client.get("/ui/connectors/target/nonexistent")
     assert response.status_code == 404
 
 
@@ -1108,7 +1108,7 @@ def test_detail_isolates_other_tenants_target() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/tenant-b-target")
+        response = client.get("/ui/connectors/target/tenant-b-target")
     # Cross-tenant target name surfaces as 404 with the resolver's
     # ``no_target`` shape, never as a successful 200 rendering the
     # other tenant's row contents (host, fingerprint, ops, ...).
@@ -1135,7 +1135,7 @@ def test_detail_renders_recent_ops_for_target() -> None:
 
     client, mock = _operator_client()
     try:
-        response = client.get("/ui/connectors/audited-target")
+        response = client.get("/ui/connectors/target/audited-target")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1154,7 +1154,7 @@ def test_detail_loads_recent_ops_refresh_script() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/ordered-target")
+        response = client.get("/ui/connectors/target/ordered-target")
     assert response.status_code == 200, response.text
     body = response.text
     assert '<script src="/ui/static/src/app/recent-ops-refresh.js" defer></script>' in body
@@ -1182,7 +1182,7 @@ def test_detail_recent_ops_lists_only_operation_rows() -> None:
 
     client, mock = _operator_client()
     try:
-        response = client.get("/ui/connectors/class-target/recent-operations")
+        response = client.get("/ui/connectors/target/class-target/recent-operations")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1207,14 +1207,14 @@ def test_recent_ops_fragment_renders_card_bounded_to_ten() -> None:
 
     client, mock = _operator_client()
     try:
-        response = client.get("/ui/connectors/busy-target/recent-operations")
+        response = client.get("/ui/connectors/target/busy-target/recent-operations")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
     body = response.text
     assert "<html" not in body
     assert 'id="recent-ops-card"' in body
-    assert 'data-refresh-url="/ui/connectors/busy-target/recent-operations"' in body
+    assert 'data-refresh-url="/ui/connectors/target/busy-target/recent-operations"' in body
     assert "Updated" in body
     assert "live" not in body
     assert body.count("<li ") == 10
@@ -1232,7 +1232,7 @@ def test_recent_ops_fragment_404s_for_another_tenants_target() -> None:
 
     client, mock = _operator_client()
     try:
-        response = client.get("/ui/connectors/b-only/recent-operations")
+        response = client.get("/ui/connectors/target/b-only/recent-operations")
     finally:
         mock.stop()
     assert response.status_code == 404
@@ -1246,7 +1246,7 @@ def test_recent_ops_fragment_requires_a_session() -> None:
 
     with respx.mock(assert_all_called=False):
         client = TestClient(_build_app(), follow_redirects=False)
-        response = client.get("/ui/connectors/anon-target/recent-operations")
+        response = client.get("/ui/connectors/target/anon-target/recent-operations")
     assert response.status_code in (302, 401)
 
 
@@ -1267,7 +1267,7 @@ def test_recent_ops_fragment_403s_for_read_only_role() -> None:
         role=TenantRole.READ_ONLY,
     )
     try:
-        response = client.get("/ui/connectors/ro-target/recent-operations")
+        response = client.get("/ui/connectors/target/ro-target/recent-operations")
     finally:
         mock.stop()
     assert response.status_code == 403, response.text
@@ -1290,7 +1290,7 @@ def test_detail_hides_recent_ops_for_read_only_role() -> None:
         role=TenantRole.READ_ONLY,
     )
     try:
-        response = client.get("/ui/connectors/ro-page")
+        response = client.get("/ui/connectors/target/ro-page")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1339,7 +1339,7 @@ def test_detail_ignores_a_session_supplied_in_the_request_body() -> None:
         client = _authenticated_client(read_only_session)
         response = client.request(
             "GET",
-            "/ui/connectors/body-target",
+            "/ui/connectors/target/body-target",
             json={
                 "session_id": str(other_session),
                 "operator_sub": "op-other-tenant",
@@ -1365,12 +1365,14 @@ def test_recent_ops_fragment_renders_for_tenant_admin_role() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/admin-target/recent-operations")
+        response = client.get("/ui/connectors/target/admin-target/recent-operations")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
     assert "op.admin.sees" in response.text
-    assert 'data-refresh-url="/ui/connectors/admin-target/recent-operations"' in response.text
+    assert (
+        'data-refresh-url="/ui/connectors/target/admin-target/recent-operations"' in response.text
+    )
 
 
 def test_recent_ops_fragment_403s_when_the_role_lift_fails() -> None:
@@ -1382,7 +1384,7 @@ def test_recent_ops_fragment_403s_when_the_role_lift_fails() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/nolift-target/recent-operations")
+        response = client.get("/ui/connectors/target/nolift-target/recent-operations")
     assert response.status_code == 403
     assert "op.hidden.without.lift" not in response.text
 
@@ -1404,7 +1406,7 @@ def test_detail_isolates_recent_ops_from_other_tenants() -> None:
 
     client, mock = _operator_client()
     try:
-        response = client.get("/ui/connectors/shared-name")
+        response = client.get("/ui/connectors/target/shared-name")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1443,7 +1445,7 @@ def test_detail_renders_ops_matrix_when_connector_resolves() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/fp-target")
+        response = client.get("/ui/connectors/target/fp-target")
     assert response.status_code == 200, response.text
     body = response.text
     # Group name surfaces.
@@ -1499,7 +1501,7 @@ def test_detail_ops_matrix_shows_a_tenant_enabled_op_in_a_disabled_group() -> No
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/fp-target")
+        response = client.get("/ui/connectors/target/fp-target")
     assert response.status_code == 200, response.text
     assert "VM lifecycle" in response.text
     assert "fakeprod.vm.start" in response.text
@@ -1522,7 +1524,7 @@ def test_detail_ops_matrix_hides_a_group_the_tenant_turned_off() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/fp-target")
+        response = client.get("/ui/connectors/target/fp-target")
     assert response.status_code == 200, response.text
     assert "VM lifecycle" not in response.text
     assert "fakeprod.vm.start" not in response.text
@@ -1565,7 +1567,7 @@ def test_detail_renders_ambiguous_connector_alert_when_resolver_returns_ambiguou
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/ambig")
+        response = client.get("/ui/connectors/target/ambig")
     assert response.status_code == 200, response.text
     body = response.text
     assert "Ambiguous connector resolution" in body
@@ -1584,7 +1586,7 @@ def test_detail_renders_no_connector_alert_when_no_match() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/no-fp")
+        response = client.get("/ui/connectors/target/no-fp")
     assert response.status_code == 200, response.text
     body = response.text
     assert "No matching connector" in body
@@ -1617,7 +1619,7 @@ def test_detail_no_connector_product_mismatch_surfaces_edit_delete_hint() -> Non
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/mis-registered")
+        response = client.get("/ui/connectors/target/mis-registered")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1678,7 +1680,7 @@ def test_detail_no_connector_missing_fingerprint_surfaces_reprobe_hint() -> None
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/never-probed")
+        response = client.get("/ui/connectors/target/never-probed")
     assert response.status_code == 200, response.text
     body = response.text
     assert "No matching connector" in body
@@ -1713,7 +1715,7 @@ def test_detail_renders_delete_button_for_tenant_admin() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/del-me")
+        response = client.get("/ui/connectors/target/del-me")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1722,7 +1724,7 @@ def test_detail_renders_delete_button_for_tenant_admin() -> None:
     # renders. Also assert the HTMX hx-get points at the delete modal
     # route so a re-binding to a stale URL would fail visibly.
     assert 'aria-label="Delete del-me"' in body
-    assert 'hx-get="/ui/connectors/del-me/delete"' in body
+    assert 'hx-get="/ui/connectors/target/del-me/delete"' in body
 
 
 def test_detail_hides_delete_button_for_operator_role() -> None:
@@ -1735,7 +1737,7 @@ def test_detail_hides_delete_button_for_operator_role() -> None:
         role=TenantRole.OPERATOR,
     )
     try:
-        response = client.get("/ui/connectors/op-no-del")
+        response = client.get("/ui/connectors/target/op-no-del")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1769,7 +1771,7 @@ def test_detail_fingerprint_card_renders_when_fingerprint_present() -> None:
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/fp-present")
+        response = client.get("/ui/connectors/target/fp-present")
     body = response.text
     assert "Fingerprint" in body
     assert "1.2.3" in body
@@ -1784,7 +1786,7 @@ def test_detail_fingerprint_card_shows_never_state_when_no_fingerprint() -> None
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/connectors/no-fp-yet")
+        response = client.get("/ui/connectors/target/no-fp-yet")
     body = response.text
     assert "No fingerprint captured yet" in body
 
@@ -1799,7 +1801,7 @@ def test_detail_hides_reprobe_button_for_operator_role() -> None:
         role=TenantRole.OPERATOR,
     )
     try:
-        response = client.get("/ui/connectors/op-view")
+        response = client.get("/ui/connectors/target/op-view")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1820,14 +1822,14 @@ def test_detail_shows_reprobe_button_for_tenant_admin_role() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/admin-view")
+        response = client.get("/ui/connectors/target/admin-view")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
     body = response.text
     assert "Re-probe admin-view" in body
     # The button uses ``hx-post`` to the probe endpoint.
-    assert 'hx-post="/ui/connectors/admin-view/probe"' in body
+    assert 'hx-post="/ui/connectors/target/admin-view/probe"' in body
 
 
 # A synthetic ``htmx:beforeSwap`` event per status, run through the slot's
@@ -1855,7 +1857,7 @@ def _fingerprint_slot_handler() -> str:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/slot-view")
+        response = client.get("/ui/connectors/target/slot-view")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1919,11 +1921,11 @@ def test_detail_recent_ops_card_has_refresh_url_and_no_sse() -> None:
 
     client, mock = _operator_client()
     try:
-        response = client.get("/ui/connectors/sse-target")
+        response = client.get("/ui/connectors/target/sse-target")
     finally:
         mock.stop()
     body = response.text
-    assert 'data-refresh-url="/ui/connectors/sse-target/recent-operations"' in body
+    assert 'data-refresh-url="/ui/connectors/target/sse-target/recent-operations"' in body
     assert "data-recent-ops-refresh" in body
     assert "/ui/broadcast/stream" not in body
 
@@ -1935,12 +1937,12 @@ def test_detail_refresh_url_percent_encodes_target_name() -> None:
 
     client, mock = _operator_client()
     try:
-        response = client.get("/ui/connectors/tricky%20name%20%26%20co")
+        response = client.get("/ui/connectors/target/tricky%20name%20%26%20co")
         assert response.status_code == 200, response.text
         # Jinja autoescapes the ``&`` of ``%26`` only if it were raw; the
         # path is percent-encoded first, so no raw ``&`` or space remains.
-        assert "/ui/connectors/tricky%20name%20%26%20co/recent-operations" in response.text
-        fragment = client.get("/ui/connectors/tricky%20name%20%26%20co/recent-operations")
+        assert "/ui/connectors/target/tricky%20name%20%26%20co/recent-operations" in response.text
+        fragment = client.get("/ui/connectors/target/tricky%20name%20%26%20co/recent-operations")
     finally:
         mock.stop()
     assert fragment.status_code == 200, fragment.text
@@ -1980,7 +1982,7 @@ def test_reprobe_succeeds_for_tenant_admin_and_swaps_fingerprint_card() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/reprobe-me/probe",
+            "/ui/connectors/target/reprobe-me/probe",
             headers=_csrf_headers(csrf),
         )
     finally:
@@ -2007,7 +2009,7 @@ def test_reprobe_rejects_operator_role_with_403() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/op-cant-probe/probe",
+            "/ui/connectors/target/op-cant-probe/probe",
             headers=_csrf_headers(csrf),
         )
     finally:
@@ -2027,7 +2029,7 @@ def test_reprobe_returns_alert_when_no_matching_connector() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/no-impl/probe",
+            "/ui/connectors/target/no-impl/probe",
             headers=_csrf_headers(csrf),
         )
     finally:
@@ -2066,7 +2068,7 @@ def test_reprobe_refused_secret_read_returns_a_clear_alert() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/refused-secret/probe",
+            "/ui/connectors/target/refused-secret/probe",
             headers=_csrf_headers(csrf),
         )
     finally:
@@ -2079,7 +2081,7 @@ def test_reprobe_refused_secret_read_returns_a_clear_alert() -> None:
     assert "vault.test" not in body
     assert "Vault said:" not in body
     # The alert replaces the card, so it keeps the button to try again.
-    assert 'hx-post="/ui/connectors/refused-secret/probe"' in body
+    assert 'hx-post="/ui/connectors/target/refused-secret/probe"' in body
     assert 'hx-target="#fingerprint-card"' in body
 
 
@@ -2098,7 +2100,7 @@ def test_reprobe_refused_secret_read_writes_a_log_line() -> None:
     try:
         with structlog.testing.capture_logs() as logs:
             response = client.post(
-                "/ui/connectors/refused-log/probe",
+                "/ui/connectors/target/refused-log/probe",
                 headers=_csrf_headers(csrf),
             )
     finally:
@@ -2170,7 +2172,9 @@ def test_reprobe_error_of_the_target_answers_500_and_logs_no_system_text(
     served.cookies = client.cookies
     try:
         with marker_check(SYSTEM_TEXT) as hits:
-            response = served.post("/ui/connectors/system-text/probe", headers=_csrf_headers(csrf))
+            response = served.post(
+                "/ui/connectors/target/system-text/probe", headers=_csrf_headers(csrf)
+            )
     finally:
         mock.stop()
     assert response.status_code == 500, response.text
@@ -2203,7 +2207,7 @@ def test_reprobe_error_of_the_target_logs_no_system_text_in_the_real_app(
     try:
         with marker_check(SYSTEM_TEXT) as hits:
             response = served.post(
-                "/ui/connectors/system-text-main/probe", headers=_csrf_headers(csrf)
+                "/ui/connectors/target/system-text-main/probe", headers=_csrf_headers(csrf)
             )
     finally:
         mock.stop()
@@ -2271,7 +2275,9 @@ def test_reprobe_caught_secret_read_logs_no_store_text(monkeypatch: pytest.Monke
     served.cookies = client.cookies
     try:
         with marker_check(_STORE_PASSWORD) as hits:
-            response = served.post("/ui/connectors/caught-read/probe", headers=_csrf_headers(csrf))
+            response = served.post(
+                "/ui/connectors/target/caught-read/probe", headers=_csrf_headers(csrf)
+            )
     finally:
         mock.stop()
     assert response.status_code == 500, response.text
@@ -2356,7 +2362,9 @@ def test_reprobe_failed_secret_read_logs_no_store_text(
     served.cookies = client.cookies
     try:
         with marker_check(_STORE_PASSWORD) as hits:
-            response = served.post("/ui/connectors/failed-read/probe", headers=_csrf_headers(csrf))
+            response = served.post(
+                "/ui/connectors/target/failed-read/probe", headers=_csrf_headers(csrf)
+            )
     finally:
         mock.stop()
     assert response.status_code == (422 if case == "refused_read" else 500), response.text
@@ -2413,7 +2421,9 @@ def _reprobe_target(name: str, secret_ref: str, field_map: dict[str, str] | None
     served.cookies = client.cookies
     try:
         with marker_check(_STORE_PASSWORD) as hits:
-            response = served.post(f"/ui/connectors/{name}/probe", headers=_csrf_headers(csrf))
+            response = served.post(
+                f"/ui/connectors/target/{name}/probe", headers=_csrf_headers(csrf)
+            )
     finally:
         mock.stop()
     assert not hits, [hit[:40] for hit in hits]
@@ -2594,6 +2604,10 @@ def _main_answer(fault: str, after: str) -> _Outcome:
     """Main's answer when a read fails with *fault* and the connector then does *after*."""
     if after == "ends":
         return ("stores", 200, "")
+    if fault == "missing" and after in {"let_out", "not_reachable"}:
+        # Changed on purpose (#8183): a target with no secret_ref answers 422
+        # ``target_no_login`` uniformly across connectors instead of HTTP 500.
+        return ("answers", 422, "target_no_login")
     if fault == "store_http_status":
         return ("answers", 503, SECRET_READ_CAUGHT_MESSAGE)
     return _FIXED_LEAVES
@@ -2700,7 +2714,7 @@ def _reprobe_in_time(*, raise_errors: bool) -> Any:
     def _post() -> None:
         try:
             outcome.append(
-                served.post("/ui/connectors/read-way/probe", headers=_csrf_headers(csrf))
+                served.post("/ui/connectors/target/read-way/probe", headers=_csrf_headers(csrf))
             )
         except Exception as exc:
             outcome.append(exc)
@@ -2820,7 +2834,7 @@ def test_reprobe_with_a_field_map_that_names_a_missing_field_shows_the_alert(
     assert "The secret field map names a missing field" in response.text
     assert "login" in response.text
     assert "secret_field_map points to it" in response.text
-    assert 'hx-post="/ui/connectors/bad-map/probe"' in response.text
+    assert 'hx-post="/ui/connectors/target/bad-map/probe"' in response.text
     assert _STORE_PASSWORD not in response.text
     assert "made-up-user" not in response.text
     assert len(reads) == 1, reads
@@ -2878,7 +2892,7 @@ def test_reprobe_of_another_tenants_target_with_a_bad_field_map_is_404(
         tenant_id=_TENANT_B, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        response = client.post("/ui/connectors/a-only/probe", headers=_csrf_headers(csrf))
+        response = client.post("/ui/connectors/target/a-only/probe", headers=_csrf_headers(csrf))
     finally:
         mock.stop()
     assert response.status_code == 404, response.text
@@ -2897,7 +2911,7 @@ def test_reprobe_returns_404_for_unknown_target() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/nonexistent/probe",
+            "/ui/connectors/target/nonexistent/probe",
             headers=_csrf_headers(csrf),
         )
     finally:
@@ -2993,7 +3007,7 @@ def test_detail_session_expired_redirects_to_reauth() -> None:
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     expired = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SESSION_EXPIRED_DETAIL)
     with patch("meho_backplane.ui.roles.lift_ui_operator", AsyncMock(side_effect=expired)):
-        response = client.get("/ui/connectors/expired-view", headers={"accept": "text/html"})
+        response = client.get("/ui/connectors/target/expired-view", headers={"accept": "text/html"})
 
     assert response.status_code == 302, response.text
     assert response.headers["location"].startswith("/ui/auth/login?return_to=")

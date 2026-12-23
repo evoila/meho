@@ -451,7 +451,8 @@ misconfiguration in the realm —
 has the symptom-to-fix table.
 
 **You now have a running, governed backplane and an authenticated
-operator.**
+operator.** Next:
+[add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Part B — Bring your own parts (expert path)
 

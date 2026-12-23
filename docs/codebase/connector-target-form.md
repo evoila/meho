@@ -108,8 +108,12 @@ caller's tenant. A connector that another tenant imported answers 404.
 
 The route names the test read each class declares in `test_operation`. For a
 class with a test read it also answers `test_operation_run`: whether the
-caller can run that read now, with no wait. MEHO decides this with the same
-steps a real call of the read takes for the same caller, in the same order
+caller can run that read now, with no wait. When the query gives a `target`
+and at least one class has an active test read, the route looks up that
+target once before the loop over classes (`lookup_target` in
+`operations/run_now_check.py`) and passes the result to `run_now` for each
+class. MEHO decides `test_operation_run` with the same steps a real call of
+the read takes for the same caller, in the same order
 (`operations/run_now_check.py`, `run_now`):
 
 1. The call's own target lookup (`_resolve_target_or_error`), when the query

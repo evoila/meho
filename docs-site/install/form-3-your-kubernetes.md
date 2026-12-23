@@ -630,6 +630,7 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 
 **You now have a running MEHO and a logged-in operator.** Go on with
 [the setup page and the settings file](setup-page.md).
+Then [add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Notes for your platform
 

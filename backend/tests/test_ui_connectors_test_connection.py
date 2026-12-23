@@ -3,7 +3,7 @@
 
 """Tests of the "Test connection" button on the target page.
 
-``POST /ui/connectors/{name}/test-connection`` runs three steps: the
+``POST /ui/connectors/target/{name}/test-connection`` runs three steps: the
 credential, the product and version, and a first read. The harness is the one
 of the Operations page tests: a small app with the console session and CSRF
 layers, and a recording connector that serves one ingested ``safe`` read.
@@ -246,7 +246,7 @@ def _post(
     )
     with mock:
         return client.post(
-            f"/ui/connectors/{name}/test-connection",
+            f"/ui/connectors/target/{name}/test-connection",
             headers=_csrf_headers(csrf),
             data=data or {},
         )
@@ -631,7 +631,7 @@ def test_an_error_of_the_target_logs_no_system_text(
     served.cookies = client.cookies
     with mock, marker_check(SYSTEM_TEXT) as hits:
         response = served.post(
-            "/ui/connectors/tc-1/test-connection", headers=_csrf_headers(csrf), data={}
+            "/ui/connectors/target/tc-1/test-connection", headers=_csrf_headers(csrf), data={}
         )
     assert response.status_code == 200, response.text
     assert _states(response.text) == ["ok", "failed", "not_run"]
@@ -947,7 +947,9 @@ def test_a_host_name_that_does_not_resolve_says_so(
     # The probe's request goes to the real transport, whose connect-time check refuses it.
     mock.route(host=host).pass_through()
     with mock:
-        response = client.post("/ui/connectors/tc-1/test-connection", headers=_csrf_headers(csrf))
+        response = client.post(
+            "/ui/connectors/target/tc-1/test-connection", headers=_csrf_headers(csrf)
+        )
     page = html.unescape(response.text)
     assert _states(page) == ["ok", "failed", "not_run"]
     assert f"MEHO did not call the address. {refusal.value} Nothing was probed." in page
@@ -1107,9 +1109,9 @@ def test_only_an_admin_sees_the_button_on_the_target_page() -> None:
             tenant_id=_TENANT_A, operator_sub=sub, role=role
         )
         with mock:
-            response = client.get("/ui/connectors/tc-1")
+            response = client.get("/ui/connectors/target/tc-1")
         assert response.status_code == 200, response.text
-        seen[role] = "/ui/connectors/tc-1/test-connection" in response.text
+        seen[role] = "/ui/connectors/target/tc-1/test-connection" in response.text
     assert seen == {TenantRole.TENANT_ADMIN: True, TenantRole.OPERATOR: False}
 
 

@@ -177,13 +177,6 @@ class StorageSettings(BaseModel):
         running as a cheap heartbeat; ``enabled=False`` skips starting the
         loop entirely (no audit-row noise, no log line). Read once at
         lifespan startup; toggling post-start requires a pod restart.
-    feed_stream_max_seconds:
-        Longest time, in seconds, one ``GET /api/v1/feed`` stream stays
-        open. The stream ends when its token expires (``exp`` plus
-        ``keycloak_jwt_leeway_seconds``), and after this time at the
-        latest, also for a token that lasts longer. The client then opens
-        a new stream with a fresh token and ``Last-Event-Id``, so it
-        misses no announcement. Default 3600 (one hour).
     request_usage_retention_days:
         How many days request usage events are kept (#3734). These are the
         privacy-bounded ``request_usage_event`` rows written at the REST and
@@ -406,8 +399,6 @@ class StorageSettings(BaseModel):
     broadcast_announcement_retention_days: int = Field(default=90, ge=0, le=3650)
     broadcast_announcement_prune_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     broadcast_announcement_prune_enabled: bool = True
-    # Longest life of one ``GET /api/v1/feed`` stream (see the docstring).
-    feed_stream_max_seconds: int = Field(default=3600, gt=0)
     # Request usage events (#3734). ``None`` = collection off. There is no
     # default window on purpose: the operator chooses how long to keep them.
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
@@ -559,7 +550,6 @@ def storage_env() -> dict[str, Any]:
         broadcast_announcement_prune_enabled=parse_bool_env(
             os.environ.get("BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED", "true"),
         ),
-        feed_stream_max_seconds=int(os.environ.get("FEED_STREAM_MAX_SECONDS", "3600")),
         request_usage_retention_days=request_usage_retention_days,
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,

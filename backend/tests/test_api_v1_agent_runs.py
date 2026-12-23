@@ -50,6 +50,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 from sqlalchemy import select
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.invocation import (
     RUN_INPUT_MAX_CHARS,
     AgentInvoker,
@@ -93,12 +94,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin every env var :class:`Settings` requires + reset the lru cache."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -264,8 +262,7 @@ async def test_sync_run_converts_to_async_on_timeout(monkeypatch: pytest.MonkeyP
     install_fake_vault(monkeypatch)
     await _seed_definition()
     _install_invoker("eventually")
-    monkeypatch.setenv("AGENT_SYNC_TIMEOUT_SECONDS", "0.0000001")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "SYNC_TIMEOUT_SECONDS", 0.0000001)
     key = make_rsa_keypair("kid-timeout")
     mock_discovery_and_jwks(respx.mock, public_jwks(key))
     headers = {"Authorization": f"Bearer {_token(key)}"}

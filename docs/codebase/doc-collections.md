@@ -194,7 +194,7 @@ managed-RAG footgun: reachable but the index is not yet answerable.
 URL's host root plus `/readyz`, derived by `derive_status_url`; the docs
 service exposes `/readyz`, not a `/status` sibling — sending the
 deployment's docs-service token (`CORPUS_SERVICE_TOKEN`), never the
-operator's JWT, bounded by `corpus_timeout_seconds`, failing closed to
+operator's JWT, bounded by the 10 s search limit, failing closed to
 one `CorpusUnavailable`). A `/readyz` 200 with no explicit
 readiness flag reads as `index_built=True` (the 200 *is* the ready
 signal); a body advertising `index_built`/`ready`/`index_ready` `false`

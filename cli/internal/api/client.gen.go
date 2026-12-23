@@ -475,6 +475,23 @@ const (
 	EventSourceStatusPaused EventSourceStatus = "paused"
 )
 
+// Defines values for ExpandedEdgeRelationClass.
+const (
+	ExpandedEdgeRelationClassContainment ExpandedEdgeRelationClass = "containment"
+	ExpandedEdgeRelationClassDependency  ExpandedEdgeRelationClass = "dependency"
+	ExpandedEdgeRelationClassPlacement   ExpandedEdgeRelationClass = "placement"
+	ExpandedEdgeRelationClassUnknown     ExpandedEdgeRelationClass = "unknown"
+)
+
+// Defines values for ExpandedNodeParentState.
+const (
+	ExpandedNodeParentStateLoop    ExpandedNodeParentState = "loop"
+	ExpandedNodeParentStateMany    ExpandedNodeParentState = "many"
+	ExpandedNodeParentStateMissing ExpandedNodeParentState = "missing"
+	ExpandedNodeParentStateNone    ExpandedNodeParentState = "none"
+	ExpandedNodeParentStateOne     ExpandedNodeParentState = "one"
+)
+
 // Defines values for ExplainAskerVia.
 const (
 	ExplainAskerViaToken ExplainAskerVia = "token"
@@ -1160,6 +1177,13 @@ const (
 	TopologyEdgeRelationClassDependency  TopologyEdgeRelationClass = "dependency"
 	TopologyEdgeRelationClassPlacement   TopologyEdgeRelationClass = "placement"
 	TopologyEdgeRelationClassUnknown     TopologyEdgeRelationClass = "unknown"
+)
+
+// Defines values for TopologyExpansionLimitReason.
+const (
+	TopologyExpansionLimitReasonChanged   TopologyExpansionLimitReason = "changed"
+	TopologyExpansionLimitReasonEdgeLimit TopologyExpansionLimitReason = "edge_limit"
+	TopologyExpansionLimitReasonPageLimit TopologyExpansionLimitReason = "page_limit"
 )
 
 // Defines values for TopologyFocusDirection.
@@ -7250,6 +7274,35 @@ type EventSourceUpdate struct {
 	Status *EventSourceStatus `json:"status,omitempty"`
 }
 
+// ExpandedEdge One live edge with at least one end on this page.
+type ExpandedEdge struct {
+	// CrossesBoundary One end is not inside the opened group or node, at any depth.
+	CrossesBoundary bool                      `json:"crosses_boundary"`
+	FromNodeId      openapi_types.UUID        `json:"from_node_id"`
+	Id              openapi_types.UUID        `json:"id"`
+	Kind            string                    `json:"kind"`
+	RelationClass   ExpandedEdgeRelationClass `json:"relation_class"`
+	ToNodeId        openapi_types.UUID        `json:"to_node_id"`
+}
+
+// ExpandedEdgeRelationClass defines model for ExpandedEdge.RelationClass.
+type ExpandedEdgeRelationClass string
+
+// ExpandedNode One node directly inside the opened place.
+type ExpandedNode struct {
+	// ChildCount Nodes directly inside this one. Open it to list them.
+	ChildCount int                `json:"child_count"`
+	Id         openapi_types.UUID `json:"id"`
+	Kind       string             `json:"kind"`
+	Name       string             `json:"name"`
+
+	// ParentState Why the node is where it is. `many`, `loop` and `missing` mean that MEHO knows of a parent but cannot nest the node in it.
+	ParentState ExpandedNodeParentState `json:"parent_state"`
+}
+
+// ExpandedNodeParentState Why the node is where it is. `many`, `loop` and `missing` mean that MEHO knows of a parent but cannot nest the node in it.
+type ExpandedNodeParentState string
+
 // ExplainApprovers The roles that may approve the request of the call, and the rule that says so.
 //
 // The list of the one approve rule and the role rules next to it, for a
@@ -9635,6 +9688,28 @@ type OrderBy struct {
 
 // OrderByDirection Sort direction.
 type OrderByDirection string
+
+// OtherNode The end of a listed edge that is not on this page.
+type OtherNode struct {
+	Group OtherNode_Group    `json:"group"`
+	Id    openapi_types.UUID `json:"id"`
+	Kind  string             `json:"kind"`
+	Name  string             `json:"name"`
+
+	// ParentId The node it is inside; null is the group.
+	ParentId *openapi_types.UUID `json:"parent_id"`
+}
+
+// OtherNodeGroup0 defines model for .
+type OtherNodeGroup0 = openapi_types.UUID
+
+// OtherNodeGroup1 defines model for .
+type OtherNodeGroup1 = string
+
+// OtherNode_Group defines model for OtherNode.Group.
+type OtherNode_Group struct {
+	union json.RawMessage
+}
 
 // OutcomeCheckRequestBody POST body for “…/outcome-check“ (#5026).
 type OutcomeCheckRequestBody struct {
@@ -13754,6 +13829,53 @@ type TopologyEdgeEndpoint struct {
 	SourceScope *string            `json:"source_scope"`
 }
 
+// TopologyExpansion One page of what is directly inside a group or a node.
+type TopologyExpansion struct {
+	// Complete True only when this page and the ones before it hold every node and edge.
+	Complete bool           `json:"complete"`
+	Edges    []ExpandedEdge `json:"edges"`
+
+	// EdgesComplete False when edges of this page were left out.
+	EdgesComplete      bool `json:"edges_complete"`
+	EdgesReturnedCount int  `json:"edges_returned_count"`
+
+	// EdgesTotalCount Edges of this page's nodes, also those left out.
+	EdgesTotalCount int                     `json:"edges_total_count"`
+	Group           TopologyExpansion_Group `json:"group"`
+	GroupLabel      string                  `json:"group_label"`
+
+	// LimitReason Why `complete` is false.
+	LimitReason *TopologyExpansionLimitReason `json:"limit_reason"`
+
+	// NextCursor Gets the next page. Null on the last page.
+	NextCursor *string        `json:"next_cursor"`
+	Nodes      []ExpandedNode `json:"nodes"`
+	OtherNodes []OtherNode    `json:"other_nodes"`
+
+	// ParentId The opened node; null for a whole group.
+	ParentId *openapi_types.UUID `json:"parent_id"`
+
+	// ReturnedCount Nodes on this page.
+	ReturnedCount int `json:"returned_count"`
+
+	// TotalCount Nodes directly inside the opened place now.
+	TotalCount int `json:"total_count"`
+}
+
+// TopologyExpansionGroup0 defines model for .
+type TopologyExpansionGroup0 = openapi_types.UUID
+
+// TopologyExpansionGroup1 defines model for .
+type TopologyExpansionGroup1 = string
+
+// TopologyExpansion_Group defines model for TopologyExpansion.Group.
+type TopologyExpansion_Group struct {
+	union json.RawMessage
+}
+
+// TopologyExpansionLimitReason Why `complete` is false.
+type TopologyExpansionLimitReason string
+
 // TopologyFocus The graph around one node, up to a number of hops.
 type TopologyFocus struct {
 	Direction TopologyFocusDirection `json:"direction"`
@@ -16609,6 +16731,22 @@ type UiTopologyTableUiTopologyGetParams struct {
 	Drift     *string             `form:"drift,omitempty" json:"drift,omitempty"`
 }
 
+// UiTopologyExpandUiTopologyApiExpandGetParams defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
+type UiTopologyExpandUiTopologyApiExpandGetParams struct {
+	Group *struct {
+		union json.RawMessage
+	} `form:"group,omitempty" json:"group,omitempty"`
+	Parent *openapi_types.UUID `form:"parent,omitempty" json:"parent,omitempty"`
+	Limit  *int                `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor *string             `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// UiTopologyExpandUiTopologyApiExpandGetParamsGroup0 defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
+type UiTopologyExpandUiTopologyApiExpandGetParamsGroup0 = openapi_types.UUID
+
+// UiTopologyExpandUiTopologyApiExpandGetParamsGroup1 defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
+type UiTopologyExpandUiTopologyApiExpandGetParamsGroup1 = string
+
 // UiTopologyFocusUiTopologyApiFocusGetParams defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
 type UiTopologyFocusUiTopologyApiFocusGetParams struct {
 	// Node Id of the node to start at.
@@ -18857,6 +18995,68 @@ func (t *OperationCallStep_Verify) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsOtherNodeGroup0 returns the union data inside the OtherNode_Group as a OtherNodeGroup0
+func (t OtherNode_Group) AsOtherNodeGroup0() (OtherNodeGroup0, error) {
+	var body OtherNodeGroup0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOtherNodeGroup0 overwrites any union data inside the OtherNode_Group as the provided OtherNodeGroup0
+func (t *OtherNode_Group) FromOtherNodeGroup0(v OtherNodeGroup0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOtherNodeGroup0 performs a merge with any union data inside the OtherNode_Group, using the provided OtherNodeGroup0
+func (t *OtherNode_Group) MergeOtherNodeGroup0(v OtherNodeGroup0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsOtherNodeGroup1 returns the union data inside the OtherNode_Group as a OtherNodeGroup1
+func (t OtherNode_Group) AsOtherNodeGroup1() (OtherNodeGroup1, error) {
+	var body OtherNodeGroup1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOtherNodeGroup1 overwrites any union data inside the OtherNode_Group as the provided OtherNodeGroup1
+func (t *OtherNode_Group) FromOtherNodeGroup1(v OtherNodeGroup1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOtherNodeGroup1 performs a merge with any union data inside the OtherNode_Group, using the provided OtherNodeGroup1
+func (t *OtherNode_Group) MergeOtherNodeGroup1(v OtherNodeGroup1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t OtherNode_Group) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *OtherNode_Group) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsOverviewGroupId0 returns the union data inside the OverviewGroup_Id as a OverviewGroupId0
 func (t OverviewGroup_Id) AsOverviewGroupId0() (OverviewGroupId0, error) {
 	var body OverviewGroupId0
@@ -19491,6 +19691,68 @@ func (t TargetFieldModel_Default) MarshalJSON() ([]byte, error) {
 }
 
 func (t *TargetFieldModel_Default) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsTopologyExpansionGroup0 returns the union data inside the TopologyExpansion_Group as a TopologyExpansionGroup0
+func (t TopologyExpansion_Group) AsTopologyExpansionGroup0() (TopologyExpansionGroup0, error) {
+	var body TopologyExpansionGroup0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyExpansionGroup0 overwrites any union data inside the TopologyExpansion_Group as the provided TopologyExpansionGroup0
+func (t *TopologyExpansion_Group) FromTopologyExpansionGroup0(v TopologyExpansionGroup0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyExpansionGroup0 performs a merge with any union data inside the TopologyExpansion_Group, using the provided TopologyExpansionGroup0
+func (t *TopologyExpansion_Group) MergeTopologyExpansionGroup0(v TopologyExpansionGroup0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTopologyExpansionGroup1 returns the union data inside the TopologyExpansion_Group as a TopologyExpansionGroup1
+func (t TopologyExpansion_Group) AsTopologyExpansionGroup1() (TopologyExpansionGroup1, error) {
+	var body TopologyExpansionGroup1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyExpansionGroup1 overwrites any union data inside the TopologyExpansion_Group as the provided TopologyExpansionGroup1
+func (t *TopologyExpansion_Group) FromTopologyExpansionGroup1(v TopologyExpansionGroup1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyExpansionGroup1 performs a merge with any union data inside the TopologyExpansion_Group, using the provided TopologyExpansionGroup1
+func (t *TopologyExpansion_Group) MergeTopologyExpansionGroup1(v TopologyExpansionGroup1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t TopologyExpansion_Group) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *TopologyExpansion_Group) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -21788,6 +22050,9 @@ type ClientInterface interface {
 
 	// UiTopologyTableUiTopologyGet request
 	UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyExpandUiTopologyApiExpandGet request
+	UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiTopologyFocusUiTopologyApiFocusGet request
 	UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -30436,6 +30701,18 @@ func (c *Client) UiTenantSwitchUiTenantSwitchPost(ctx context.Context, reqEditor
 
 func (c *Client) UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyTableUiTopologyGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyExpandUiTopologyApiExpandGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -59642,6 +59919,103 @@ func NewUiTopologyTableUiTopologyGetRequest(server string, params *UiTopologyTab
 	return req, nil
 }
 
+// NewUiTopologyExpandUiTopologyApiExpandGetRequest generates requests for UiTopologyExpandUiTopologyApiExpandGet
+func NewUiTopologyExpandUiTopologyApiExpandGetRequest(server string, params *UiTopologyExpandUiTopologyApiExpandGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/expand")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "group", runtime.ParamLocationQuery, *params.Group); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Parent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "parent", runtime.ParamLocationQuery, *params.Parent); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiTopologyFocusUiTopologyApiFocusGetRequest generates requests for UiTopologyFocusUiTopologyApiFocusGet
 func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTopologyFocusUiTopologyApiFocusGetParams) (*http.Request, error) {
 	var err error
@@ -62964,6 +63338,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiTopologyTableUiTopologyGetWithResponse request
 	UiTopologyTableUiTopologyGetWithResponse(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*UiTopologyTableUiTopologyGetResponse, error)
+
+	// UiTopologyExpandUiTopologyApiExpandGetWithResponse request
+	UiTopologyExpandUiTopologyApiExpandGetWithResponse(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error)
 
 	// UiTopologyFocusUiTopologyApiFocusGetWithResponse request
 	UiTopologyFocusUiTopologyApiFocusGetWithResponse(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error)
@@ -74238,6 +74615,29 @@ func (r UiTopologyTableUiTopologyGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyExpandUiTopologyApiExpandGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyExpansion
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyExpandUiTopologyApiExpandGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyExpandUiTopologyApiExpandGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiTopologyFocusUiTopologyApiFocusGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -81010,6 +81410,15 @@ func (c *ClientWithResponses) UiTopologyTableUiTopologyGetWithResponse(ctx conte
 		return nil, err
 	}
 	return ParseUiTopologyTableUiTopologyGetResponse(rsp)
+}
+
+// UiTopologyExpandUiTopologyApiExpandGetWithResponse request returning *UiTopologyExpandUiTopologyApiExpandGetResponse
+func (c *ClientWithResponses) UiTopologyExpandUiTopologyApiExpandGetWithResponse(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error) {
+	rsp, err := c.UiTopologyExpandUiTopologyApiExpandGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyExpandUiTopologyApiExpandGetResponse(rsp)
 }
 
 // UiTopologyFocusUiTopologyApiFocusGetWithResponse request returning *UiTopologyFocusUiTopologyApiFocusGetResponse
@@ -95663,6 +96072,39 @@ func ParseUiTopologyTableUiTopologyGetResponse(rsp *http.Response) (*UiTopologyT
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyExpandUiTopologyApiExpandGetResponse parses an HTTP response from a UiTopologyExpandUiTopologyApiExpandGetWithResponse call
+func ParseUiTopologyExpandUiTopologyApiExpandGetResponse(rsp *http.Response) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyExpandUiTopologyApiExpandGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyExpansion
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

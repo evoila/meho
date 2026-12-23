@@ -39,6 +39,9 @@ Module layout:
   ``edges`` / ``annotate`` segments are registered **before** the detail
   router's ``node/{node_id}`` param route so the first-match-wins lookup
   never binds them as a node id.
+* :mod:`~meho_backplane.ui.routes.topology.expand` -- the
+  ``GET /ui/topology/api/expand`` JSON route that lists what is inside
+  a group or a node, a page at a time.
 * :mod:`~meho_backplane.ui.routes.topology.focus` -- the
   ``GET /ui/topology/api/focus`` JSON route: what one node depends on and
   what depends on it, a few hops far.
@@ -66,6 +69,7 @@ from fastapi import APIRouter
 from meho_backplane.ui.routes.topology.batch import build_batch_router
 from meho_backplane.ui.routes.topology.detail import build_detail_router
 from meho_backplane.ui.routes.topology.edges import build_edges_router
+from meho_backplane.ui.routes.topology.expand import build_expand_router
 from meho_backplane.ui.routes.topology.focus import build_focus_router
 from meho_backplane.ui.routes.topology.overview import build_overview_router
 from meho_backplane.ui.routes.topology.status import build_status_router
@@ -86,6 +90,7 @@ def build_router() -> APIRouter:
     """
     router = APIRouter()
     router.include_router(build_table_router())
+    router.include_router(build_expand_router())
     router.include_router(build_focus_router())
     router.include_router(build_overview_router())
     router.include_router(build_status_router())

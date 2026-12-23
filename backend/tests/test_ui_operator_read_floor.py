@@ -175,6 +175,7 @@ _OPERATOR_SEES_200: tuple[str, ...] = (
     "/ui/scheduler",
     "/ui/sensors",
     "/ui/topology",
+    "/ui/topology/api/expand?group=unassigned",
     "/ui/topology/api/overview",
     "/ui/topology/api/status",
 )

@@ -1152,6 +1152,11 @@ raises.
 In `legacy` identity mode `target_id` names the last target that reported
 the node, so a node that two targets share is in the group of the last one.
 
+`load_tree_part` gives nodes their place in the tree without reading the whole
+graph. A node is under its `parent_id` when that parent is in the same group;
+every other node is at the top of its group. One recursive query reads the
+wanted nodes and everything above them, and the same functions apply the rules.
+
 The console map takes its target names from `load_target_labels` in this
 module. It does not use the groups yet: `topology-graph.js` still joins
 nodes by the target name.
@@ -1193,6 +1198,47 @@ about 32 ms, of which 25 ms is database time. Loading the graph with
 edges were measured too. They saved about 5 ms, so there are none.
 `tests/integration/test_topology_overview_pg.py` checks that both ways give
 the same numbers.
+
+### Open a group or a node (`topology/expand.py`)
+
+`GET /ui/topology/api/expand` (console sign-in, role `operator`) lists what is
+directly inside one thing: `?group=<target id>`, `?group=unassigned` or
+`?parent=<node id>`. It is JSON for the console, not a public API. A caller
+that opens everything gets each live node exactly once.
+
+- **Nodes:** 150 on a page, or `?limit=` up to 250, in the order of their id.
+  Each has its `parent_state` and `child_count`.
+- **Is it all?** `total_count`, `returned_count`, `complete` and
+  `limit_reason`: `page_limit` (use `next_cursor`), `changed` (nodes came or
+  went on earlier pages, so start again) or `edge_limit`. `complete` is true
+  only when this page and the ones before it hold every node and edge.
+- **Cursor:** encrypted and signed with `UI_SESSION_ENCRYPTION_KEY`. It holds
+  for one tenant and one group or node. Any other cursor gets 400, never the
+  first page.
+- **Edges:** every live edge with an end on the page, at most 2000, with
+  `edges_total_count` and `edges_complete`. There is no second page of edges.
+  `crosses_boundary` is true when an end is not inside the opened group or
+  node. `other_nodes` names the ends that are not on the page and says where
+  they are. The `belongs-to` edges that the nesting shows are not listed.
+- **Fields:** only those of the models in `topology/expand.py`. `properties`
+  never leave.
+- **Who sees what:** the bound view of the targets and the read scope of a
+  service login both apply. A hidden target, a hidden *Unassigned* group, or a
+  node inside either gets 404 (same as missing or another tenant). Edges whose
+  other end is hidden are left out before counting and truncation, so hidden
+  groups never appear in `edges`, `edges_total_count`, or `other_nodes`.
+- **Errors:** 404 for a group or node that is not live or not visible in this
+  tenant (another tenant's looks the same), 422 for wrong parameters, 503 when
+  the database cannot answer or no target view is bound.
+
+All reads of one page see one database snapshot; two pages may not.
+
+**No new index.** On PostgreSQL 16 with two tenants of 10,000 nodes and 30,000
+edges, a page takes 55 to 105 ms, about 30 to 65 ms of it in the database. A
+partial index on `(tenant_id, target_id, kind, name, id)` of the live nodes made
+no clear difference: one of three shapes got faster, two got slower, all within
+the noise. `tests/integration/test_topology_expand_pg.py` fails when a page
+reads the whole edge table.
 
 ### Cycle safety
 

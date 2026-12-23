@@ -15,7 +15,8 @@ gets 403 ``human_principal_required``, a lower role 403
 * ``DELETE /{channel_id}`` -- remove the row with its address.
 * ``POST /{channel_id}/test`` -- send the fixed test message to the saved
   address. The route takes no body, so nobody can choose the address or
-  the text.
+  the text. The number of tests per person is limited
+  (:func:`~meho_backplane.api.v1._approval_step_limit.limit_channel_test`).
 
 A channel of another tenant answers the same 404 as one that does not exist.
 A change and its audit row commit together. A test commits one audit row
@@ -39,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.api.v1._approval_step_limit import limit_channel_test
 from meho_backplane.audit import commit_with_request_audit_row
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.rbac import require_human_admin
@@ -270,8 +272,10 @@ async def send_chatops_channel_test(
     again before it sends. 422 ``webhook_refused`` when it does not pass, 502
     ``webhook_not_delivered`` when the chat service did not accept the
     message, 503 when the saved address cannot be read or the install has
-    no ``BACKPLANE_URL``.
+    no ``BACKPLANE_URL``. A person may send 5 tests in a minute: 429 with
+    ``Retry-After`` over that, 503 when MEHO cannot count the test.
     """
+    await limit_channel_test(operator)
     async with get_sessionmaker()() as session:
         row = await _find(session, operator, channel_id)
     _bind_audit(

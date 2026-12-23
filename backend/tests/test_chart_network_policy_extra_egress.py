@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -243,3 +244,28 @@ def test_form_2_values_let_meho_reach_its_console_through_traefik() -> None:
     files = [arg for path in _FORM_2_VALUES for arg in ("-f", str(path))]
     egress = _egress(*files)
     assert _RKE2_TRAEFIK_WEBSECURE in egress
+
+
+def test_the_chat_example_in_the_docs_opens_one_address_and_port(tmp_path: Path) -> None:
+    """The example of docs/deploying.md renders, and it is never a wide rule."""
+    text = (_REPO_ROOT / "docs" / "deploying.md").read_text(encoding="utf-8")
+    found = re.search(r"<!-- chat-egress-example -->\n```yaml\n(.*?)```", text, re.DOTALL)
+    assert found is not None
+    values = tmp_path / "chat.yaml"
+    values.write_text(found.group(1), encoding="utf-8")
+
+    added = [rule for rule in _egress("-f", str(values)) if rule not in _egress()]
+
+    assert added == [
+        {
+            "to": [{"ipBlock": {"cidr": "192.0.2.40/32"}}],
+            "ports": [{"port": 443, "protocol": "TCP"}],
+        }
+    ]
+
+
+def test_the_default_render_opens_no_wide_network() -> None:
+    cidrs = [
+        peer["ipBlock"]["cidr"] for rule in _egress() for peer in rule["to"] if "ipBlock" in peer
+    ]
+    assert cidrs == ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]

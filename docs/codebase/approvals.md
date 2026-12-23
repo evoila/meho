@@ -5592,6 +5592,8 @@ Tests: `tests/test_api_v1_approvals_touch_link.py` (the route),
 ## Limits on approval steps per person (#6218)
 
 MEHO counts two kinds of approval steps for each person in each tenant.
+It counts test messages to chat channels in the same way (kind
+`channel_test`; see [chatops.md](chatops.md#saved-channels)).
 A step over its limit changes nothing and gets one plain sentence:
 "Too many approval steps in a short time. Wait a minute."
 
@@ -5712,7 +5714,7 @@ console page loads the script (`_head_assets.html`).
 **The audit row.** Every refused call writes one audit row:
 `method='APPROVAL'`, `path='approval.rate_limited'`, status `429`, class
 `policy_decision`, in the person's name. Its payload holds `kind`
-(`touch_start` or `decision`), `limit`, `window_seconds`,
+(`touch_start`, `decision` or `channel_test`), `limit`, `window_seconds`,
 `retry_after_seconds` and `result_status: rate_limited`. The row carries
 the session id of the request (`resolve_audit_session_id`, the resolver
 the other audit writers use). So a refused call of the command line, which

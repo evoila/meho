@@ -9,8 +9,9 @@ notice may say is decided in
 (`chatops/webhooks.py`), the text rule that hides the address
 (`redaction/webhook_secret.py`), and the saved channels with REST, CLI and
 a test message (`chatops/channels.py`,
-`api/v1/approval_chatops_channels.py`). There is no console page yet, and
-**no notice is sent when an approval waits**: only the test sends.
+`api/v1/approval_chatops_channels.py`). The console page
+(`ui/routes/approvals/notifications.py`) lists the channels and sends the
+test. **No notice is sent when an approval waits**: only the test sends.
 
 ## Saved channels
 
@@ -48,6 +49,29 @@ address check runs again. MEHO commits an audit row (`delivery: started`)
 before the send, and one with the result after it (`delivered`, `refused`,
 `failed` or `not_sent`, with `delivery_reason`). If the first row cannot be
 written, nothing is sent.
+
+A person may send 5 tests in 60 seconds in each tenant, over REST, the CLI
+and the console together. Over that the answer is 429 with `Retry-After`,
+with one `approval.rate_limited` audit row (kind `channel_test`). When MEHO
+cannot count (Valkey is away), it answers 503 and sends nothing.
+
+## Console page
+
+`/ui/approvals/notifications`, linked from the approvals page for a tenant
+admin. Only a person with `tenant_admin` gets in
+(`require_ui_channel_admin`). It shows the label and the provider of each
+channel, 100 on a page, and the button **Send test pointer**. It calls the
+REST functions for the list and the test, so the checks, the limit and the
+audit rows are the same. The route is registered before
+`/ui/approvals/{request_id}`. Add, change and delete stay with REST and the
+CLI.
+
+## Network
+
+The chart's network policy blocks chat services until
+`networkPolicy.extraEgress` opens them. MEHO does not use `HTTPS_PROXY` for
+these sends. How to open only what is needed:
+[deploying.md, "Chat channels: network and hosts"](../deploying.md#chat-channels-network-and-hosts).
 
 ## Who opens a host
 
@@ -144,5 +168,6 @@ never chained to MEHO's error.
 
 Tests: `tests/test_chatops_webhooks.py` (real TLS handshakes with a local
 server), `tests/test_redaction_webhook_secret.py`,
-`tests/test_api_v1_approval_chatops_channels.py` (the routes) and
+`tests/test_api_v1_approval_chatops_channels.py` (the routes),
+`tests/test_ui_approvals_notifications.py` (the console page) and
 `cli/internal/cmd/approvals/notifications_test.go`.

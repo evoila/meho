@@ -2109,6 +2109,10 @@ networkPolicy:
   #       ports:
   #         - port: 8000
   #           protocol: TCP
+  # For a chat channel (approval notices) on your own Mattermost server, open
+  # its one address and port. A Kubernetes NetworkPolicy cannot filter by
+  # host name, so do not open 0.0.0.0/0 for Slack or Teams: see "Chat
+  # channels: network and hosts" in docs/deploying.md.
   extraEgress: []
 
 # -- Node selector applied to the Pod template.

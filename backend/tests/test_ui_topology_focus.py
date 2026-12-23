@@ -367,6 +367,44 @@ def test_a_service_login_sees_only_its_read_scope(graph: dict[str, uuid.UUID]) -
     for secret_text in ("secret-host", "vc-hidden", "rack-1", str(graph["hid_target"])):
         assert secret_text not in visible.text
 
+    # mode=path enforces the same read scope: hidden target/unassigned end is 404.
+    for hidden_id in (graph["hidden_host"], graph["rack"]):
+        denied_path = _get(_TENANT_A, kind="service", mode="path", node=graph["app1"], to=hidden_id)
+        assert denied_path.status_code == 404
+        assert denied_path.json() == {"detail": "topology_node_not_found"}
+    allowed_path = _get(
+        _TENANT_A, kind="service", mode="path", node=graph["app1"], to=graph["host"]
+    )
+    assert _names(allowed_path) == ["app-1", "host-1"]
+
+    # mode=unhealthy also excludes hidden targets and unassigned context nodes.
+    async def _seed_failing_sensor() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                Sensor(
+                    tenant_id=_TENANT_A,
+                    name="host-check",
+                    connector_id="vmware-rest-9.x",
+                    op_id="vmware.host.get",
+                    graph_node_id=graph["host"],
+                    target={},
+                    params={},
+                    assertion={"path": "$.status", "op": "eq", "value": "green"},
+                    cadence_kind="interval",
+                    interval_seconds=60,
+                    severity="critical",
+                    status="active",
+                    last_state="critical",
+                    created_by_sub="test-person",
+                )
+            )
+
+    asyncio.run(_seed_failing_sensor())
+    unhealthy = _get(_TENANT_A, kind="service", mode="unhealthy")
+    assert _names(unhealthy) == ["host-1", "app-1", "app-2"]
+    for secret_text in ("secret-host", "vc-hidden", "rack-1", str(graph["hid_target"])):
+        assert secret_text not in unhealthy.text
+
 
 def test_restricted_target_view_hides_targets_and_unassigned_on_the_route(
     graph: dict[str, uuid.UUID], monkeypatch: pytest.MonkeyPatch

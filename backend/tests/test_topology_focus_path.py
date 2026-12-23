@@ -8,6 +8,8 @@ from __future__ import annotations
 import random
 import uuid
 from datetime import UTC, datetime
+from itertools import pairwise
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -15,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ServicePrincipalReadScope
+from meho_backplane.db.models import GraphEdge, ServicePrincipalReadScope
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import NoTargetViewError, bound_target_view
 from meho_backplane.topology import focus, focus_path
@@ -185,6 +187,98 @@ async def test_many_edges_to_one_node_count_once_for_the_limit(
     answer = await read_path(_operator(est.tenant_id), a, c)
     assert _said(answer) == ("found", None, 2)
     assert (_names(answer), len(answer.edges)) == (["a", "b", "c"], 2)
+
+
+async def test_concurrent_back_edges_between_hops_never_overwrite_steps_or_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under READ COMMITTED, a mid-walk edge to an earlier hop must not create a cycle."""
+    est = _Estate()
+    chain = [est.node(f"n{i}") for i in range(9)]
+    for left, right in pairwise(chain):
+        est.edge(left, "depends-on", right)
+    await _save(est)
+
+    real_read = focus_path._read
+    calls = 0
+    saw_back_edges = False
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+
+    async def _inject_back_edges(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls, saw_back_edges
+        calls += 1
+        # Both frontiers have size 1, so min() advances start each step:
+        # calls 1..3 walk n0->n1->n2->n3; on call 4 start expands n3 (known=[n3, n2]).
+        if calls == 4:
+            async with get_sessionmaker()() as other, other.begin():
+                for target_id in (chain[0], chain[1]):
+                    other.add(
+                        GraphEdge(
+                            id=uuid.uuid4(),
+                            tenant_id=est.tenant_id,
+                            from_node_id=chain[3],
+                            to_node_id=target_id,
+                            kind="depends-on",
+                            source="auto",
+                            properties={},
+                            discovered_by="test",
+                            first_seen=now,
+                            last_seen=now,
+                        )
+                    )
+        rows = await real_read(*args, **kwargs)
+        if calls == 4 and rows is not None:
+            saw_back_edges = {chain[0], chain[1]} <= {row.far_id for row in rows}
+        return rows
+
+    monkeypatch.setattr(focus_path, "_read", _inject_back_edges)
+    answer = await read_path(_operator(est.tenant_id), chain[0], chain[8], max_hops=10)
+    assert saw_back_edges
+    assert _said(answer) == ("found", None, 8)
+    assert _names(answer) == [f"n{i}" for i in range(9)]
+
+    # Dead-end branch whose only new edges point back to earlier hops ends cleanly as no_path.
+    monkeypatch.undo()
+    dead = _Estate()
+    branch = [dead.node(f"d{i}") for i in range(4)]
+    for left, right in pairwise(branch):
+        dead.edge(left, "depends-on", right)
+    isolated = dead.node("isolated")
+    await _save(dead)
+
+    calls = 0
+    saw_back_edges = False
+
+    async def _inject_dead_end_revisit(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls, saw_back_edges
+        calls += 1
+        if calls == 4:
+            async with get_sessionmaker()() as other, other.begin():
+                for target_id in (branch[0], branch[1]):
+                    other.add(
+                        GraphEdge(
+                            id=uuid.uuid4(),
+                            tenant_id=dead.tenant_id,
+                            from_node_id=branch[3],
+                            to_node_id=target_id,
+                            kind="depends-on",
+                            source="auto",
+                            properties={},
+                            discovered_by="test",
+                            first_seen=now,
+                            last_seen=now,
+                        )
+                    )
+        rows = await real_read(*args, **kwargs)
+        if calls == 4 and rows is not None:
+            saw_back_edges = {row.far_id for row in rows} == {branch[0], branch[1]}
+        return rows
+
+    monkeypatch.setattr(focus_path, "_read", _inject_dead_end_revisit)
+    no_path = await read_path(_operator(dead.tenant_id), branch[0], isolated, max_hops=10)
+    assert calls == 4
+    assert saw_back_edges
+    assert _said(no_path) == ("no_path", None, None)
 
 
 # --- what is walked -------------------------------------------------------

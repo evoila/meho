@@ -179,6 +179,8 @@ async def find_shortest_path(
         hops += 1
         near.previous, near.frontier = near.frontier, []
         for row in rows[:1] if meets else rows:
+            if row.far_id == near.root.id or row.far_id in near.steps:
+                continue
             node = PathNode(row.far_id, row.kind, row.name, row.target_id)
             edge = PathEdge(
                 row.edge_id, row.edge_kind, row.edge_source, row.from_node_id, row.to_node_id
@@ -187,6 +189,8 @@ async def find_shortest_path(
             near.frontier.append(node.id)
         if meets:
             return _join(ends, rows[0].far_id)
+        if not near.frontier:
+            return PathSearch("no_path")
 
 
 def _join(ends: tuple[_End, _End], met_at: uuid.UUID) -> PathSearch:

@@ -17337,6 +17337,122 @@
         }
       }
     },
+    "/ui/topology/api/focus": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Focus",
+        "description": "What a node depends on, what depends on it, and why.",
+        "operationId": "ui_topology_focus_ui_topology_api_focus_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Id of the node to start at.",
+              "title": "Node"
+            },
+            "description": "Id of the node to start at."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "blast_radius",
+                "dependencies"
+              ],
+              "type": "string",
+              "description": "`blast_radius` looks downstream, `dependencies` upstream.",
+              "title": "Mode"
+            },
+            "description": "`blast_radius` looks downstream, `dependencies` upstream."
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "upstream",
+                "downstream",
+                "both"
+              ],
+              "type": "string",
+              "nullable": true,
+              "description": "Names the side itself, whatever the mode.",
+              "title": "Direction"
+            },
+            "description": "Names the side itself, whatever the mode."
+          },
+          {
+            "name": "hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 3,
+              "minimum": 1,
+              "default": 2,
+              "title": "Hops"
+            }
+          },
+          {
+            "name": "relation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+              },
+              "minItems": 1,
+              "maxItems": 20,
+              "nullable": true,
+              "description": "Follow only edges of this kind. Repeat it for more kinds.",
+              "title": "Relation"
+            },
+            "description": "Follow only edges of this kind. Repeat it for more kinds."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyFocus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The node is not in this tenant's live graph."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/overview": {
       "get": {
         "tags": [
@@ -40094,6 +40210,172 @@
         "title": "FirstStartResponse",
         "description": "The whole list. ``ok`` is true when no line is ``fail`` (``warn`` is fine)."
       },
+      "FocusEdge": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "from_node_id",
+          "to_node_id",
+          "kind",
+          "relation_class"
+        ],
+        "title": "FocusEdge",
+        "description": "One live edge between two listed nodes. `from` depends on `to`."
+      },
+      "FocusNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id",
+            "description": "Null when the node is on no target."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/FocusReach",
+            "nullable": true,
+            "description": "Set when the root depends on this node."
+          },
+          "downstream": {
+            "$ref": "#/components/schemas/FocusReach",
+            "nullable": true,
+            "description": "Set when this node depends on the root."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "target_id",
+          "target_name",
+          "upstream",
+          "downstream"
+        ],
+        "title": "FocusNode",
+        "description": "The root, or one node on one side or on both."
+      },
+      "FocusReach": {
+        "properties": {
+          "hops": {
+            "type": "integer",
+            "title": "Hops",
+            "description": "The smallest number of edges from the root."
+          },
+          "via_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Via Node Id",
+            "description": "The node one hop nearer to the root."
+          },
+          "via_edge_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Via Edge Id"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation",
+            "description": "The chain of edges between the root and this node, as a sentence. It says what the graph holds, not that a failure happened."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "hops",
+          "via_node_id",
+          "via_edge_id",
+          "explanation"
+        ],
+        "title": "FocusReach",
+        "description": "How the walk of one side came to a node."
+      },
+      "FocusSide": {
+        "properties": {
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count",
+            "description": "Nodes of this side in the answer."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True when nothing is left out. With `returned_count` 0 it means that there is nothing on this side."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "hop_limit",
+              "node_limit",
+              "edge_limit",
+              "time_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "returned_count",
+          "complete",
+          "limit_reason"
+        ],
+        "title": "FocusSide",
+        "description": "Whether one side is all there is."
+      },
       "ForkInfo": {
         "properties": {
           "slug": {
@@ -51255,6 +51537,91 @@
         ],
         "title": "TopologyEdgeEndpoint",
         "description": "One endpoint of a :class:`TopologyEdge` \u2014 the ``from`` or ``to`` node.\n\nCompact node identity for the flat edge-listing helper. Carries the\nthree fields a human-readable edge summary needs: the node ``id``\n(caller may follow it back to the full :class:`TopologyNode`), the\n``kind`` (the closed enum from migration ``0007``), and the\n``name`` (unique within ``(tenant_id, kind)``). The full node\n``properties`` bag is intentionally **not** included \u2014 an edge\nlisting is a survey of relationships, not a node dump; callers that\nneed the bag look the node up separately via\n:func:`meho_backplane.topology.resolvers.resolve_node`.\n\n``source_scope`` (#3760) is the node's stored source scope, so an\nedge answer says which source each end came from."
+      },
+      "TopologyFocus": {
+        "properties": {
+          "root_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Root Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "blast_radius",
+              "dependencies"
+            ],
+            "title": "Mode"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "upstream",
+              "downstream",
+              "both"
+            ],
+            "title": "Direction"
+          },
+          "hops": {
+            "type": "integer",
+            "title": "Hops"
+          },
+          "relations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Relations",
+            "description": "Only edges of these kinds were followed. Null is every kind."
+          },
+          "root_in_loop": {
+            "type": "boolean",
+            "title": "Root In Loop",
+            "description": "The walk came back to the root: it depends on itself. False says so only for the part of the graph in this answer."
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/FocusSide",
+            "nullable": true,
+            "description": "Null when this side was not asked for."
+          },
+          "downstream": {
+            "$ref": "#/components/schemas/FocusSide",
+            "nullable": true,
+            "description": "Null when this side was not asked for."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/FocusNode"
+            },
+            "type": "array",
+            "title": "Nodes",
+            "description": "The root first, then the nearest nodes."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/FocusEdge"
+            },
+            "type": "array",
+            "title": "Edges"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "root_id",
+          "mode",
+          "direction",
+          "hops",
+          "relations",
+          "root_in_loop",
+          "upstream",
+          "downstream",
+          "nodes",
+          "edges"
+        ],
+        "title": "TopologyFocus",
+        "description": "The graph around one node, up to a number of hops."
       },
       "TopologyHistoryEntry": {
         "properties": {

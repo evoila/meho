@@ -509,6 +509,22 @@ const (
 	FirstStartLineStatusWarn    FirstStartLineStatus = "warn"
 )
 
+// Defines values for FocusEdgeRelationClass.
+const (
+	FocusEdgeRelationClassContainment FocusEdgeRelationClass = "containment"
+	FocusEdgeRelationClassDependency  FocusEdgeRelationClass = "dependency"
+	FocusEdgeRelationClassPlacement   FocusEdgeRelationClass = "placement"
+	FocusEdgeRelationClassUnknown     FocusEdgeRelationClass = "unknown"
+)
+
+// Defines values for FocusSideLimitReason.
+const (
+	FocusSideLimitReasonEdgeLimit FocusSideLimitReason = "edge_limit"
+	FocusSideLimitReasonHopLimit  FocusSideLimitReason = "hop_limit"
+	FocusSideLimitReasonNodeLimit FocusSideLimitReason = "node_limit"
+	FocusSideLimitReasonTimeLimit FocusSideLimitReason = "time_limit"
+)
+
 // Defines values for GatewayResultBodyOutcome.
 const (
 	GatewayResultBodyOutcomeFailed    GatewayResultBodyOutcome = "failed"
@@ -1113,6 +1129,19 @@ const (
 	TopologyEdgeRelationClassUnknown     TopologyEdgeRelationClass = "unknown"
 )
 
+// Defines values for TopologyFocusDirection.
+const (
+	TopologyFocusDirectionBoth       TopologyFocusDirection = "both"
+	TopologyFocusDirectionDownstream TopologyFocusDirection = "downstream"
+	TopologyFocusDirectionUpstream   TopologyFocusDirection = "upstream"
+)
+
+// Defines values for TopologyFocusMode.
+const (
+	TopologyFocusModeBlastRadius  TopologyFocusMode = "blast_radius"
+	TopologyFocusModeDependencies TopologyFocusMode = "dependencies"
+)
+
 // Defines values for TopologyNodeScopeStatus.
 const (
 	TopologyNodeScopeStatusGlobal     TopologyNodeScopeStatus = "global"
@@ -1408,6 +1437,19 @@ const (
 	RunbooksRunsUiRunbooksRunsGetParamsStatusAbandoned  RunbooksRunsUiRunbooksRunsGetParamsStatus = "abandoned"
 	RunbooksRunsUiRunbooksRunsGetParamsStatusCompleted  RunbooksRunsUiRunbooksRunsGetParamsStatus = "completed"
 	RunbooksRunsUiRunbooksRunsGetParamsStatusInProgress RunbooksRunsUiRunbooksRunsGetParamsStatus = "in_progress"
+)
+
+// Defines values for UiTopologyFocusUiTopologyApiFocusGetParamsMode.
+const (
+	UiTopologyFocusUiTopologyApiFocusGetParamsModeBlastRadius  UiTopologyFocusUiTopologyApiFocusGetParamsMode = "blast_radius"
+	UiTopologyFocusUiTopologyApiFocusGetParamsModeDependencies UiTopologyFocusUiTopologyApiFocusGetParamsMode = "dependencies"
+)
+
+// Defines values for UiTopologyFocusUiTopologyApiFocusGetParamsDirection.
+const (
+	UiTopologyFocusUiTopologyApiFocusGetParamsDirectionBoth       UiTopologyFocusUiTopologyApiFocusGetParamsDirection = "both"
+	UiTopologyFocusUiTopologyApiFocusGetParamsDirectionDownstream UiTopologyFocusUiTopologyApiFocusGetParamsDirection = "downstream"
+	UiTopologyFocusUiTopologyApiFocusGetParamsDirectionUpstream   UiTopologyFocusUiTopologyApiFocusGetParamsDirection = "upstream"
 )
 
 // AbortRunRequest Request body for “meho_runbook_abort“ -- terminate the run mid-flight.
@@ -7329,6 +7371,62 @@ type FirstStartResponse struct {
 	Checks []FirstStartLine `json:"checks"`
 	Ok     bool             `json:"ok"`
 }
+
+// FocusEdge One live edge between two listed nodes. `from` depends on `to`.
+type FocusEdge struct {
+	FromNodeId    openapi_types.UUID     `json:"from_node_id"`
+	Id            openapi_types.UUID     `json:"id"`
+	Kind          string                 `json:"kind"`
+	RelationClass FocusEdgeRelationClass `json:"relation_class"`
+	ToNodeId      openapi_types.UUID     `json:"to_node_id"`
+}
+
+// FocusEdgeRelationClass defines model for FocusEdge.RelationClass.
+type FocusEdgeRelationClass string
+
+// FocusNode The root, or one node on one side or on both.
+type FocusNode struct {
+	// Downstream How the walk of one side came to a node.
+	Downstream FocusReach         `json:"downstream"`
+	Id         openapi_types.UUID `json:"id"`
+	Kind       string             `json:"kind"`
+	Name       string             `json:"name"`
+
+	// TargetId Null when the node is on no target.
+	TargetId   *openapi_types.UUID `json:"target_id"`
+	TargetName *string             `json:"target_name"`
+
+	// Upstream How the walk of one side came to a node.
+	Upstream FocusReach `json:"upstream"`
+}
+
+// FocusReach How the walk of one side came to a node.
+type FocusReach struct {
+	// Explanation The chain of edges between the root and this node, as a sentence. It says what the graph holds, not that a failure happened.
+	Explanation string `json:"explanation"`
+
+	// Hops The smallest number of edges from the root.
+	Hops      int                `json:"hops"`
+	ViaEdgeId openapi_types.UUID `json:"via_edge_id"`
+
+	// ViaNodeId The node one hop nearer to the root.
+	ViaNodeId openapi_types.UUID `json:"via_node_id"`
+}
+
+// FocusSide Whether one side is all there is.
+type FocusSide struct {
+	// Complete True when nothing is left out. With `returned_count` 0 it means that there is nothing on this side.
+	Complete bool `json:"complete"`
+
+	// LimitReason Why `complete` is false.
+	LimitReason *FocusSideLimitReason `json:"limit_reason"`
+
+	// ReturnedCount Nodes of this side in the answer.
+	ReturnedCount int `json:"returned_count"`
+}
+
+// FocusSideLimitReason Why `complete` is false.
+type FocusSideLimitReason string
 
 // ForkInfo Surfaced by “meho_runbook_edit_template“ when editing a published template forks.
 //
@@ -13489,6 +13587,36 @@ type TopologyEdgeEndpoint struct {
 	SourceScope *string            `json:"source_scope"`
 }
 
+// TopologyFocus The graph around one node, up to a number of hops.
+type TopologyFocus struct {
+	Direction TopologyFocusDirection `json:"direction"`
+
+	// Downstream Whether one side is all there is.
+	Downstream FocusSide         `json:"downstream"`
+	Edges      []FocusEdge       `json:"edges"`
+	Hops       int               `json:"hops"`
+	Mode       TopologyFocusMode `json:"mode"`
+
+	// Nodes The root first, then the nearest nodes.
+	Nodes []FocusNode `json:"nodes"`
+
+	// Relations Only edges of these kinds were followed. Null is every kind.
+	Relations *[]string          `json:"relations"`
+	RootId    openapi_types.UUID `json:"root_id"`
+
+	// RootInLoop The walk came back to the root: it depends on itself. False says so only for the part of the graph in this answer.
+	RootInLoop bool `json:"root_in_loop"`
+
+	// Upstream Whether one side is all there is.
+	Upstream FocusSide `json:"upstream"`
+}
+
+// TopologyFocusDirection defines model for TopologyFocus.Direction.
+type TopologyFocusDirection string
+
+// TopologyFocusMode defines model for TopologyFocus.Mode.
+type TopologyFocusMode string
+
 // TopologyHistoryEntry One row of the per-resource history walk (G9.3-T3).
 //
 // Task #859 ships the operator surface “meho topology history
@@ -16279,6 +16407,28 @@ type UiTopologyTableUiTopologyGetParams struct {
 	MaxHops   *int                `form:"max_hops,omitempty" json:"max_hops,omitempty"`
 	Drift     *string             `form:"drift,omitempty" json:"drift,omitempty"`
 }
+
+// UiTopologyFocusUiTopologyApiFocusGetParams defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
+type UiTopologyFocusUiTopologyApiFocusGetParams struct {
+	// Node Id of the node to start at.
+	Node openapi_types.UUID `form:"node" json:"node"`
+
+	// Mode `blast_radius` looks downstream, `dependencies` upstream.
+	Mode UiTopologyFocusUiTopologyApiFocusGetParamsMode `form:"mode" json:"mode"`
+
+	// Direction Names the side itself, whatever the mode.
+	Direction *UiTopologyFocusUiTopologyApiFocusGetParamsDirection `form:"direction,omitempty" json:"direction,omitempty"`
+	Hops      *int                                                 `form:"hops,omitempty" json:"hops,omitempty"`
+
+	// Relation Follow only edges of this kind. Repeat it for more kinds.
+	Relation *[]string `form:"relation,omitempty" json:"relation,omitempty"`
+}
+
+// UiTopologyFocusUiTopologyApiFocusGetParamsMode defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
+type UiTopologyFocusUiTopologyApiFocusGetParamsMode string
+
+// UiTopologyFocusUiTopologyApiFocusGetParamsDirection defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
+type UiTopologyFocusUiTopologyApiFocusGetParamsDirection string
 
 // UiTopologyOverviewUiTopologyApiOverviewGetParams defines parameters for UiTopologyOverviewUiTopologyApiOverviewGet.
 type UiTopologyOverviewUiTopologyApiOverviewGetParams struct {
@@ -21285,6 +21435,9 @@ type ClientInterface interface {
 
 	// UiTopologyTableUiTopologyGet request
 	UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyFocusUiTopologyApiFocusGet request
+	UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiTopologyOverviewUiTopologyApiOverviewGet request
 	UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -29891,6 +30044,18 @@ func (c *Client) UiTenantSwitchUiTenantSwitchPost(ctx context.Context, reqEditor
 
 func (c *Client) UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyTableUiTopologyGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyFocusUiTopologyApiFocusGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -58945,6 +59110,111 @@ func NewUiTopologyTableUiTopologyGetRequest(server string, params *UiTopologyTab
 	return req, nil
 }
 
+// NewUiTopologyFocusUiTopologyApiFocusGetRequest generates requests for UiTopologyFocusUiTopologyApiFocusGet
+func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTopologyFocusUiTopologyApiFocusGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/focus")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, params.Node); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "mode", runtime.ParamLocationQuery, params.Mode); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if params.Direction != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "direction", runtime.ParamLocationQuery, *params.Direction); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Hops != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "hops", runtime.ParamLocationQuery, *params.Hops); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Relation != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "relation", runtime.ParamLocationQuery, *params.Relation); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiTopologyOverviewUiTopologyApiOverviewGetRequest generates requests for UiTopologyOverviewUiTopologyApiOverviewGet
 func NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(server string, params *UiTopologyOverviewUiTopologyApiOverviewGetParams) (*http.Request, error) {
 	var err error
@@ -62089,6 +62359,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiTopologyTableUiTopologyGetWithResponse request
 	UiTopologyTableUiTopologyGetWithResponse(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*UiTopologyTableUiTopologyGetResponse, error)
+
+	// UiTopologyFocusUiTopologyApiFocusGetWithResponse request
+	UiTopologyFocusUiTopologyApiFocusGetWithResponse(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error)
 
 	// UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request
 	UiTopologyOverviewUiTopologyApiOverviewGetWithResponse(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error)
@@ -73312,6 +73585,29 @@ func (r UiTopologyTableUiTopologyGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyFocusUiTopologyApiFocusGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyFocus
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyFocusUiTopologyApiFocusGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyFocusUiTopologyApiFocusGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiTopologyOverviewUiTopologyApiOverviewGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -80012,6 +80308,15 @@ func (c *ClientWithResponses) UiTopologyTableUiTopologyGetWithResponse(ctx conte
 		return nil, err
 	}
 	return ParseUiTopologyTableUiTopologyGetResponse(rsp)
+}
+
+// UiTopologyFocusUiTopologyApiFocusGetWithResponse request returning *UiTopologyFocusUiTopologyApiFocusGetResponse
+func (c *ClientWithResponses) UiTopologyFocusUiTopologyApiFocusGetWithResponse(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error) {
+	rsp, err := c.UiTopologyFocusUiTopologyApiFocusGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyFocusUiTopologyApiFocusGetResponse(rsp)
 }
 
 // UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request returning *UiTopologyOverviewUiTopologyApiOverviewGetResponse
@@ -94588,6 +94893,39 @@ func ParseUiTopologyTableUiTopologyGetResponse(rsp *http.Response) (*UiTopologyT
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyFocusUiTopologyApiFocusGetResponse parses an HTTP response from a UiTopologyFocusUiTopologyApiFocusGetWithResponse call
+func ParseUiTopologyFocusUiTopologyApiFocusGetResponse(rsp *http.Response) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyFocusUiTopologyApiFocusGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyFocus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

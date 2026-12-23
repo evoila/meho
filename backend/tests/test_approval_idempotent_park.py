@@ -100,8 +100,6 @@ _KEY = "addon-run-7:row-42"
 def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -1408,8 +1406,7 @@ async def test_retry_of_an_approved_request_says_it_is_approved(embedding: list[
 
 
 _GUIDE_LINK = (
-    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
-    "#changes-of-rights-need-another-admin"
+    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights"
 )
 #: The whole rights note, word for word: who must approve the change and why,
 #: then the two parts that stay true after an approval.

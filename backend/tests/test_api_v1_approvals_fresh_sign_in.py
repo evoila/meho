@@ -54,7 +54,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin the env :class:`~meho_backplane.settings.Settings` needs."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.delenv("PER_ACTION_SIGN_IN_MAX_AGE_SECONDS", raising=False)
     monkeypatch.delenv("KEYCLOAK_CLI_APPROVE_CLIENT_ID", raising=False)
@@ -228,23 +227,49 @@ async def test_a_sign_in_two_hours_old_without_the_approval_level_approves(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["approve", "decide"])
 @pytest.mark.parametrize("acr", ["0", None], ids=["acr-0", "no-acr"])
-async def test_a_token_without_a_sign_in_time_or_credentials_mark_approves(
+async def test_an_old_sign_in_without_a_credentials_mark_approves(
     route: str,
     acr: str | None,
     _client: tuple[httpx.AsyncClient, Any],
     _fake_resume: list[uuid.UUID],
 ) -> None:
-    """Nothing about the sign-in is asked: no ``auth_time`` and no ``acr`` either."""
+    """Nothing more about the sign-in is asked: an old ``auth_time`` and no ``acr`` approve."""
     ac, key = _client
     request_id = await _park()
+    signed_in = int(time.time()) - 86400
 
-    response = await _approve(ac, route, request_id, _token(key, sid="s-bare", acr=acr))
+    response = await _approve(
+        ac, route, request_id, _token(key, sid="s-bare", acr=acr, auth_time=signed_in)
+    )
 
     assert response.status_code == 200, response.text
     recorded = await _approval_auth(request_id)
-    assert recorded["auth_time"] == 0
+    assert recorded["auth_time"] == signed_in
     assert recorded["acr"] == acr
     assert recorded["method"] == "approval_sign_in"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["approve", "decide"])
+async def test_a_token_without_a_sign_in_time_is_not_a_person_and_never_approves(
+    route: str,
+    _client: tuple[httpx.AsyncClient, Any],
+    _fake_resume: list[uuid.UUID],
+) -> None:
+    """A token of the approval client with a session id but no ``auth_time`` is no person.
+
+    A session id alone shows no person signed in, so the token counts as a
+    service login and gets the person-only refusal. Nothing is approved.
+    """
+    ac, key = _client
+    request_id = await _park()
+
+    response = await _approve(ac, route, request_id, _token(key, sid="s-bare"))
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"].startswith("human_principal_required:")
+    assert await _status(request_id) == ApprovalRequestStatus.PENDING.value
+    assert _fake_resume == []
 
 
 @pytest.mark.asyncio
@@ -417,7 +442,9 @@ async def test_reject_needs_no_approval_sign_in(
     response = await ac.post(
         f"/api/v1/approvals/{request_id}/{route}",
         json=body,
-        headers={"Authorization": f"Bearer {_token(key, sid='s-reject')}"},
+        headers={
+            "Authorization": f"Bearer {_token(key, sid='s-reject', auth_time=int(time.time()))}"
+        },
     )
 
     assert response.status_code == 200, response.text
@@ -461,6 +488,8 @@ async def test_a_machine_login_never_approves_also_with_the_approval_client(
         ({"auth_time": 1700000000.7}, (None, None, None)),
         ({"auth_time": True, "acr": "", "sid": 5}, (None, None, None)),
         ({"auth_time": "1700000000"}, (None, None, None)),
+        ({"auth_time": 0, "sid": "abc"}, (None, None, "abc")),
+        ({"auth_time": -1}, (None, None, None)),
         ({}, (None, None, None)),
     ],
 )

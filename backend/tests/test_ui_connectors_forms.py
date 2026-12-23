@@ -29,6 +29,12 @@ product the create / edit forms POST.
 from __future__ import annotations
 
 import asyncio
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -442,7 +448,7 @@ def test_create_submit_persists_target_and_opens_its_page() -> None:
     finally:
         mock.stop()
     assert response.status_code == 204, response.text
-    assert response.headers["HX-Redirect"] == "/ui/connectors/new-target"
+    assert response.headers["HX-Redirect"] == "/ui/connectors/target/new-target"
 
     row = _load_target(_TENANT_A, "new-target")
     assert row is not None
@@ -600,7 +606,7 @@ def test_create_submit_keycloak_with_the_admin_realm_shows_the_warning() -> None
     assert "HX-Redirect" not in response.headers
     assert 'id="connectors-saved-warning-modal"' in response.text
     assert "admin realm of this Keycloak" in response.text
-    assert 'href="/ui/connectors/kc-admin"' in response.text
+    assert 'href="/ui/connectors/target/kc-admin"' in response.text
     row = _load_target(_TENANT_A, "kc-admin")
     assert row is not None
     assert row.extras == {"managed_realm": "master"}
@@ -632,7 +638,7 @@ def _patch_keycloak_edit(name: str, managed_realm: str | None) -> Any:
     if managed_realm is not None:
         data["managed_realm"] = managed_realm
     try:
-        return client.patch(f"/ui/connectors/{name}", headers=_form_headers(csrf), data=data)
+        return client.patch(f"/ui/connectors/target/{name}", headers=_form_headers(csrf), data=data)
     finally:
         mock.stop()
 
@@ -651,7 +657,7 @@ def test_edit_modal_shows_the_managed_realm_of_the_target() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/kc-shown/edit")
+        response = client.get("/ui/connectors/target/kc-shown/edit")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -679,7 +685,7 @@ def test_edit_modal_binds_the_realm_field_to_the_selected_product_only() -> None
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/kc-bound/edit")
+        response = client.get("/ui/connectors/target/kc-bound/edit")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -861,13 +867,13 @@ def test_edit_modal_prepopulates_target_fields() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/edit-me/edit")
+        response = client.get("/ui/connectors/target/edit-me/edit")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
     body = response.text
     assert 'id="connectors-edit-modal"' in body
-    assert 'hx-patch="/ui/connectors/edit-me"' in body
+    assert 'hx-patch="/ui/connectors/target/edit-me"' in body
     assert 'value="edit-me"' in body
     assert 'value="orig.example.test"' in body
     assert 'value="9000"' in body
@@ -887,7 +893,7 @@ def test_edit_modal_rejects_operator_role_with_403() -> None:
         role=TenantRole.OPERATOR,
     )
     try:
-        response = client.get("/ui/connectors/op-cant-edit/edit")
+        response = client.get("/ui/connectors/target/op-cant-edit/edit")
     finally:
         mock.stop()
     assert response.status_code == 403, response.text
@@ -905,7 +911,7 @@ def test_edit_modal_isolates_other_tenants_target() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/a-target/edit")
+        response = client.get("/ui/connectors/target/a-target/edit")
     finally:
         mock.stop()
     assert response.status_code == 404, response.text
@@ -927,7 +933,7 @@ def test_edit_submit_patches_target_and_redirects_to_list() -> None:
     )
     try:
         response = client.patch(
-            "/ui/connectors/patch-me",
+            "/ui/connectors/target/patch-me",
             headers=_form_headers(csrf),
             data={
                 "product": _PRODUCT,
@@ -963,7 +969,7 @@ def test_edit_submit_rejects_port_out_of_range_with_field_error() -> None:
     )
     try:
         response = client.patch(
-            "/ui/connectors/patch-bad-port",
+            "/ui/connectors/target/patch-bad-port",
             headers=_form_headers(csrf),
             data={
                 "product": _PRODUCT,
@@ -996,7 +1002,7 @@ def test_edit_submit_isolates_other_tenants_target() -> None:
     )
     try:
         response = client.patch(
-            "/ui/connectors/a-only",
+            "/ui/connectors/target/a-only",
             headers=_form_headers(csrf),
             data={
                 "product": _PRODUCT,
@@ -1024,7 +1030,7 @@ def test_edit_submit_rejects_operator_role_with_403() -> None:
     )
     try:
         response = client.patch(
-            "/ui/connectors/op-patch",
+            "/ui/connectors/target/op-patch",
             headers=_form_headers(csrf),
             data={
                 "product": _PRODUCT,
@@ -1090,10 +1096,10 @@ def _load_target_including_deleted(tenant_id: uuid.UUID, name: str) -> TargetORM
 
 
 def test_delete_modal_unauthenticated_redirects_to_login() -> None:
-    """``GET /ui/connectors/<name>/delete`` without a session 302s to login."""
+    """``GET /ui/connectors/target/<name>/delete`` without a session 302s to login."""
     with respx.mock(assert_all_called=False):
         client = TestClient(_build_app(), follow_redirects=False)
-        response = client.get("/ui/connectors/some-target/delete")
+        response = client.get("/ui/connectors/target/some-target/delete")
     assert response.status_code == 302
     assert response.headers["location"].startswith("/ui/auth/login?return_to=")
 
@@ -1108,14 +1114,14 @@ def test_delete_modal_renders_for_tenant_admin() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/del-me/delete")
+        response = client.get("/ui/connectors/target/del-me/delete")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
     body = response.text
     assert 'id="connectors-delete-modal"' in body
     # No cascade refs -- the submit URL must NOT carry ``?force=true``.
-    assert 'hx-post="/ui/connectors/del-me/delete"' in body
+    assert 'hx-post="/ui/connectors/target/del-me/delete"' in body
     assert "?force=true" not in body
     assert "Delete target" in body
 
@@ -1134,7 +1140,7 @@ def test_delete_modal_surfaces_cascade_count_when_nonzero() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/del-linked/delete")
+        response = client.get("/ui/connectors/target/del-linked/delete")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -1157,7 +1163,7 @@ def test_delete_modal_rejects_operator_role_with_403() -> None:
         role=TenantRole.OPERATOR,
     )
     try:
-        response = client.get("/ui/connectors/op-del/delete")
+        response = client.get("/ui/connectors/target/op-del/delete")
     finally:
         mock.stop()
     assert response.status_code == 403, response.text
@@ -1174,7 +1180,7 @@ def test_delete_modal_isolates_other_tenants_target() -> None:
         role=TenantRole.TENANT_ADMIN,
     )
     try:
-        response = client.get("/ui/connectors/a-only-del/delete")
+        response = client.get("/ui/connectors/target/a-only-del/delete")
     finally:
         mock.stop()
     assert response.status_code == 404, response.text
@@ -1191,7 +1197,7 @@ def test_delete_submit_soft_deletes_and_redirects_to_list() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/kill-me/delete",
+            "/ui/connectors/target/kill-me/delete",
             headers=_form_headers(csrf),
         )
     finally:
@@ -1227,7 +1233,7 @@ def test_delete_submit_with_force_succeeds_when_graph_node_refs_exist() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/force-del/delete?force=true",
+            "/ui/connectors/target/force-del/delete?force=true",
             headers=_form_headers(csrf),
         )
     finally:
@@ -1257,7 +1263,7 @@ def test_delete_submit_without_force_409s_when_graph_node_refs_exist() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/noforce/delete",
+            "/ui/connectors/target/noforce/delete",
             headers=_form_headers(csrf),
         )
     finally:
@@ -1281,7 +1287,7 @@ def test_delete_submit_isolates_other_tenants_target() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/a-survive/delete",
+            "/ui/connectors/target/a-survive/delete",
             headers=_form_headers(csrf),
         )
     finally:
@@ -1304,7 +1310,7 @@ def test_delete_submit_rejects_operator_role_with_403() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/op-survive/delete",
+            "/ui/connectors/target/op-survive/delete",
             headers=_form_headers(csrf),
         )
     finally:
@@ -1326,7 +1332,7 @@ def test_delete_submit_without_csrf_is_rejected() -> None:
     )
     try:
         response = client.post(
-            "/ui/connectors/csrf-survive/delete",
+            "/ui/connectors/target/csrf-survive/delete",
             headers={"HX-Request": "true"},
         )
     finally:
@@ -1337,3 +1343,205 @@ def test_delete_submit_without_csrf_is_rejected() -> None:
     row = _load_target_including_deleted(_TENANT_A, "csrf-survive")
     assert row is not None
     assert row.deleted_at is None
+
+
+# ---------------------------------------------------------------------------
+# Modal container 422 before-swap hook (list + detail pages)
+# ---------------------------------------------------------------------------
+
+_MODAL_SWAP_DRIVER = r"""
+"use strict";
+const [code, casesJson] = process.argv.slice(1);
+const handler = new Function("event", code);
+const out = {};
+for (const c of JSON.parse(casesJson)) {
+  const hasContentType = Object.prototype.hasOwnProperty.call(c, "contentType");
+  const contentType = hasContentType ? c.contentType : "text/html; charset=utf-8";
+  const detail = {
+    xhr: {
+      status: c.status,
+      getResponseHeader: (name) => (name.toLowerCase() === "content-type" ? contentType : null),
+    },
+    requestConfig: Object.prototype.hasOwnProperty.call(c, "requestConfig")
+      ? c.requestConfig
+      : { verb: c.verb },
+    shouldSwap: c.status < 400,
+    isError: c.status >= 400,
+  };
+  handler({ detail });
+  out[c.name] = {
+    shouldSwap: detail.shouldSwap,
+    isError: detail.isError,
+    swapped: detail.shouldSwap && !detail.isError,
+    container: detail.shouldSwap ? c.body : "",
+  };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def _connectors_modal_swap_hook(page_text: str) -> str:
+    """Extract the ``hx-on::before-swap`` handler from ``#connectors-modal-container``."""
+    container = re.search(r'<div\s+id="connectors-modal-container"[^>]*>', page_text)
+    assert container is not None, page_text
+    hook = re.search(r'hx-on::before-swap="([^"]*)"', container.group(0))
+    assert hook is not None, container.group(0)
+    return html.unescape(hook.group(1))
+
+
+@pytest.mark.parametrize("path", ["/ui/connectors", "/ui/connectors/target/modal-hook-target"])
+def test_modal_container_carries_422_html_before_swap_hook(path: str) -> None:
+    """Both list.html and detail.html carry the 422 HTML before-swap rule."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(tenant_id=_TENANT_A, name="modal-hook-target", port=443)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        response = client.get(path)
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    hook = _connectors_modal_swap_hook(response.text)
+    assert "422" in hook
+    assert "text/html" in hook
+    assert "event.detail.shouldSwap = true" in hook
+    assert "event.detail.isError = false" in hook
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None and os.environ.get("MEHO_REQUIRE_NODE") != "1",
+    reason="node not on PATH (set MEHO_REQUIRE_NODE=1 to force)",
+)
+@pytest.mark.parametrize("path", ["/ui/connectors", "/ui/connectors/target/modal-hook-target"])
+def test_modal_container_swaps_422_html_field_errors_and_blocks_other_errors(path: str) -> None:
+    """The container swaps HTML 422 create/edit errors and keeps default no-swap otherwise."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(tenant_id=_TENANT_A, name="modal-hook-target", port=443)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        page = client.get(path)
+        refused_create = client.post(
+            "/ui/connectors/create",
+            headers=_form_headers(csrf),
+            data={
+                "name": "bad-port-create",
+                "product": _PRODUCT,
+                "host": "host.example.test",
+                "port": "99999",
+                "auth_model": "shared_service_account",
+            },
+        )
+        refused_edit = client.patch(
+            "/ui/connectors/target/modal-hook-target",
+            headers=_form_headers(csrf),
+            data={
+                "product": _PRODUCT,
+                "host": "host.example.test",
+                "port": "70000",
+                "auth_model": "shared_service_account",
+            },
+        )
+    finally:
+        mock.stop()
+
+    assert page.status_code == 200, page.text
+    assert refused_create.status_code == 422, refused_create.text
+    assert refused_edit.status_code == 422, refused_edit.text
+    hook = _connectors_modal_swap_hook(page.text)
+
+    cases = [
+        {
+            "name": "create422",
+            "status": 422,
+            "verb": "post",
+            "body": refused_create.text,
+            "contentType": refused_create.headers["content-type"],
+        },
+        {
+            "name": "edit422",
+            "status": 422,
+            "verb": "patch",
+            "body": refused_edit.text,
+            "contentType": refused_edit.headers["content-type"],
+        },
+        {
+            "name": "json422Post",
+            "status": 422,
+            "verb": "post",
+            "body": '{"detail": []}',
+            "contentType": "application/json",
+        },
+        {
+            "name": "json422Patch",
+            "status": 422,
+            "verb": "patch",
+            "body": '{"detail": []}',
+            "contentType": "application/json",
+        },
+        {
+            "name": "noContentType422",
+            "status": 422,
+            "verb": "post",
+            "body": "<dialog>missing ct</dialog>",
+            "contentType": None,
+        },
+        {
+            "name": "noRequestConfig422",
+            "status": 422,
+            "requestConfig": None,
+            "body": "<dialog>missing cfg</dialog>",
+        },
+        {"name": "get422", "status": 422, "verb": "get", "body": "<dialog>get</dialog>"},
+        {"name": "delete422", "status": 422, "verb": "delete", "body": "<dialog>del</dialog>"},
+        {"name": "post400", "status": 400, "verb": "post", "body": "bad request"},
+        {"name": "post403", "status": 403, "verb": "post", "body": "forbidden"},
+        {"name": "get404", "status": 404, "verb": "get", "body": "not found"},
+        {"name": "patch409", "status": 409, "verb": "patch", "body": "conflict"},
+        {"name": "post500", "status": 500, "verb": "post", "body": "server error"},
+        {"name": "ok200", "status": 200, "verb": "get", "body": "<dialog>ok</dialog>"},
+    ]
+    proc = subprocess.run(
+        ["node", "-e", _MODAL_SWAP_DRIVER, hook, json.dumps(cases)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+
+    # Real 422 HTML responses swap in cleanly and clear isError so the shared
+    # error bar does not speak over the field-level port message.
+    assert result["create422"]["swapped"] is True
+    assert 'data-error-for="port"' in result["create422"]["container"]
+    assert 'value="bad-port-create"' in result["create422"]["container"]
+    assert result["edit422"]["swapped"] is True
+    assert 'data-error-for="port"' in result["edit422"]["container"]
+    assert 'value="70000"' in result["edit422"]["container"]
+
+    # Non-HTML 422, wrong verb, missing metadata, and other error statuses keep
+    # htmx's default: no swap and isError stays true.
+    for blocked in (
+        "json422Post",
+        "json422Patch",
+        "noContentType422",
+        "noRequestConfig422",
+        "get422",
+        "delete422",
+        "post400",
+        "post403",
+        "get404",
+        "patch409",
+        "post500",
+    ):
+        assert result[blocked]["shouldSwap"] is False, blocked
+        assert result[blocked]["isError"] is True, blocked
+
+    assert result["ok200"]["swapped"] is True

@@ -558,7 +558,6 @@ def _setup(monkeypatch: pytest.MonkeyPatch, systems: _StandIns, product: str, ca
         lambda: SimpleNamespace(
             vault_addr=f"http://127.0.0.1:{vault_port}",
             vault_namespace=None,
-            vault_timeout_seconds=3,
         ),
     )
 

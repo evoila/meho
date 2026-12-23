@@ -5,7 +5,7 @@
   HTMX-loaded delete-target confirm modal for the Connectors surface
   (G0.15-T10 #1218 -- v0.7.0 dogfood signal #6 closure). Loaded into
   ``#connectors-modal-container`` on the detail page by the "Delete"
-  button's ``hx-get`` to ``/ui/connectors/<name>/delete``.
+  button's ``hx-get`` to ``/ui/connectors/target/<name>/delete``.
 
   The modal asks the operator to confirm the destructive action.
   When the server-side pre-check returns a non-zero ``graph_node_refs``
@@ -14,7 +14,7 @@
   contract on ``DELETE /api/v1/targets/{name}``).
 
   Submit contract: the form ``hx-post``s to
-  ``/ui/connectors/<name>/delete[?force=true]`` targeting itself.
+  ``/ui/connectors/target/<name>/delete[?force=true]`` targeting itself.
     * Success -> 204 + ``HX-Redirect: /ui/connectors`` (back to the
       list with the deleted row gone).
     * Failure (e.g. 403 from a non-admin caller -- the gate is server-
@@ -54,7 +54,7 @@
 
     <form
       id="connectors-delete-form"
-      hx-post="/ui/connectors/{{ target.name | urlencode }}/delete{% if graph_node_refs and graph_node_refs > 0 %}?force=true{% endif %}"
+      hx-post="/ui/connectors/target/{{ target.name | urlencode }}/delete{% if graph_node_refs and graph_node_refs > 0 %}?force=true{% endif %}"
       hx-target="this"
       hx-swap="outerHTML"
       hx-disabled-elt="find button[type=submit]"

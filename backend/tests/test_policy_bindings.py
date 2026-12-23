@@ -47,7 +47,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.delenv("JWT_ROLE_GROUPS", raising=False)
-    monkeypatch.delenv("JWT_SELF_APPROVER_GROUP", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -437,7 +436,7 @@ def test_a_status_answer_without_a_tenant_is_not_bound() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_shipped_bindings_come_from_the_two_settings() -> None:
+def test_the_shipped_bindings_come_from_the_role_groups_and_the_old_group() -> None:
     assert shipped_binding_documents(get_settings()) == [
         {"match": {"group": f"/MEHO-{name}"}, "kind": kind, "categories": ["*"]}
         for name, kind in (
@@ -452,22 +451,18 @@ def test_the_shipped_bindings_come_from_the_two_settings() -> None:
 
 def test_the_shipped_bindings_follow_renamed_groups(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_ROLE_GROUPS", "Corp-Readers,/Corp-Admins,Corp-Other")
-    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Corp-Self")
+    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Corp-Self")  # MEHO does not read it.
     get_settings.cache_clear()
     assert shipped_binding_documents(get_settings()) == [
         {"match": {"group": "/Corp-Readers"}, "kind": "Readers", "categories": ["*"]},
         {"match": {"group": "/Corp-Admins"}, "kind": "Admins", "categories": ["*"]},
-        {"match": {"group": "/Corp-Self"}, "kind": "Operators", "categories": ["*"]},
+        {"match": {"group": "/MEHO-SA-Operators"}, "kind": "Operators", "categories": ["*"]},
     ]
 
 
-def test_a_shipped_operator_group_and_the_old_self_approval_group_give_operators(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_shipped_operator_group_and_the_old_self_approval_group_give_operators() -> None:
     """Both groups are read as Operators: the person approves no own change."""
-    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Ops-Self-Approve")
-    get_settings.cache_clear()
-    claims = {"groups": ["/MEHO-Operators", "/Ops-Self-Approve"]}
+    claims = {"groups": ["/MEHO-Operators", "/MEHO-SA-Operators"]}
     after = bind(_operator(), claims, shipped_bindings(get_settings()))
     assert after.bound_kind is RoleGroup.OPERATORS
     assert after.self_approver is False
@@ -493,12 +488,10 @@ def test_stored_bindings_of_another_kind_and_sa_operators_refuse_the_login(
 
 @pytest.mark.parametrize("group", ["/MEHO-Readers", "/MEHO-Admins"])
 def test_a_shipped_group_of_another_base_level_next_to_the_self_approval_group_changes_nothing(
-    monkeypatch: pytest.MonkeyPatch, group: str
+    group: str,
 ) -> None:
     """The shipped group of the other base level is left out, so the login stays as it came."""
-    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Ops-Self-Approve")
-    get_settings.cache_clear()
-    claims = {"groups": [group, "/Ops-Self-Approve"]}
+    claims = {"groups": [group, "/MEHO-SA-Operators"]}
     before = _operator(self_approver=True)
     after = bind(before, claims, shipped_bindings(get_settings()))
     assert after == before

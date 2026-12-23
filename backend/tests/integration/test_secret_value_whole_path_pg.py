@@ -290,7 +290,7 @@ async def whole_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[WholePath]:
     """The running backplane with the Vault connector, two tenants, and the value in Vault."""
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_SECRET", secrets.token_hex(8))

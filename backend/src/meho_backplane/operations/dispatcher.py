@@ -342,6 +342,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
@@ -452,7 +453,10 @@ from meho_backplane.operations._errors import (
     result_write_capability_denied,
     wrap_ok_result,
 )
-from meho_backplane.operations._errors_target_secret import result_target_secret_not_found
+from meho_backplane.operations._errors_target_secret import (
+    result_target_no_login,
+    result_target_secret_not_found,
+)
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -2214,6 +2218,24 @@ async def _run_branch_with_error_handling(
                 op_id,
                 ref_exc,
                 duration_ms,
+                hide_secret_ref=_hide_secret_ref(operator),
+            ),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except TargetSecretUnconfiguredError as no_login_exc:
+        # Target has no secret_ref configured; MEHO did not call the secret store.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_target_no_login(
+                op_id,
+                no_login_exc,
+                duration_ms=duration_ms,
                 hide_secret_ref=_hide_secret_ref(operator),
             ),
             audit_id=audit_id,
@@ -4039,6 +4061,11 @@ def _log_unmarked_blast_radius(op_id: str, effect: dict[str, Any]) -> None:
         _log.warning("preview_blast_radius_without_mark", op_id=op_id)
 
 
+def needs_preview_first(descriptor: EndpointDescriptor) -> bool:
+    """True when a call of *descriptor* needs a preview before it can wait or run."""
+    return descriptor.safety_level == "destructive"
+
+
 async def _destructive_binding_refusal(
     *,
     op_id: str,
@@ -4356,7 +4383,7 @@ async def _handle_needs_approval(
             )
             stamp_card_levels(proposed_effect, descriptor.safety_level, level_in_force)
             blocked = await _block_refusal_while_preparing(op_id, duration_ms)
-        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+        if blocked is None and refusal is None and needs_preview_first(descriptor):
             # #3197: the destructive tier refuses to park (fail-closed, no
             # approval row) unless the caller presented a matching
             # preview_hash and the blast-radius statement is present.
@@ -4552,13 +4579,8 @@ def _params_error(
     op_id: str,
     params: dict[str, Any],
     started: float,
-    *,
-    stored: bool = False,
 ) -> OperationResult | None:
     """Validate *params* against the descriptor's schema; ``None`` when they pass.
-
-    With *stored* (a run after an approval: its refusal is stored), a map key
-    the caller sent is named by its place in the error entries.
 
     #293 (security review S05): for an ingested (generic-connector) op,
     validate against a schema that forbids undeclared params. Freshly
@@ -4572,7 +4594,7 @@ def _params_error(
     if descriptor.source_kind == "ingested":
         schema_to_validate = ingested_schema_for_validation(schema_to_validate)
     try:
-        validation_errors = validate_params(schema_to_validate, params, stored=stored)
+        validation_errors = validate_params(schema_to_validate, params)
     except InvalidOpSchemaError as exc:
         # #3095: the stored schema itself is broken (dangling $ref) --
         # the descriptor is at fault, not the caller. Structured error
@@ -4646,7 +4668,7 @@ async def stop_before_gate(
     is counted as one request by the per-minute limit, as the call is. It
     takes no slot: it only reads the count of calls at the same time.
     """
-    params_error = _params_error(descriptor, op_id, params, started, stored=approved)
+    params_error = _params_error(descriptor, op_id, params, started)
     if params_error is not None:
         return GateStop("params", params_error), None
     # Every path (direct, a step, a run after approval, runbook, scheduler,

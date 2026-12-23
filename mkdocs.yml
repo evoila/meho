@@ -110,6 +110,7 @@ nav:
       - Troubleshooting auth walls: clients/troubleshooting.md
   - Do real work:
       - guides/index.md
+      - Add your first system in the web console: guides/first-system-in-the-console.md
       - guides/targets-and-secrets.md
       - First VMware call: guides/first-vmware-call.md
       - guides/first-operations.md

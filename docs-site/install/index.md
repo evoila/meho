@@ -269,10 +269,13 @@ listening. The chart's startup probe allows 15 minutes for this, so a
 Pod that is `Running` but not `Ready` for several minutes on the first
 start is normal. Later starts take about 20 seconds.
 
-The install notes (`helm status meho -n meho`) also print OpenBao's
-unseal key Secret, `meho-core-vault-unseal`. Copy the key to your own
-key store now; see
-[OpenBao unseal key](openbao-unseal-key.md).
+OpenBao keeps its unseal key in the Secret `meho-core-vault-unseal` and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy).
 
 ### Step 4 — Verify the backplane
 
@@ -423,7 +426,8 @@ out.
 This runs the OAuth device-code flow. The CLI prints an address and a
 short code. Open the address on any device with a browser, enter the
 code, and sign in with the admin's user name, the new password and a
-code from the app. No browser opens on the machine where the CLI runs,
+code from the app.
+If the page asks you to grant access, click Yes. No browser opens on the machine where the CLI runs,
 and nothing comes back to it. The CLI then stores the resulting token in
 your OS keyring. The code of the CLI is valid for 10 minutes. If it runs
 out, run the whole command again, with the address:
@@ -450,7 +454,8 @@ misconfiguration in the realm —
 has the symptom-to-fix table.
 
 **You now have a running, governed backplane and an authenticated
-operator.**
+operator.** Next:
+[add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Part B — Bring your own parts (expert path)
 

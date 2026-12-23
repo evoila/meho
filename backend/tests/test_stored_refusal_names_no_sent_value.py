@@ -3,9 +3,9 @@
 
 """A refusal that MEHO stores names fields and kinds, never a sent value or map key.
 
-* The params schema check: for a stored text, a map key that the caller
-  sent is named by its place (``<key 2>``); the answer of a new call keeps
-  the cut key.
+* The params schema check: a map key that the schema does not declare is one
+  fixed mark (``<key>``) in every answer, also in the answer of a new call.
+* An async run stores its whole answer: it holds no such key either.
 * ``targets.register`` refuses a machine login's credential path without
   quoting it, also in the audit row.
 * The PEM check of ``tls_ca_pin`` keeps the parser's text: that text holds
@@ -19,21 +19,27 @@ from __future__ import annotations
 
 import json
 import secrets
+import uuid
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.targets.ops import (
     TARGETS_REGISTER_OP_ID,
     TARGETS_REGISTRY_CONNECTOR_ID,
+    TARGETS_REMOVE_OP_ID,
 )
-from meho_backplane.db.models import PermissionVerdict
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import OperationRun, PermissionVerdict
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.operations import dispatcher
 from meho_backplane.operations._validate import validate_params
+from meho_backplane.operations.operation_run import OperationRunNotFoundError
+from meho_backplane.operations.operation_run_service import OperationRunService
 from meho_backplane.targets.schemas import validate_ca_pin_pem
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
@@ -71,55 +77,82 @@ _SCHEMA: dict[str, Any] = {
 # ------------------------------------------------------- the params schema check
 
 
-def test_a_stored_schema_refusal_names_a_nested_key_by_its_place() -> None:
+def test_a_schema_refusal_holds_a_mark_for_a_nested_key() -> None:
     key = f"token_{_made()}"
 
-    (entry,) = validate_params(_SCHEMA, {"labels": {"a": 1, key: "x"}}, stored=True)
+    (entry,) = validate_params(_SCHEMA, {"labels": {"a": 1, key: "x"}})
 
-    assert entry["path"] == "$.labels.<key 2>"
+    assert entry["path"] == "$.labels.<key>"
     assert entry["validator"] == "type"
     assert key not in json.dumps(entry)
 
 
-def test_a_stored_schema_refusal_names_an_undeclared_key_by_its_place() -> None:
+def test_a_schema_refusal_holds_a_mark_for_an_undeclared_key() -> None:
     nested, top = f"n_{_made()}", f"t_{_made()}"
 
-    entries = validate_params(
-        _SCHEMA, {"name": "a", "spec": {"size": 1, nested: 2}, top: 3}, stored=True
-    )
+    entries = validate_params(_SCHEMA, {"name": "a", "spec": {"size": 1, nested: 2}, top: 3})
 
     text = json.dumps(entries)
-    assert "undeclared property: <key 3>" in text
-    assert "undeclared property: <key 2>" in text
+    assert text.count("undeclared property: <key> (") == 2
     assert {entry["path"] for entry in entries} == {"$", "$.spec"}
     assert nested not in text
     assert top not in text
 
 
-def test_a_stored_schema_refusal_keeps_a_declared_top_level_name() -> None:
-    (entry,) = validate_params(_SCHEMA, {"name": 7}, stored=True)
+def test_a_schema_refusal_keeps_a_declared_name() -> None:
+    entries = validate_params(_SCHEMA, {"name": 7, "spec": {"size": "x"}})
 
-    assert entry["path"] == "$.name"
-
-
-def test_the_answer_of_a_new_call_keeps_the_cut_key() -> None:
-    key = f"label_{_made()}"
-
-    (entry,) = validate_params(_SCHEMA, {"labels": {key: "x"}})
-
-    assert entry["path"] == f"$.labels.{key}"
+    assert {entry["path"] for entry in entries} == {"$.name", "$.spec.size"}
 
 
-def test_a_lone_surrogate_key_is_named_by_its_place_and_can_be_sent() -> None:
-    key = "\ud800" + _made()
+def test_a_lone_surrogate_key_is_a_mark_and_the_answer_can_be_sent() -> None:
+    (entry,) = validate_params(_SCHEMA, {"labels": {"\ud800" + _made(): "x"}})
 
-    (entry,) = validate_params(_SCHEMA, {"labels": {key: "x"}}, stored=True)
-    (answer,) = validate_params(_SCHEMA, {"labels": {key: "x"}})
-
-    assert entry["path"] == "$.labels.<key 1>"
+    assert entry["path"] == "$.labels.<key>"
     json.dumps(entry, ensure_ascii=False).encode("utf-8")
-    json.dumps(answer, ensure_ascii=False).encode("utf-8")
-    assert "\ud800" not in answer["path"]
+
+
+# ------------------------------------------- an async run stores its whole answer
+
+
+def _admin(tenant_id: uuid.UUID) -> Operator:
+    return Operator(
+        sub="person:async",
+        name="Person",
+        email=None,
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.TENANT_ADMIN,
+    )
+
+
+async def test_an_async_run_stores_no_key_the_caller_sent(
+    _target: TargetORM,  # noqa: F811
+) -> None:
+    made = _made()
+    operator = _admin(OPERATOR_TENANT_ID)
+    service = OperationRunService()
+
+    run_id = await service.submit_call(
+        operator,
+        {
+            "connector_id": TARGETS_REGISTRY_CONNECTOR_ID,
+            "op_id": TARGETS_REMOVE_OP_ID,
+            "params": {"target_id": str(_target.id), f"api_{made}": 1},
+        },
+    )
+    await service._store[run_id].task
+
+    async with get_sessionmaker()() as session:
+        run = await session.get(OperationRun, run_id)
+    assert run is not None
+    stored = " ".join(repr(getattr(run, c.key)) for c in run.__table__.columns)
+    assert "undeclared property: <key> (" in stored
+    assert made not in stored
+    assert made not in await _stored_text()
+    # A second tenant does not read the stored answer at all.
+    with pytest.raises(OperationRunNotFoundError):
+        await service.poll(_admin(uuid.uuid4()), run_id)
 
 
 # ----------------------------- targets.register: a machine login's credential path

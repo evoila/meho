@@ -50,6 +50,7 @@ from __future__ import annotations
 import structlog
 from fastapi import Depends, Header, HTTPException, status
 
+from meho_backplane.auth.addon_routes import reject_addon_on_mcp
 from meho_backplane.auth.caller_record import bind_request_caller
 from meho_backplane.auth.conventions_drift_login import (
     SCOPE_VIOLATION as CONVENTIONS_DRIFT_SCOPE_VIOLATION,
@@ -84,38 +85,20 @@ MCP_SCOPES_SUPPORTED: tuple[str, ...] = ("mcp:read", "mcp:execute", "offline_acc
 def mcp_resource_uri(settings: Settings | None = None) -> str:
     """Return the canonical MCP server URI for audience binding.
 
-    Resolves in priority order:
+    The URI is always ``BACKPLANE_URL`` + ``/mcp``: MEHO mounts MCP only
+    there. White space and a trailing slash on ``BACKPLANE_URL`` do not
+    count, because the MCP 2025-06-18 "Canonical Server URI" form has no
+    trailing slash.
 
-    1. ``Settings.mcp_resource_uri`` when explicitly set — operators
-       with non-default MCP mount points (e.g. ``/api/mcp``) override
-       per environment. The value is normalised (``.strip()`` +
-       ``.rstrip('/')``) so an operator who pastes the URI from a
-       browser bar with a trailing slash, or leaves a stray newline in
-       the env var, doesn't cause an ``aud`` mismatch against tokens
-       whose ``resource`` parameter Keycloak emitted in canonical
-       form. MCP 2025-06-18 §"Canonical Server URI" mandates the no-
-       trailing-slash form for interop, so the normalisation also
-       enforces the spec contract.
-    2. ``f"{settings.backplane_url}/mcp"`` derived at use time.
-    3. Empty string when neither is set — fail-closed for MCP: no JWT
-       can have an empty audience claim, so every ``/mcp`` request 401s
-       until an operator wires ``BACKPLANE_URL`` (or ``MCP_RESOURCE_URI``).
-       Defence in depth: :func:`~meho_backplane.auth.jwt.verify_jwt_for_audience`
-       short-circuits an empty expected_audience to a 401 explicitly so
-       the fail-closed property is local to the verifier and doesn't
-       depend on any honest-issuer assumption.
-
-    Per MCP 2025-06-18 §Resource Parameter Implementation, the canonical
-    form is lowercase scheme + host with no trailing slash; the helper
-    strips any trailing slash on ``backplane_url`` before concatenating
-    to enforce that convention.
+    With no ``BACKPLANE_URL`` the answer is an empty string, and the start
+    stops (:func:`~meho_backplane.main._assert_mcp_resource_uri_configured`).
+    A request fails closed too:
+    :func:`~meho_backplane.auth.jwt.verify_jwt_for_audience` answers 401 for
+    an empty ``expected_audience``.
     """
     settings = settings or get_settings()
-    if settings.mcp_resource_uri:
-        return settings.mcp_resource_uri.strip().rstrip("/")
-    if not settings.backplane_url:
-        return ""
-    return f"{settings.backplane_url.rstrip('/')}/mcp"
+    base = settings.backplane_url.strip().rstrip("/")
+    return f"{base}/mcp" if base else ""
 
 
 def www_authenticate_header(settings: Settings | None = None) -> str:
@@ -139,7 +122,7 @@ def www_authenticate_header(settings: Settings | None = None) -> str:
     response that doesn't leak a malformed URL.
     """
     settings = settings or get_settings()
-    base = settings.backplane_url.rstrip("/")
+    base = settings.backplane_url.strip().rstrip("/")
     if not base:
         return "Bearer"
     metadata_url = f"{base}/.well-known/oauth-protected-resource"
@@ -245,6 +228,13 @@ async def verify_mcp_jwt_and_bind(
     reach ``/mcp``. No MCP surface is in a runner's read-only credential
     scope, so the rejection is unconditional (not path-scoped) and shares
     the REST cage's ``runner_scope_violation`` detail code.
+
+    Add-on cage
+    -----------
+    A paired add-on reaches only a short list of REST routes, and ``/mcp``
+    is not on it: 403 ``addon_route_closed``. A login with an add-on client
+    id and no pairing gets 403 ``addon_login_not_paired``
+    (:func:`~meho_backplane.auth.addon_routes.reject_addon_on_mcp`).
     """
     if operator.principal_kind is PrincipalKind.RUNNER:
         _log.warning("runner_scope_violation", operator_sub=operator.sub, surface="mcp")
@@ -272,6 +262,9 @@ async def verify_mcp_jwt_and_bind(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail=CONVENTIONS_DRIFT_SCOPE_VIOLATION
         )
+    # The add-on login cage: the REST sign-in step refuses an add-on off
+    # its short list, and /mcp is on no list.
+    await reject_addon_on_mcp(operator)
     if not operator.tenant_chosen:
         # #5239: a session with no current tenant binds nothing, as the
         # REST status route does. The tenant fields hold a placeholder,

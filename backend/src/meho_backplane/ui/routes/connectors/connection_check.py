@@ -67,6 +67,7 @@ from meho_backplane.connectors._shared.fingerprint import (
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
     secret_field_map_of,
 )
 from meho_backplane.connectors.base import Connector
@@ -164,7 +165,8 @@ _TITLE_READ: Final[str] = "First read"
 
 
 def _secret_failure(
-    exc: TargetSecretNotFoundError | TargetSecretForbiddenError, op: Operator
+    exc: TargetSecretNotFoundError | TargetSecretForbiddenError | TargetSecretUnconfiguredError,
+    op: Operator,
 ) -> Step:
     detail = target_secret_error_detail(exc, tenant_id=op.tenant_id)
     return Step(
@@ -403,7 +405,11 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
             fp = await probe_and_store_fingerprint(
                 session, target, operator=operator, asked_as=target.name, store_target_errors=False
             )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
         cause = exc.__cause__
@@ -547,7 +553,7 @@ _ERROR_TEXTS: Final[dict[str, str]] = {
 def _read_failure_text(envelope: dict[str, Any]) -> str:
     extras = envelope.get("extras") or {}
     code = str(extras.get("error_code") or envelope.get("status") or "error")
-    if code == "target_secret_not_found":
+    if code in {"target_secret_not_found", "target_no_login"}:
         return str(envelope.get("error") or "MEHO found no secret for this target.")
     text = _ERROR_TEXTS.get(code)
     if text is not None:

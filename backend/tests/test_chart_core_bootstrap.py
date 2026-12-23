@@ -356,13 +356,14 @@ def test_notes_send_secret_values_to_the_clipboard_not_the_screen() -> None:
         for line in notes.splitlines()
         if "base64 -d" in line and _SECRET_KEY_RE.search(line)
     ]
-    assert len(secret_lines) >= 7
+    assert len(secret_lines) >= 6
     for line in secret_lines:
         assert line.endswith(_CLIPBOARD_TOOLS), line
     for tool in _CLIPBOARD_TOOLS:
         assert any(line.endswith(tool) for line in secret_lines)
     assert "{.data.admin_password}" in notes
-    assert "{.data.key}" in notes
+    assert "{.data.password}" in notes
+    assert "{.data.key}" not in notes
     assert "without the last pipe" in notes
 
 

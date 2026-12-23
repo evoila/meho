@@ -125,7 +125,7 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 		case skip != "":
 			res.Outcome, res.Detail = manySkipped, skip
 		default:
-			showRequest(cmd.ErrOrStderr(), fmt.Sprintf("Request %d of %d:", i+1, len(ids)), detail)
+			showRequest(cmd.ErrOrStderr(), fmt.Sprintf("Request %d of %d:", i+1, len(ids))+serverLine(backplaneURL), detail)
 			if !askYes(in, cmd.ErrOrStderr(), fmt.Sprintf("Type yes to approve request %d of %d. Anything else skips it: ", i+1, len(ids))) {
 				res.Outcome, res.Detail = manySkipped, "you did not type yes"
 				break

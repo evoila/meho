@@ -34,6 +34,9 @@ func newExportCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := privatefile.CheckOutFlag("--out", cmd.Flags().Changed("out"), outFile); err != nil {
+				return output.RenderError(cmd.ErrOrStderr(), output.Usage(err.Error()), jsonOut)
+			}
 			backplaneURL, err := ResolveBackplane(cmd, backplaneOverride, jsonOut)
 			if err != nil {
 				return err

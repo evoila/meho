@@ -69,7 +69,7 @@ from tests._hard_to_undo_helpers import TENANT, finish, start
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as mock_jwks
 from tests.test_policy_switch_cells import _SERVICE
-from tests.test_policy_switch_cells_routes import _AGENT, _MCP_RESOURCE, _ROLE_CLAIMS, _token
+from tests.test_policy_switch_cells_routes import _AGENT, _ROLE_CLAIMS, _token
 
 #: The kind of caller the audit row names for each login.
 CALLER_KIND: Final[dict[str, str]] = {
@@ -188,7 +188,6 @@ def doors_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_SECRET", "-".join(("made", "up")))
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE)
     monkeypatch.setattr("meho_backplane.ui.routes.operations.routes.ANSWER_WAIT_SECONDS", 120.0)
     _reset()
     yield

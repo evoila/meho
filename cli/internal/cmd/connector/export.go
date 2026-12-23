@@ -70,6 +70,9 @@ func newExportCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := privatefile.CheckOutFlag("--output", cmd.Flags().Changed("output"), outFile); err != nil {
+				return output.RenderError(cmd.ErrOrStderr(), output.Usage(err.Error()), false)
+			}
 			return runExport(cmd, exportOptions{
 				ConnectorID:       args[0],
 				OutFile:           outFile,

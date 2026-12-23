@@ -5,11 +5,12 @@ the bridge from "connected" to "operating real infrastructure": each
 guide is a task-shaped, start-to-finish walk you can execute against a
 fresh deploy.
 
-Work through the first three in order — each builds on the previous
-one:
+New here? Start with the first guide. It needs only the web console. The
+guides after it use the command line and build on each other:
 
 | Guide | What you will have at the end |
 |---|---|
+| [Add your first system in the web console](first-system-in-the-console.md) | One system added, its credential stored and approved, and a first read, with clicks in the web console only. |
 | [Register targets and secrets](targets-and-secrets.md) | Your systems registered as targets, credentials staged in your secret store, and a green probe proving MEHO can reach and identify each one. |
 | [Run your first operations](first-operations.md) | The discover → groups → search → preview → call ladder, exercised end to end against a real target, including how to page large results and what the safety flags mean. |
 | [From a fresh install to the first VMware call](first-vmware-call.md) | A shortcut for a vCenter on a fresh install on your own Kubernetes: its address allowed, the target added, its login stored, a green probe and a first read. |

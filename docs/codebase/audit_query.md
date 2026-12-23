@@ -1274,7 +1274,7 @@ UI page views in their forensic timeline query
 out — and a retention policy can drop them independently of the
 governance-load-bearing agent dispatch trail.
 
-Target-scoped page views (e.g. ``/ui/connectors/<name>``) also populate
+Target-scoped page views (e.g. ``/ui/connectors/target/<name>``) also populate
 the typed ``audit_log.target_id`` column. That binding is unchanged
 from G0.3-T4 — :func:`meho_backplane.targets.resolver.resolve_target`
 binds ``target_id`` into structlog at its single exit point, and the

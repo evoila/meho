@@ -349,7 +349,7 @@ the values file. A first install writes `false`.
 {
   "meho_version": "0.36.0",
   "chart_version": "0.36.0",
-  "rke2_version": "v1.37.1+rke2r1",
+  "rke2_version": "v1.37.4+rke2r1",
   "connector_packages": "",
   "installed_at": "2026-10-23T12:00:00Z",
   "options": {
@@ -831,7 +831,7 @@ customer's security team. `render_firewall_rules` writes it.
   kube-proxy and Canal (Calico and flannel) write their own rules into
   other tables of the same kernel firewall, and a flush would delete them.
 - **Before the port forwarding.** RKE2's Traefik chart (`rke2-traefik`
-  41.2.003 in RKE2 v1.37.1) sets `hostPort: 80` and `hostPort: 443`. The
+  43.1.1 in RKE2 v1.37.4) sets `hostPort: 80` and `hostPort: 443`. The
   CNI `portmap` plugin turns a host port into a destination NAT in the
   prerouting hook, at priority `dstnat` (-100). After that NAT, a packet
   for port 443 of the machine is a packet for the Traefik pod, so a rule
@@ -1046,14 +1046,14 @@ the SSH session, `none`, or `meho-host admin-network`.
 permanent. The chart turns this into the Traefik arguments
 `--entryPoints.web.http.redirections.entryPoint.to=:443`, `scheme=https`
 and `permanent=true` (checked with `helm template` against
-`rke2-traefik` 41.2.003).
+`rke2-traefik` 43.1.1).
 
 ## RKE2's CIS profile
 
 ADR 0009 (closed by default) asks for RKE2's CIS profile from the first
 version. The profile is RKE2's built-in setting for the CIS Kubernetes
 Benchmark, a common hardening standard. `config.yaml` sets `profile: cis`.
-The facts below come from the source of RKE2 v1.37.1+rke2r1, the version
+The facts below come from the source of RKE2 v1.37.4+rke2r1, the version
 the download pins.
 
 With `profile: cis`, RKE2:
@@ -1180,7 +1180,7 @@ traffic.
 RKE2's Traefik gets the console traffic on ports 80 and 443 through a host
 port. The CNI `portmap` plugin turns that into a destination NAT to the
 Traefik pod, so Calico checks the policies against the pod's ports. In
-`rke2-traefik` 41.2.003 (checked with `helm template`), the Traefik pod has
+`rke2-traefik` 43.1.1 (checked with `helm template`), the Traefik pod has
 the label `app.kubernetes.io/name: rke2-traefik` and the ports `web`
 (container port 8000, host port 80) and `websecure` (container port 8443,
 host port 443). So `default-network-traefik-policy` lets traffic from
@@ -1226,6 +1226,17 @@ version and the step fails, copy RKE2's new files to the fixtures, update
 their `sha256` in `tests/test_cis.py`, and write the new pod security file
 in `render_pod_security_config` with `local-path-storage` added. Check the
 labels and port names of the new `rke2-traefik` chart by hand.
+
+A newer RKE2 must ship a containerd with the fix for containerd issue
+14485, for example v2.3.8-k3s1 of RKE2 v1.37.4+rke2r1. Ubuntu 26.04 sets
+the kernel setting `kernel.apparmor_restrict_unprivileged_unconfined=1`.
+The processes of a container then get the AppArmor label
+`cri-containerd.apparmor.d//&unconfined`. The default AppArmor profile of
+containerd v2.3.4-k3s1 (RKE2 v1.37.1) allows signals only to
+`cri-containerd.apparmor.d`, so the kernel denied the signals between the
+processes of one container. The built-in PostgreSQL then stayed in
+recovery and took no connection (#8505). containerd v2.3.8 also allows
+signals to the stacked label.
 
 ## The storage manifest
 
@@ -1405,7 +1416,7 @@ Tasks add in this folder are checked by the same job.
 
 ## Dependencies
 
-- RKE2 v1.37.1+rke2r1 and its offline files, Helm v3.16.4 and the `meho`
+- RKE2 v1.37.4+rke2r1 and its offline files, Helm v3.16.4 and the `meho`
   CLI, from the download that `build-download.sh` builds (#4734).
 - On the machine: bash 4 or newer, coreutils, `awk`, `sed`, `grep`, `ss`
   and `ip` (iproute2), `systemctl`, `timedatectl`, `getent`, and
@@ -1517,9 +1528,9 @@ Firewall:
 - RKE2 known issues (firewalld conflicts with Canal; Canal's interfaces):
   https://docs.rke2.io/known_issues
 - RKE2 HelmChartConfig for packaged charts: https://docs.rke2.io/helm
-- `rke2-traefik` 41.2.003 (`hostPort: 80`, `hostPort: 443`,
+- `rke2-traefik` 43.1.1 (`hostPort: 80`, `hostPort: 443`,
   `ports.web.http.redirections`):
-  https://rke2-charts.rancher.io/assets/rke2-traefik/rke2-traefik-41.2.003.tgz
+  https://rke2-charts.rancher.io/assets/rke2-traefik/rke2-traefik-43.1.1.tgz
 - sudo `env_reset` and its default list of kept variables (sudo 1.9.15p5,
   `plugins/sudoers/env.c`); Ubuntu 24.04's `/etc/sudoers`:
   https://git.launchpad.net/ubuntu/+source/sudo/tree/debian/etc/sudoers?h=ubuntu/noble-updates
@@ -1531,7 +1542,7 @@ Firewall:
 - Linux `force_mld_version` (default 0: MLD version 2, with a fallback to
   version 1): https://docs.kernel.org/networking/ip-sysctl.html
 
-RKE2's CIS profile (RKE2 v1.37.1+rke2r1):
+RKE2's CIS profile (RKE2 v1.37.4+rke2r1):
 
 - RKE2 hardening guide (the `etcd` user, the kernel settings file and its
   places, `systemctl restart systemd-sysctl`, what the profile does):
@@ -1547,13 +1558,13 @@ RKE2's CIS profile (RKE2 v1.37.1+rke2r1):
   `etcd` user; the API server gets the file as an argument), `install.sh`
   (`INSTALL_RKE2_TAR_PREFIX`, `/opt/rke2`), and
   `bundle/share/rke2/rke2-cis-sysctl.conf`:
-  https://github.com/rancher/rke2/tree/v1.37.1%2Brke2r1
+  https://github.com/rancher/rke2/tree/v1.37.4%2Brke2r1
 - Kubernetes pod security admission, exemptions (an exempt namespace is
   not checked, audited or warned about):
   https://kubernetes.io/docs/concepts/security/pod-security-admission/#exemptions
-- `rke2-traefik` 41.2.003 (the label `app.kubernetes.io/name: rke2-traefik`,
+- `rke2-traefik` 43.1.1 (the label `app.kubernetes.io/name: rke2-traefik`,
   the ports `web` and `websecure`):
-  https://rke2-charts.rancher.io/assets/rke2-traefik/rke2-traefik-41.2.003.tgz
+  https://rke2-charts.rancher.io/assets/rke2-traefik/rke2-traefik-43.1.1.tgz
 
 Update:
 
@@ -1564,10 +1575,10 @@ Update:
   https://docs.rke2.io/install/airgap
 - RKE2 installer at the pinned version (`install_airgap_tarball` moves the
   RKE2 image archive into `agent/images`, replacing the old one):
-  https://github.com/rancher/rke2/blob/v1.37.1%2Brke2r1/install.sh
+  https://github.com/rancher/rke2/blob/v1.37.4%2Brke2r1/install.sh
 - RKE2 server unit (`Type=notify`, `KillMode=process`,
   `TimeoutStartSec=0`):
-  https://github.com/rancher/rke2/blob/v1.37.1%2Brke2r1/bundle/lib/systemd/system/rke2-server.service
+  https://github.com/rancher/rke2/blob/v1.37.4%2Brke2r1/bundle/lib/systemd/system/rke2-server.service
 - Kubernetes version-skew policy ("require kube-apiserver to not skip minor
   versions when upgrading, even in single-instance clusters"):
   https://kubernetes.io/releases/version-skew-policy/
@@ -1596,8 +1607,15 @@ Install:
 - RKE2 configuration file: https://docs.rke2.io/install/configuration
 - RKE2 requirements and ports: https://docs.rke2.io/install/requirements
 - RKE2 installer and unit at the pinned version:
-  https://github.com/rancher/rke2/blob/v1.37.1%2Brke2r1/install.sh,
-  https://github.com/rancher/rke2/blob/v1.37.1%2Brke2r1/bundle/lib/systemd/system/rke2-server.service
+  https://github.com/rancher/rke2/blob/v1.37.4%2Brke2r1/install.sh,
+  https://github.com/rancher/rke2/blob/v1.37.4%2Brke2r1/bundle/lib/systemd/system/rke2-server.service
+- RKE2 v1.37.4+rke2r1 release notes (containerd v2.3.8-k3s1):
+  https://github.com/rancher/rke2/releases/tag/v1.37.4%2Brke2r1
+- containerd's default AppArmor profile and the stacked label
+  `//&unconfined`: issue https://github.com/containerd/containerd/issues/14485,
+  the fix for release 2.3 https://github.com/containerd/containerd/pull/14590,
+  and the profile of RKE2's containerd
+  https://github.com/k3s-io/containerd/blob/v2.3.8-k3s1/contrib/apparmor/template.go
 - Helm `upgrade` flags at the pinned version (`--install`, `--wait`,
   `--wait-for-jobs`, `--create-namespace`, `--timeout`):
   https://github.com/helm/helm/blob/v3.16.4/cmd/helm/upgrade.go

@@ -85,7 +85,6 @@ from tests.test_policy_switch_cells import (
 )
 from tests.test_policy_switch_cells_routes import (
     _AGENT,
-    _MCP_RESOURCE,
     _ROLE_CLAIMS,
     _TARGET,
     _body,
@@ -104,7 +103,7 @@ _ASSIGN = "spaces.assign"
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     start(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     get_settings.cache_clear()
     add_connector(_PRODUCT["product"], _PRODUCT["version"], _PRODUCT["impl_id"])
     yield

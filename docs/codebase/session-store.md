@@ -363,6 +363,8 @@ the outbox.
    check. Secrets in links
    (`urlsecret.go`) and BIND key secrets (`bindsecret.go`) are found by
    code, ported from the server's `url_secret.py` and `bind_secret.py`.
+   The key of a chat webhook address (`webhook_secret.py`) has no Go copy:
+   the server hides it before it stores the upload.
    The check reads one line at a time, so it then reads all text lines
    of a file at once with the BIND finder. A BIND secret that it still
    finds there (the value on a later line than `secret`, or a value over

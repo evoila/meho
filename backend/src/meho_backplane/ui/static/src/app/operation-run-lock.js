@@ -24,10 +24,17 @@
 //   disabled. For a 400 HTML answer swapped into the region (by the Run
 //   form or by the asking view), the swap is turned on. The error view has
 //   no ``hx-get``, so the asking stops.
+//   For a 403 JSON answer to the Run form (the person has the Reader role),
+//   the region shows the server's sentence as plain text. Nothing ran.
 // Plain JS, loaded with ``defer`` from ``base.html``.
 
 (() => {
   const REGION_ID = "operations-run-result-region";
+
+  // The 403 of a role check that sends no sentence of its own.
+  const READER_LINE =
+    "You have the Reader role. A Reader cannot run operations here. " +
+    "Ask an admin for a role that may run this operation.";
 
   const resultRegion = (el) =>
     el && typeof el.closest === "function" ? el.closest(`#${REGION_ID}`) : null;
@@ -42,6 +49,34 @@
   const isHtmlResponse = (xhr) => {
     const contentType = (xhr && xhr.getResponseHeader && xhr.getResponseHeader("content-type")) || "";
     return contentType.toLowerCase().startsWith("text/html");
+  };
+
+  // The sentence for a role refusal, or null for any other 403 (a CSRF
+  // refusal has its own banner, ``session-expiry.js``).
+  const refusalSentence = (xhr) => {
+    let body = null;
+    try {
+      body = JSON.parse(xhr.responseText);
+    } catch {
+      return null;
+    }
+    if (!body || typeof body !== "object") {
+      return null;
+    }
+    if (typeof body.message === "string" && body.message.trim() !== "") {
+      return body.message;
+    }
+    return body.detail === "operator_required" ? READER_LINE : null;
+  };
+
+  // ``textContent`` only: the answer is never read as HTML.
+  const showRefusal = (region, sentence) => {
+    const alert = document.createElement("div");
+    alert.setAttribute("role", "alert");
+    alert.setAttribute("data-run-refused", "");
+    alert.className = "alert alert-error text-sm";
+    alert.textContent = sentence;
+    region.replaceChildren(alert);
   };
 
   const onLoad = (event) => {
@@ -71,9 +106,19 @@
     return true;
   };
 
-  // Returns true when it turned the swap on, so a test can check it.
+  // Returns true when it showed the answer, so a test can check it.
   const onBeforeSwap = (event) => {
     const detail = event.detail;
+    // The Run form swaps the region itself; the asking view sits inside it.
+    if (detail && detail.xhr && detail.xhr.status === 403 && detail.target?.id === REGION_ID) {
+      const sentence = refusalSentence(detail.xhr);
+      if (sentence === null) {
+        return false;
+      }
+      showRefusal(detail.target, sentence);
+      detail.isError = false;
+      return true;
+    }
     if (!detail || !detail.xhr || detail.shouldSwap || detail.xhr.status !== 400) {
       return false;
     }

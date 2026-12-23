@@ -29,6 +29,7 @@ revision is written.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import json
@@ -114,6 +115,13 @@ KEEP_REVISIONS: Final[int] = 20
 
 #: The packaged policy file the install uses until one is imported.
 SMALL_TEAM_PROFILE: Final[str] = "small-team.yaml"
+
+#: How many plans one process makes at the same time. A plan holds every operation
+#: the tenant can see, and its work is mostly CPU in one thread: more at once
+#: need more memory and finish no sooner.
+_MAX_PLANS_AT_ONCE: Final[int] = 1
+
+_plan_places: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
 
 #: The lock key of the install's policy (a tenant id is never all zeros).
 _INSTALL_LOCK_ID: Final[uuid.UUID] = uuid.UUID(int=0)
@@ -436,6 +444,15 @@ def _build_diff(
     }
 
 
+def _free_plan_places() -> asyncio.Semaphore:
+    """The places of the running event loop. MEHO has one; tests start many."""
+    global _plan_places
+    loop = asyncio.get_running_loop()
+    if _plan_places is None or _plan_places[0] is not loop:
+        _plan_places = (loop, asyncio.Semaphore(_MAX_PLANS_AT_ONCE))
+    return _plan_places[1]
+
+
 async def build_plan(
     session: AsyncSession,
     *,
@@ -455,7 +472,29 @@ async def build_plan(
     never holds that part: the import changes no edit. With *runs_at_once*
     off (``POST /api/v1/policy/validate``, which shows no diff) the card's
     run lists are not worked out; the mistakes and warnings stay the same.
+
+    Only :data:`_MAX_PLANS_AT_ONCE` plans run at the same time; the others
+    wait here, before their first read. So a plan must never make another plan.
     """
+    async with _free_plan_places():
+        return await _build_plan_now(
+            session,
+            scope=scope,
+            tenant_id=tenant_id,
+            content=content,
+            runs_at_once=runs_at_once,
+        )
+
+
+async def _build_plan_now(
+    session: AsyncSession,
+    *,
+    scope: Scope,
+    tenant_id: uuid.UUID | None,
+    content: bytes,
+    runs_at_once: bool,
+) -> PolicyPlan:
+    """The work of :func:`build_plan`, without the wait for a place."""
     before = await _stored_document(session, scope, tenant_id)
     plan = PolicyPlan(
         scope=scope,

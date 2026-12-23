@@ -21,9 +21,9 @@ Route inventory (all gated server-side to a tenant admin who is a person, via
 
 Registration order is **load-bearing**: every path here is a literal
 prefix (``/ui/connectors/import`` ...) that must register before the
-parametrised ``GET /ui/connectors/{name}`` detail route, otherwise the
+parametrised old address ``GET /ui/connectors/{name}``, otherwise the
 literal ``"import"`` token is captured as a target ``name`` by the
-detail handler. The umbrella
+redirect to the target page. The umbrella
 :func:`~meho_backplane.ui.routes.connectors.build_router` includes this
 router before the detail router for that reason.
 """
@@ -130,8 +130,8 @@ def build_import_router() -> APIRouter:
     Factory function (not a module-level constant) so a test app can
     construct parallel routers without sharing route state -- mirrors
     the list / detail / probe / forms router convention. All paths are
-    literal prefixes that must register before the parametrised detail
-    route (handled by the include order in
+    literal prefixes that must register before the old address
+    ``GET /ui/connectors/{name}`` (handled by the include order in
     :func:`~meho_backplane.ui.routes.connectors.build_router`).
     """
     router = APIRouter(tags=["ui-connectors"])

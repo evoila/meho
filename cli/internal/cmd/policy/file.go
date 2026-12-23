@@ -339,6 +339,9 @@ func newExportCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := privatefile.CheckOutFlag("--output", cmd.Flags().Changed("output"), outPath); err != nil {
+				return output.RenderError(cmd.ErrOrStderr(), output.Usage(err.Error()), opts.JSONOut)
+			}
 			return runExport(cmd, opts, outPath)
 		},
 	}

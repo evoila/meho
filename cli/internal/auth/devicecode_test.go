@@ -1178,11 +1178,11 @@ func TestClassifyDeviceTokenErrorNamesAmbientDeadline(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected an error")
 	}
-	msg := err.Error()
-	for _, want := range []string{"parent process", "deadline", "wrapping timeout"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("message should mention %q, got %q", want, msg)
-		}
+	want := "meho: login timed out waiting for the sign-in; the parent process set a deadline " +
+		"shorter than the 10m0s login limit. Run `meho login` again in a terminal without a " +
+		"wrapping timeout, and enter the code sooner"
+	if got := err.Error(); got != want {
+		t.Errorf("message = %q, want %q", got, want)
 	}
 }
 
@@ -1209,12 +1209,10 @@ func TestClassifyDeviceTokenErrorOwnPollTimeout(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected an error")
 	}
-	msg := err.Error()
-	if strings.Contains(msg, "parent process") {
-		t.Errorf("should not blame parent when parent is healthy: %q", msg)
-	}
-	if !strings.Contains(msg, "approval") {
-		t.Errorf("message should mention the approval wait: %q", msg)
+	want := "meho: login timed out after 10m0s waiting for the sign-in; " +
+		"run `meho login` again and enter the code sooner"
+	if got := err.Error(); got != want {
+		t.Errorf("message = %q, want %q", got, want)
 	}
 }
 

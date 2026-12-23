@@ -76,7 +76,7 @@ func routeApproveError(cmd *cobra.Command, backplaneURL string, err error, jsonO
 	var he *httpResponseError
 	if errors.As(err, &he) && he.statusCode == http.StatusForbidden {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(trimmedBody(he.body)+" "+approveWebHint),
+			output.InsufficientRole(trimmedBody(he.body)+" "+approveWebHint).WithRefusal(http.StatusForbidden, string(he.body)),
 			jsonOut,
 		)
 	}

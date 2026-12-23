@@ -45,8 +45,11 @@ Module layout:
 * :mod:`~meho_backplane.ui.routes.topology.overview` -- the
   ``GET /ui/topology/api/overview`` JSON route: exact totals of the whole
   estate and the links between targets.
+* :mod:`~meho_backplane.ui.routes.topology.status` -- the
+  ``GET /ui/topology/api/status`` JSON route a view polls for the health
+  and freshness of the nodes and groups it shows.
 
-The umbrella :func:`build_router` aggregates all three. It is mounted
+The umbrella :func:`build_router` aggregates all of them. It is mounted
 **before** :func:`meho_backplane.ui.routes.stubs.build_stubs_router`
 in :func:`meho_backplane.ui.routes.build_router` so the real
 ``/ui/topology`` handler wins the first-match-wins lookup -- a later
@@ -65,6 +68,7 @@ from meho_backplane.ui.routes.topology.detail import build_detail_router
 from meho_backplane.ui.routes.topology.edges import build_edges_router
 from meho_backplane.ui.routes.topology.focus import build_focus_router
 from meho_backplane.ui.routes.topology.overview import build_overview_router
+from meho_backplane.ui.routes.topology.status import build_status_router
 from meho_backplane.ui.routes.topology.table import build_table_router
 from meho_backplane.ui.routes.topology.temporal import build_temporal_router
 
@@ -84,6 +88,7 @@ def build_router() -> APIRouter:
     router.include_router(build_table_router())
     router.include_router(build_focus_router())
     router.include_router(build_overview_router())
+    router.include_router(build_status_router())
     # Edge-write routes BEFORE the detail router: the literal
     # ``/ui/topology/edges/annotate`` must win the first-match-wins lookup
     # against ``detail.py``'s ``/ui/topology/node/{node_id}`` param route.

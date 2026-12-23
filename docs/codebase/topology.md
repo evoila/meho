@@ -2581,6 +2581,59 @@ behaviour is controlled by `Settings.topology_estate_graph`
   read operations passively enrich `graph_node`, `graph_edge`, and
   `graph_node_identity` while `TOPOLOGY_ESTATE_GRAPH=true`.
 
+## Estate health and status (`topology/health.py`, `topology/estate_status.py`)
+
+**One way to read health.** `load_estate_health(session, tenant_id)` answers
+the console map, the node drawer, `query_topology` and the status route. It
+reads the tenant's sensors, starts at the nodes whose own sensors fail, and
+reads only the edges within 4 hops of them, one query per hop. It never loads
+the whole graph. A failure goes from a dependency to what depends on it, and
+both ways over `same-as`. Retired nodes, `legacy:` nodes, retired edges and
+replaced edges carry no failure.
+
+**Status of a node** (`NodeHealth.status`) is what its own sensors say:
+
+| Status | Meaning |
+| --- | --- |
+| `critical`, `warning`, `healthy` | The worst state its sensors report. |
+| `unknown` | It has a sensor, but none gives an answer: no result, late, skipped or paused. |
+| `unmonitored` | It has no sensor. |
+
+A sensor is late when its next run is overdue, the same rule as on a Dashboard
+(`checks/rollup.py`, `is_overdue`). An old `ok` then counts as `unknown`. An
+old failure stays a failure.
+
+**`GET /ui/topology/api/status`** (console sign-in, role `operator`) is for a
+view that polls. `?node=<id>` (at most 100) and `?group=<target id>` or
+`?group=unassigned` (at most 50) name what the view shows; more than that gets
+422. The answer has:
+
+- **Health counts** of the tenant and of each named group. The five states add
+  up to all live nodes. `impacted_critical` and `impacted_warning` count nodes
+  with no failure of their own that a failure reaches from a dependency. A
+  node is never in both.
+- **Discovery** per target: `fresh`, `stale` (no success for two refresh
+  cycles), `never`, `skipped` (the latest refresh asked the target nothing:
+  no discovery for the product, or the estate-graph switch holds it) or
+  `removed`. The source is the audit row of the refresh; its `target_read`
+  says whether MEHO asked the target. The newest row per target comes from the
+  partial index `audit_log_topology_refresh_idx` (migration `0217`).
+  `last_seen` cannot answer this, because a normal read moves it too. MEHO
+  does not store why a scheduled refresh failed: such a target turns `stale`.
+- **Sensor gaps:** sensors with no answer, late, skipped, paused, and
+  `not_on_map` (on no live node, so no node shows their state).
+- **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant.
+  An id of another tenant looks the same as one that never existed.
+
+All reads of one answer see one database snapshot. When the database cannot
+answer, the route says 503 and gives no counts.
+
+**No cache.** On PostgreSQL 16 with 10,000 nodes, 30,000 edges and 400 sensors
+per tenant and 400,000 audit rows, one status call takes about 60 ms, of which
+12 ms is database time. The health part went from about 640 ms to 28 ms.
+`tests/integration/test_topology_estate_status_pg.py` runs each statement under
+`EXPLAIN (ANALYZE)` and fails when an edge or audit read scans the whole table.
+
 ## Operator Console graph view (Topology UI v2)
 
 `ui/routes/topology/drift.py`, `ui/routes/topology/graph.py`,

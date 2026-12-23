@@ -390,6 +390,16 @@ const (
 	DashboardUpdateNotifyMinStateDegraded DashboardUpdateNotifyMinState = "degraded"
 )
 
+// Defines values for DiscoveryStatusState.
+const (
+	DiscoveryStatusStateFresh         DiscoveryStatusState = "fresh"
+	DiscoveryStatusStateNever         DiscoveryStatusState = "never"
+	DiscoveryStatusStateNotApplicable DiscoveryStatusState = "not_applicable"
+	DiscoveryStatusStateRemoved       DiscoveryStatusState = "removed"
+	DiscoveryStatusStateSkipped       DiscoveryStatusState = "skipped"
+	DiscoveryStatusStateStale         DiscoveryStatusState = "stale"
+)
+
 // Defines values for DocsChunkScoreKind.
 const (
 	DocsChunkScoreKindDistance   DocsChunkScoreKind = "distance"
@@ -675,6 +685,29 @@ const (
 	MemoryScopeUser       MemoryScope = "user"
 	MemoryScopeUserTarget MemoryScope = "user-target"
 	MemoryScopeUserTenant MemoryScope = "user-tenant"
+)
+
+// Defines values for NodeStatusFreshness.
+const (
+	NodeStatusFreshnessAsserted       NodeStatusFreshness = "asserted"
+	NodeStatusFreshnessObserved       NodeStatusFreshness = "observed"
+	NodeStatusFreshnessOldObservation NodeStatusFreshness = "old_observation"
+	NodeStatusFreshnessStale          NodeStatusFreshness = "stale"
+)
+
+// Defines values for NodeStatusImpact.
+const (
+	NodeStatusImpactCritical NodeStatusImpact = "critical"
+	NodeStatusImpactWarning  NodeStatusImpact = "warning"
+)
+
+// Defines values for NodeStatusStatus.
+const (
+	NodeStatusStatusCritical    NodeStatusStatus = "critical"
+	NodeStatusStatusHealthy     NodeStatusStatus = "healthy"
+	NodeStatusStatusUnknown     NodeStatusStatus = "unknown"
+	NodeStatusStatusUnmonitored NodeStatusStatus = "unmonitored"
+	NodeStatusStatusWarning     NodeStatusStatus = "warning"
 )
 
 // Defines values for OperationAttributesAnswerCredential.
@@ -6389,6 +6422,28 @@ type DiscardTemplateResponse struct {
 	Version int    `json:"version"`
 }
 
+// DiscoveryCounts The tenant's targets (without deleted ones) by discovery state.
+type DiscoveryCounts struct {
+	Fresh           int        `json:"fresh"`
+	Never           int        `json:"never"`
+	OldestSuccessAt *time.Time `json:"oldest_success_at"`
+	Skipped         int        `json:"skipped"`
+	Stale           int        `json:"stale"`
+	Targets         int        `json:"targets"`
+}
+
+// DiscoveryStatus When MEHO last read one target.
+type DiscoveryStatus struct {
+	LastRunAt *time.Time `json:"last_run_at"`
+
+	// LastSuccessAt Not set for ``never`` and ``skipped``.
+	LastSuccessAt *time.Time           `json:"last_success_at"`
+	State         DiscoveryStatusState `json:"state"`
+}
+
+// DiscoveryStatusState defines model for DiscoveryStatus.State.
+type DiscoveryStatusState string
+
 // DocCollection Full read shape — maps 1:1 to the “doc_collections“ table.
 //
 // Frozen so callers can stash instances in request state or structured
@@ -6978,6 +7033,18 @@ type EqualsCompare_Value struct {
 	union json.RawMessage
 }
 
+// EstateStatus The whole tenant.
+type EstateStatus struct {
+	// Discovery The tenant's targets (without deleted ones) by discovery state.
+	Discovery DiscoveryCounts `json:"discovery"`
+
+	// Health Live nodes by what their own sensors say; the five states add up to ``nodes``.
+	Health HealthCounts `json:"health"`
+
+	// Sensors Every sensor of the tenant, and how many give no usable answer.
+	Sensors SensorCounts `json:"sensors"`
+}
+
 // EventIngestResponse Accepted (“202“) or deduplicated (“200“) acknowledgement.
 //
 // “event_id“ is the “event_outbox“ row id the delivery landed on (the
@@ -7554,6 +7621,27 @@ type GroupSafetyDistribution struct {
 	Safe                  *int `json:"safe,omitempty"`
 }
 
+// GroupStatus One group the caller asked for.
+type GroupStatus struct {
+	// Discovery When MEHO last read one target.
+	Discovery DiscoveryStatus `json:"discovery"`
+
+	// Health Live nodes by what their own sensors say; the five states add up to ``nodes``.
+	Health HealthCounts   `json:"health"`
+	Id     GroupStatus_Id `json:"id"`
+}
+
+// GroupStatusId0 defines model for .
+type GroupStatusId0 = openapi_types.UUID
+
+// GroupStatusId1 defines model for .
+type GroupStatusId1 = string
+
+// GroupStatus_Id defines model for GroupStatus.Id.
+type GroupStatus_Id struct {
+	union json.RawMessage
+}
+
 // GroupSummaryModel Pydantic projection of
 // :class:`~meho_backplane.operations.ingest.llm_groups.GroupSummary`.
 //
@@ -7592,6 +7680,25 @@ type GroupingResultModel struct {
 // HTTPValidationError defines model for HTTPValidationError.
 type HTTPValidationError struct {
 	Detail *[]ValidationError `json:"detail,omitempty"`
+}
+
+// HealthCounts Live nodes by what their own sensors say; the five states add up to “nodes“.
+type HealthCounts struct {
+	Critical int `json:"critical"`
+	Healthy  int `json:"healthy"`
+
+	// ImpactedCritical Nodes with no failure of their own that depend on a critical node.
+	ImpactedCritical int `json:"impacted_critical"`
+
+	// ImpactedWarning Nodes with no failure of their own that depend on a node with a warning.
+	ImpactedWarning int `json:"impacted_warning"`
+	Nodes           int `json:"nodes"`
+
+	// OldObservations Discovered nodes MEHO last saw more than two refresh cycles ago.
+	OldObservations int `json:"old_observations"`
+	Unknown         int `json:"unknown"`
+	Unmonitored     int `json:"unmonitored"`
+	Warning         int `json:"warning"`
 }
 
 // HealthResponse “GET /api/v1/health“ response body.
@@ -9036,6 +9143,29 @@ type NextStepRequest struct {
 type NextStepRequest_VerifyResponse struct {
 	union json.RawMessage
 }
+
+// NodeStatus One node the caller asked for.
+type NodeStatus struct {
+	FailingCount int                 `json:"failing_count"`
+	Freshness    NodeStatusFreshness `json:"freshness"`
+	Id           openapi_types.UUID  `json:"id"`
+
+	// Impact The worst failure that reaches the node from what it depends on.
+	Impact      *NodeStatusImpact `json:"impact"`
+	ImpactFrom  []string          `json:"impact_from"`
+	LastSeen    time.Time         `json:"last_seen"`
+	SensorCount int               `json:"sensor_count"`
+	Status      NodeStatusStatus  `json:"status"`
+}
+
+// NodeStatusFreshness defines model for NodeStatus.Freshness.
+type NodeStatusFreshness string
+
+// NodeStatusImpact The worst failure that reaches the node from what it depends on.
+type NodeStatusImpact string
+
+// NodeStatusStatus defines model for NodeStatus.Status.
+type NodeStatusStatus string
 
 // OpAllowlistEntry One “(method, path)“ an ingested connector's op set is closed to.
 //
@@ -11886,6 +12016,23 @@ type SensorConnectorFit struct {
 	Warning             *string `json:"warning"`
 }
 
+// SensorCounts Every sensor of the tenant, and how many give no usable answer.
+type SensorCounts struct {
+	// Late The next run is overdue.
+	Late int `json:"late"`
+
+	// NoAnswer The last result is unknown, and the sensor is not late.
+	NoAnswer int `json:"no_answer"`
+
+	// NotOnMap On no live node, so no node shows their state.
+	NotOnMap int `json:"not_on_map"`
+	Paused   int `json:"paused"`
+
+	// Skipped The last run was skipped.
+	Skipped int `json:"skipped"`
+	Total   int `json:"total"`
+}
+
 // SensorCreate Request body for “POST /api/v1/sensors“.
 //
 // Discriminated by *cadence_kind*: exactly one of “interval_seconds“
@@ -13766,6 +13913,33 @@ type TopologyPath struct {
 
 // TopologyPathDirection defines model for TopologyPath.Direction.
 type TopologyPathDirection string
+
+// TopologyStatus The answer of “GET /ui/topology/api/status“.
+type TopologyStatus struct {
+	AsOf time.Time `json:"as_of"`
+
+	// Estate The whole tenant.
+	Estate EstateStatus  `json:"estate"`
+	Groups []GroupStatus `json:"groups"`
+
+	// MissingGroups Asked for, but not a group of this tenant.
+	MissingGroups []TopologyStatus_MissingGroups_Item `json:"missing_groups"`
+
+	// MissingNodes Asked for, but not a live node of this tenant.
+	MissingNodes []openapi_types.UUID `json:"missing_nodes"`
+	Nodes        []NodeStatus         `json:"nodes"`
+}
+
+// TopologyStatusMissingGroups0 defines model for .
+type TopologyStatusMissingGroups0 = openapi_types.UUID
+
+// TopologyStatusMissingGroups1 defines model for .
+type TopologyStatusMissingGroups1 = string
+
+// TopologyStatus_MissingGroups_Item defines model for TopologyStatus.missing_groups.Item.
+type TopologyStatus_MissingGroups_Item struct {
+	union json.RawMessage
+}
 
 // TopologyTimelineEntry One row of the topology timeline (G9.3-T5).
 //
@@ -16441,6 +16615,23 @@ type UiTopologyOverviewUiTopologyApiOverviewGetParams struct {
 	LinksCursor *string `form:"links_cursor,omitempty" json:"links_cursor,omitempty"`
 }
 
+// UiTopologyStatusUiTopologyApiStatusGetParams defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParams struct {
+	Node  *[]openapi_types.UUID                                      `form:"node,omitempty" json:"node,omitempty"`
+	Group *[]UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item `form:"group,omitempty" json:"group,omitempty"`
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetParamsGroup0 defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParamsGroup0 = openapi_types.UUID
+
+// UiTopologyStatusUiTopologyApiStatusGetParamsGroup1 defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParamsGroup1 = string
+
+// UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item struct {
+	union json.RawMessage
+}
+
 // DiffUiTopologyDiffGetParams defines parameters for DiffUiTopologyDiffGet.
 type DiffUiTopologyDiffGetParams struct {
 	// Ts1 exclusive lower bound on valid_from
@@ -18071,6 +18262,68 @@ func (t *EqualsCompare_Value) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsGroupStatusId0 returns the union data inside the GroupStatus_Id as a GroupStatusId0
+func (t GroupStatus_Id) AsGroupStatusId0() (GroupStatusId0, error) {
+	var body GroupStatusId0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupStatusId0 overwrites any union data inside the GroupStatus_Id as the provided GroupStatusId0
+func (t *GroupStatus_Id) FromGroupStatusId0(v GroupStatusId0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupStatusId0 performs a merge with any union data inside the GroupStatus_Id, using the provided GroupStatusId0
+func (t *GroupStatus_Id) MergeGroupStatusId0(v GroupStatusId0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsGroupStatusId1 returns the union data inside the GroupStatus_Id as a GroupStatusId1
+func (t GroupStatus_Id) AsGroupStatusId1() (GroupStatusId1, error) {
+	var body GroupStatusId1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupStatusId1 overwrites any union data inside the GroupStatus_Id as the provided GroupStatusId1
+func (t *GroupStatus_Id) FromGroupStatusId1(v GroupStatusId1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupStatusId1 performs a merge with any union data inside the GroupStatus_Id, using the provided GroupStatusId1
+func (t *GroupStatus_Id) MergeGroupStatusId1(v GroupStatusId1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t GroupStatus_Id) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *GroupStatus_Id) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsInCompareValues0 returns the union data inside the InCompare_Values_Item as a InCompareValues0
 func (t InCompare_Values_Item) AsInCompareValues0() (InCompareValues0, error) {
 	var body InCompareValues0
@@ -19210,6 +19463,68 @@ func (t TargetFieldModel_Default) MarshalJSON() ([]byte, error) {
 }
 
 func (t *TargetFieldModel_Default) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsTopologyStatusMissingGroups0 returns the union data inside the TopologyStatus_MissingGroups_Item as a TopologyStatusMissingGroups0
+func (t TopologyStatus_MissingGroups_Item) AsTopologyStatusMissingGroups0() (TopologyStatusMissingGroups0, error) {
+	var body TopologyStatusMissingGroups0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyStatusMissingGroups0 overwrites any union data inside the TopologyStatus_MissingGroups_Item as the provided TopologyStatusMissingGroups0
+func (t *TopologyStatus_MissingGroups_Item) FromTopologyStatusMissingGroups0(v TopologyStatusMissingGroups0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyStatusMissingGroups0 performs a merge with any union data inside the TopologyStatus_MissingGroups_Item, using the provided TopologyStatusMissingGroups0
+func (t *TopologyStatus_MissingGroups_Item) MergeTopologyStatusMissingGroups0(v TopologyStatusMissingGroups0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTopologyStatusMissingGroups1 returns the union data inside the TopologyStatus_MissingGroups_Item as a TopologyStatusMissingGroups1
+func (t TopologyStatus_MissingGroups_Item) AsTopologyStatusMissingGroups1() (TopologyStatusMissingGroups1, error) {
+	var body TopologyStatusMissingGroups1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyStatusMissingGroups1 overwrites any union data inside the TopologyStatus_MissingGroups_Item as the provided TopologyStatusMissingGroups1
+func (t *TopologyStatus_MissingGroups_Item) FromTopologyStatusMissingGroups1(v TopologyStatusMissingGroups1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyStatusMissingGroups1 performs a merge with any union data inside the TopologyStatus_MissingGroups_Item, using the provided TopologyStatusMissingGroups1
+func (t *TopologyStatus_MissingGroups_Item) MergeTopologyStatusMissingGroups1(v TopologyStatusMissingGroups1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t TopologyStatus_MissingGroups_Item) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *TopologyStatus_MissingGroups_Item) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -21446,6 +21761,9 @@ type ClientInterface interface {
 
 	// UiTopologyOverviewUiTopologyApiOverviewGet request
 	UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyStatusUiTopologyApiStatusGet request
+	UiTopologyStatusUiTopologyApiStatusGet(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DiffUiTopologyDiffGet request
 	DiffUiTopologyDiffGet(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -30085,6 +30403,18 @@ func (c *Client) UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, param
 
 func (c *Client) UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyStatusUiTopologyApiStatusGet(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyStatusUiTopologyApiStatusGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -59363,6 +59693,71 @@ func NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(server string, params 
 	return req, nil
 }
 
+// NewUiTopologyStatusUiTopologyApiStatusGetRequest generates requests for UiTopologyStatusUiTopologyApiStatusGet
+func NewUiTopologyStatusUiTopologyApiStatusGetRequest(server string, params *UiTopologyStatusUiTopologyApiStatusGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/status")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Node != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, *params.Node); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "group", runtime.ParamLocationQuery, *params.Group); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewDiffUiTopologyDiffGetRequest generates requests for DiffUiTopologyDiffGet
 func NewDiffUiTopologyDiffGetRequest(server string, params *DiffUiTopologyDiffGetParams) (*http.Request, error) {
 	var err error
@@ -62451,6 +62846,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request
 	UiTopologyOverviewUiTopologyApiOverviewGetWithResponse(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error)
+
+	// UiTopologyStatusUiTopologyApiStatusGetWithResponse request
+	UiTopologyStatusUiTopologyApiStatusGetWithResponse(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error)
 
 	// DiffUiTopologyDiffGetWithResponse request
 	DiffUiTopologyDiffGetWithResponse(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*DiffUiTopologyDiffGetResponse, error)
@@ -73739,6 +74137,29 @@ func (r UiTopologyOverviewUiTopologyApiOverviewGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyStatusUiTopologyApiStatusGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyStatus
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyStatusUiTopologyApiStatusGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyStatusUiTopologyApiStatusGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type DiffUiTopologyDiffGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -80443,6 +80864,15 @@ func (c *ClientWithResponses) UiTopologyOverviewUiTopologyApiOverviewGetWithResp
 		return nil, err
 	}
 	return ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp)
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetWithResponse request returning *UiTopologyStatusUiTopologyApiStatusGetResponse
+func (c *ClientWithResponses) UiTopologyStatusUiTopologyApiStatusGetWithResponse(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error) {
+	rsp, err := c.UiTopologyStatusUiTopologyApiStatusGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyStatusUiTopologyApiStatusGetResponse(rsp)
 }
 
 // DiffUiTopologyDiffGetWithResponse request returning *DiffUiTopologyDiffGetResponse
@@ -95097,6 +95527,39 @@ func ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp *http.Response)
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest TopologyOverview
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyStatusUiTopologyApiStatusGetResponse parses an HTTP response from a UiTopologyStatusUiTopologyApiStatusGetWithResponse call
+func ParseUiTopologyStatusUiTopologyApiStatusGetResponse(rsp *http.Response) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyStatusUiTopologyApiStatusGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

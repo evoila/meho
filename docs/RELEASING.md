@@ -69,10 +69,11 @@ tag, signs both and attaches them to the same Release
 Last, `cli-release.yml` calls `security-sheet.yml`. It checks the
 signature of the image, the chart and each checksum file, scans every
 image of the release (the MEHO image and the images the install brings),
-and attaches three files to the Release: the security sheet
+and attaches four files to the Release: the security sheet
 `meho-security-sheet-vX.Y.Z.md` (one short file for the customer's
-security team), the SBOM `meho-sbom-vX.Y.Z.spdx.json` and the full scan
-reports `meho-vulnerability-scan-vX.Y.Z.json`
+security team), the SBOM `meho-sbom-vX.Y.Z.spdx.json`, the full scan
+reports `meho-vulnerability-scan-vX.Y.Z.json` and the list of every image
+by digest for an install with no internet, `meho-images-vX.Y.Z.txt`
 ([`docs/codebase/release-security-sheet.md`](codebase/release-security-sheet.md)).
 
 ## Supply-chain and CI baseline
@@ -972,8 +973,9 @@ form-2 download and `operation-catalog.yml` for the operation catalog.
   done
   ```
 - [ ] The security sheet `meho-security-sheet-vX.Y.Z.md`, the SBOM
-  `meho-sbom-vX.Y.Z.spdx.json` and the scan report
-  `meho-vulnerability-scan-vX.Y.Z.json` are attached (job `security-sheet`
+  `meho-sbom-vX.Y.Z.spdx.json`, the scan report
+  `meho-vulnerability-scan-vX.Y.Z.json` and the image list
+  `meho-images-vX.Y.Z.txt` are attached (job `security-sheet`
   of `cli-release.yml` green). Read the sheet. If the job failed, fix the
   cause and run the workflow `security-sheet` by hand with the tag:
   `gh workflow run security-sheet.yml --repo evoila/meho -f tag=vX.Y.Z`.

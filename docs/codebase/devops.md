@@ -253,7 +253,16 @@ image of the chart except MEHO's own, one per line, as `<image@digest>
 <path in your registry>:<tag>`. Every image must be pinned by digest. The
 same test fails when the list and a render with every part on differ, and
 prints the lines the chart now wants. A new image, or a new digest, means
-a new line in `images.txt`.
+a new line in `images.txt`. The test renders `values-openshift.yaml` too,
+which sets the UBI version of the OpenBao image: a new OpenBao version
+changes both pins.
+
+MEHO's own image cannot be in that file, because the chart is packaged
+before the image has a digest. At a release, `security-sheet.yml` adds it
+(`scripts/release/image_list.py`) and attaches the full list to the GitHub
+Release as `meho-images-<tag>.txt`. The chart does not get a default
+`image.digest`: the digest wins over the tag, so a default would silently
+replace the `image.tag` or the own image of an install.
 
 ### Probes
 

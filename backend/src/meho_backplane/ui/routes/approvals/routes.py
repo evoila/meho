@@ -143,11 +143,13 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Final
 
 import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
+from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 from starlette.datastructures import FormData
@@ -197,18 +199,20 @@ from meho_backplane.operations.approval_queue import (
     DelegatedDecisionForbiddenError,
     DelegatedReasonInvalidError,
     Delegation,
+    PendingSet,
     PreviewBindingMissingError,
     SelfApprovalForbiddenError,
     UnauthorizedApprovalError,
     approve_request,
     asker_agent_name,
-    count_pending,
+    count_pending_since,
     get_decision_delegation,
     get_request,
     list_pending,
     load_approve_policy,
     parse_delegation,
     pending_chain_positions,
+    read_pending_set,
     record_approval_step_event,
     reject_request,
 )
@@ -287,6 +291,11 @@ _PENDING_LIMIT: Final[int] = 50
 #: glance cap (which would silently truncate the history). One page is kept
 #: small so the first paint is fast; "Load more" advances the offset.
 _HISTORY_PAGE_SIZE: Final[int] = 25
+
+#: Most rows the "Show" button of the new-requests line draws at once. It
+#: draws the pages the person opened again, plus the new requests. Past
+#: this, "Load more" goes on from there, so no request is lost.
+_SHOW_MAX_ROWS: Final[int] = 1000
 
 #: How many pending requests the Pending tab reads per query when it sorts
 #: "waiting for you" first (#6000). The check runs in Python, so the tab
@@ -414,6 +423,7 @@ async def _list_history_for_session(
     offset: int,
     order: ApprovalListOrder,
     outcome_unknown: bool = False,
+    size: int = _HISTORY_PAGE_SIZE,
 ) -> tuple[list[ApprovalRequest], bool]:
     """Page through this tenant's approval history in *order*.
 
@@ -436,22 +446,21 @@ async def _list_history_for_session(
                 db_session,
                 tenant_id=session.tenant_id,
                 work_ref=work_ref,
-                limit=_HISTORY_PAGE_SIZE + 1,
+                limit=size + 1,
                 offset=offset,
                 order=order,
             )
-            return rows[:_HISTORY_PAGE_SIZE], len(rows) > _HISTORY_PAGE_SIZE
+            return rows[:size], len(rows) > size
         rows = await list_pending(
             db_session,
             tenant_id=session.tenant_id,
             status=status_filter,
             work_ref=work_ref,
-            limit=_HISTORY_PAGE_SIZE + 1,
+            limit=size + 1,
             offset=offset,
             order=order,
         )
-    has_more = len(rows) > _HISTORY_PAGE_SIZE
-    return rows[:_HISTORY_PAGE_SIZE], has_more
+    return rows[:size], len(rows) > size
 
 
 async def _list_pending_waiting_first(
@@ -461,6 +470,7 @@ async def _list_pending_waiting_first(
     work_ref: str | None,
     offset: int,
     order: ApprovalListOrder,
+    size: int = _HISTORY_PAGE_SIZE,
 ) -> tuple[list[ApprovalRequest], bool, set[uuid.UUID]]:
     """Page the Pending tab with the requests *operator* may approve first.
 
@@ -477,7 +487,7 @@ async def _list_pending_waiting_first(
         pager = WaitingFirstPager(
             operator,
             offset=offset,
-            size=_HISTORY_PAGE_SIZE,
+            size=size,
             policy=await load_approve_policy(operator.tenant_id, db_session),
         )
         last: ApprovalRequest | None = None
@@ -628,6 +638,8 @@ def build_approvals_router() -> APIRouter:
         offset: int = Query(default=0, ge=0),
         partial: str = Query(default=""),
         order: str = Query(default=""),
+        shown: int = Query(default=0, ge=0),
+        since: AwareDatetime | None = Query(default=None),
     ) -> HTMLResponse:
         """Render the decision-history list partial (delegates below).
 
@@ -636,8 +648,14 @@ def build_approvals_router() -> APIRouter:
         response. Any other value returns the full ``_history.html`` console
         block (the tab / filter / pager swap target). A query value outside
         the known set is rejected as a 422 rather than silently coerced.
+
+        ``shown`` and ``since`` come from the "Show" button of the
+        new-requests line: how many rows the page had, and when it was
+        drawn. The answer keeps those rows and adds the newer requests.
         """
-        return await _render_history(request, session, tab, work_ref, offset, order, partial)
+        return await _render_history(
+            request, session, tab, work_ref, offset, order, partial, shown=shown, since=since
+        )
 
     @router.get("/ui/approvals", response_class=HTMLResponse)
     async def approvals_index(
@@ -720,32 +738,45 @@ async def _render_badge(request: Request, session: UISessionContext) -> HTMLResp
     """
     operator = await ui_roles.lift_ui_operator(session)
     readable = may_read_approvals(operator)
-    context: dict[str, object] = {"pending_count": await _badge_count(session) if readable else 0}
+    # A login that may not read the requests gets no mark either.
+    pending = await _pending_set(session) if readable else None
+    context: dict[str, object] = {
+        "pending_count": pending.count if pending else 0,
+        "pending_mark": pending.mark if pending else None,
+    }
     return get_templates().TemplateResponse(request, "approvals/_badge.html", context)
 
 
-async def _badge_count(session: UISessionContext) -> int:
-    """The bell's count: every pending request of the tenant.
+async def _pending_set(session: UISessionContext) -> PendingSet:
+    """The bell's count and mark: every pending request of the tenant.
 
-    A count of its own, not the rows of the bell panel: the panel shows at
-    most :data:`_PENDING_LIMIT` rows, and the count goes on past that. The
-    bell badge and the Pending list both use it, so the list's starting
-    count is the number the bell shows.
+    A query of its own, not the rows of the bell panel: the panel shows at
+    most :data:`_PENDING_LIMIT` rows, and the count and the mark go on past
+    that. The bell badge and the Pending list both use it, so the two agree
+    while the waiting requests stay the same.
     """
     async with get_sessionmaker()() as db_session:
-        return await count_pending(db_session, tenant_id=session.tenant_id)
+        return await read_pending_set(db_session, tenant_id=session.tenant_id)
 
 
-async def _list_baseline(session: UISessionContext, tab: str) -> int | None:
-    """The bell's count for a Pending list, taken before its rows are read.
+async def _rows_to_draw(
+    session: UISessionContext, *, work_ref: str | None, shown: int, since: datetime | None
+) -> int:
+    """How many rows a Pending list draws: one page, or more for "Show".
 
-    A request that arrives between the count and the rows is then in the
-    list but not in the count, so the new-requests line shows once too
-    often, never too seldom. Other tabs get ``None`` and no count query.
+    "Show" keeps the *shown* rows the person had. Every request made after
+    the page was drawn (*since*) can push one of them down, so each adds a
+    row. At most :data:`_SHOW_MAX_ROWS`.
     """
-    if tab != "pending":
-        return None
-    return await _badge_count(session)
+    if not shown:
+        return _HISTORY_PAGE_SIZE
+    added = 0
+    if since is not None:
+        async with get_sessionmaker()() as db_session:
+            added = await count_pending_since(
+                db_session, tenant_id=session.tenant_id, since=since, work_ref=work_ref
+            )
+    return min(max(shown + added, _HISTORY_PAGE_SIZE), _SHOW_MAX_ROWS)
 
 
 async def _render_panel(request: Request, session: UISessionContext) -> HTMLResponse:
@@ -797,6 +828,10 @@ async def _build_history_context(
     work_ref: str,
     offset: int,
     order: str = "",
+    *,
+    new_line: bool = True,
+    shown: int = 0,
+    since: datetime | None = None,
 ) -> dict[str, object]:
     """Assemble the shared context for the history page + its list partial.
 
@@ -813,6 +848,13 @@ async def _build_history_context(
     were sent. Every other view, the unfiltered Pending tab included, lists
     newest first. The resolved order rides the pager links, so "Load more"
     keeps it.
+
+    On the Pending tab the bell's count and mark are taken before the rows
+    are read. A request that arrives in between is then in the list but not
+    in the mark, so the new-requests line shows once too often, never too
+    seldom. A list without that line (another tab, a refused ``work_ref``,
+    or *new_line* off for the "Load more" rows) sends no such query.
+    *shown* and *since* are the "Show" button's (:func:`_rows_to_draw`).
     """
     tab = _resolve_history_tab(tab)
     order_choice = _resolve_history_order(order)
@@ -830,6 +872,12 @@ async def _build_history_context(
             in_order_work_ref=None,
             work_ref_error=refused_filter_text(exc),
         )
+    pending_tab = tab == "pending"
+    drawn_at = datetime.now(UTC)
+    baseline = await _pending_set(session) if pending_tab and new_line else None
+    size = _HISTORY_PAGE_SIZE
+    if pending_tab:
+        size = await _rows_to_draw(session, work_ref=work_ref_filter, shown=shown, since=since)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
         positions = await pending_chain_positions(
@@ -838,7 +886,6 @@ async def _build_history_context(
         blocks = await pending_chain_blocks(
             db_session, tenant_id=session.tenant_id, work_ref=work_ref_filter
         )
-    pending_tab = tab == "pending"
     resolved_order: ApprovalListOrder
     if order_choice == "oldest" or (
         order_choice == "" and pending_tab and bool(work_ref_filter) and bool(positions)
@@ -855,6 +902,7 @@ async def _build_history_context(
             work_ref=work_ref_filter,
             offset=offset,
             order=resolved_order,
+            size=size,
         )
     else:
         rows, has_more = await _list_history_for_session(
@@ -864,6 +912,7 @@ async def _build_history_context(
             offset=offset,
             order=resolved_order,
             outcome_unknown=tab == _OUTCOME_UNKNOWN_TAB,
+            size=size,
         )
     # Every row names its target; an "outcome unknown" row names the
     # target to check.
@@ -903,6 +952,9 @@ async def _build_history_context(
         # "Approve group in order" (#3597): offered on the Pending tab when
         # the filter names a change ticket with two or more pending requests.
         in_order_work_ref=work_ref_filter if tab == "pending" and positions else None,
+        size=size,
+        baseline=baseline,
+        drawn_at=drawn_at,
     )
 
 
@@ -917,6 +969,9 @@ def _history_view(
     has_more: bool,
     in_order_work_ref: str | None,
     work_ref_error: str | None = None,
+    size: int = _HISTORY_PAGE_SIZE,
+    baseline: PendingSet | None = None,
+    drawn_at: datetime | None = None,
 ) -> dict[str, object]:
     """The template context of the history page and its list partial.
 
@@ -936,11 +991,12 @@ def _history_view(
         "work_ref_error": work_ref_error,
         "offset": offset,
         "page_size": _HISTORY_PAGE_SIZE,
-        "next_offset": offset + _HISTORY_PAGE_SIZE,
+        "next_offset": offset + size,
         "has_more": has_more,
         "in_order_work_ref": in_order_work_ref,
         "new_notice": work_ref_error is None and tab == "pending",
-        "list_baseline": None,
+        "list_baseline": baseline,
+        "list_since": drawn_at.isoformat() if drawn_at else "",
     }
 
 
@@ -969,9 +1025,7 @@ async def _render_index(
     No CSRF cookie is set here: this surface is read-only (the decision
     POSTs live on the detail modal, which mints its own token).
     """
-    baseline = await _list_baseline(session, tab)
     context = await _build_history_context(session, tab, work_ref, offset, order)
-    context["list_baseline"] = baseline
     context["active_surface"] = "approvals"
     context["page_title"] = "Approvals"
     context["open_request"] = open_request
@@ -988,6 +1042,9 @@ async def _render_history(
     offset: int,
     order: str = "",
     partial: str = "",
+    *,
+    shown: int = 0,
+    since: datetime | None = None,
 ) -> HTMLResponse:
     """Render the decision-history list partial for the HTMX tab/pager swap.
 
@@ -1002,10 +1059,18 @@ async def _render_history(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Unknown approvals list partial '{partial}'.",
         )
-    # The "Load more" rows have no new-requests line, so no count query.
-    baseline = None if partial == _HISTORY_PARTIAL_ROWS else await _list_baseline(session, tab)
-    context = await _build_history_context(session, tab, work_ref, offset, order)
-    context["list_baseline"] = baseline
+    rows_only = partial == _HISTORY_PARTIAL_ROWS
+    context = await _build_history_context(
+        session,
+        tab,
+        work_ref,
+        offset,
+        order,
+        # The "Load more" rows have no new-requests line, so no count query.
+        new_line=not rows_only,
+        shown=0 if rows_only else shown,
+        since=since,
+    )
     refused = context["work_ref_error"] is not None
     if partial == _HISTORY_PARTIAL_ROWS and not refused:
         return get_templates().TemplateResponse(

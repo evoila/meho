@@ -4709,8 +4709,8 @@ def test_bell_script_shows_the_line_from_the_polled_count_only() -> None:
     assert script.count("setInterval(") == 1
     assert "htmx:afterSwap" in script
     assert "data-approvals-new-notice" in script
-    # The starting count comes from the server; the script never sets one.
-    assert re.search(r"dataset\.baseline\s*=[^=]", script) is None
+    # The starting count and mark come from the server; the script never sets one.
+    assert re.search(r"dataset\.baseline\w*\s*=[^=]", script) is None
     for request_marker in ("fetch(", "XMLHttpRequest", "htmx.ajax", "hx-get"):
         assert request_marker not in script.split("// Show the new-requests line", 1)[1]
 

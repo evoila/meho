@@ -2658,8 +2658,8 @@ the deadline, the params and the preview binding.
 who may decide (see "The list of who may decide" above). The bell list
 names no approver. There is no **For you** tab (`tab=for_you` is an
 unknown tab, 422), and the bell counts every pending request of the
-tenant (`count_pending`, a count query of its own). The bell list shows
-at most 50 rows; the count goes on past that. The Pending tab still lists
+tenant (`read_pending_set`, a query of its own that reads only the ids).
+The bell list shows at most 50 rows; the count goes on past that. The Pending tab still lists
 the requests the signed-in person may approve first.
 
 **Run approvals** ask the same approve rule for each entry of the list,
@@ -6782,15 +6782,29 @@ decision made by another person, does not re-fetch the list (that would
 drop its "Load more" pages). The Pending list has a
 new-requests line (`data-approvals-new-notice`, `_history.html`). Every
 answer that draws one of these lists (the full page and each list fetch)
-takes the bell's count with `_badge_count`, the function the bell badge
-uses, before it reads the rows, and draws it as `data-baseline`. A request
-that arrives between the count and the rows can show the line once too
-often, never too seldom. This costs one count query per list draw; the
-"Load more" rows send none and have no line. When a later bell badge swap
-brings another count, `approvals-bell.js` shows "N new requests." or "The
-waiting list changed." with a "Show" button that re-fetches the list like
-a tab. The script keeps no count of its own and sends no request of its
-own. The decision **reason** lives on
+takes the bell's count and mark with `_pending_set`, the function the bell
+badge uses, before it reads the rows, and draws them as `data-baseline`
+and `data-baseline-mark`. The mark is a hash of the ids of every waiting
+request of the tenant, with no limit. So it says which requests wait, not
+only how many: it also changes when one request arrives and another is
+decided in the same poll. A request that arrives between the mark and the
+rows can show the line once too often, never too seldom. This costs one
+query per list draw, which reads the ids of the waiting requests. The
+"Load more" rows, the other tabs and a refused `work_ref` have no line and
+send none. When a later bell badge swap brings another mark,
+`approvals-bell.js` shows "N new requests." (or "The waiting list
+changed." when the count did not go up) with a "Show" button. The script
+keeps no count or mark of its own and sends no request of its own.
+
+"Show" keeps the pages opened with "Load more". It sends how many rows the
+page has (`shown`, a hidden field of the pager) and when the list was
+drawn (`since`). The answer has that many rows, plus one for each request
+made since then (`_rows_to_draw`), and "Load more" goes on after them. It
+draws at most 1000 rows (`_SHOW_MAX_ROWS`); the rest is behind "Load
+more". With "Oldest first", a new request is at the end of the list, so it
+can be behind "Load more" too.
+
+The decision **reason** lives on
 the `audit_log` decision row, not the `ApprovalRequest` row, so the
 history view shows who/when (`reviewed_by` / `decided_at`) but not the
 free-text reason (an `audit_log` read deferred to a follow-up).

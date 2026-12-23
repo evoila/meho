@@ -17337,6 +17337,122 @@
         }
       }
     },
+    "/ui/topology/api/focus": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Focus",
+        "description": "What a node depends on, what depends on it, and why.",
+        "operationId": "ui_topology_focus_ui_topology_api_focus_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Id of the node to start at.",
+              "title": "Node"
+            },
+            "description": "Id of the node to start at."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "blast_radius",
+                "dependencies"
+              ],
+              "type": "string",
+              "description": "`blast_radius` looks downstream, `dependencies` upstream.",
+              "title": "Mode"
+            },
+            "description": "`blast_radius` looks downstream, `dependencies` upstream."
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "upstream",
+                "downstream",
+                "both"
+              ],
+              "type": "string",
+              "nullable": true,
+              "description": "Names the side itself, whatever the mode.",
+              "title": "Direction"
+            },
+            "description": "Names the side itself, whatever the mode."
+          },
+          {
+            "name": "hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 3,
+              "minimum": 1,
+              "default": 2,
+              "title": "Hops"
+            }
+          },
+          {
+            "name": "relation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+              },
+              "minItems": 1,
+              "maxItems": 20,
+              "nullable": true,
+              "description": "Follow only edges of this kind. Repeat it for more kinds.",
+              "title": "Relation"
+            },
+            "description": "Follow only edges of this kind. Repeat it for more kinds."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyFocus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The node is not in this tenant's live graph."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/overview": {
       "get": {
         "tags": [
@@ -18827,14 +18943,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/edit": {
+    "/ui/connectors/target/{name}/edit": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Edit Modal",
-        "description": "``GET /ui/connectors/{name}/edit`` -- pre-populated edit modal fragment.",
-        "operationId": "ui_connectors_edit_modal_ui_connectors__name__edit_get",
+        "description": "``GET /ui/connectors/target/{name}/edit`` -- pre-populated edit modal fragment.",
+        "operationId": "ui_connectors_edit_modal_ui_connectors_target__name__edit_get",
         "parameters": [
           {
             "name": "name",
@@ -18881,14 +18997,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/delete": {
+    "/ui/connectors/target/{name}/delete": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Delete Modal",
-        "description": "``GET /ui/connectors/{name}/delete`` -- HTMX-loaded confirm modal.\n\nG0.15-T10 #1218. Pre-checks the cascade count so the modal can\nshow the operator how many topology rows reference the target\n(the REST DELETE handler 409s when non-zero without ``?force=true``;\nsurfacing the count here lets the modal pre-set the force flag).",
-        "operationId": "ui_connectors_delete_modal_ui_connectors__name__delete_get",
+        "description": "``GET /ui/connectors/target/{name}/delete`` -- HTMX-loaded confirm modal.\n\nG0.15-T10 #1218. Pre-checks the cascade count so the modal can\nshow the operator how many topology rows reference the target\n(the REST DELETE handler 409s when non-zero without ``?force=true``;\nsurfacing the count here lets the modal pre-set the force flag).",
+        "operationId": "ui_connectors_delete_modal_ui_connectors_target__name__delete_get",
         "parameters": [
           {
             "name": "name",
@@ -18939,8 +19055,8 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Delete Submit",
-        "description": "``POST /ui/connectors/{name}/delete[?force=true]`` -- submit handler.\n\nG0.15-T10 #1218. Delegates to\n:func:`~meho_backplane.api.v1.targets.delete_target` (the same\nin-process handler the REST surface exposes) so the UI write and\nthe REST write share one validation + cascade-count + audit code\npath. Success -> 204 + ``HX-Redirect: /ui/connectors``; a 409 from\na missing ``?force=true`` flag is the REST contract -- the modal\npre-sets ``force=true`` when the GET pre-check showed cascade refs,\nso the typical submit lands clean.",
-        "operationId": "ui_connectors_delete_submit_ui_connectors__name__delete_post",
+        "description": "``POST /ui/connectors/target/{name}/delete[?force=true]`` -- submit handler.\n\nG0.15-T10 #1218. Delegates to\n:func:`~meho_backplane.api.v1.targets.delete_target` (the same\nin-process handler the REST surface exposes) so the UI write and\nthe REST write share one validation + cascade-count + audit code\npath. Success -> 204 + ``HX-Redirect: /ui/connectors``; a 409 from\na missing ``?force=true`` flag is the REST contract -- the modal\npre-sets ``force=true`` when the GET pre-check showed cascade refs,\nso the typical submit lands clean.",
+        "operationId": "ui_connectors_delete_submit_ui_connectors_target__name__delete_post",
         "parameters": [
           {
             "name": "name",
@@ -18997,14 +19113,14 @@
         }
       }
     },
-    "/ui/connectors/{name}": {
+    "/ui/connectors/target/{name}": {
       "patch": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Edit Submit",
-        "description": "``PATCH /ui/connectors/{name}`` -- update one target via the REST handler.",
-        "operationId": "ui_connectors_edit_submit_ui_connectors__name__patch",
+        "description": "``PATCH /ui/connectors/target/{name}`` -- update one target via the REST handler.",
+        "operationId": "ui_connectors_edit_submit_ui_connectors_target__name__patch",
         "parameters": [
           {
             "name": "name",
@@ -19020,7 +19136,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_edit_submit_ui_connectors__name__patch"
+                "$ref": "#/components/schemas/Body_ui_connectors_edit_submit_ui_connectors_target__name__patch"
               }
             }
           }
@@ -19053,8 +19169,8 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Detail",
-        "description": "``GET /ui/connectors/{name}``.",
-        "operationId": "ui_connectors_detail_ui_connectors__name__get",
+        "description": "``GET /ui/connectors/target/{name}``.",
+        "operationId": "ui_connectors_detail_ui_connectors_target__name__get",
         "parameters": [
           {
             "name": "name",
@@ -19102,14 +19218,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/high-risk/mark": {
+    "/ui/connectors/target/{name}/high-risk/mark": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors High Risk Mark",
-        "description": "``POST /ui/connectors/{name}/high-risk/mark`` -- ask to set the mark.",
-        "operationId": "ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post",
+        "description": "``POST /ui/connectors/target/{name}/high-risk/mark`` -- ask to set the mark.",
+        "operationId": "ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post",
         "parameters": [
           {
             "name": "name",
@@ -19125,7 +19241,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post"
+                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post"
               }
             }
           }
@@ -19154,14 +19270,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/high-risk/unmark": {
+    "/ui/connectors/target/{name}/high-risk/unmark": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors High Risk Unmark",
-        "description": "``POST /ui/connectors/{name}/high-risk/unmark`` -- ask to take the mark off.",
-        "operationId": "ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post",
+        "description": "``POST /ui/connectors/target/{name}/high-risk/unmark`` -- ask to take the mark off.",
+        "operationId": "ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post",
         "parameters": [
           {
             "name": "name",
@@ -19177,7 +19293,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post"
+                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post"
               }
             }
           }
@@ -20523,14 +20639,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/credential": {
+    "/ui/connectors/target/{name}/credential": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Credential Card",
-        "description": "``GET /ui/connectors/{name}/credential``.\n\nWith ``approval``, the card follows that approval request. With\n``seen`` too, an unchanged state that still waits answers 204.",
-        "operationId": "ui_connectors_credential_card_ui_connectors__name__credential_get",
+        "description": "``GET /ui/connectors/target/{name}/credential``.\n\nWith ``approval``, the card follows that approval request. With\n``seen`` too, an unchanged state that still waits answers 204.",
+        "operationId": "ui_connectors_credential_card_ui_connectors_target__name__credential_get",
         "parameters": [
           {
             "name": "name",
@@ -20590,8 +20706,8 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Credential Store",
-        "description": "``POST /ui/connectors/{name}/credential``.",
-        "operationId": "ui_connectors_credential_store_ui_connectors__name__credential_post",
+        "description": "``POST /ui/connectors/target/{name}/credential``.",
+        "operationId": "ui_connectors_credential_store_ui_connectors_target__name__credential_post",
         "parameters": [
           {
             "name": "name",
@@ -20627,14 +20743,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/recent-operations": {
+    "/ui/connectors/target/{name}/recent-operations": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Recent Operations",
-        "description": "``GET /ui/connectors/{name}/recent-operations``.",
-        "operationId": "ui_connectors_recent_operations_ui_connectors__name__recent_operations_get",
+        "description": "``GET /ui/connectors/target/{name}/recent-operations``.",
+        "operationId": "ui_connectors_recent_operations_ui_connectors_target__name__recent_operations_get",
         "parameters": [
           {
             "name": "name",
@@ -20670,14 +20786,50 @@
         }
       }
     },
-    "/ui/connectors/{name}/probe": {
+    "/ui/connectors/{name}": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Old Address",
+        "description": "``GET /ui/connectors/{name}`` -- the old address of a target page.\n\nOld bookmarks keep working. Temporary (307), so a browser does not\nkeep the redirect if a fixed page takes the word later.",
+        "operationId": "ui_connectors_old_address_ui_connectors__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "307": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/target/{name}/probe": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Reprobe",
-        "description": "``POST /ui/connectors/{name}/probe``.",
-        "operationId": "ui_connectors_reprobe_ui_connectors__name__probe_post",
+        "description": "``POST /ui/connectors/target/{name}/probe``.",
+        "operationId": "ui_connectors_reprobe_ui_connectors_target__name__probe_post",
         "parameters": [
           {
             "name": "name",
@@ -20748,14 +20900,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/test-connection": {
+    "/ui/connectors/target/{name}/test-connection": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Test Connection",
-        "description": "``POST /ui/connectors/{name}/test-connection``.",
-        "operationId": "ui_connectors_test_connection_ui_connectors__name__test_connection_post",
+        "description": "``POST /ui/connectors/target/{name}/test-connection``.",
+        "operationId": "ui_connectors_test_connection_ui_connectors_target__name__test_connection_post",
         "parameters": [
           {
             "name": "name",
@@ -20771,7 +20923,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
+                "$ref": "#/components/schemas/Body_ui_connectors_test_connection_ui_connectors_target__name__test_connection_post"
               }
             }
           }
@@ -25470,7 +25622,7 @@
           "ui-approvals"
         ],
         "summary": "Approvals History",
-        "description": "Render the decision-history list partial (delegates below).\n\n``partial=rows`` returns ONLY the bare ``<li>`` rows for the page\nplus an out-of-band pager re-render -- the \"Load more\" append\nresponse. Any other value returns the full ``_history.html`` console\nblock (the tab / filter / pager swap target). A query value outside\nthe known set is rejected as a 422 rather than silently coerced.",
+        "description": "Render the decision-history list partial (delegates below).\n\n``partial=rows`` returns ONLY the bare ``<li>`` rows for the page\nplus an out-of-band pager re-render -- the \"Load more\" append\nresponse. Any other value returns the full ``_history.html`` console\nblock (the tab / filter / pager swap target). A query value outside\nthe known set is rejected as a 422 rather than silently coerced.\n\n``shown`` and ``since`` come from the \"Show\" button of the\nnew-requests line: how many rows the page had, and when it was\ndrawn. The answer keeps those rows and adds the newer requests.",
         "operationId": "approvals_history_ui_approvals_list_get",
         "parameters": [
           {
@@ -25522,6 +25674,28 @@
               "type": "string",
               "default": "",
               "title": "Order"
+            }
+          },
+          {
+            "name": "shown",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Shown"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "nullable": true,
+              "title": "Since"
             }
           }
         ],
@@ -33846,7 +34020,7 @@
         "type": "object",
         "title": "Body_ui_connectors_create_submit_ui_connectors_create_post"
       },
-      "Body_ui_connectors_edit_submit_ui_connectors__name__patch": {
+      "Body_ui_connectors_edit_submit_ui_connectors_target__name__patch": {
         "properties": {
           "product": {
             "type": "string",
@@ -33912,9 +34086,9 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_edit_submit_ui_connectors__name__patch"
+        "title": "Body_ui_connectors_edit_submit_ui_connectors_target__name__patch"
       },
-      "Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post": {
+      "Body_ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post": {
         "properties": {
           "target_id": {
             "type": "string",
@@ -33928,9 +34102,9 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post"
+        "title": "Body_ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post"
       },
-      "Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post": {
+      "Body_ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post": {
         "properties": {
           "target_id": {
             "type": "string",
@@ -33946,7 +34120,7 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post"
+        "title": "Body_ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post"
       },
       "Body_ui_connectors_import_confirm_ui_connectors_import_confirm_post": {
         "properties": {
@@ -34100,7 +34274,7 @@
         ],
         "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
       },
-      "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post": {
+      "Body_ui_connectors_test_connection_ui_connectors_target__name__test_connection_post": {
         "properties": {
           "op_id": {
             "type": "string",
@@ -34114,7 +34288,7 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
+        "title": "Body_ui_connectors_test_connection_ui_connectors_target__name__test_connection_post"
       },
       "Body_ui_conventions_create_submit_ui_conventions_create_post": {
         "properties": {
@@ -40093,6 +40267,172 @@
         ],
         "title": "FirstStartResponse",
         "description": "The whole list. ``ok`` is true when no line is ``fail`` (``warn`` is fine)."
+      },
+      "FocusEdge": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "from_node_id",
+          "to_node_id",
+          "kind",
+          "relation_class"
+        ],
+        "title": "FocusEdge",
+        "description": "One live edge between two listed nodes. `from` depends on `to`."
+      },
+      "FocusNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id",
+            "description": "Null when the node is on no target."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/FocusReach",
+            "nullable": true,
+            "description": "Set when the root depends on this node."
+          },
+          "downstream": {
+            "$ref": "#/components/schemas/FocusReach",
+            "nullable": true,
+            "description": "Set when this node depends on the root."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "target_id",
+          "target_name",
+          "upstream",
+          "downstream"
+        ],
+        "title": "FocusNode",
+        "description": "The root, or one node on one side or on both."
+      },
+      "FocusReach": {
+        "properties": {
+          "hops": {
+            "type": "integer",
+            "title": "Hops",
+            "description": "The smallest number of edges from the root."
+          },
+          "via_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Via Node Id",
+            "description": "The node one hop nearer to the root."
+          },
+          "via_edge_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Via Edge Id"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation",
+            "description": "The chain of edges between the root and this node, as a sentence. It says what the graph holds, not that a failure happened."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "hops",
+          "via_node_id",
+          "via_edge_id",
+          "explanation"
+        ],
+        "title": "FocusReach",
+        "description": "How the walk of one side came to a node."
+      },
+      "FocusSide": {
+        "properties": {
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count",
+            "description": "Nodes of this side in the answer."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True when nothing is left out. With `returned_count` 0 it means that there is nothing on this side."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "hop_limit",
+              "node_limit",
+              "edge_limit",
+              "time_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "returned_count",
+          "complete",
+          "limit_reason"
+        ],
+        "title": "FocusSide",
+        "description": "Whether one side is all there is."
       },
       "ForkInfo": {
         "properties": {
@@ -51255,6 +51595,91 @@
         ],
         "title": "TopologyEdgeEndpoint",
         "description": "One endpoint of a :class:`TopologyEdge` \u2014 the ``from`` or ``to`` node.\n\nCompact node identity for the flat edge-listing helper. Carries the\nthree fields a human-readable edge summary needs: the node ``id``\n(caller may follow it back to the full :class:`TopologyNode`), the\n``kind`` (the closed enum from migration ``0007``), and the\n``name`` (unique within ``(tenant_id, kind)``). The full node\n``properties`` bag is intentionally **not** included \u2014 an edge\nlisting is a survey of relationships, not a node dump; callers that\nneed the bag look the node up separately via\n:func:`meho_backplane.topology.resolvers.resolve_node`.\n\n``source_scope`` (#3760) is the node's stored source scope, so an\nedge answer says which source each end came from."
+      },
+      "TopologyFocus": {
+        "properties": {
+          "root_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Root Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "blast_radius",
+              "dependencies"
+            ],
+            "title": "Mode"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "upstream",
+              "downstream",
+              "both"
+            ],
+            "title": "Direction"
+          },
+          "hops": {
+            "type": "integer",
+            "title": "Hops"
+          },
+          "relations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Relations",
+            "description": "Only edges of these kinds were followed. Null is every kind."
+          },
+          "root_in_loop": {
+            "type": "boolean",
+            "title": "Root In Loop",
+            "description": "The walk came back to the root: it depends on itself. False says so only for the part of the graph in this answer."
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/FocusSide",
+            "nullable": true,
+            "description": "Null when this side was not asked for."
+          },
+          "downstream": {
+            "$ref": "#/components/schemas/FocusSide",
+            "nullable": true,
+            "description": "Null when this side was not asked for."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/FocusNode"
+            },
+            "type": "array",
+            "title": "Nodes",
+            "description": "The root first, then the nearest nodes."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/FocusEdge"
+            },
+            "type": "array",
+            "title": "Edges"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "root_id",
+          "mode",
+          "direction",
+          "hops",
+          "relations",
+          "root_in_loop",
+          "upstream",
+          "downstream",
+          "nodes",
+          "edges"
+        ],
+        "title": "TopologyFocus",
+        "description": "The graph around one node, up to a number of hops."
       },
       "TopologyHistoryEntry": {
         "properties": {

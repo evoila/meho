@@ -415,7 +415,7 @@ func renderHTTPStatus(
 		// ({"detail": "<string>"}). require_role writes the required
 		// role into the detail string; pass it through verbatim.
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(decodeDetailString(bodyStr)),
+			output.InsufficientRole(decodeDetailString(bodyStr)).WithRefusal(http.StatusForbidden, bodyStr),
 			jsonOut,
 		)
 	case http.StatusNotFound:

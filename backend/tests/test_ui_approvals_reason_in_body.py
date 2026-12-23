@@ -85,6 +85,8 @@ _ADDRESS_VALUES = frozenset(
         "offset",
         "partial",
         "order",
+        "shown",
+        "since",
         "page",
         "state",
         "challenge",

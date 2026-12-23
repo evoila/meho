@@ -58,6 +58,7 @@ from meho_backplane.redaction.key_value_secrets import hide_secret_key_value_lea
 from meho_backplane.redaction.policy import RedactionPolicy
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
+from meho_backplane.redaction.target_secrets import scrub_login_secrets
 from meho_backplane.untrusted_text import wrap_vendor_strings, wrap_vendor_text
 
 __all__ = [
@@ -184,7 +185,7 @@ def withhold_vendor_text(
 
 
 def redact_error_payload(node: Any, policy: RedactionPolicy | None = None) -> Any:
-    """Return *node* with secrets removed: the secret-field walk, then Tier-1.
+    """Return *node* with secrets removed: login secrets, the secret-field walk, then Tier-1.
 
     *node* is a dict, a list, a string or ``None`` (an error result's
     ``error``, ``extras`` or ``result``, or a multi-step operation's error
@@ -197,6 +198,7 @@ def redact_error_payload(node: Any, policy: RedactionPolicy | None = None) -> An
     Raises when the redaction itself fails; the caller then withholds the
     value.
     """
+    node = scrub_login_secrets(node)
     redacted = redact(scrub_secret_fields(node), policy or get_default_policy()).redacted
     return hide_secret_key_value_leaves(redacted, in_sentences=True)
 

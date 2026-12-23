@@ -52,9 +52,11 @@ each write handler binds the same ``audit_op_id`` / ``audit_op_class`` /
 RBAC + CSRF
 -----------
 
-Write = TENANT_ADMIN. Every write handler resolves the operator through
-:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`
-(403 on a non-admin) -- the connectors surface is the authoritative
+Write = a person with TENANT_ADMIN. Every write handler resolves the
+operator through
+:func:`~meho_backplane.ui.routes.conventions.operator.resolve_write_context`
+(403 ``human_principal_required`` on a machine login, 403 on a non-admin
+person) -- the connectors surface is the authoritative
 precedent for these BFF write helpers. The CSRF double-submit pair is
 enforced by the chassis :class:`~meho_backplane.ui.csrf.CSRFMiddleware`
 on every ``/ui/*`` mutating verb; each modal render mints a fresh token
@@ -85,7 +87,7 @@ from meho_backplane.conventions.service import (
     ConventionsService,
     OverBudgetError,
 )
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.conventions.operator import ConventionsWriteContext
 from meho_backplane.ui.routes.memory.render import render_markdown
 from meho_backplane.ui.templating import get_templates
@@ -128,24 +130,6 @@ _OP_ID_UPDATE = "conventions.update"
 _OP_ID_DELETE = "conventions.delete"
 
 
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the ``meho_csrf`` double-submit cookie on a modal response.
-
-    Mirrors the memory modal's cookie posture: ``Secure`` +
-    ``SameSite=Strict`` + ``path=/ui`` so the cookie the modal mints
-    rides the same response as the form's header echo and the chassis
-    middleware's double-submit check lines up on the next write POST.
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-
-
 def _kind_options() -> list[dict[str, str]]:
     """Render the kind selector's (value, label) pairs for the author modal."""
     return [
@@ -168,6 +152,7 @@ def _bind_write_audit(*, operator: Operator, op_id: str, slug: str) -> None:
         tenant_id=str(operator.tenant_id),
         audit_op_id=op_id,
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=slug,
     )
 
@@ -196,7 +181,7 @@ async def render_create_modal(
         "max_tokens": DEFAULT_MAX_PREAMBLE_TOKENS,
     }
     response = get_templates().TemplateResponse(request, "conventions/_create_modal.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -238,7 +223,7 @@ async def render_edit_modal(
         "max_tokens": DEFAULT_MAX_PREAMBLE_TOKENS,
     }
     response = get_templates().TemplateResponse(request, "conventions/_edit_modal.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -520,7 +505,7 @@ async def render_delete_confirm(
     response = get_templates().TemplateResponse(
         request, "conventions/_delete_confirm.html", context
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

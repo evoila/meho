@@ -54,7 +54,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://auth.example.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-api")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.example.test")
-    monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -100,7 +100,7 @@ def _connector_returning(hints: TopologyHints) -> Iterator[None]:
             "meho_backplane.topology.refresh.get_or_create_connector_instance",
             return_value=_Connector(),
         ),
-        patch("meho_backplane.topology.refresh.ensure_refresh_in_read_scope", new=AsyncMock()),
+        patch("meho_backplane.topology.refresh.ensure_live_read_allowed", new=AsyncMock()),
         patch("meho_backplane.topology.refresh.forget_target_if_changed", new=AsyncMock()),
     ):
         yield

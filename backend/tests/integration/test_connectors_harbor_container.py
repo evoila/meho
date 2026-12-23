@@ -108,7 +108,7 @@ from meho_backplane.db.models import AuditLog
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import get_or_create_connector_instance
-from meho_backplane.operations._request_preview import compute_preview_hash, preview_dispatch
+from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import approve_request
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
@@ -584,7 +584,7 @@ async def _delete_robot_via_approve_resume(
         params=params,
     )
     assert authoritative["status"] == "ok", authoritative
-    preview_hash = compute_preview_hash(authoritative)
+    preview_hash = authoritative["preview_hash"]
 
     parked = await dispatch(
         operator=requester,
@@ -780,6 +780,45 @@ async def test_robot_create_credential_mint_classification(
     assert minted_secret not in json.dumps([row.payload, row.raw_payload], default=str), (
         "minted robot secret leaked into the audit row"
     )
+
+
+@pytest.mark.asyncio
+async def test_robot_list_finds_a_project_robot_by_the_project_name(
+    harbor_e2e: tuple[_HarborTarget, str],
+    robot_vault: Any,
+) -> None:
+    """The two reads of ``meho harbor robot list --project`` find a new robot's id."""
+    target, _ = harbor_e2e
+    created = await _create_robot_via_approve_resume(
+        target=target,
+        requester_sub="e2e-robot-find",
+        approver_sub="e2e-robot-find-approver",
+        name="e2e-find-robot",
+        project=_TEST_PROJECT_NAME,
+        duration=7,
+    )
+    assert created.status == "ok", created.error
+
+    async def read(op_id: str, params: dict[str, Any]) -> Any:
+        result = await dispatch(
+            operator=_make_operator(sub="e2e-robot-find"),
+            connector_id=HARBOR_CONNECTOR_ID,
+            op_id=op_id,
+            target=target,
+            params=params,
+        )
+        assert result.status == "ok", result.error
+        return result.result
+
+    project = await read("harbor.project.info", {"project_name": _TEST_PROJECT_NAME})
+    assert project["name"] == _TEST_PROJECT_NAME
+    query = f"Level=project,ProjectID={project['project_id']}"
+    robots = await read("harbor.robot.list", {"q": query})
+    assert created.result["id"] in [robot["id"] for robot in robots]
+    assert all("secret" not in robot for robot in robots)
+
+    system_robots = await read("harbor.robot.list", {})
+    assert created.result["id"] not in [robot["id"] for robot in system_robots]
 
 
 @pytest.mark.asyncio

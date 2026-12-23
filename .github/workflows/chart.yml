@@ -189,13 +189,14 @@ jobs:
           version: v3.16.4  # pin at execution time; >=3.8 ships OCI helm push
 
       - name: Restore kubeconform from the cache
-        # install_tool.sh uses kubeconform from the runner when it has this
-        # version, then this cache, and downloads (three tries) last. Keep
-        # the version in scripts/ci/tool-versions.env; the key follows it.
+        # install_tool.sh uses kubeconform from this cache when its sha256
+        # is the pinned one, and downloads (three tries) last. Keep the
+        # version in scripts/ci/tool-versions.env; the key follows it and
+        # install_tool.sh, which decides what the folder holds.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/meho-ci-tools
-          key: ci-tools-kubeconform-${{ runner.os }}-${{ hashFiles('scripts/ci/tool-versions.env') }}
+          key: ci-tools-kubeconform-${{ runner.os }}-${{ hashFiles('scripts/ci/tool-versions.env', 'scripts/ci/install_tool.sh') }}
 
       - name: Install kubeconform
         # kubeconform validates rendered manifests against Kubernetes JSON
@@ -294,15 +295,11 @@ jobs:
             -summary \
             /tmp/rendered.yaml
 
-          # G0.8-T4 (#633): with no config.backplaneUrl / config.mcpResourceUri
-          # set, the chart MUST derive MCP_RESOURCE_URI from the Ingress host
-          # so the documented `${BACKPLANE_URL}/mcp` default actually
-          # materialises for the common ingress-fronted deploy. The override
-          # set above pins ingress.host=meho.test + ingress.tls — so the
-          # derived value is https://meho.test/mcp. A regression here
-          # silently re-darkens the /mcp surface.
-          grep -Eq '^[[:space:]]*MCP_RESOURCE_URI:[[:space:]]*"https://meho\.test/mcp"[[:space:]]*$' /tmp/rendered.yaml \
-            || { echo "::error::chart did not derive MCP_RESOURCE_URI from ingress.host (G0.8-T4 #633 regression)"; exit 1; }
+          # G0.8-T4 (#633): with no config.backplaneUrl set, the chart MUST
+          # derive BACKPLANE_URL from the Ingress host. MEHO makes the MCP
+          # audience from it (`${BACKPLANE_URL}/mcp`), so a regression here
+          # closes /mcp. The override set above pins ingress.host=meho.test
+          # + ingress.tls, so the value is https://meho.test.
           grep -Eq '^[[:space:]]*BACKPLANE_URL:[[:space:]]*"https://meho\.test"[[:space:]]*$' /tmp/rendered.yaml \
             || { echo "::error::chart did not derive BACKPLANE_URL from ingress.host (G0.8-T4 #633 regression)"; exit 1; }
 
@@ -1032,14 +1029,11 @@ jobs:
         # database, and the next step checks the `db` part of `/ready`
         # itself.
         #
-        # #2394: this ingress-less preflight sets neither
-        # config.backplaneUrl nor config.mcpResourceUri, which is
-        # exactly the unresolvable-MCP-URI case the configmap render
-        # guard now fail-closes (templates/configmap.yaml). Pin a
+        # #2394: this preflight has no ingress, and the chart does not
+        # render without an ingress host or config.backplaneUrl. Pin a
         # placeholder backplane URL (matching the surrounding `.test`
-        # fakes) so the guard resolves MCP_RESOURCE_URI to
-        # https://meho-test.test/mcp and the install renders — the
-        # guard behaviour itself is asserted by the render-time tests.
+        # fakes) so the install renders — the guard itself is asserted by
+        # the render-time tests.
         #
         # #276: the broadcast subchart now ships (default-on) an ingress
         # NetworkPolicy admitting tcp/6379 only from backplane-labelled

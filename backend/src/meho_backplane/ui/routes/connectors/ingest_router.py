@@ -26,7 +26,7 @@ and the umbrella :func:`~meho_backplane.ui.routes.connectors.build_router`
 includes this router **before** the registry-actions router (so
 ``"ingest"`` is never captured by ``/ui/connectors/registry/{connector_id}``)
 AND before the detail router (so it is never captured by
-``GET /ui/connectors/{name}``).
+the old address ``GET /ui/connectors/{name}``).
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def build_ingest_router() -> APIRouter:
     build parallel routers without shared route state -- the list /
     detail / corpus / registry-actions router convention. The three
     literal ``/ui/connectors/registry/ingest`` routes must register
-    before the ``/ui/connectors/{name}`` detail catch-all AND before the
+    before the old address ``/ui/connectors/{name}`` AND before the
     ``/ui/connectors/registry/{connector_id}/...`` param routes
     (first-match-wins) so ``ingest`` is never captured as a target
     ``name`` or a ``connector_id``; the include order in

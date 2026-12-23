@@ -50,6 +50,15 @@ _TEST_MODE: Final[str] = (
     "test mode (YOLO_MODE and YOLO_MODE_ROBOT_SUB) is the one switch for a test install"
 )
 
+
+def _fixed_claim(name: str) -> str:
+    return f"the claim is always {name}; the login server must send it"
+
+
+def _fixed_value(value: str) -> str:
+    return f"the value is always {value}"
+
+
 #: Each removed variable, with what replaces it.
 REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "CUSTOM_POLICY": (
@@ -92,6 +101,45 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AGENT_GRANT_REQUIRED": (
         "an agent needs a matching grant on every install; nothing replaces this variable"
     ),
+    "JSONFLUX_ANSWER_READY": "a large answer always has items, counts and one read-more line",
+    "CONNECTOR_LIST_PRODUCT_ALIASES": (
+        "the product filter of meho_connector_list always matches other product names"
+    ),
+    "RESULT_QUERY_SMALL_FORM": "the MCP tool result_query always has its small form",
+    "AUDIT_WRAPPER_ROWS_RETIRED": (
+        "with REQUEST_USAGE_RETENTION_DAYS set, routine requests write only a request "
+        "counting record; without it, every request still writes its audit row"
+    ),
+    "AUDIT_SESSION_LINKS": "audit rows always link to their uploaded agent session",
+    "OPERATION_SEARCH_STORE_QUERY_TEXT": "KEEP_SEARCH_QUESTION_TEXT keeps the search words",
+    "DOCS_DEBUG_LOG_QUERY_TEXT": "KEEP_SEARCH_QUESTION_TEXT keeps the search words",
+    "CORPUS_REQUIRE_FILTERS": "a docs search always needs a collection; nothing replaces it",
+    "JWT_APPROVER_CLAIM_NAME": "MEHO never read this claim; nothing replaces it",
+    "JWT_SELF_APPROVER_GROUP": "the old group is always MEHO-SA-Operators",
+    "JWT_TENANT_CLAIM_NAME": _fixed_claim("tenant_id"),
+    "JWT_TENANTS_CLAIM_NAME": _fixed_claim("meho_tenants"),
+    "JWT_TENANT_ROLE_CLAIM_NAME": _fixed_claim("tenant_role"),
+    "JWT_PRINCIPAL_KIND_CLAIM_NAME": _fixed_claim("principal_kind"),
+    "JWT_SERVICE_ACCOUNT_USERNAME_CLAIM": _fixed_claim("preferred_username"),
+    "JWT_SERVICE_ACCOUNT_USERNAME_PREFIX": (
+        "the user name of a service account always starts with service-account-"
+    ),
+    "JWT_CAPABILITIES_CLAIM_NAME": _fixed_claim("capabilities"),
+    "JWT_SCOPES_CLAIM_NAME": _fixed_claim("scope"),
+    "JWT_PLATFORM_ADMIN_CLAIM_NAME": _fixed_claim("platform_admin"),
+    "JWT_RUNNER_ID_CLAIM_NAME": _fixed_claim("runner_id"),
+    "MCP_RESOURCE_URI": "the MCP audience is always BACKPLANE_URL + /mcp",
+    "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": _fixed_value("300 seconds"),
+    "KEYCLOAK_JWT_LEEWAY_SECONDS": _fixed_value("30 seconds"),
+    "FEED_STREAM_MAX_SECONDS": _fixed_value("3600 seconds"),
+    "VAULT_TIMEOUT_SECONDS": _fixed_value("10 seconds"),
+    "CORPUS_TIMEOUT_SECONDS": _fixed_value("10 seconds"),
+    "CORPUS_ANSWER_TIMEOUT_SECONDS": _fixed_value("60 seconds"),
+    "AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS": _fixed_value("1800 seconds"),
+    "AGENT_BUDGET_DEGRADE_THRESHOLD": _fixed_value("0.8"),
+    "AGENT_INVOKE_MAX_DEPTH": _fixed_value("4"),
+    "AGENT_MAX_OUTPUT_TOKENS": _fixed_value("4096"),
+    "AGENT_SYNC_TIMEOUT_SECONDS": _fixed_value("30 seconds"),
 }
 
 #: The names that stop the start when set to a true value, with what

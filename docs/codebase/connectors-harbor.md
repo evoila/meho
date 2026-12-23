@@ -96,7 +96,13 @@ Source: `backend/src/meho_backplane/connectors/harbor/`.
   `typed_ops.py`.
 - **`register_harbor_robot_operations`** (`ops.py`) — async lifespan registrar
   that upserts `harbor.robot.create` and `harbor.robot.delete` (also
-  `source_kind="typed"`). Idempotent.
+  `source_kind="typed"`). Idempotent. `harbor.robot.create` writes the new
+  robot secret straight to `vault_target` (`ops_robot_vault.py`) and returns
+  safe metadata (`id`, `name`, `permissions`, `duration`, `expires_at`,
+  `status: "stored"`, `stored_to`, `value_fingerprint`, `length`) — never the
+  secret — which `approval_queue.persist_resume_result` preserves on the
+  approved row (`_VAULT_STORED_MINT_OPS`, #8185) so `meho approvals result`
+  shows what was created while every other `credential_mint` op stays withheld.
 - **`register_harbor_artifact_operations`** (`ops.py`) — async lifespan
   registrar that upserts the standalone typed read `harbor.artifact.vulnerabilities`
   (#2857) into `endpoint_descriptor` (group `harbor-artifacts`, `safety_level=safe`,
@@ -193,7 +199,8 @@ once.
 `extras["auth_mode"]` carries the Harbor auth mode. `probe()` reads
 `GET /api/v2.0/health` and maps each `component.status` to a single `ok`
 boolean (all `"healthy"` → `ok=True`; otherwise `reason` lists the unhealthy
-components). Unlike the SDDC Manager / NSX precedents that delegate `probe()`
+components). A failed health call gives a `reason` with only the error class
+and, for an HTTP error answer, its status code; never the error text. Unlike the SDDC Manager / NSX precedents that delegate `probe()`
 to `fingerprint()`, Harbor's health endpoint is the purpose-built reachability
 surface covering subsystem state `systeminfo` does not expose. `harbor.about`
 and `harbor.health` expose these same two reads as operator-callable typed ops.
@@ -312,7 +319,12 @@ dispatched operator threads in and is forwarded to `auth_headers` →
    lookup means paging that handle with `result_query(handle_id, offset,
    limit)` and scanning the rows client-side (no server-side filtering). A
    never-scanned artifact returns
-   Harbor 404 → `httpx.HTTPStatusError` → `connector_error`.
+   Harbor 404 → `httpx.HTTPStatusError` → `connector_error`. An answer with
+   no report (Harbor sends `{}` for an artifact it has not scanned), a
+   report with no `vulnerabilities` key, or
+   findings that are not a list of objects, raises `ValueError`: it never
+   reads as an artifact with no findings. A `null` findings list is a clean
+   report.
 
 ### project_summary(operator, target, params)
 
@@ -352,8 +364,10 @@ suffix), `safety_level=safe`, no approval. `operator` threads the same way.
    projects first).
 2. Calls `_get_json(target, "/api/v2.0/quotas", operator=operator,
    params=query)` — idempotent GET with query params, no per-call header.
-3. Projects each native `Quota` to `{id, ref, hard, used}` and returns a
-   **bare list**. `ref` is the project reference (`{id, name, owner_name}`);
+3. Checks the answer is a list of objects (else `HarborAnswerError`, with a
+   fixed text), projects each native `Quota` to `{id, ref, hard, used}` and
+   returns `{quotas: [...], complete}`. `complete` is `false` when the page is
+   full: more quotas may be on the next page. `ref` is the project reference (`{id, name, owner_name}`);
    `hard`/`used` are `ResourceList` maps (`storage` in bytes). The dispatcher's
    JSONFlux reducer materialises the list into a result handle when the fleet
    crosses the ~50-row / 4 KB threshold (postulate 6); a "projects over N bytes
@@ -399,6 +413,14 @@ are the audited read core (`HARBOR_TYPED_OPS`, via
 `harbor.quota.list` rows (#2858) are **standalone typed reads** registered via
 `register_harbor_project_quota_operations` — all read-only like the core, but
 not one of the 9.
+
+The four core list reads (`project`, `repository`, `artifact`, `robot`) go
+through `answer.read_all_pages`. With no `page` in the call they read pages
+1, 2, … with `page_size` (default and largest 100) until a page holds fewer
+rows; Harbor's own first page holds only 10. More than 50 pages raise
+`HarborAnswerError` rather than return a cut list; narrow with `q` or ask for
+one `page`. With `page` in the call only that page is read. An answer that is
+not a list of objects raises with a fixed text that holds no answer text.
 
 | Op id | Group | Vendor path (Harbor 2.x) |
 |---|---|---|
@@ -450,12 +472,30 @@ only exposes secrets in the `POST` create response, and the read handler
 returns Harbor's list payload verbatim. The unit and acceptance tests assert
 this invariant explicitly.
 
+**Path values are checked before they are sent.** `encode_segment` runs
+each value through the shared `vendor_segment` check
+([connectors-shared-url-safety.md](connectors-shared-url-safety.md)) and
+raises `UnsafePathSegmentError` for an empty, `.` or `..` value, a `/`,
+`\`, `?`, `#` or `%`, a control character, a space or a non-ASCII
+character. Percent-encoding alone leaves dots as they are, and the HTTP
+client resolves a `..` part before it sends: a `project_name` of `..` would
+turn one project's repository list into `GET /api/v2.0/repositories`, the
+list across all projects. Only a `repository_name`
+(`encode_segment(..., nested=True)`) may hold `/`; the whole value is held
+to the same length limit, each part between the slashes is checked on its
+own, and the `/` is sent as `%2F`. `fill_path` also refuses an empty, `.`
+or `..` value, and one that holds `/`, `\`, `?`, `#`, `;`, a space or a
+control character. `harbor.artifact.copy` checks the target and the source
+parts before it reads Vault or sends anything, in both tag and digest mode,
+because the source parts also go into the copy's `from`. Tests:
+`backend/tests/test_connectors_harbor_path_values.py`.
+
 **Spec-reconcile lane (#2990).** Every request path the connector dispatches
 is declared once as a `_*_PATH` template constant in
 [`_paths.py`](../../backend/src/meho_backplane/connectors/harbor/_paths.py)
 (hoisted out of inline f-strings by #2990); each handler builds its concrete
 path via `fill_path` (or uses a placeholder-free constant directly), and the
-single `encode_segment` helper percent-encodes caller-controlled segments — so
+single `encode_segment` helper checks and percent-encodes caller-controlled segments — so
 these constants ARE the dispatched surface. The lane
 [`test_connectors_harbor_spec_reconcile.py`](../../backend/tests/test_connectors_harbor_spec_reconcile.py)
 (parse-only, in the required unit sweep; uniform skip when the shelf is
@@ -485,7 +525,7 @@ already set. These verbs are for operators only; they are not MCP tools.
 | `meho harbor project list` / `info <project_name>` | `harbor.project.list` / `harbor.project.info` |
 | `meho harbor repository list <project_name>` / `info <project_name> <repository_name>` | `harbor.repository.list` / `harbor.repository.info` |
 | `meho harbor artifact list <project_name> <repository_name>` / `info <project_name> <repository_name> <reference>` | `harbor.artifact.list` / `harbor.artifact.info` |
-| `meho harbor robot list` | `harbor.robot.list` |
+| `meho harbor robot list [--project]` | `harbor.robot.list`; with `--project` first `harbor.project.info`, for the project id in `q` |
 | `meho harbor robot create --name --project --vault-target [--duration]` | `harbor.robot.create` |
 | `meho harbor robot delete --project --id` | `harbor.robot.delete` |
 | `meho harbor operation search <query>` / `call <op_id>` | any op of the connector |

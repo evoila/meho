@@ -182,7 +182,12 @@ def test_a_platform_admin_reader_gets_both_copies_in_the_picker_of_a_group_confi
         assert url is not None, body
         refused = person.post(url.group(1))
         nothing_stored = (_state(None), _state(_TENANT_A))
-        picked = person.post(f"{url.group(1)}?prefer={picked_copy}")
+        picked_body = person.get(f"{_REVIEW}/groups/resources?prefer={picked_copy}").text
+        picked_check = re.search(r"hx-vals='\{\"check\": \"([0-9a-f]+)\"\}'", picked_body)
+        assert picked_check is not None, picked_body
+        picked = person.post(
+            f"{url.group(1)}?prefer={picked_copy}", {"check": picked_check.group(1)}
+        )
     finally:
         person.stop()
 
@@ -238,6 +243,7 @@ def _rest_confirm_as_the_person(platform_admin: bool, role: TenantRole) -> Any:
         tenant_id=str(_TENANT_A),
         tenant_role=role.value,
         platform_admin=platform_admin,
+        fresh_sign_in=True,  # the group confirm asks for a recent sign-in
     )
     clear_jwks_cache()
     with respx.mock as mock_router:
@@ -294,7 +300,7 @@ def _policy_of(text: str) -> tuple[str, str]:
     return safety.group(1), approval.group(1)
 
 
-def test_with_two_copies_the_drawer_offers_no_risk_or_approval_edit_and_refuses_one(
+def test_with_two_copies_the_drawer_shows_risk_and_approval_read_only_and_refuses_an_edit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_two_copies()
@@ -321,7 +327,7 @@ def test_with_two_copies_the_drawer_offers_no_risk_or_approval_edit_and_refuses_
         person.stop()
 
     for text in bodies.values():
-        assert "data-op-policy-every-copy" in text
+        assert "data-op-policy-link" in text
         assert 'name="safety_level"' not in text
         assert 'name="requires_approval"' not in text
         assert 'name="is_enabled"' in text
@@ -335,7 +341,7 @@ def test_with_two_copies_the_drawer_offers_no_risk_or_approval_edit_and_refuses_
     }
 
 
-def test_with_one_copy_the_risk_and_approval_controls_work(
+def test_with_one_copy_the_row_shows_risk_and_approval_read_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -351,12 +357,13 @@ def test_with_one_copy_the_risk_and_approval_controls_work(
     finally:
         person.stop()
 
-    assert "data-op-policy-every-copy" not in body
-    assert 'name="safety_level"' in body
-    assert 'name="requires_approval"' in body
+    assert 'name="safety_level"' not in body
+    assert 'name="requires_approval"' not in body
+    assert "data-op-policy-link" in body
+    # An edit sent another way still lands; the re-drawn row shows it read-only.
     assert edit.status_code == 200, edit.text
-    assert 'data-control="requires_approval"' in edit.text
-    assert 'data-current="true"' in edit.text
+    assert 'data-current-approval="true"' in edit.text
+    assert 'name="requires_approval"' not in edit.text
     assert _overrides() == 1
 
 
@@ -380,11 +387,8 @@ def test_a_former_copy_does_not_block_the_risk_and_approval_edit_of_the_tenant_c
 
     assert pick.status_code == 409, pick.text
     assert _picks(pick.text) == ["tenant", "legacy"]
-    assert "data-op-policy-every-copy" not in body
-    assert 'name="safety_level"' in body
-    assert 'name="requires_approval"' in body
+    assert 'name="safety_level"' not in body
+    assert "data-op-policy-link" in body
     assert edit.status_code == 200, edit.text
-    assert "data-op-policy-every-copy" not in edit.text
-    assert 'data-control="requires_approval"' in edit.text
-    assert 'data-current="true"' in edit.text
+    assert 'data-current-approval="true"' in edit.text
     assert _overrides() == 1

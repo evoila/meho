@@ -36,12 +36,15 @@ authenticates as itself via ``client_credentials`` (see
 ``None``.
 """
 
+import base64
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 import structlog
 
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.claim_names import TENANT_ROLE_CLAIM
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, group_grant
 
 __all__ = [
     "ACTOR_SUB_KEY",
@@ -124,16 +127,26 @@ def delegated_operator(operator: Operator) -> Operator:
     has no ``role_from_platform_admin`` either: the audit rows of the
     agent's tool calls carry no ``tenant_role_source`` note.
 
+    The token stays the caller's own, and Vault reads the rights from the
+    token, not from the current tenant. So the copy is marked
+    :attr:`~meho_backplane.auth.operator.Operator.agent_role_capped`
+    whenever the token gives Admin rights anywhere
+    (:func:`_token_gives_admin`), and
+    :func:`~meho_backplane.auth.vault.vault_client_for_operator` refuses
+    its Vault login: a hosted run never uses Vault with an Admin's rights.
+
     The policy gate does the same for grants (the stricter of the caller's
     and the agent's verdict wins), so a direct run may do only what both
     the caller and the agent may do.
     """
     role = operator.tenant_role
+    capped = operator.agent_role_capped or _token_gives_admin(operator, role)
     if role is TenantRole.TENANT_ADMIN:
         role = TenantRole.OPERATOR
     return operator.model_copy(
         update={
             "tenant_role": role,
+            "agent_role_capped": capped,
             "approver": False,
             "self_approver": False,
             "old_group": None,
@@ -143,3 +156,37 @@ def delegated_operator(operator: Operator) -> Operator:
             "bound_categories": frozenset(),
         }
     )
+
+
+def _token_gives_admin(operator: Operator, role: TenantRole) -> bool:
+    """Whether the token of *operator* gives Admin rights in any tenant.
+
+    *role* is the caller's role in the current tenant.
+
+    The role in the current tenant is not enough: a person who is Admin in
+    one tenant and Operator in another has one token for both, and a
+    platform admin may work in a tenant where their group is lower. Vault
+    sees the whole token in both cases. So this checks the current role,
+    the platform admin flag, the token's own tenant, every tenant in the
+    ``meho_tenants`` list, and the flat ``tenant_role`` claim of the token.
+    The token was checked before, so its claims are only read here.
+    """
+    if role is TenantRole.TENANT_ADMIN or operator.platform_admin:
+        return True
+    if operator.token_tenant_role is TenantRole.TENANT_ADMIN:
+        return True
+    if any(group_grant(m.group).role is TenantRole.TENANT_ADMIN for m in operator.tenants):
+        return True
+    return _flat_role_claim(operator.raw_jwt) == TenantRole.TENANT_ADMIN.value
+
+
+def _flat_role_claim(token: str) -> object:
+    """Return the flat ``tenant_role`` claim of *token*, or ``None`` when it has none."""
+    try:
+        segment = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    except (IndexError, ValueError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    return claims.get(TENANT_ROLE_CLAIM)

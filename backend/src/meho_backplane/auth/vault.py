@@ -31,9 +31,11 @@ event loop responsive. The wrapper helpers
 Error mapping:
 
 * Every error here has a message MEHO wrote. The store's own text, its
-  address and its request path never reach the message. They go to the
-  server log (event ``vault_login_failed``, with the address and secrets cut) and to
-  the ``store_text`` / ``request_path`` fields of the error. The client's
+  address and its request path never reach the message or a log line. The
+  server log event ``vault_login_failed`` holds the error class, the store's
+  status, its request id and a listed reason
+  (:func:`~meho_backplane.auth.store_errors.store_reason_for_log`). The
+  request path stays in the ``request_path`` field of the error. The client's
   exception is not chained, so a traceback of these errors does not show it.
 * Vault returns 403 when the JWT is valid but the role denies access
   (or when the role is missing). hvac's adapter raises
@@ -65,7 +67,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID
 
@@ -75,15 +77,14 @@ import requests
 import requests.exceptions
 import structlog
 
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.principal_block_run import cleanup_without_block_check
 from meho_backplane.auth.send_check import checked_requests_adapter, to_thread_checked
 from meho_backplane.auth.store_errors import (
     STORE_REDIRECT_TEXT,
-    log_holds_store_text,
+    store_reason_for_log,
     store_request_id,
     store_status,
-    store_text_for_log,
 )
 from meho_backplane.connectors._shared.log_host import UNPARSEABLE_ADDRESS, host_for_log
 from meho_backplane.health import ProbeResult
@@ -93,6 +94,7 @@ from meho_backplane.settings import Settings, get_settings
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "VAULT_CALL_TIMEOUT_SECONDS",
     "VaultClientError",
     "VaultNotConfiguredError",
     "VaultRedirectError",
@@ -104,6 +106,11 @@ __all__ = [
     "vault_readiness_probe",
 ]
 
+#: Longest time one HTTP call to Vault may take (login, secret read, health
+#: check). Every request logs in to Vault, so a Vault that hangs must fail
+#: soon and not hold the request.
+VAULT_CALL_TIMEOUT_SECONDS: Final[float] = 10.0
+
 
 class VaultClientError(Exception):
     """Base class for backplane-side Vault failures.
@@ -113,9 +120,9 @@ class VaultClientError(Exception):
     callers can catch the base class to surface a single error response
     shape (G2.2-T3 wires this into the ``/api/v1/health`` route).
 
-    The message is always a sentence MEHO wrote. The store's own text and
-    request path stay in ``store_text`` and ``request_path``, for the server
-    log only.
+    The message is always a sentence MEHO wrote. The request path stays in
+    ``request_path``. ``store_logged`` says that ``vault_login_failed``
+    already logged the store error behind this one.
     """
 
     def __init__(
@@ -124,14 +131,14 @@ class VaultClientError(Exception):
         *,
         kind: str | None = None,
         store_status: int | None = None,
-        store_text: str | None = None,
         request_path: str | None = None,
+        store_logged: bool = False,
     ) -> None:
         super().__init__(message)
         self.kind = kind
         self.store_status = store_status
-        self.store_text = store_text
         self.request_path = request_path
+        self.store_logged = store_logged
 
 
 class VaultUnreachableError(VaultClientError):
@@ -229,8 +236,8 @@ class VaultNotConfiguredError(VaultClientError):
 def _build_client(settings: Settings, *, token: str | None = None) -> hvac.Client:
     """Construct an unauthenticated :class:`hvac.Client` from settings.
 
-    Centralises the ``vault_addr`` / ``vault_namespace`` /
-    ``vault_timeout_seconds`` mapping so the readiness probe and the
+    Centralises the ``vault_addr`` / ``vault_namespace`` mapping
+    and :data:`VAULT_CALL_TIMEOUT_SECONDS` so the readiness probe and the
     per-operator login share one construction path. ``token`` is
     threaded through so tests can build a client bound to a fixture
     token without round-tripping through ``jwt_login``.
@@ -249,7 +256,7 @@ def _build_client(settings: Settings, *, token: str | None = None) -> hvac.Clien
     client = hvac.Client(
         url=str(settings.vault_addr).rstrip("/"),
         namespace=settings.vault_namespace,
-        timeout=settings.vault_timeout_seconds,
+        timeout=VAULT_CALL_TIMEOUT_SECONDS,
         token=token,
         allow_redirects=False,
     )
@@ -276,35 +283,30 @@ def _login_error(
     *,
     kind: str,
     role: str,
-    mount_path: str,
 ) -> VaultClientError:
     """Build a login error with a MEHO sentence, and log the store's detail.
 
-    The log event holds the error class, the role, the login mount, the
-    store's request id and the store's text, with the address and secrets cut.
-    Inside :func:`~meho_backplane.auth.store_errors.log_without_store_text`
-    the event has no store text. The returned error carries the detail in
-    fields, never in its message.
+    The log event holds the error class, the role, the store's status, its
+    request id and a listed reason, never the store's text or the login
+    mount. The returned error carries the detail in fields, never in its
+    message.
     """
-    store_text = store_text_for_log(exc)
-    request_path = _store_request_path(exc)
     status = store_status(exc)
     _log.warning(
         "vault_login_failed",
         error_class=type(exc).__name__,
         kind=kind,
         role=role,
-        login_mount=mount_path,
         store_status=status,
         store_request_id=store_request_id(exc),
-        store_text=store_text if log_holds_store_text() else None,
+        store_reason=store_reason_for_log(exc),
     )
     return error_class(
         message,
         kind=kind,
         store_status=status,
-        store_text=store_text,
-        request_path=request_path,
+        request_path=_store_request_path(exc),
+        store_logged=True,
     )
 
 
@@ -334,7 +336,6 @@ def _do_jwt_login(client: hvac.Client, *, role: str, jwt: str, mount_path: str) 
             exc,
             kind="role_denied",
             role=role,
-            mount_path=mount_path,
         ) from None
 
 
@@ -558,7 +559,6 @@ async def _login_or_raise(
             exc,
             kind="login_failed",
             role=role,
-            mount_path=mount_path,
         ) from None
 
 
@@ -612,16 +612,29 @@ async def vault_client_for_operator(
         or the role is missing. A denied *override* role fails closed here
         with no fallback to ``vault_oidc_role`` (#3274, mirroring the
         #2757 no-silent-widen rule).
-        MEHO raises it too, before any login, for an agent token that says
-        ``tenant_admin`` (``operator.agent_role_capped``).
+        MEHO raises it too, before any login, for a token that gives
+        Admin rights where MEHO acts with the operator role
+        (``operator.agent_role_capped``): an agent's own token that says
+        ``tenant_admin``, or the token of a person who started a hosted
+        agent run and is Admin in some tenant or a platform admin.
     VaultClientError:
         Any other Vault-side failure (4xx / 5xx that isn't 403, sealed
         Vault, malformed response, etc.).
     """
     if operator.agent_role_capped:
         # Vault takes the role from the token, not from the Operator. This
-        # agent token says ``tenant_admin``, but the agent acts as an
-        # ``operator`` (:func:`meho_backplane.auth.jwt._cap_agent_role`).
+        # token gives Admin rights, but the agent acts as an ``operator``
+        # (:func:`meho_backplane.auth.jwt._cap_agent_role`, or
+        # :func:`meho_backplane.auth.delegation.delegated_operator` for a
+        # hosted run a person started).
+        if operator.principal_kind is not PrincipalKind.AGENT:
+            raise VaultRoleDeniedError(
+                "MEHO does not send the token that started this hosted agent run "
+                "to Vault: the token gives Admin rights (tenant_admin in some tenant, "
+                "or platform admin), and the run acts with the operator role. A hosted "
+                "run that such a login starts cannot use Vault. Start the run with a "
+                "login that has no Admin rights in any tenant."
+            )
         raise VaultRoleDeniedError(
             "MEHO does not send this agent's token to Vault: the token says "
             "tenant_role=tenant_admin, and an agent acts with the operator role. "

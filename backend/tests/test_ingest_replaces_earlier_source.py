@@ -66,10 +66,13 @@ from meho_backplane.operations.ingest.api_schemas import (
     SpecSource,
 )
 from meho_backplane.operations.ingest.exceptions import InvalidSpecError, OpIdCollision
+from meho_backplane.operations.ingest.import_guard import (
+    IMPORT_NEEDS_PERSON,
+    ImportNeedsPersonError,
+)
 from meho_backplane.operations.ingest.llm_groups import GroupingResult
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.source_replacement import (
-    REPLACE_NEEDS_PERSON,
     ConflictingReplacesError,
 )
 from meho_backplane.operations.op_policy import OpKey, apply_policy_edit, effective_policy_map
@@ -139,7 +142,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def embedding() -> AsyncMock:
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
 
@@ -392,18 +395,19 @@ async def test_the_rest_route_refuses_an_agent_that_names_a_replaced_source(
         await rest_mod.ingest_endpoint(body, operator=_person(PrincipalKind.AGENT))
 
     assert refused.value.status_code == 403
-    assert refused.value.detail == REPLACE_NEEDS_PERSON
+    assert refused.value.detail == IMPORT_NEEDS_PERSON
 
 
-async def test_an_agent_reimports_the_same_file_from_another_path(
+async def test_an_agent_cannot_reimport_the_same_file_from_another_path(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
     await _import(monkeypatch, embedding, _FIRST, _SPEC)
     service = _service(monkeypatch, embedding, _person(PrincipalKind.AGENT))
 
-    await service.ingest(**_CONNECTOR, specs=[SpecSource(uri=_SECOND, content=_SPEC)])
+    with pytest.raises(ImportNeedsPersonError):
+        await service.ingest(**_CONNECTOR, specs=[SpecSource(uri=_SECOND, content=_SPEC)])
 
-    assert await _sources() == {"GET:/widgets": _SECOND, "POST:/widgets": _SECOND}
+    assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
 
 
 def _console_request(mode: str, uris: list[str], replaces: str) -> IngestRequest:
@@ -779,12 +783,15 @@ def test_the_mcp_import_tool_refuses_a_replaces_key() -> None:
     async def _verified() -> Operator:
         return operator
 
+    from meho_backplane.mcp.session_binding import issue_session_id
+
     backplane_app.dependency_overrides[verify_mcp_jwt_and_bind] = _verified
     try:
         answer = (
             TestClient(backplane_app)
             .post(
                 "/mcp",
+                headers={"Mcp-Session-Id": str(issue_session_id(operator))},
                 json={
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -813,7 +820,10 @@ def test_the_console_form_sends_the_field_through_its_route(
     operator = _person()
     sent: list[IngestRequest] = []
 
-    async def _ingest(*, body: IngestRequest, operator: Operator) -> JSONResponse:
+    async def _ingest(
+        *, body: IngestRequest, operator: Operator, llm_client_factory: Any = None
+    ) -> JSONResponse:
+        _ = llm_client_factory
         sent.append(body)
         counts = IngestionResultModel(
             connector_id="widgets-rest-1.0",

@@ -131,13 +131,16 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor
+from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest._upsert import (
     SafetyLevelChange,
     UpsertContext,
+    UpsertOutcome,
     build_upsert_context,
+    let_loop_run,
     source_identity,
-    upsert_one_operation,
+    upsert_operations,
 )
 from meho_backplane.operations.ingest.api_schemas import LoginSetupOutcome
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
@@ -155,6 +158,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     person_marks,
     record_emptied_ungrouped_facts,
 )
+from meho_backplane.operations.ingest.import_guard import assert_tenant_import_allowed
 from meho_backplane.operations.ingest.op_allowlist import (
     DroppedOp,
     apply_op_allowlist,
@@ -163,6 +167,10 @@ from meho_backplane.operations.ingest.op_allowlist import (
 from meho_backplane.operations.ingest.rules_version import rules_version_for
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
+from meho_backplane.operations.ingest.setup_file_format import (
+    ParsedSetupFile,
+    SetupFileOutcome,
+)
 from meho_backplane.operations.ingest.source_replacement import (
     ConnectorCoordinates,
     SourceClaim,
@@ -298,6 +306,9 @@ class IngestionResult:
         has their id, each with a sentence that names the id. The other
         operations of the spec are imported as usual. Empty in the common
         case.
+    setup_file:
+        What the import did with the setup file next to the API files.
+        ``None`` for an import without one.
     """
 
     inserted_count: int
@@ -310,6 +321,7 @@ class IngestionResult:
     dropped_ops: tuple[DroppedOp, ...] = ()
     login_setup: LoginSetupOutcome | None = None
     refused_ops: tuple[RefusedOp, ...] = ()
+    setup_file: SetupFileOutcome | None = None
 
 
 def _detect_op_id_collisions(
@@ -382,6 +394,7 @@ def _build_ingestion_result(
     safety_changes: tuple[SafetyChange, ...],
     dropped: tuple[DroppedOp, ...] = (),
     refused: tuple[RefusedOp, ...] = (),
+    setup_file: SetupFileOutcome | None = None,
 ) -> IngestionResult:
     """Project batch counters into the public registration result."""
     return IngestionResult(
@@ -394,6 +407,7 @@ def _build_ingestion_result(
         dropped_count=len(dropped),
         dropped_ops=dropped,
         refused_ops=refused,
+        setup_file=setup_file,
     )
 
 
@@ -408,6 +422,7 @@ class _BatchCoordinates:
 
     ``claims`` holds one :class:`SourceClaim` per batch, in batch order, or
     is empty (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    ``setup_file`` is the checked setup file of the import, when it has one.
     """
 
     tenant_id: UUID | None
@@ -416,6 +431,7 @@ class _BatchCoordinates:
     impl_id: str
     claims: Sequence[SourceClaim] = ()
     rules_version: str | None = None
+    setup_file: ParsedSetupFile | None = None
 
     @property
     def scope(self) -> ConnectorCoordinates:
@@ -441,6 +457,7 @@ class _Tally:
     #: ``op_id`` -> the address of the file of this import that wrote it;
     #: an operation the import refused is not in it.
     written_by: dict[str, str] = field(default_factory=dict)
+    setup_file: SetupFileOutcome | None = None
 
 
 async def _run_upsert_loop(
@@ -451,7 +468,7 @@ async def _run_upsert_loop(
     batches: Sequence[tuple[str, Sequence[EndpointDescriptorProto]]],
     embedding_service: EmbeddingService | None,
     operator: Operator | None,
-) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
+) -> tuple[_Tally, tuple[SafetyChange, ...]]:
     """Dispatch to :func:`_register_in_session` with the right session ownership.
 
     When *session* is provided, run the loop against it and defer
@@ -590,8 +607,15 @@ async def register_ingested_specs(
     register_shim: bool,
     operator: Operator | None,
     claims: Sequence[SourceClaim] = (),
+    setup_file: ParsedSetupFile | None = None,
 ) -> IngestionResult:
     """Register the operations of every spec of one import as one whole.
+
+    With a *setup_file* the same transaction first refuses a file made from
+    other API files and a connector that already exists here, then stores the
+    groups, proposals and stricter risk levels of the file
+    (:mod:`~meho_backplane.operations.ingest.setup_file_import`). It needs
+    *claims* and an *operator*.
 
     *claims* holds one :class:`SourceClaim` per spec, in the same order, or
     is empty. With claims, the import stores each file's checksum and decides
@@ -650,7 +674,7 @@ async def register_ingested_specs(
         base_url=base_url,
         register_shim=register_shim and session is not None,
     )
-    counts, safety_changes, refused = await _run_upsert_loop(
+    tally, safety_changes = await _run_upsert_loop(
         session=session,
         sessionmaker=sessionmaker,
         coords=_BatchCoordinates(
@@ -660,6 +684,7 @@ async def register_ingested_specs(
             impl_id=impl_id,
             claims=claims,
             rules_version=rules_version,
+            setup_file=setup_file,
         ),
         batches=batches,
         embedding_service=embedding_service,
@@ -671,11 +696,12 @@ async def register_ingested_specs(
             product=product, version=version, impl_id=impl_id, base_url=base_url
         )
     return _build_ingestion_result(
-        counts,
+        tally.counts,
         connector_registered=connector_registered,
         safety_changes=safety_changes,
         dropped=tuple(dropped),
-        refused=refused,
+        refused=tuple(tally.refused),
+        setup_file=tally.setup_file,
     )
 
 
@@ -817,7 +843,7 @@ async def _register_in_session(
     embedding_service: EmbeddingService | None,
     operator: Operator | None,
     commit: bool,
-) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
+) -> tuple[_Tally, tuple[SafetyChange, ...]]:
     """Upsert every op of every ``(spec_source, operations)`` batch against *session*.
 
     The changed answers of all batches are collected, and the marks they
@@ -826,10 +852,11 @@ async def _register_in_session(
     whose facts the import emptied get one audit row together
     (:func:`record_emptied_ungrouped_facts`).
 
-    Returns ``(action_counts, safety_changes, refused)``: the per-action
-    tally, the sensor-enriched ``safety_level`` diffs the batch produced
-    (#2702), and the operations not written because a typed row has
-    their id. Split out from :func:`register_ingested_operations` so the
+    Returns ``(tally, safety_changes)``: what the batch collected (the
+    per-action counts, the operations not written because a typed row has
+    their id, and what a setup file did), and the sensor-enriched
+    ``safety_level`` diffs the batch produced (#2702).
+    Split out from :func:`register_ingested_operations` so the
     public function can branch on caller-owned-vs-helper-owned session
     without duplicating the loop body. ``commit=True`` commits **once
     after the whole batch**, so a mid-batch crash rolls the session
@@ -848,6 +875,18 @@ async def _register_in_session(
         impl_id=coords.impl_id,
         tenant_id=coords.tenant_id,
     )
+    # Re-check inside the write transaction after taking the connector lock so a
+    # built-in registration that committed after the early pre-check cannot be
+    # shadowed by a tenant-scoped import.
+    await assert_tenant_import_allowed(
+        session,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
+    if coords.setup_file is not None:
+        await _refuse_wrong_setup_file(session, coords, coords.setup_file)
     marks_before = await person_marks(
         session,
         product=coords.product,
@@ -858,6 +897,7 @@ async def _register_in_session(
 
     now = datetime.now(UTC)
     replaced: set[str] = set()
+    unconfirmed: set[UUID] = set()
     for index, (spec_source, operations) in enumerate(batches):
         claim = coords.claims[index] if coords.claims else None
         replaces = frozenset[str]()
@@ -868,18 +908,27 @@ async def _register_in_session(
         replaced |= replaces
         for proto in operations:
             _refuse_clash_within_import(tally, coords, spec_source, proto.op_id)
-            ctx = build_upsert_context(
-                tenant_id=coords.tenant_id,
-                product=coords.product,
-                version=coords.version,
-                impl_id=coords.impl_id,
-                spec_source=spec_source,
-                proto=proto,
-                now=now,
-                replaces=replaces,
-                rules_version=coords.rules_version,
+        contexts: list[UpsertContext] = []
+        for op_index, proto in enumerate(operations):
+            await let_loop_run(op_index)
+            contexts.append(
+                build_upsert_context(
+                    tenant_id=coords.tenant_id,
+                    product=coords.product,
+                    version=coords.version,
+                    impl_id=coords.impl_id,
+                    spec_source=spec_source,
+                    proto=proto,
+                    now=now,
+                    replaces=replaces,
+                    rules_version=coords.rules_version,
+                )
             )
-            await _upsert_and_tally(session, ctx, tally, embedding_service=embedding_service)
+        outcomes = await upsert_operations(
+            session, contexts, embedding_service=embedding_service, unconfirmed=unconfirmed
+        )
+        for ctx, outcome in zip(contexts, outcomes, strict=True):
+            _tally_outcome(ctx, outcome, tally)
         if claim is not None:
             await record_source(
                 session,
@@ -941,13 +990,15 @@ async def _register_in_session(
         operator_tenant_id=operator_tenant_id,
     )
     await session.flush()
+    if coords.setup_file is not None:
+        tally.setup_file = await _apply_setup_file(session, coords, coords.setup_file, operator)
 
     if commit:
         # One commit per register call (= per import, all its specs): the
         # batches are a single unit of work. A crash mid-loop rolls the
         # helper-owned session back on context exit, so a failed ingest leaves
         # zero descriptor rows instead of stranding the already-upserted ops as
-        # retry-blocking debris (#2273). The per-op upserts above only flush.
+        # retry-blocking debris (#2273). The upserts above only flush.
         await session.commit()
 
     log.info(
@@ -960,7 +1011,43 @@ async def _register_in_session(
         refused_count=len(tally.refused),
         **tally.counts,
     )
-    return tally.counts, safety_changes, tuple(tally.refused)
+    return tally, safety_changes
+
+
+async def _refuse_wrong_setup_file(
+    session: AsyncSession, coords: _BatchCoordinates, setup_file: ParsedSetupFile
+) -> None:
+    # Imported here: the policy modules it needs import this package.
+    from meho_backplane.operations.ingest.setup_file_import import refuse_wrong_setup_file
+
+    await refuse_wrong_setup_file(
+        session,
+        _connector_scope(coords),
+        setup_file,
+        api_file_sha256=[claim.sha256 for claim in coords.claims],
+    )
+
+
+async def _apply_setup_file(
+    session: AsyncSession,
+    coords: _BatchCoordinates,
+    setup_file: ParsedSetupFile,
+    operator: Operator | None,
+) -> SetupFileOutcome:
+    from meho_backplane.operations.ingest.setup_file_import import apply_setup_file
+
+    if operator is None:
+        raise ValueError("an import with a setup file needs the operator who runs it")
+    return await apply_setup_file(session, _connector_scope(coords), setup_file, operator=operator)
+
+
+def _connector_scope(coords: _BatchCoordinates) -> ConnectorScope:
+    return ConnectorScope(
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
 
 
 def _refuse_clash_within_import(
@@ -986,14 +1073,8 @@ def _refuse_clash_within_import(
         )
 
 
-async def _upsert_and_tally(
-    session: AsyncSession,
-    ctx: UpsertContext,
-    tally: _Tally,
-    *,
-    embedding_service: EmbeddingService | None,
-) -> None:
-    """Write one operation and add its outcome to *tally*."""
+def _tally_outcome(ctx: UpsertContext, outcome: UpsertOutcome, tally: _Tally) -> None:
+    """Add the outcome of one written operation to *tally*."""
     log = structlog.get_logger(__name__)
     op_id = ctx.proto.op_id
     where = {
@@ -1003,11 +1084,7 @@ async def _upsert_and_tally(
         "op_id": op_id,
         "spec_source": spec_source_for_log(ctx.spec_source),
     }
-    action, safety_shift, changed, cleared_mark = await upsert_one_operation(
-        session,
-        ctx,
-        embedding_service=embedding_service,
-    )
+    action, safety_shift, changed, cleared_mark = outcome
     tally.answer_changes.extend(changed)
     if cleared_mark is not None:
         tally.marks_cleared.setdefault(*cleared_mark)

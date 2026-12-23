@@ -48,10 +48,15 @@ from meho_backplane.memory import (
     MemoryService,
     PermissionDeniedError,
 )
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import (
     CSRF_COOKIE_NAME,
     mint_csrf_token,
+    set_csrf_cookie,
     verify_csrf_token,
 )
 from meho_backplane.ui.routes.memory.bulk import (
@@ -253,18 +258,6 @@ def _can_write(operator: Operator, entry: MemoryEntry) -> bool:
     return MemoryRbacResolver().can_write(operator, entry.scope, entry.target_name)
 
 
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Mirror the dashboard's CSRF cookie posture for state-changing pages."""
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-
-
 def _resolve_list_csrf(request: Request, session_id: str, *, is_htmx: bool) -> tuple[str, bool]:
     """Pick the CSRF token the list render echoes + whether to set the cookie.
 
@@ -432,7 +425,7 @@ async def render_index(
     template_name = "memory/_cards.html" if is_htmx else "memory/index.html"
     response = get_templates().TemplateResponse(request, template_name, context)
     if set_csrf:
-        _set_csrf_cookie(response, csrf_token)
+        set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -470,7 +463,7 @@ async def render_detail(
     }
     template_name = "memory/_body_view.html" if is_htmx_request(request) else "memory/detail.html"
     response = get_templates().TemplateResponse(request, template_name, context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -499,7 +492,7 @@ async def render_edit_form(
         "max_body_length": BODY_MAX_LENGTH,
     }
     response = get_templates().TemplateResponse(request, "memory/_body_edit.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -575,6 +568,18 @@ async def patch_entry(
         )
     except PermissionDeniedError as exc:
         raise HTTPException(status_code=403, detail=f"permission_denied: {exc.reason}") from exc
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="memory.remember",
+            policy_rule="secret_check:memory",
+            surface="console_edit",
+            error=exc,
+            identifier=slug,
+            method="POST",
+        )
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -586,7 +591,7 @@ async def patch_entry(
         "pygments_css": pygments_css(),
     }
     response = get_templates().TemplateResponse(request, "memory/_body_view.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

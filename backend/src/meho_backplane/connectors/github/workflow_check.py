@@ -32,7 +32,8 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
 
 import httpx
-import yaml
+
+from meho_backplane.connectors._shared.yaml_text import YamlTextError, safe_yaml_load
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -80,9 +81,10 @@ def workflow_events(text: str) -> set[str]:
         The text is not YAML, or not a map.
     """
     try:
-        doc = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"not valid YAML: {exc}") from exc
+        doc = safe_yaml_load(text)
+    except YamlTextError as exc:
+        # The message names at most a line, never a value.
+        raise ValueError(f"the file {exc}") from None
     if not isinstance(doc, Mapping):
         raise ValueError("the file is not a YAML map")
     trigger = doc.get("on", doc.get(True))
@@ -115,6 +117,16 @@ def _warning(found: list[dict[str, Any]]) -> str | None:
         f"{names}. A ticket write from MEHO would start them. Remove those triggers, "
         "or do not run ticket writes on this target."
     )
+
+
+def _error_label(exc: BaseException) -> str:
+    """The error class, and the HTTP status when there is one.
+
+    Never ``str(exc)``: it can hold the request URL or text from the server.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{type(exc).__name__} (HTTP {exc.response.status_code})"
+    return type(exc).__name__
 
 
 def _unknown(reason: str) -> dict[str, Any]:
@@ -165,7 +177,7 @@ async def ticket_event_workflow_check(
     try:
         files = await _list_workflow_files(connector, target, operator, repo_path)
     except (httpx.HTTPError, OSError, RuntimeError) as exc:
-        return _unknown(f"reading {_WORKFLOWS_DIR} failed: {type(exc).__name__}: {exc}")
+        return _unknown(f"reading {_WORKFLOWS_DIR} failed: {_error_label(exc)}")
     if files is None:
         return _unknown(f"GitHub's answer for {_WORKFLOWS_DIR} is not a folder listing")
 

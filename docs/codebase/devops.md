@@ -198,6 +198,16 @@ and an empty digest (the default) keeps the tag path unchanged. The
 `image.yml` quarantine → scan → promote ordering guarantees any digest an
 operator can pin from a release alias was scanned before it was advertised.
 
+**Forward-only `:main` tag and commit label.** Every published backplane
+image carries its 40-character git commit SHA in the OCI image label
+`org.opencontainers.image.revision`, which can be read without pulling image
+layers (`docker buildx imagetools inspect ghcr.io/evoila/meho:main --format '{{json .Image}}'`).
+When two `main` builds finish out of order, `scripts/ci/promote_image_tags.py`
+checks git ancestry before promoting `:main`: `:main` moves forward only, and
+a late-finishing older commit still publishes its immutable `:sha-<commit>`
+tag without rolling `:main` backward. Consumers that need an exact commit
+must pin `:sha-<commit>`, a `v*` tag, or `@sha256:…`.
+
 **Verifying provenance before deploy.** The install path SHOULD gate on a
 `cosign verify` of the pinned digest against the trusted keyless identity
 before `helm upgrade`, e.g.
@@ -390,7 +400,7 @@ egress rules to:
   Keycloak (`coreKeycloak.enabled`) instead `tcp/8080` to a `podSelector`
   matching its pod (`app.kubernetes.io/name: keycloak` and the release),
   and `keycloakCIDR` is not used (#4591)
-- Broadcast subchart — `tcp/<broadcast.service.port>` (default 6379) to a
+- Broadcast subchart — `tcp/6379` (the Pod port, whatever `broadcast.service.port` is) to a
   `podSelector` matching the in-cluster broadcast subchart's selector
   labels (`app.kubernetes.io/name: broadcast`); the rule is conditional
   on `broadcast.enabled: true` and is omitted when the broadcast subchart
@@ -514,7 +524,7 @@ mode the chart renders no Job; the backplane Deployment
   `backend/tests/test_chart_migrate_init_container.py` compares the two
   container specs and checks both modes.
 - Every replica runs it before the backplane container starts. The runner
-  waits for the database (`MIGRATION_DB_WAIT_SECONDS`, default 300 s) and
+  waits for the database (up to 300 s, fixed) and
   holds a PostgreSQL advisory lock while it migrates, so a second replica
   waits and then changes nothing. An older image (after `helm rollback`)
   leaves a newer schema alone. Details:
@@ -541,12 +551,22 @@ the same image as the backplane (`{{ .Values.image.repository }}:{{ .Values.imag
 so the migrations applied match exactly the revision the rolling-out
 Deployment expects — a separate migration image would drift.
 
+The backplane pod reads its settings from `<release>-settings`
+(`templates/configmap.yaml`), a normal release object, so
+`helm upgrade --no-hooks` changes it too and `helm uninstall` deletes it.
+The Job runs before Helm creates or changes release objects, so it reads
+`<release>-config` (`templates/migrate-configmap.yaml`): a hook with the
+same data (`meho.configData` in `templates/_config.tpl`), made just before
+the Job. The pod's ConfigMap has a new name because Helm checks who owns
+an object before it runs any hook, and refuses to take over the hook
+`<release>-config` that an older chart made.
+
 Hook semantics:
 
 | Annotation | Value | Meaning |
 | --- | --- | --- |
 | `helm.sh/hook` | `pre-install,pre-upgrade` | Runs the Job both on a fresh `helm install` and every `helm upgrade` |
-| `helm.sh/hook-weight` | `"-10"` | Runs after the backplane ConfigMap hook (weight `-20`), which the Job reads, and after the core secrets hooks |
+| `helm.sh/hook-weight` | `"-10"` | Runs after the hook ConfigMap `<release>-config` (weight `-20`), which the Job reads, and after the core secrets hooks |
 | `helm.sh/hook-delete-policy` | `before-hook-creation,hook-succeeded` | Overwrites the previous Job on retry; GCs the Job once it exits 0. `hook-failed` is **intentionally absent** — failed Jobs stay in the namespace for `kubectl logs` forensics |
 
 Pod spec:
@@ -1027,7 +1047,8 @@ names, so its render does not change. See
 | ConfigMap `<release>-keycloak-realm` | `meho-realm.json`, mounted at `/opt/keycloak/data/import` |
 | Service `<release>-keycloak` | port 8080, plain HTTP inside the namespace |
 | two more paths on the backplane's Ingress (parent chart, `templates/_core-keycloak.tpl`) | on `ingress.host`: `/auth/realms/meho` and `/auth/resources` only (`Prefix`), to the Keycloak Service; `coreKeycloak.ingress.exposeAdmin: true` adds `/auth/admin` and `/auth/realms/master`. One Ingress keeps one set of annotations and one TLS certificate for the host |
-| NetworkPolicy `<release>-keycloak` | off by default; admits port 8080 from the backplane pods, the core hook Jobs, the built-in OpenBao and its `vault-init` Job, and `networkPolicy.extraFrom` |
+| NetworkPolicy `<release>-keycloak` | on by default; admits port 8080 from the backplane pods, the core hook Jobs, the built-in OpenBao and its `vault-init` Job, and `networkPolicy.extraFrom`. The management port 9000 is admitted from no pod |
+| NetworkPolicy `<release>-keycloak-ingress` (parent chart, `templates/core-keycloak-networkpolicy.yaml`) | rendered with the Keycloak NetworkPolicy; admits port 8080 from the namespace in the parent's `networkPolicy.ingressControllerNamespace` (with `global.openshift: true`, from OpenShift's router by its label `policy-group.network.openshift.io/ingress`), for browser and CLI logins. The subchart cannot read that parent key |
 
 **Addresses.** Browsers, the CLI and the `iss` claim use the public URL
 `https://<coreKeycloak.hostname>/auth` (`KC_HOSTNAME`,
@@ -1185,8 +1206,10 @@ Keycloak:
 
 Each of these keys is empty by default, so the operator sets none of them.
 
-The schema needs `keycloak.issuer`, `config.keycloakIssuerUrl` and
-`config.keycloakAudience` only while the built-in Keycloak is off. It needs
+The schema needs an issuer (`keycloak.issuer` or
+`config.keycloakIssuerUrl`) and an audience (`config.keycloakAudience`, else
+`keycloak.audience`) only while the built-in Keycloak is off; a set
+`config.*` key wins over the `keycloak.*` one (`meho.keycloakSettings`). It needs
 `uiConsole.secretName` and `config.uiKeycloakClientId` (with
 `uiConsole.enabled`), `checkRunner.clientId` and
 `checkRunner.clientSecret.secretName` (with `checkRunner.enabled`), and
@@ -1232,40 +1255,22 @@ What protects it today:
   needs a network plugin that enforces NetworkPolicy. Someone who can
   create pods in this namespace can still pose as Keycloak, but that person
   can already read the namespace's Secrets.
-- Nothing else yet. The Keycloak subchart's own NetworkPolicy
-  (`coreKeycloak.networkPolicy.enabled`) is off by default. While it is
-  off, any pod in the cluster can reach Keycloak on 8080, including its
-  Admin REST API. The ingress hides the admin paths only from callers
-  outside the cluster.
+- The Keycloak subchart's own NetworkPolicy
+  (`coreKeycloak.networkPolicy.enabled`, on by default). Only the
+  backplane, the setup Jobs, the built-in OpenBao and the ingress
+  controller's namespace (`networkPolicy.ingressControllerNamespace`)
+  reach Keycloak on 8080, which also serves the Admin REST API. No pod
+  reaches the management port 9000. The ingress hides the admin paths
+  from callers outside the cluster.
 
 What an operator can do now:
-
-- Turn on the Keycloak NetworkPolicy, and allow the ingress controller in
-  `extraFrom`, or browser and CLI logins stop. For example, with Traefik in
-  `kube-system`:
-
-  ```yaml
-  coreKeycloak:
-    networkPolicy:
-      enabled: true
-      extraFrom:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-  ```
-
-  `deploy/values-examples/values-vks.yaml` does this for Traefik in the
-  namespace `traefik`, and turns on the OpenBao rule too (#5833).
-  `deploy/values-examples/values-k3s.yaml` does the same for the Traefik of
-  k3s in `kube-system`.
 
 - Run a service mesh that encrypts traffic between pods (mutual TLS).
 
 A NetworkPolicy controls who can connect. It does not encrypt. Only
 encryption helps against someone who can read traffic on the cluster
-network, for example from a taken-over node. #4050 turns the Keycloak rule
-on by default, and it decides whether Keycloak's port 8080 gets TLS, along
-with OpenBao's port 8200.
+network, for example from a taken-over node. #4050 decides whether
+Keycloak's port 8080 gets TLS, along with OpenBao's port 8200.
 
 **Known limits.**
 
@@ -1298,7 +1303,7 @@ docs/codebase/core-vault-init.md.
 | ConfigMap `<release>-vault-config` | `server.hcl` at `/openbao/config`: raft storage, a plain-HTTP listener on 8200 (`tls_disable`), `ui = false`, the `file` audit device with `file_path = "stdout"`. A changed config restarts the pod (checksum annotation) |
 | Service `<release>-vault` | port 8200; `publishNotReadyAddresses: true` |
 | Service `<release>-vault-internal` | headless, ports 8200 and 8201; `publishNotReadyAddresses: true`. It gives the pod its DNS name, which sets `BAO_API_ADDR` and `BAO_CLUSTER_ADDR` |
-| NetworkPolicy `<release>-vault` | off by default; admits port 8200 from the backplane pods, the `vault-init` Job and `networkPolicy.extraFrom` |
+| NetworkPolicy `<release>-vault` | on by default; admits port 8200 from the backplane pods, the `vault-init` Job and `networkPolicy.extraFrom` |
 | ServiceAccount `<release>-vault` and ClusterRoleBinding `<namespace>-<release>-vault-auth-delegator` | only with `coreVault.authDelegator: true` (default false); the chart's only cluster-wide object |
 
 **A locked pod is not ready.** The readiness check is `bao status`, which
@@ -1333,10 +1338,15 @@ without the `tr`, a key with a line break never unseals.
   running pod).
 - The log has fixed lines only, printed when the state changes
   (`unseal: unsealed`, `unseal: sealed, no unseal key in /unseal ...`).
-- No RBAC, no CronJob. NOTES print the `kubectl get secret` command for the
-  key, never the key.
-- Switching modes, the trade-off and recovery mode: the operator page
-  `docs-site/install/openbao-unseal-key.md`.
+- No RBAC, no CronJob. NOTES show no read or delete command for
+  `<release>-core-vault-unseal`, do not list it under "Read once", and
+  never print the key: they state that OpenBao unseals itself while the
+  Secret exists, that the cluster backup must hold the Secret and the
+  OpenBao disk together in an encrypted backup store (restore the Secret
+  first, then the disk; if either one is missing, every password stored
+  in MEHO is lost), and link to `openbao-unseal-key.md`.
+- Keeping a safe copy, switching modes, the trade-off and recovery mode:
+  the operator page `docs-site/install/openbao-unseal-key.md`.
 - Cluster check: `scripts/ci/check-openbao-unseal.sh <namespace> <release>`
   (pod restart, keyholder mode, server process restart without the Secret,
   and a search for the key in pod logs and `helm get`). Checked on RKE2
@@ -1475,8 +1485,8 @@ values overlay:
 | `postgres.credentialsSecret` | Per-environment Secret holding `DATABASE_URL` (ESO-synced from Vault in production). Bring-your-own PostgreSQL only; with the built-in PostgreSQL it stays empty or names `<release>-core-postgres-meho` |
 | `vault.address` | Per-environment Vault endpoint. Required only when `config.credentialBackend: vault` (the default) — a `gsm` install leaves it blank (#2231) |
 | `keycloak.issuer` | Per-environment Keycloak issuer URL. Not set with the built-in Keycloak (`coreKeycloak.enabled`): the chart derives the issuer and the render fails if one is set |
-| `config.keycloakIssuerUrl` / `config.keycloakAudience` / `config.vaultAddr` | ConfigMap env-var mirrors of the above (`backend/src/meho_backplane/settings.py` contract). `config.vaultAddr` is required-when-`credentialBackend: vault`, like `vault.address` |
-| `config.backplaneUrl` / `config.mcpResourceUri` | G0.8-T4 (#633). Blank by design: for the common ingress-fronted deploy the chart derives `BACKPLANE_URL=https://<ingress.host>` (scheme follows `ingress.tls.enabled`) and `MCP_RESOURCE_URI=${BACKPLANE_URL}/mcp` via the `meho.backplaneUrl` / `meho.mcpResourceUri` helpers, so the `/mcp` audience resolves without operator action. Set explicitly only when the public URL differs from the Ingress host, or for a non-default MCP mount. When neither resolves (no ingress / empty host, nothing set) the chart `fail`s at `helm template` / `helm install` time with an actionable message naming `config.backplaneUrl` / `config.mcpResourceUri` / `ingress.host` (#2394, in `templates/configmap.yaml`) instead of rendering an empty audience and letting the pod crash-loop at startup on `audience_not_configured` (`_assert_mcp_resource_uri_configured` in `main.py`, still the runtime backstop). There is no `allowNoMcpResourceUri` escape hatch — for a deliberate MCP-less bring-up before ingress/DNS exists, set a placeholder `config.backplaneUrl`; `/mcp` stays per-request fail-closed regardless. The operator must still add a matching Keycloak `oidc-audience-mapper` — see `docs/cross-repo/mcp-client-setup.md` Step 1 |
+| `config.keycloakIssuerUrl` / `config.keycloakAudience` / `config.vaultAddr` | `config.vaultAddr` is the ConfigMap env-var mirror of `vault.address` (`backend/src/meho_backplane/settings.py` contract). The two Keycloak keys are optional overrides of `keycloak.issuer` / `keycloak.audience`: set once in `keycloak.*`, and a set `config.*` key wins. `config.vaultAddr` is required-when-`credentialBackend: vault`, like `vault.address` |
+| `config.backplaneUrl` | The public address of the backplane (#633). Blank by design: for the common ingress-fronted deploy the chart uses `https://<ingress.host>` (`http` when `ingress.tls.enabled` is false), via the `meho.backplaneUrl` helper. Set it when the public address is not the Ingress host. The backplane makes the `/mcp` audience from it: always `${BACKPLANE_URL}/mcp`. With no address the chart `fail`s at `helm template` / `helm install` time and names `config.backplaneUrl` and `ingress.host` (#2394, in `templates/_config.tpl`); `_assert_mcp_resource_uri_configured` in `main.py` stops the start in the same case. For a bring-up before ingress/DNS exists, set a placeholder `config.backplaneUrl`. The operator must still add a matching Keycloak `oidc-audience-mapper` — see `docs/cross-repo/mcp-client-setup.md` Step 1 |
 | `networkPolicy.{postgres,vault,keycloak}CIDR` | Per-environment subnet for each upstream you bring yourself. Required only when `networkPolicy.enabled: true` (the default) — relaxed when networkPolicy is disabled. Not used for a built-in part |
 
 A blank field falls into the typed-schema contract immediately — `helm
@@ -1505,12 +1515,13 @@ them).
 | `ingress.tls.secretName` | string | TLS Secret (cert-manager-managed or pre-provisioned). Required only when both `ingress.enabled` and `ingress.tls.enabled` are true and no built-in part is on (then empty means `<release>-core-tls`). |
 | `postgres.credentialsSecret` | string | Kubernetes Secret holding `DATABASE_URL` at key `url`. Bring-your-own PostgreSQL only; with the built-in PostgreSQL it stays empty or names `<release>-core-postgres-meho`. |
 | `vault.address` | string (`uri`) | Vault endpoint, e.g. `https://vault.example.org`. Required only when `config.credentialBackend: vault` (the default); a `gsm` install leaves it blank (#2231). |
-| `keycloak.issuer` | string (`uri`) | Keycloak issuer URL (used for `iss` validation + JWKS discovery). Must stay empty with the built-in Keycloak, which sets it. |
-| `config.keycloakIssuerUrl` | string | ConfigMap mirror of the above; consumed by the backplane env. Must stay empty with the built-in Keycloak. |
-| `config.keycloakAudience` | string | Keycloak client ID fronting the backplane. Not needed with the built-in Keycloak (`meho-backplane`). |
+| `keycloak.issuer` | string (`uri`) | Keycloak issuer URL (used for `iss` validation + JWKS discovery), rendered as `KEYCLOAK_ISSUER_URL` unless `config.keycloakIssuerUrl` is set. A bring-your-own Keycloak needs one of the two. Must stay empty with the built-in Keycloak, which sets it. |
+| `keycloak.audience` | string | Keycloak client ID fronting the backplane (default `meho-backplane`), rendered as `KEYCLOAK_AUDIENCE` unless `config.keycloakAudience` is set. |
+| `config.keycloakIssuerUrl` | string | Optional override of `keycloak.issuer`; wins when set. Must stay empty with the built-in Keycloak. |
+| `config.keycloakAudience` | string | Optional override of `keycloak.audience`; wins when set. Not used with the built-in Keycloak (`meho-backplane`). |
 | `config.vaultAddr` | string (`uri`) | ConfigMap mirror of `vault.address`. Required-when-`credentialBackend: vault`, like `vault.address`. |
 | `config.credentialBackend` | enum `vault` \| `gsm` | Credential backend a schemeless target `secret_ref` and the `/api/v1/health` federation proof resolve through (#2227). Default `vault` (rendered `CREDENTIAL_BACKEND`). `vault` requires `vault.address` + `config.vaultAddr`; `gsm` requires `gsm.enabled: true` + `gsm.project` (root-level `allOf` conditional). |
-| `gsm.enabled` / `gsm.project` | boolean / string | GSM credential backend. Required (`enabled: true` + non-empty `project`) only when `config.credentialBackend: gsm`; inert on a Vault install. Runtime values the backplane reads are `config.gsmProject` (`GSM_PROJECT`) + optional `config.gsmImpersonateSa` (`GSM_IMPERSONATE_SA`). The `gsm.workloadIdentityFederation.*` keys render as `GSM_WIF_*`; a non-empty `audience` switches credential reads onto the calling operator's identity, which makes *background* dispatch (Sensors and the topology-refresh scheduler — the callers that dispatch with no operator JWT at all) need an identity of its own — an ambient pod identity or `checkRunner.*`. A runbook check step is not background dispatch: it runs with the token of the caller who advances the run. Connector `probe()` / `fingerprint()` are **not** covered by either: they carry a non-empty placeholder JWT, so they take the WIF branch and fail the exchange regardless. See `docs/deploying.md` § GSM / Vault-free, `deploy/values-examples/values-gsm-example.yaml` (SA-direct), and `deploy/values-examples/values-gsm-wif-example.yaml` (per-operator WIF). |
+| `gsm.enabled` / `gsm.project` | boolean / string | GSM credential backend. Required (`enabled: true` + non-empty `project`) only when `config.credentialBackend: gsm`; inert on a Vault install. `gsm.project` renders as `GSM_PROJECT` unless `config.gsmProject` is set (that key wins); optional `config.gsmImpersonateSa` renders as `GSM_IMPERSONATE_SA`. `gsm.allowedProjects` renders comma-separated as `GSM_PARAM_ALLOWED_PROJECTS`; empty with `gsm.enabled: true` it allows the project MEHO reads, empty otherwise it renders nothing (no project allowed); an `extraEnv` entry still wins. The `gsm.workloadIdentityFederation.*` keys render as `GSM_WIF_*`; a non-empty `audience` switches credential reads onto the calling operator's identity, which makes *background* dispatch (Sensors and the topology-refresh scheduler — the callers that dispatch with no operator JWT at all) need an identity of its own — an ambient pod identity or `checkRunner.*`. A runbook check step is not background dispatch: it runs with the token of the caller who advances the run. Connector `probe()` / `fingerprint()` are **not** covered by either: they carry a non-empty placeholder JWT, so they take the WIF branch and fail the exchange regardless. See `docs/deploying.md` § GSM / Vault-free, `deploy/values-examples/values-gsm-example.yaml` (SA-direct), and `deploy/values-examples/values-gsm-wif-example.yaml` (per-operator WIF). |
 | `checkRunner.enabled` / `.clientId` / `.clientSecret.*` | boolean / string / object | In-process check-runner service principal (#2642). `enabled: true` requires a non-empty `clientId` + `clientSecret.secretName`, and wires `CHECK_RUNNER_CLIENT_ID` (plain env) + `CHECK_RUNNER_CLIENT_SECRET` (`secretKeyRef` only). Default `false` renders nothing: background dispatch carries no bearer token and a Sensor whose target needs an operator-context credential read evaluates `unknown`. |
 | `networkPolicy.postgresCIDR` | CIDR (IPv4) | Egress CIDR; pattern-validated. Required only when `networkPolicy.enabled: true` (default) and the PostgreSQL is your own. |
 | `networkPolicy.vaultCIDR` | CIDR (IPv4) | Same, for a Vault you bring yourself (not used with the built-in OpenBao). |
@@ -2289,9 +2300,11 @@ job such as the image build (#4626, step 3).
 
 Step 3 measured it first: on 2026-11-07, after steps 1 and 2, 172 hosted
 jobs of pull request runs waited a median of 0.9 minutes (90% under 3
-minutes). The pull request image build (`image.yml` `build` job) then
-moved to `ubuntu-latest`. On main and on tags it still runs on
-`meho-runners-ci`, because those runs push and sign the image. GitHub
+minutes). The pull request image build then moved to `ubuntu-latest`. It
+is now its own `image.yml` job, `build-pr`, with a read-only token. On main
+and on tags the `build` job runs on `meho-runners-ci`, because those runs
+push and sign the image; only that job gets `packages: write`,
+`id-token: write` and `security-events: write`. GitHub
 promises only 14 GB of disk on a hosted runner, so the pull request build
 prints `df -h /` right after the build step. On the first hosted run
 (#4626, step 3) the build waited 3 seconds, took 2 minutes 20 seconds
@@ -3531,9 +3544,17 @@ fails when that job did not succeed on such a run.
 1-3" in the `changes` job (`scripts/ci/pick_pr_hosted.sh`) writes
 `pr_hosted=on` only when all of these hold: the variable is exactly `on`,
 the event is `pull_request` from this repository (not a fork), it is the
-first attempt of the run, and all six shards really run (not docs-only, a
-backend change, not a one-connector run, not a test map run). Every doubt
-gives today's pool. Its notice says why.
+first attempt of the run, all six shards really run (not docs-only, a
+backend change, not a one-connector run, not a test map run), and at most
+`max_hosted_waiting` (3) jobs wait for a GitHub-hosted runner in the
+open-run job lists that `scripts/ci/pick_second_site.sh` already read.
+`pick_pr_hosted.sh` makes no extra GitHub API reads of its own (so total
+reads per pick stay capped at 16 with all switches on): if the runner-site
+pick did not run, read no open `ci.yml` runs, stopped early or hit the
+8-run read cap before reading every open `ci.yml` run, or hit a read error,
+`pr_hosted` stays empty (today's pool).
+With the switch off, `pick_pr_hosted.sh` exits immediately with no read.
+Every doubt gives today's pool. Its notice says why.
 
 **Which shard runs where.**
 
@@ -3550,8 +3571,11 @@ gives today's pool. Its notice says why.
 
 "Second site on" means that the pick of the run said `on`. When the site
 is switched on but the pick says today's pool (for example, more than 3
-jobs already wait there), the run is in the "second site off" row. The
-third site and the extra shards of the sites change this table: a shard
+jobs already wait there), the run is in the "second site off" row. At
+least one runner site (`MEHO_CI_SECOND_SITE` or `MEHO_CI_THIRD_SITE`) must
+be switched on and pass its smoke check so `pick_second_site.sh` reads the
+open `ci.yml` job lists; otherwise `pr_hosted` stays empty (today's pool).
+The third site and the extra shards of the sites change this table: a shard
 that a site takes does not run here. The full table is under "Third runner
 site".
 
@@ -3577,7 +3601,10 @@ slots; this switch moves none of them. With the switch on, the shards that
 still run on our heavy pool wait for it as before: shards 4-6 when the
 second site is off, shards 1 and 4 when it is on.
 
-**Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`.
+**Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`. At
+least one runner site (`MEHO_CI_SECOND_SITE` or `MEHO_CI_THIRD_SITE`) must
+also be switched on and pass its smoke check so `pick_second_site.sh`
+reads the open `ci.yml` job lists that `pick_pr_hosted.sh` reuses.
 
 **Switch off (the way back).** Set it to any other value, or delete it. The
 next run puts shards 1-3 back on our heavy pool. Shards 4-6 run on our
@@ -3928,9 +3955,57 @@ path. Migration backward-compat (`migration-compat.yml`), dependency
 license scan (`dependency-license-check.yml`), secret scan
 (`secret-scan.yml`), and the SAST stack (`security-scan.yml`) all stay
 in their dedicated workflows. There, the `Semgrep SAST` job sends every
-finding of its four rule packs (error, warning and info) to the GitHub
-Security tab and shows new ones as annotations on pull requests, but it
-fails only on a finding from an error-level rule.
+finding of its four rule packs and the MEHO rules (error, warning and
+info) to the GitHub Security tab and shows new ones as annotations on
+pull requests, but it fails only on a finding from an error-level rule.
+
+### MEHO Semgrep rules (`.semgrep/rules/`)
+
+The `Semgrep SAST` job also runs MEHO's own rules. They check the rules of
+this codebase that the registry packs cannot know. Every rule is error
+level, so a finding fails the required check.
+
+| Rule | Reports |
+|---|---|
+| `meho-shell-command` | `shell=True`, `os.system`, `os.popen`, `asyncio.create_subprocess_shell` |
+| `meho-ssh-command-from-params` | a value from the operation's `params` in an SSH command (`_run_command`) without `shlex.quote`, `int(...)` or a check against a fixed list |
+| `meho-powershell-script-from-params` | a value from `params` in a `pwsh_run` or `encode_pwsh_command` script without `ps_single_quote`, `int(...)` or a check against a fixed list |
+| `meho-sql-string-built` | SQL text built with an f-string, `+`, `%` or `.format` in `text(...)`, `.execute(...)` and the like |
+| `meho-httpx-client-unpinned` | a connector `httpx` client with no `transport=` (use `build_http_client` or a pinned transport) |
+| `meho-tls-verify-off` | `verify=False` or `ssl=False` |
+| `meho-vault-direct-call` | `hvac.Client(...)` or a KV call outside the reviewed Vault files |
+| `meho-yaml-unsafe-load` | a YAML load that is not safe (`yaml.load` without `SafeLoader`, `unsafe_load`, `full_load`) |
+| `meho-xml-stdlib-parse` | XML parsed with the standard library or `lxml` (use `defusedxml`) |
+| `meho-route-without-login` | a route with no signed-in caller or login check in its parameters and no `dependencies=`. A login check counts only as the type (`Operator`), inside `Depends(...)`/`Security(...)`, or as a module-level name such as `_require_operator`; a plain `verify_tls: bool` or `is_admin: bool` does not |
+| `meho-url-path-from-params` | in a connector, a value from `params` in a URL path (an f-string, `+`, `.format` or `%` that starts with `/` or `http(s)://`) without `quote(value, safe="")` or a checking helper. `str()`, `.strip()`-like methods and `quote(value)` with no `safe=` (it keeps `/`) are not a check |
+| `meho-limit-without-max` | a page size (`limit`, `page_size`, `per_page`, `max_results`, `max_rows`, `max_items`, `top_k`, `batch_size`) declared with `Query`, `Form`, `Body` or `Field` without `le=` or `lt=` |
+| `meho-yaml-read-unbounded` | YAML parsed from a whole read with no size cap (`read_text()`, `read()`, `request.body()`, `response.text`/`.content`, an open file) unless a check of `len(...)` against an upper bound raises first. A check for an empty or short text is not a cap |
+| `meho-archive-read-unbounded` | `extractall`, `shutil.unpack_archive`, `gzip`/`zlib`/`bz2`/`lzma.decompress`, `decompressobj().decompress(data)` without a max length (or with 0), `read()` with no size on a gzip/bz2/lzma stream or a zip member, and zip or tar member reads or extracts |
+
+The taint rules (`params` into a command or script) treat a call to a
+helper as safe, so a helper that builds and quotes the text is trusted.
+Only string building (f-string, `+`, `.format`, `.join`) carries a value
+through.
+
+Semgrep reads a file with a `type X = ...` line with an older parser. That
+parser cannot match a pattern inside an f-string, and it drops the quotes
+of a plain string. So `meho-url-path-from-params` matches the whole
+f-string, and its fixture `meho-url-path.type-alias.py` has such a line.
+
+Each rule has a fixture file in `.semgrep/rules/tests/` with the same
+name (a second one may add a part, like `meho-url-path.type-alias.py`):
+`# ruleid:` marks a line the rule must report, `# ok:` a line it must not,
+and `# todoruleid:` a known miss. The step "Test the MEHO rules" runs
+`semgrep --test --config .semgrep/rules .semgrep/rules/tests`. Run the same
+command, and `semgrep scan --config .semgrep/rules --error .`, before you
+change a rule. Default Semgrep scans skip folders named `tests`, so the
+registry packs never read the fixtures.
+
+A reviewed exception goes in the rule, with the reason in a comment: a
+file in `paths.exclude` (the SQL, HTTP client, Vault, YAML and limit
+rules) or a handler name and route path in the public-route list of
+`meho-route-without-login`. Do not use `# nosemgrep`: the reason then
+sits far from the rule, and some registry rules do not honour it.
 
 ### Secret scan (`secret-scan.yml`)
 
@@ -3981,6 +4056,44 @@ so a NUL byte or a `-diff` attribute cannot hide an added line.
   sets or changes the secret. To make the check required, register the
   context `Private name check` in branch protection (a manual step, as for
   the other required contexts).
+
+### Nightly fuzz run (`fuzz-nightly.yml`)
+
+Every night the workflow sends made-up input to the parsers and the API of
+`main`, to find a crash (an unhandled error, a 500) before a caller does.
+
+- **Parsers** (`backend/tests/fuzz/test_fuzz_parsers.py`, Hypothesis): the
+  OpenAPI import, the YAML loader of the console imports, the SOAP fault
+  parser (XML), webhook bodies of every event source kind, and JSONFlux
+  `result_query` arguments run on stored rows. A parser must answer or
+  raise the error its callers turn into a clean refusal.
+- **API** (`backend/tests/fuzz/api_fuzz.py`, Schemathesis): made-up requests
+  to every route of the in-process app, without its lifespan, on the
+  per-test SQLite database. The requests carry no sign-in. A 500 fails.
+- **The checks can fail.** `test_fuzz_seeded_bugs.py` and the last tests of
+  `api_fuzz.py` plant a malformed-input bug and expect the same check to
+  catch it.
+- **Two profiles** (`backend/tests/fuzz/_profile.py`, `MEHO_FUZZ_PROFILE`):
+  the parser tests also run in the unit shards of every pull request with
+  `ci` (40 fixed inputs per test). The nightly run uses `nightly` (3000
+  random inputs). `api_fuzz.py` has no `test_` prefix, so only the nightly
+  run collects it.
+- **Schemathesis is in the `fuzz` dependency group**, not `dev`. The
+  nightly `api` job installs it with `uv sync --locked --group fuzz`; the
+  pull request jobs get it through `--all-groups`. It brings `jsonschema-rs`,
+  which `openapi-spec-validator` then picks. The OpenAPI import builds its
+  own `jsonschema` validator (`_metaschema_validator`), so its refusals keep
+  the same text with or without `jsonschema-rs`.
+- The security fuzz tests of `backend/tests/test_fuzz_*.py` (quoting, path
+  parameters, the address guard, redaction) are separate: they run on every
+  pull request with one fixed setting (`tests/_fuzz_settings.py`).
+- **Crash reports stay private.** The job log shows only the counts. The
+  pytest output and the failing inputs are encrypted with the repository
+  secret `FUZZ_REPORT_KEY` and kept as a 14-day artifact. Decrypt with
+  `gpg --decrypt fuzz-report.tar.gz.gpg | tar -xz`. A failed run with no
+  key set fails its report step too.
+- A failing input found at night goes into the test as an `@example`
+  with its fix, so the pull request run checks it from then on.
 
 ### Coverage handoff to SonarCloud
 
@@ -4143,10 +4256,13 @@ problem.
 
 A job must not fail because a download failed once. The rules:
 
-- `scripts/ci/install_tool.sh` puts a pinned tool on the PATH. It uses the
-  tool already on the runner when the version matches, then the copy in
-  `~/.cache/meho-ci-tools` (restored with `actions/cache`, keyed by the
-  hash of `tool-versions.env`), and downloads last.
+- `scripts/ci/install_tool.sh` puts a pinned tool on the PATH. It checks
+  the sha256 of every file it uses. It uses the program on the runner only
+  when that file is the pinned download (a plain program, not one from an
+  archive), then the downloaded file kept in `~/.cache/meho-ci-tools`
+  (restored with `actions/cache`, keyed by the hash of `tool-versions.env`
+  and `install_tool.sh`) when its sha256 matches, and downloads last. A
+  cached file that does not match is replaced by a checked download.
 - `scripts/ci/fetch_with_retry.sh` is the download. It tries three times
   (pauses of 5 s and 15 s) and counts a wrong sha256 as a failed try.
 - `scripts/ci/install_spacy_model.sh` puts the spaCy model into the job's
@@ -4275,19 +4391,24 @@ their isolation posture:
 | Workflow | Runs untrusted PR code? | Isolation mechanism |
 | --- | --- | --- |
 | `ci.yml` | yes (build/test/lint) | fork guard on every job that can use an own pool (skip on fork PR). Six jobs run on a fork PR (#4835): `changes`, `python-lint`, `go-lint-test`, `cli-api-snapshot-freshness`, `helm-lint-template` and the fan-in `python-unit-lane`. They use hosted runners on a pull request and read no secret. The fan-in says in its step summary that the unit shards did not run. `CONTRIBUTING.md`, "Pull requests from forks", has the maintainer steps |
-| `image.yml` | yes (Docker build) | fork guard (skip on fork PR) on the `build` job, which runs on GitHub-hosted `ubuntu-latest` for pull requests and on `meho-runners-ci` only for `main` and tag pushes |
+| `image.yml` | yes (Docker build) | fork guard (skip on fork PR) on the `build-pr` job, which runs on GitHub-hosted `ubuntu-latest` with a read-only token; the `build` job (push, sign) is `push`-only and runs on `meho-runners-ci` |
 | `chart.yml` | yes (helm template) | fork guard on the `validate` job, which runs on GitHub-hosted `ubuntu-latest`; publish/verify jobs are `push`-only |
 | `pr-smoke.yml` | yes (`pull_request_target`), but turned off for now: only `workflow_dispatch` (see "Turned off for now") | fork guard + `environment: rke2-ci` + PR-head-SHA checkout + isolated `pr-smoke` cache scope |
 | `migration-compat.yml` | yes (runs `check_migration_compat.py`) | **route**: fork PR → disposable GitHub-hosted runner |
 | `migration-heads.yml` | yes (runs `check_migration_heads.py`) | **hosted runner** for every event, also the merge queue (#6350); the `recheck-open-prs` job is `push`-only, runs on `ubuntu-latest` from a checkout of `main`, and only reads PR migration files (never runs PR code) |
-| `dependency-license-check.yml` | yes (`pip install -e ./backend` runs the build backend) | **route**, all 3 jobs (#6325); the jobs are skipped in the merge queue (#6350) |
+| `dependency-license-check.yml` | yes (`uv sync --locked` runs the build backend; every tool and dependency comes from a lock file or a hash-pinned list) | **route**, all 3 jobs (#6325); the jobs are skipped in the merge queue (#6350) |
 | `readme-version-check.yml` | yes (inline shell over PR content) | **route** (#6325); no merge-queue trigger (#6350) |
 | `plugin-version-check.yml` | yes (runs `check_plugin_version.py`) | **route** (#6325) for pull requests; the merge-queue run uses a hosted runner (#6350) |
+| `advisory-ledger-check.yml` | yes (runs `scripts/release/check_advisory_ledger.py` over the CHANGELOG and the advisory ledger) | **route**; no merge-queue trigger. On a `v*` tag push it also fails a GA tag (v1.0.0 and later) with an *Owed* ledger row; `image.yml` runs the same check on a tag before it builds |
 | `linux-server-test.yml` | yes (shellcheck, and the unit tests run `deploy/linux-server/install.sh` against stub commands) | **route**: fork PR → disposable GitHub-hosted runner |
+| `k8s-policies.yml` | yes (runs `scripts/ci/check_k8s_policies.sh`: kubeconform, `kyverno test`, the Policy Controller tester and `falco -V` over `deploy/k8s-policies/`) | **hosted runner** for every event; path-scoped and advisory; reads no secret. See [k8s-policy-bundle.md](k8s-policy-bundle.md) |
 | `secret-scan.yml` | yes (`docker run` TruffleHog and a second scanner binary over PR content) | **hosted runner** for pull requests; both scanner jobs are skipped in the merge queue (#6350) |
-| `security-scan.yml` | yes (Semgrep over PR content) | **fork guard** on the Semgrep job (skip on fork PR — the job pulls its scan image from the internal image proxy, which a GitHub-hosted runner cannot reach; the required context still runs on `merge_group` + `push`); the `python-deps` job runs on GitHub-hosted `ubuntu-latest` for pull requests, is skipped in the merge queue (#6350), and only reads `backend/uv.lock` |
+| `security-scan.yml` | yes (Semgrep over PR content) | **fork guard** on the Semgrep job (skip on fork PR — the job pulls its scan image from the internal image proxy, which a GitHub-hosted runner cannot reach; the required context still runs on `merge_group` + `push`); the `python-deps` job runs on GitHub-hosted `ubuntu-latest` for pull requests, is skipped in the merge queue, reads `backend/uv.lock`, and runs `scripts/ci/vex_filter.py` (drops the findings `.vex.json` marks as not affecting MEHO, fails on a kept fixable CRITICAL or HIGH) and `scripts/ci/cve_patch_plan.py` (prints the patch pull request; dry run, pushes nothing) |
 | `private-names-check.yml` | yes (runs `scripts/ci/check_private_names.py` from the checkout of the pull request over its added lines) | **hosted runner** for every event, also the merge queue; a fork pull request gets no secrets, so the job prints a note and skips the checkout |
-| `security-weekly.yml` | no (`schedule` and `workflow_dispatch` only; trivy reads the lock files of `main`) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; the findings go to a private repo with a separate token (repository secrets `SECURITY_FINDINGS_REPO` and `SECURITY_FINDINGS_TOKEN`, so the log masks the repo name), so a finding is never public before its fix. all severities are reported. `scripts/ci/security_weekly_issue.py` opens one issue or comments only the new findings |
+| `security-weekly.yml` | no (`schedule` and `workflow_dispatch` only; trivy reads the lock files of `main`) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; the findings go to a private repo with a separate token (repository secrets `SECURITY_FINDINGS_REPO` and `SECURITY_FINDINGS_TOKEN`, so the log masks the repo name), so a finding is never public before its fix. all severities are reported. `scripts/ci/vex_filter.py` drops the findings `.vex.json` marks as not affecting MEHO, then `scripts/ci/security_weekly_issue.py` opens one issue or comments only the new findings |
+| `base-image-compare.yml` | yes (on a pull request it runs `scripts/ci/base_image_compare.py` from the pull request checkout, and trivy pulls public base images from their registries; no secrets, read-only token) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; runs only for a pull request that changes the workflow or the script, and by hand. It compares the advisories of the runtime base image of `backend/Dockerfile` with minimal images, see `docs/security/base-image-comparison.md` |
+| `fuzz-nightly.yml` | no (`schedule` and `workflow_dispatch` only; fuzzes the code of `main`) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; the log shows only counts, and the crash report is kept only encrypted with the repository secret `FUZZ_REPORT_KEY`, so a crash input is never public before its fix. See "Nightly fuzz run" |
+| `topology-browser.yml` | yes (runs the browser tests of `backend/tests/browser/` on the pull request checkout; no secrets, read-only token) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; runs only for a pull request that changes the console, the topology code or the harness, and by hand. Not required, and not in the merge queue. See [ui.md](ui.md#browser-tests) |
 | `unit-test-map-check.yml` | no (`workflow_run` after a nightly CI run; checks out nothing and only reads the API) | GitHub-hosted `ubuntu-latest`; job token `actions: read` only (the job's own `permissions` list replaces the workflow's `contents: read`) |
 | `docs-site.yml`, `quality-gate.yml` | n/a | already on GitHub-hosted `ubuntu-latest` / `workflow_run` (trusted); `docs-site.yml` `build` stays in the merge queue on a hosted runner (#6350) |
 
@@ -4320,7 +4441,8 @@ their isolation posture:
   Trusted refs (same-repo PR, `push`, `merge_group`) stay on the internal
   pool. `migration-compat.yml`, `linux-server-test.yml`, `compat-gates.yml`,
   `dependency-license-check.yml`, `migration-heads.yml`,
-  `plugin-version-check.yml` and `readme-version-check.yml` use this
+  `plugin-version-check.yml`, `readme-version-check.yml` and
+  `advisory-ledger-check.yml` use this
   expression. (#4626 step 2 had moved the last five to plain
   `ubuntu-latest`; #6325 moved them back, so a busy evening of hosted jobs
   does not stop them.)

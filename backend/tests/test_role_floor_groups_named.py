@@ -6,8 +6,8 @@
 The install page part "If you are the only admin" and the ``meho status``
 texts (``cli/internal/output/format.go``) name the groups of operations
 that need the Admin role: ``targets.``, ``topology.``, ``spaces.``,
-``policy.`` and ``tools.sign_out``. A new operation with a floor outside
-these groups makes this test fail.
+``policy.``, ``tools.sign_out`` and ``addon.set_operations``. A new operation
+with a floor outside these groups makes this test fail.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from meho_backplane.operations import role_floors
 
 # The modules that register a role floor when they are imported.
 _FLOOR_MODULES = (
+    "meho_backplane.connectors.addon",
     "meho_backplane.connectors.targets.ops",
     "meho_backplane.connectors.targets.update",
     "meho_backplane.connectors.policy",
@@ -27,7 +28,7 @@ _FLOOR_MODULES = (
 )
 
 _NAMED_PREFIXES = ("targets.", "topology.", "spaces.", "policy.")
-_NAMED_OPERATIONS = ("tools.sign_out",)
+_NAMED_OPERATIONS = ("tools.sign_out", "addon.set_operations")
 
 
 def test_every_role_floor_operation_is_in_a_named_group() -> None:

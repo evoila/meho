@@ -38,6 +38,7 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware import Middleware
 from structlog.testing import capture_logs
 
@@ -60,8 +61,13 @@ from meho_backplane.settings import Settings, get_settings
 from meho_backplane.ui.auth import flow as oauth_flow
 from meho_backplane.ui.auth.routes import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import revoke_session
-from meho_backplane.ui.auth.touch_token import TOUCH_OK, check_touch_claims
+from meho_backplane.ui.auth.touch_token import (
+    TOUCH_CLOCK_LEEWAY_SECONDS,
+    TOUCH_OK,
+    check_touch_claims,
+)
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
+from meho_backplane.ui.error_pages import web_http_exception_handler
 from meho_backplane.ui.routes.approvals.touch_result import TOUCH_RESULT_TEXT
 from tests._console_app import build_console_app, console_app, console_app_guard
 from tests.conftest import make_rsa_keypair, mint_token, public_jwks
@@ -981,7 +987,8 @@ def test_a_good_touch_approves_and_is_recorded_ok(
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
 
     assert response.status_code == 302, response.text
-    assert response.headers["location"] == f"/ui/approvals/{touch.rid}/touch"
+    # Back to the approvals list with the request open, not to a page of its own.
+    assert response.headers["location"] == f"/ui/approvals?open={touch.rid}"
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() == {"result": "ok", "challenge_id": str(challenge.id)}
     touch.resume.assert_awaited_once()
@@ -1204,6 +1211,102 @@ def test_with_the_switch_off_a_checked_touch_is_refused(monkeypatch: pytest.Monk
     touch.resume.assert_not_awaited()
     (row,) = _challenges()
     assert row.used_at is None
+
+
+_PAGE_LOAD = {"accept": "text/html,application/xhtml+xml", "sec-fetch-dest": "document"}
+_EXPIRED_LINE = "This sign-in or touch link expired. Nothing was approved."
+
+
+def _with_error_pages(touch: _Touch) -> TestClient:
+    """The browser of *touch*, on a console app with the error handler of ``main``.
+
+    The shared test console app has no app-level error handler, so the
+    page is checked on one that has it. The flows live in the shared
+    store, so the cookies of *touch* carry over.
+    """
+    app = build_console_app()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    client = TestClient(app, base_url="https://testserver", follow_redirects=False)
+    client.cookies = touch.client.cookies
+    return client
+
+
+def _assert_recovery_page(response: Any) -> None:
+    """A browser got the recovery page with both ways back, not raw JSON."""
+    assert response.status_code == 400, response.text
+    assert response.headers["content-type"].startswith("text/html")
+    assert _EXPIRED_LINE in response.text
+    assert 'href="/ui/auth/login"' in response.text
+    assert 'href="/ui/approvals"' in response.text
+
+
+def test_an_expired_touch_return_shows_the_recovery_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The return from Keycloak comes after the flow is gone: a page, and nothing approved."""
+    touch = _Touch()
+    touch.begin()
+    with (
+        respx.mock(assert_all_called=False) as router,
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        _mock_oidc_metadata(router, jwks=public_jwks(touch.key))
+        response = _with_error_pages(touch).get(
+            "/ui/auth/callback?code=touch-code&state=gone-state", headers=_PAGE_LOAD
+        )
+    _assert_recovery_page(response)
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
+def test_a_used_touch_link_shows_the_recovery_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next step loaded again after it approved, as a page: the recovery page, nothing twice."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    first = touch.finish(page)
+    assert first.status_code == 302, first.text
+    assert _request_status(touch.rid) == _APPROVED
+    touch.resume.assert_awaited_once()
+    address = _finish_address(page.text)
+    touch.client.cookies.set(SESSION_COOKIE_NAME, str(touch.session_id))
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        browser = _with_error_pages(touch)
+        response = browser.get(address, headers=_PAGE_LOAD)
+        fetched = browser.get(address, headers={"accept": "application/json"})
+    _assert_recovery_page(response)
+    # A script that asks for JSON keeps the machine-readable code.
+    assert fetched.status_code == 400
+    assert fetched.json() == {"detail": "authorization_state_expired"}
+    assert _request_status(touch.rid) == _APPROVED
+    touch.resume.assert_awaited_once()
+
+
+def test_a_touch_link_moved_to_another_tenants_request_shows_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A touch of tenant A sent to a request of tenant B: the page, and neither is approved."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    _seed_tenant(_TENANT_B, "tenant-b")
+    other_tenant_request = _seed_touch_request(tenant_id=_TENANT_B)
+    address = _finish_address(page.text).replace(str(touch.rid), str(other_tenant_request))
+    touch.client.cookies.set(SESSION_COOKIE_NAME, str(touch.session_id))
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        response = _with_error_pages(touch).get(address, headers=_PAGE_LOAD)
+    _assert_recovery_page(response)
+    assert str(other_tenant_request) not in response.text
+    assert _request_status(touch.rid) == _PENDING
+    assert _request_status(other_tenant_request) == _PENDING
+    touch.resume.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -1583,7 +1686,7 @@ def test_the_fresh_sign_in_of_your_own_change_of_rights_still_decides(
     assert "MEHO did not approve the request: your sign-in is too old for an approval." in (
         response.text
     )
-    assert "Keycloak confirmed your passkey touch." in response.text
+    assert "Your passkey touch was confirmed." in response.text
     assert "MEHO approved the request" not in response.text
     assert _request_status(touch.rid) == _PENDING
     touch.resume.assert_not_awaited()
@@ -1684,8 +1787,10 @@ def test_a_refused_approve_of_a_touch_is_a_refusal_row_in_the_audit(
 
     Also with the wrapper rows retired.
     """
-    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    else:
+        monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
     get_settings.cache_clear()
     touch = _Touch()
     touch.client = TestClient(_audited_app(), base_url="https://testserver", follow_redirects=False)
@@ -1723,7 +1828,8 @@ def test_a_normal_console_login_still_makes_a_session(monkeypatch: pytest.Monkey
         assert "nonce" not in query
         assert "acr_values" not in query
         response = client.get(f"/ui/auth/callback?code=c&state={query['state'][0]}")
-    assert response.status_code == 302, response.text
+    assert response.status_code == 200, response.text
+    assert 'content="0;url=/ui/approvals"' in response.text
     assert SESSION_COOKIE_NAME in response.headers["set-cookie"]
 
 
@@ -1752,7 +1858,7 @@ def test_the_result_page_of_a_waiting_request_takes_nothing_from_the_address(que
     assert 'data-testid="approval-touch-outcome"' not in page
     assert 'data-testid="approval-touch-refused"' not in page
     assert "approved" not in page
-    assert "Keycloak confirmed your passkey touch." not in page
+    assert "Your passkey touch was confirmed." not in page
     assert "The passkey touch took too long." not in page
     assert "not-a-result" not in page
     assert _challenges() == []
@@ -1763,13 +1869,27 @@ def test_the_result_page_shows_the_stored_result_of_a_good_touch(
 ) -> None:
     touch = _Touch()
     challenge = touch.begin()
-    response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
-    page = _page(touch, urlparse(response.headers["location"]).query)
+    touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
+    page = _page(touch, "")
     assert 'data-testid="approval-touch-status">approved<' in page
-    assert "Keycloak confirmed your passkey touch." in page
+    assert "Your passkey touch was confirmed." in page
     assert "as before" not in page
     # A changed value in the address changes nothing.
     assert _page(touch, "?touch=expired&refused=401") == page
+
+
+def test_the_approvals_list_opens_the_window_of_the_named_request() -> None:
+    touch = _Touch()
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        opened = touch.client.get(f"/ui/approvals?open={touch.rid}")
+        plain = touch.client.get("/ui/approvals")
+        bad = touch.client.get("/ui/approvals?open=%3Cscript%3E")
+    assert opened.status_code == 200, opened.text
+    container = opened.text.split('<div id="meho-approvals-modal-container">')[1]
+    assert container.lstrip().startswith("<div")
+    assert f'hx-get="/ui/approvals/{touch.rid}"' in container.split("</div>")[0]
+    assert "approvals-open-request" not in plain.text
+    assert bad.status_code == 422
 
 
 def test_the_result_page_shows_the_stored_result_of_a_failed_touch(
@@ -1782,7 +1902,7 @@ def test_the_result_page_shows_the_stored_result_of_a_failed_touch(
     assert 'data-testid="approval-touch-status">approved<' in page
     assert "The sign-in did not reach the passkey touch level." in page
     assert "MEHO approved the request with your sign-in, as before." in page
-    assert "Keycloak confirmed your passkey touch." not in page
+    assert "Your passkey touch was confirmed." not in page
 
 
 def _second_operator(touch: _Touch) -> None:
@@ -1803,11 +1923,11 @@ def test_the_result_page_credits_the_touch_only_to_the_person_who_approved(
     touch = _Touch()
     challenge = touch.begin()
     touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
-    assert "Keycloak confirmed your passkey touch." in _page(touch, "")
+    assert "Your passkey touch was confirmed." in _page(touch, "")
     _second_operator(touch)
     page = _page(touch, "")
     assert 'data-testid="approval-touch-status">approved<' in page
-    assert "Keycloak confirmed the passkey touch of the approver." in page
+    assert "The passkey touch of the approver was confirmed." in page
     assert "your" not in _result_section(page)
 
 
@@ -1858,6 +1978,7 @@ def test_every_result_has_a_sentence() -> None:
         "used",
         "expired",
         "request_changed",
+        "grant_changed",
     }
     assert reasons == set(TOUCH_RESULT_TEXT)
 
@@ -1894,9 +2015,11 @@ def test_the_claim_checks_pass_a_good_token_and_name_each_failure() -> None:
 
 
 def test_a_sign_in_from_before_the_challenge_is_not_a_touch() -> None:
-    """The times are compared in whole seconds, as the token carries them. No leeway."""
+    """The times are compared in whole seconds, with one second of clock leeway (#6216)."""
     created = int(_CREATED.timestamp())
-    assert _check(auth_time=created - 1) == "auth_time_before_challenge"
+    assert TOUCH_CLOCK_LEEWAY_SECONDS == 1
+    assert _check(auth_time=created - 2) == "auth_time_before_challenge"
+    assert _check(auth_time=created - 1) == TOUCH_OK
     assert _check(auth_time=created) == TOUCH_OK
     assert _check(auth_time=created + 1) == TOUCH_OK
     assert _check(auth_time=created - 30) == "auth_time_before_challenge"
@@ -1915,13 +2038,16 @@ def test_a_challenge_made_late_in_a_second_takes_a_sign_in_of_that_second() -> N
 
 @pytest.mark.parametrize(
     ("seconds", "result"),
-    [(-1, "auth_time_before_challenge"), (0, "ok"), (1, "ok")],
-    ids=["one-second-before", "the-same-second", "one-second-after"],
+    [(-2, "auth_time_before_challenge"), (-1, "ok"), (0, "ok"), (1, "ok")],
+    ids=["two-seconds-before", "one-second-before", "the-same-second", "one-second-after"],
 )
 def test_the_sign_in_time_of_the_touch_is_recorded_against_the_challenge(
     monkeypatch: pytest.MonkeyPatch, seconds: int, result: str
 ) -> None:
-    """Through the whole way back: a sign-in one second before the challenge is no touch."""
+    """Through the whole way back: a sign-in two seconds before the challenge is no touch.
+
+    One second before is a clock of Keycloak a little behind the clock of MEHO (#6216).
+    """
     touch = _Touch()
     challenge = touch.begin()
     made = int(challenge.created_at.replace(tzinfo=UTC).timestamp())
@@ -1931,13 +2057,14 @@ def test_the_sign_in_time_of_the_touch_is_recorded_against_the_challenge(
     assert touch.recorded() == {"result": result, "challenge_id": str(challenge.id)}
 
 
-@pytest.mark.parametrize("value", ["on", "required", "observ", "1"])
+@pytest.mark.parametrize("value", ["on", "require", "observ", "1"])
 def test_an_unknown_value_of_the_switch_stops_the_start(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     monkeypatch.setenv("APPROVAL_PRESENCE_TOUCH", value)
     get_settings.cache_clear()
-    with pytest.raises(ValueError, match="APPROVAL_PRESENCE_TOUCH must be one of: off, observe"):
+    allowed = "off, observe, required"
+    with pytest.raises(ValueError, match=f"APPROVAL_PRESENCE_TOUCH must be one of: {allowed}"):
         get_settings()
 
 

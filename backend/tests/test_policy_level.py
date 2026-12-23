@@ -352,8 +352,11 @@ def test_no_confirm_result_puts_an_imported_row_below_its_stored_level() -> None
                         replace(facts_of(row), changes_rights=row.changes_rights)
                     )
                     level = level_in_force(row, high_risk=False).level
+                    expected = max(stored, by_table.level, key=_LEVELS.index)
+                    if answers["changes_rights"] is True:
+                        expected = "destructive"
                     assert _LEVELS.index(level) >= _LEVELS.index(stored), (stored, effect, answers)
-                    assert level == max(stored, by_table.level, key=_LEVELS.index)
+                    assert level == expected, (stored, effect, answers)
                     checked += 1
     assert checked == 4 * 3 * 3 * 3 ** len(_STORED_ANSWERS)
 
@@ -534,6 +537,7 @@ def test_on_the_built_in_operations_only_rights_and_credential_writes_move(
             moved.add(table_row["op_id"])
     if not high_risk:
         assert moved == {
+            "addon.set_operations",
             "policy.apply",
             "policy.classify",
             "policy.op_edit",

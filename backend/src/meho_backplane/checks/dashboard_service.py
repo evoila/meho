@@ -73,7 +73,6 @@ from meho_backplane.checks.rollup import (
 from meho_backplane.checks.service import _is_unique_violation
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import CheckDashboard, Sensor, SensorSeverity, SensorStatus
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "CheckDashboardAdminService",
@@ -137,6 +136,10 @@ def _member_state(sensor: Sensor) -> MemberState:
         next_fire_at=sensor.next_fire_at,
         state_since=sensor.state_since,
         paused_after_refused_sign_in=sensor.status_reason == AUTH_PARK_REASON,
+        resumed_after_refused_sign_in=bool(
+            isinstance(sensor.last_evidence, dict)
+            and sensor.last_evidence.get("resumed_after_refused_sign_in")
+        ),
     )
 
 
@@ -159,13 +162,14 @@ def _member_view(
         name=sensor.name,
         connector_id=sensor.connector_id,
         op_id=sensor.op_id,
-        runner_name=sensor.runner_name if get_settings().runner_checks_enabled else None,
+        runner_name=sensor.runner_name,
         raw_state=evaluation.raw_state,
         effective_state=evaluation.effective_state,
         pending=evaluation.pending,
         severity=SensorSeverity(sensor.severity),
         for_seconds=sensor.for_seconds,
         status=SensorStatus(sensor.status),
+        status_reason=sensor.status_reason,
         state_since=sensor.state_since,
         last_value=sensor.last_value,
         last_evidence=sensor.last_evidence,

@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from meho_backplane.op_classes import (
+    declare_card_reads_no_secret_ref,
     declare_credential_check,
     declare_op_classes,
     declare_root_shell,
@@ -33,24 +34,30 @@ declare_op_classes(
         # material (``--token=...``, ``API_KEY=...``) that the scrub misses,
         # and ``.run`` is not a write suffix, so an undeclared class would
         # fall through to ``other`` and ship the command line in full. The
-        # park-time preview echoes the script, the argument byte size and the
-        # ``env`` values the approver must see; never the argument values.
+        # park-time preview echoes the script, the argument words and the
+        # ``env`` values the approver must see; a call with a secret in the
+        # arguments or the ``env`` values is refused before it waits. The
+        # root run is the same, as its own operation.
         "linux.script.run",
+        "linux.script.run_as_root",
     ),
 )
 
 # Every write that runs through the sudo helper (``_sudo.py``) runs a command
 # as root on the host. A run approval never covers these: a person approves
 # each call. ``linux.firewall.show`` also uses the helper, but it is a read
-# with a fixed command and never waits for approval.
+# with a fixed command and never waits for approval. ``linux.script.run`` runs
+# as the SSH login, never as root, so it is not here; its root twin is.
 declare_root_shell(
     (
         "linux.file.write",
         "linux.service.control",
-        "linux.script.run",
+        "linux.script.run_as_root",
         "linux.sysctl.write",
         "linux.firewall.load",
         "linux.firewall.confirm",
+        "linux.packages.upgrade",
+        "linux.power.reboot",
     )
 )
 
@@ -108,3 +115,8 @@ def sysctl_write_can_run_a_program(params: Mapping[str, Any]) -> bool:
 # or run approval covers it. A plain tuning key with a number keeps the
 # rules of linux.sysctl.write.
 declare_credential_check("linux.sysctl.write", sysctl_write_can_run_a_program)
+
+# A call that sets the ref input waits for a person (x-meho-secret-ref). The
+# card hooks of these ops show the ref or read the target, never the named
+# secret, so the card keeps them (meho_backplane.operations.secret_ref).
+declare_card_reads_no_secret_ref(("linux.script.run", "linux.script.run_as_root"))

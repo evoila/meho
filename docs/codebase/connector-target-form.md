@@ -70,7 +70,7 @@ map.
    operation in this start, and the registrar's own definition must give it
    risk level `safe`. Its built-in row must still exist after the retire
    step of the same start. With the test-only registrar snapshot
-   (`test_amortize_typed_op_registrars`), a missing row is allowed. While
+   (the test hook `typed_register.AMORTIZE_REGISTRARS`), a missing row is allowed. While
    the registrars run, `operation_catalog_write`
    collects the risk level each one gives (`collect_code_safety_levels`). A
    call with no input (`{}`) must pass the same parameter check a real call
@@ -108,8 +108,12 @@ caller's tenant. A connector that another tenant imported answers 404.
 
 The route names the test read each class declares in `test_operation`. For a
 class with a test read it also answers `test_operation_run`: whether the
-caller can run that read now, with no wait. MEHO decides this with the same
-steps a real call of the read takes for the same caller, in the same order
+caller can run that read now, with no wait. When the query gives a `target`
+and at least one class has an active test read, the route looks up that
+target once before the loop over classes (`lookup_target` in
+`operations/run_now_check.py`) and passes the result to `run_now` for each
+class. MEHO decides `test_operation_run` with the same steps a real call of
+the read takes for the same caller, in the same order
 (`operations/run_now_check.py`, `run_now`):
 
 1. The call's own target lookup (`_resolve_target_or_error`), when the query
@@ -163,8 +167,8 @@ read, `code` and `reason` are `null`. When not, `code` is one of these, and
 | `cannot_run` | A call is refused for another reason before the policy gate. |
 
 The answer shows no stored value: no risk level text from a row, no override
-reason, no tenant id and no reason string from the gate. The console button
-shows the fixed sentence.
+reason, no tenant id and no reason string from the gate. Callers that show
+the readiness check display the fixed sentence directly.
 
 The answer holds what the classes declare: names,
 labels, help texts, kinds, choices and the declared defaults of target

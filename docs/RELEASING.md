@@ -35,16 +35,23 @@ on tags — a tag always publishes). `cli-release.yml` is **tag-only**: a
 main push never cuts a release. Docs versions are cut **per minor** — a
 patch tag republishes its minor's docs in place.
 
-Only a tag moves the default docs page (`latest`). So the guide a
+Only a tag moves the default docs page (`latest`), and only a final tag
+of the newest release by version number: a patch tag of an older release
+line publishes that line's pages and leaves `latest` alone. So the guide a
 person reads comes from the same commit as the release they install. A
 docs merge on main goes to the version `dev` ("next release (not
 released yet)"), which is never the default. So a guide fix for a
 released version goes public with the next release, or with a patch
-tag. To publish the docs of the newest release again (for example
-after a failed run), run `docs-site.yml` by hand on the tag of the
-newest release only (Actions → docs-site → Run workflow → pick that
-tag). A run on an older tag publishes that tag's pages and moves the
-default page to the older release.
+tag. To publish the docs of any release again by hand (for example an
+older release, or the newest release after a failed run), run
+`docs-site.yml` on **`main`** and pass that tag in the `release_tag`
+input (`vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`; Actions → docs-site → Run
+workflow → branch `main` → `release_tag`). Running on `main` uses
+`main`'s publish script: an older minor's newest patch publishes only
+its own version pages and leaves `latest` and the default page alone;
+the newest tag updates `latest`; an older patch of a minor that already
+has a newer patch is refused so the minor folder (and `latest`) never
+moves backward.
 
 The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until
@@ -74,6 +81,17 @@ reports `meho-vulnerability-scan-vX.Y.Z.json`
 A release is only as trustworthy as the pipeline that built it. Two
 supply-chain controls are baselines, not per-release choices — they hold
 across every cut:
+
+- **Forward-only `:main` image tag.** On `main` pushes, `image.yml`
+  always publishes the commit tag (`:sha-<commit>`), and moves `:main`
+  forward only (`scripts/ci/promote_image_tags.py`): it reads the commit
+  SHA of the current `:main` image from its OCI label
+  `org.opencontainers.image.revision` (without pulling layers) and moves
+  `:main` only when the current commit is a descendant of that commit.
+  An older build that finishes late still publishes `:sha-<commit>` and
+  leaves `:main` on the newer commit. Any consumer that needs an exact
+  commit must pin `:sha-<commit>`, a `v*` release tag, or the image
+  digest (`@sha256:…`).
 
 - **Build → quarantine → scan → promote → deploy by digest, and verify
   the signature.** `image.yml` builds to a quarantine digest, runs the
@@ -655,11 +673,16 @@ How users get the new version is in the
   ledger, and at a GA tag no row may still be undecided:
 
   ```bash
-  grep -cE "^### Security" CHANGELOG.md                                              # headings
-  grep -cE '^\| [0-9]+ \|' docs/security/advisory-ledger.md                          # ledger rows — must be equal
-  grep -cE '^\| [0-9]+ \|.*Owed — decision pending' docs/security/advisory-ledger.md # must be 0 at a GA tag
-  gh api /repos/evoila/meho/security-advisories --jq 'length'                        # published GHSAs — record in the ledger snapshot
+  python3 scripts/release/check_advisory_ledger.py --tag vX.Y.Z   # headings == rows; at a GA tag, zero Owed rows
+  gh api /repos/evoila/meho/security-advisories --jq 'length'     # published GHSAs — record in the ledger snapshot
   ```
+
+  The script fails when a `### Security` heading has no ledger row, when
+  a row is malformed, or when a GA tag (v1.0.0 and later, no `-rc`) still
+  has an "Owed — decision pending" row. CI runs it on every pull request
+  that changes the CHANGELOG or the ledger (`advisory-ledger-check.yml`),
+  and on every `v*` tag push, where `image.yml` runs it before the build,
+  so a GA tag with an Owed row publishes no image.
 
   A heading without a row means a security fix shipped with no
   disclosure decision: add the row (class + disposition) in the
@@ -700,6 +723,42 @@ How users get the new version is in the
 
 - [ ] Pick `vX.Y.Z`.
 
+### 1b. Write the page "plan against build"
+
+The page says whether this build decides calls as the policy plan says.
+Write it before the release-cutting pull request (step 3), and add it to
+that pull request. A release candidate has no such pull request, so it
+gets no page.
+
+Take the merge-queue run of the commit on `main` that you release from.
+When it has no JUnit files (they are kept for 14 days), take the nightly
+run that step 1 accepts for that commit, and use the commit of that run.
+
+```bash
+git fetch origin main --tags
+JUNIT_DIR=$(mktemp -d)
+gh run download <run-id> --repo evoila/meho \
+  --pattern 'python-unit-shard-junit-*' --dir "$JUNIT_DIR"
+uv run --project backend python scripts/release/policy_plan_against_build.py \
+  --version vX.Y.Z --commit <full-sha-of-the-run> --junit-dir "$JUNIT_DIR" \
+  --ci-run https://github.com/evoila/meho/actions/runs/<run-id> \
+  --test-install-record "<one plain line: the record of the run on a test install>"
+echo "exit code: $?"
+```
+
+- **Code 0:** no difference. Commit
+  `docs/releases/vX.Y.Z/policy-plan-against-build.md` with the release.
+- **Code 3:** the page names a cell or an operation that differs from the
+  plan. Commit the page too. The release does not ship until the owner
+  agrees in a comment on the release-cutting pull request.
+- **Any other code:** there is no page. The message says why, for example a
+  missing JUnit file. Fix that and run the script again.
+
+The page is public. The line about the test install names no private
+repository, install or person. The script does not write over the page of a
+released version. `--help` lists the cell test files; a new one is added in
+the script.
+
 ### 2. Roll the CHANGELOG — the load-bearing step
 
 This is the step that keeps getting skipped. Do it in the
@@ -721,7 +780,10 @@ lines. The **Backfill** item below adds the lines for them.
    ```
 
 2. **Backfill** the missing bullets under the right category
-   (Added / Changed / Fixed / Security / Breaking changes). Apply the
+   (Added / Changed / Fixed / Security / Breaking changes). When a
+   release renames or removes an MCP tool, the **Breaking changes** note
+   must include the sentence **"Reconnect your MCP client after the
+   upgrade."** so open MCP sessions refresh their tool list. Apply the
    **connector ship-state rubric** — a connector line must state its
    *exact* state (skeleton / dispatch+catalog / loader-wired /
    production), never the next state up
@@ -1609,7 +1671,12 @@ are left. Each is a follow-up task.
 [ ] 1a. Advisory ledger reconciled: `### Security` headings == ledger rows;
         GHSA count recorded; at a GA tag zero "Owed — decision pending"
         rows (docs/security/advisory-ledger.md; SECURITY.md disclosure steps)
-[ ] 2. CHANGELOG: completeness audited, missing bullets backfilled,
+[ ] 1b. Page "plan against build" written and in the release-cutting PR
+        (scripts/release/policy_plan_against_build.py); a named difference
+        has the owner's word there
+[ ] 2. CHANGELOG: completeness audited, missing bullets backfilled
+       (any renamed or removed MCP tool under Breaking changes includes
+       "Reconnect your MCP client after the upgrade."),
        [Unreleased] rolled to [X.Y.Z] (post-tag work left behind);
        docs-site/reference/whats-new.md section added for [X.Y.Z]
        (publishes with the v* tag — skipping it ships a stale What's new);

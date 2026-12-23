@@ -71,11 +71,12 @@ from meho_backplane.connectors.linux.ops_write import (
     linux_file_write,
     linux_firewall_load,
     linux_script_run,
+    linux_script_run_as_root,
     linux_service_control,
     linux_sysctl_write,
     parse_file_write_output,
 )
-from meho_backplane.operations._preview import _PREVIEW_BUILDERS
+from meho_backplane.operations._preview import _PREVIEW_BUILDERS, has_blast_radius_preview
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer, _detect_collection
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.settings import get_settings
@@ -180,10 +181,14 @@ _EXPECTED_WRITE_OP_IDS: frozenset[str] = frozenset(
         "linux.file.write",
         "linux.service.control",
         "linux.script.run",
+        "linux.script.run_as_root",
         "linux.sysctl.write",
         "linux.firewall.load",
     }
 )
+
+#: The one write op that is destructive: a script run as root (#3551).
+_DESTRUCTIVE_WRITE_OP_IDS: frozenset[str] = frozenset({"linux.script.run_as_root"})
 
 
 def test_write_ops_registration_set() -> None:
@@ -193,11 +198,12 @@ def test_write_ops_registration_set() -> None:
 def test_write_op_tiers() -> None:
     by_id = {op.op_id: op for op in WRITE_OPS}
     for op_id in _EXPECTED_WRITE_OP_IDS:
-        assert by_id[op_id].safety_level == "dangerous", op_id
+        want = "destructive" if op_id in _DESTRUCTIVE_WRITE_OP_IDS else "dangerous"
+        assert by_id[op_id].safety_level == want, op_id
         assert by_id[op_id].requires_approval is True, op_id
-    # No write op is destructive (the destructive-builder gate does not apply).
+    # Only the root script run is destructive; it has a blast-radius preview.
     for op in WRITE_OPS:
-        assert op.safety_level != "destructive", op.op_id
+        assert has_blast_radius_preview(op.op_id) is (op.op_id in _DESTRUCTIVE_WRITE_OP_IDS)
 
 
 def test_write_ops_declare_no_secret_value_param() -> None:
@@ -210,7 +216,8 @@ def test_write_ops_declare_no_secret_value_param() -> None:
 def test_write_ops_schemas_closed_and_have_ssh_note() -> None:
     for op in WRITE_OPS:
         assert op.parameter_schema.get("additionalProperties") is False, op.op_id
-        assert "SSH" in op.llm_instructions["when_to_use"], op.op_id
+        guidance = op.llm_instructions.get("when_to_call") or op.llm_instructions["when_to_use"]
+        assert "SSH" in guidance, op.op_id
 
 
 # ---------------------------------------------------------------------------
@@ -349,10 +356,10 @@ def test_file_write_script_quotes_a_metachar_path() -> None:
 
 def test_service_control_script_shape() -> None:
     script = build_service_control_script("restart", "nginx.service", daemon_reload=True)
-    assert f"systemctl daemon-reload; systemctl restart {shlex.quote('nginx.service')}" in script
+    assert f"systemctl daemon-reload; systemctl restart -- {shlex.quote('nginx.service')}" in script
     no_reload = build_service_control_script("start", "sshd", daemon_reload=False)
     assert "daemon-reload" not in no_reload
-    assert f"systemctl start {shlex.quote('sshd')}" in no_reload
+    assert f"systemctl start -- {shlex.quote('sshd')}" in no_reload
 
 
 def test_bound_service_action_rejects_unknown() -> None:
@@ -570,10 +577,10 @@ async def test_script_run_handler_returns_stdout_lines_stderr_exit() -> None:
         "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
         AsyncMock(return_value=_proc(stdout="line-1\nline-2\n", stderr="warn", exit_status=0)),
     ):
-        result = await linux_script_run(
+        result = await linux_script_run_as_root(
             connector,
             _TARGET,
-            {"script": _SCRIPT_CANARY, "use_sudo": True, "arguments": _ARG_CANARY},
+            {"script": _SCRIPT_CANARY, "arguments": _ARG_CANARY},
         )
     assert result["stdout"] == ["line-1", "line-2"]
     assert result["total"] == 2
@@ -591,9 +598,7 @@ async def test_script_run_without_sudo_uses_run_command_not_sudo() -> None:
     connector._run_command = run_command  # type: ignore[method-assign]
     sudo_mock = AsyncMock()
     with patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo_mock):
-        result = await linux_script_run(
-            connector, _TARGET, {"script": "echo ok", "use_sudo": False}
-        )
+        result = await linux_script_run(connector, _TARGET, {"script": "echo ok"})
     assert result["used_sudo"] is False
     assert result["stdout"] == ["ok"]
     sudo_mock.assert_not_awaited()
@@ -723,7 +728,7 @@ async def test_file_write_preview_echoes_shape_never_content() -> None:
 
 
 @pytest.mark.asyncio
-async def test_script_run_preview_shows_script_and_env_values_never_argument_values() -> None:
+async def test_script_run_preview_shows_script_env_values_and_argument_words() -> None:
     ctx = types.SimpleNamespace(
         params={
             "script": _SCRIPT_CANARY,
@@ -732,7 +737,6 @@ async def test_script_run_preview_shows_script_and_env_values_never_argument_val
             "env": {"MEHO_ENV_NAME": _ENV_VALUE_CANARY},
             "working_directory": "/opt/app",
             "timeout_seconds": 30,
-            "use_sudo": True,
         },
         target=types.SimpleNamespace(name="linux-1"),
         agent_preview=False,
@@ -745,15 +749,16 @@ async def test_script_run_preview_shows_script_and_env_values_never_argument_val
         "script_bytes": len(_SCRIPT_CANARY.encode("utf-8")),
         "script_pages": 1,
         "script_sha256": hashlib.sha256(_SCRIPT_CANARY.encode("utf-8")).hexdigest(),
-        "use_sudo": True,
+        "use_sudo": False,
         "argument_bytes": len(_ARG_CANARY.encode("utf-8")),
+        "argument_count": 2,
+        "arguments": _ARG_CANARY,
         "env_var_names": ["MEHO_ENV_NAME"],
         "env": {"MEHO_ENV_NAME": _ENV_VALUE_CANARY},
         "env_note": ENV_NOTE,
         "working_directory": "/opt/app",
         "timeout_seconds": 30,
     }
-    assert _ARG_CANARY not in repr(preview)
 
 
 # ---------------------------------------------------------------------------
@@ -858,12 +863,12 @@ async def test_preview_credential_class_writes_show_own_plan_with_switch_on(
     )
     assert envelope["status"] == "ok", envelope
     assert envelope["redacted_body"] is None
-    # No secret rides in the envelope. The script body is the one text that
-    # shows: it is the change the approver decides on, and it is not a secret
-    # value (the builder's own rule).
-    for secret in (_CONTENT_CANARY, _ARG_CANARY):
-        assert secret not in str(envelope)
+    # No secret rides in the envelope. The script and its argument words are
+    # the change the approver decides on, and they are not secret values (the
+    # builder's own rule).
+    assert _CONTENT_CANARY not in str(envelope)
     assert (_SCRIPT_CANARY in str(envelope)) == (op_id == "linux.script.run")
+    assert (_ARG_CANARY in str(envelope)) == (op_id == "linux.script.run")
 
 
 @pytest.mark.asyncio
@@ -1040,12 +1045,11 @@ async def test_secret_env_value_reaches_wrapper_env_not_params_or_result() -> No
     )
     params = {
         "script": "echo hi",
-        "use_sudo": True,
         "secret_env": {"APP_DB_CRED": _SECRET_ENV_REF},
     }
     sudo_mock = AsyncMock(return_value=_proc(stdout="hi\n", exit_status=0))
     with patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo_mock):
-        result = await linux_script_run(connector, _TARGET, params)
+        result = await linux_script_run_as_root(connector, _TARGET, params)
     # The wrapper (3rd positional arg) exports the env var and carries the value
     # base64-encoded -- never in the clear.
     wrapper = sudo_mock.await_args.args[2]
@@ -1072,7 +1076,6 @@ async def test_secret_env_resolves_on_non_sudo_path_too() -> None:
             _TARGET,
             {
                 "script": "echo ok",
-                "use_sudo": False,
                 "secret_env": {"APP_DB_CRED": _SECRET_ENV_REF},
             },
         )
@@ -1113,10 +1116,10 @@ async def test_secret_env_resolved_at_execution_reading_the_operator_supplied_pa
         "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
         AsyncMock(return_value=_proc(stdout="", exit_status=0)),
     ):
-        await linux_script_run(
+        await linux_script_run_as_root(
             connector,
             _TARGET,
-            {"script": "x", "use_sudo": True, "secret_env": {"APP_DB_CRED": _SECRET_ENV_REF}},
+            {"script": "x", "secret_env": {"APP_DB_CRED": _SECRET_ENV_REF}},
         )
     resolved_refs = [c.args[0].secret_ref for c in connector._resolve_secret.await_args_list]
     assert _SECRET_ENV_PATH in resolved_refs  # the secret_env path was read at execution
@@ -1134,10 +1137,10 @@ async def test_secret_env_missing_field_fails_closed_no_ssh() -> None:
         patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo_mock),
         pytest.raises(LinuxWriteError) as exc,
     ):
-        await linux_script_run(
+        await linux_script_run_as_root(
             connector,
             _TARGET,
-            {"script": "x", "use_sudo": True, "secret_env": {"APP_DB_CRED": _SECRET_ENV_REF}},
+            {"script": "x", "secret_env": {"APP_DB_CRED": _SECRET_ENV_REF}},
         )
     sudo_mock.assert_not_awaited()
     assert "APP_DB_CRED" in str(exc.value)
@@ -1164,12 +1167,11 @@ async def test_secret_env_forbidden_path_fails_closed_no_ssh() -> None:
         patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo_mock),
         pytest.raises(LinuxWriteError) as exc,
     ):
-        await linux_script_run(
+        await linux_script_run_as_root(
             connector,
             _TARGET,
             {
                 "script": "x",
-                "use_sudo": True,
                 "secret_env": {"APP_DB_CRED": "secret/data/forbidden#cred"},
             },
         )
@@ -1206,12 +1208,11 @@ async def test_secret_env_unreadable_target_secret_names_the_path_no_ssh(
         patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo_mock),
         pytest.raises(LinuxWriteError) as exc,
     ):
-        await linux_script_run(
+        await linux_script_run_as_root(
             connector,
             _TARGET,
             {
                 "script": "x",
-                "use_sudo": True,
                 "secret_env": {"APP_DB_CRED": "secret/app/db#cred"},
             },
         )
@@ -1315,3 +1316,76 @@ async def test_park_custodies_secret_env_mapping_only_never_value(
     # (non-secret) reference mapping so the reviewer sees the credential source.
     assert row.proposed_effect is not None
     assert row.proposed_effect["preview"]["secret_env"] == {"APP_DB_CRED": _SECRET_ENV_REF}
+
+
+@pytest.mark.asyncio
+async def test_file_write_timed_out_check_reports_error_in_dispatch_and_audit(
+    linux_write_registered: None,
+) -> None:
+    """A validate_command timeout raises after rollback so dispatch and audit record an error."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from meho_backplane.connectors.linux.ops_write import _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import AuditLog
+    from meho_backplane.operations import dispatch
+    from meho_backplane.targets.resolver import resolve_target
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+
+    proc = SimpleNamespace(
+        stdout="===MEHO_WRITE_CHECK_TIMED_OUT===\n===MEHO_WRITE_VALIDATE_FAILED===\n",
+        stderr="",
+        exit_status=3,
+    )
+    with (
+        patch(
+            "meho_backplane.connectors.linux.ops_write._resolve_sudo_password",
+            AsyncMock(return_value="made-up-sudo-password"),
+        ),
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=proc),
+        ),
+    ):
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="linux.file.write",
+            target=target,
+            params={
+                "path": "/etc/app/conf.yaml",
+                "content": "port: 8443\n",
+                "validate_command": "sleep 300",
+            },
+            _approved=True,
+        )
+
+    dumped = result.model_dump(mode="json")
+    assert dumped["status"] == "error", dumped
+    assert dumped["extras"]["exception_class"] == "LinuxWriteOwnMessageError"
+    assert dumped["extras"]["exception_message"] == _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    assert "/etc/app/conf.yaml" not in dumped["extras"]["exception_message"]
+    assert "made-up-sudo-password" not in str(dumped)
+
+    async with sessionmaker() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.path == "linux.file.write")
+                    .order_by(AuditLog.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert rows, "expected a committed audit row for timed-out linux.file.write"
+    assert rows[0].payload.get("result_status") == "error", rows[0].payload
+    assert rows[0].status_code >= 400
+    assert "made-up-sudo-password" not in str(rows[0].payload)

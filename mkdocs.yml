@@ -72,6 +72,7 @@ nav:
       - "Form 1: VMware appliance": install/form-1-vmware-appliance.md
       - "Form 2: Linux server": install/form-2-linux-server.md
       - "Form 3: Your Kubernetes": install/form-3-your-kubernetes.md
+      - What you give at install: install/what-you-give.md
       - Install MEHO on VKS by hand: install/form-3-vks.md
       - Install MEHO on OpenShift by hand: install/form-3-openshift.md
       - The setup page and the settings file: install/setup-page.md
@@ -89,6 +90,7 @@ nav:
       - "Keycloak break-glass: get admin access back": install/keycloak-break-glass.md
       - Company login with authentik: install/company-login-authentik.md
       - "OpenBao unseal key: who keeps what": install/openbao-unseal-key.md
+      - Hardening guide for security teams: install/hardening-guide.md
       - Company login:
           - install/login/index.md
           - Local users: install/login/local-users.md
@@ -109,6 +111,7 @@ nav:
       - Troubleshooting auth walls: clients/troubleshooting.md
   - Do real work:
       - guides/index.md
+      - Add your first system in the web console: guides/first-system-in-the-console.md
       - guides/targets-and-secrets.md
       - First VMware call: guides/first-vmware-call.md
       - guides/first-operations.md

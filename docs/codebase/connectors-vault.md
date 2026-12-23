@@ -75,11 +75,12 @@ whitespace / non-string value normalises to "no override"), and
 `auth.vault.vault_client_for_operator(operator, role=…, mount_path=…)`.
 Every KV handler (`ops.py`), auth handler (`ops_auth.py`,
 `ops_auth_write.py`), identity handler (`ops_identity.py`), token handler
-(`ops_token.py`, `ops_token_role.py`) and ACL-policy handler
-(`ops_sys_policy.py`, #3945) opens its client through that one helper, so a
-target naming a role governs its whole KV, auth, identity, token and policy
-dispatch (#4970). The other sys ops still log in through
-`vault_client_for_operator` and ignore the target's role. Role selection
+(`ops_token.py`, `ops_token_role.py`) and sys handler (`ops_sys.py`,
+`ops_sys_bootstrap.py`, `ops_sys_cluster.py`, `ops_sys_policy.py`, #3945)
+opens its client through that one helper, so a target naming a role governs
+its whole KV, auth, identity, token and sys dispatch (#4970). Only
+`vault.sys.health` logs in to nothing: it reads the unauthenticated health
+endpoint. Role selection
 precedence at the login site (`auth.vault._resolve_login_role`) is:
 **per-target override (#3274) → check-runner role (#2757) → per-tenant role
 (#3852) → deployment-global `vault_oidc_role`**.
@@ -256,7 +257,8 @@ target registration) is documented in
     capability. Neither is sudo-protected (Vault's root-protected
     endpoint list does not name them). The autopilot read must run in
     the root namespace. Add this to the policy of MEHO's Vault role
-    (the role the operator JWT logs in to, `VAULT_OIDC_ROLE`):
+    (the role the operator JWT logs in to: the target's `vault_role`,
+    else `VAULT_OIDC_ROLE`):
 
     ```hcl
     path "sys/ha-status" {
@@ -274,7 +276,8 @@ target registration) is documented in
     `data` under an `auth_methods` key.
 
   The five authenticated ops forward the operator JWT via
-  `vault_client_for_operator` and offload the blocking `hvac` call with
+  `vault_client_for_target`, so the target's `extras["vault_role"]` picks
+  the Vault role, and offload the blocking `hvac` call with
   `asyncio.to_thread`.
 
   The ACL-policy ops (`ops_sys_policy.py` — handlers/schemas split out
@@ -337,8 +340,16 @@ target registration) is documented in
   (`method_type` / `backend_type`) plus an optional `description`;
   tunes take only the supplied config knobs (an omitted knob leaves
   Vault's current value untouched). All four forward the operator JWT
-  via `vault_client_for_operator` and offload the sync `hvac` call with
-  `asyncio.to_thread`.
+  via `vault_client_for_target` (the target's role) and offload the sync `hvac` call with
+  `asyncio.to_thread`. All four also register a `permission_preflight` hook
+  (`vault_sys_bootstrap_capability_preflight`, #8070) under the target's
+  Vault role before the request waits for approval: `update` + `sudo` on
+  `sys/auth/<path>` and `sys/auth/<path>/tune` (root-protected in
+  Vault/OpenBao), and `update` on `sys/mounts/<path>` and
+  `sys/mounts/<path>/tune`. Missing capabilities refuse before approval
+  with `write_capability_denied`; if the capability probe itself fails
+  (for example, Vault is unreachable or sealed), the hook is fail-soft
+  (returns `None`) and lets the approval park normally.
 
   **Enable idempotency.** A duplicate `enable` (same type at an
   already-mounted path) is Vault's HTTP 400 "path is already in use".
@@ -398,6 +409,13 @@ target registration) is documented in
   SecretID accessor and its TTL, never the SecretID. When the write
   fails, MEHO destroys the new SecretID by its accessor
   (`destroy_secret_id_accessor`), and the error says whether that worked.
+  The approval card (a preview builder in the same module) shows the role,
+  the AppRole mount, the `cidr_list` / `token_bound_cidrs` and `metadata`
+  the call sets, and the KV place, with the same defaults and mount
+  cleanup the handler uses. The whole card goes through the shared params
+  redaction, so values under secret-looking keys and secret-looking values
+  such as bearer tokens are hidden in every field. It reads no
+  Vault and holds no SecretID.
   The broadcast is aggregate-only. `delete` / `approle.write` carry no secret and
   classify plain `write` off their suffix. Registered from its own
   module via the `register_vault_auth_write_operations()` call at the end
@@ -509,10 +527,11 @@ target registration) is documented in
     `provider_config` (which can hold a provider key) are never
     returned, and a field a later Vault adds is dropped until it is
     reviewed and added to that list.
-  - `role.list` turns Vault's `404` into `{"keys": []}`. Vault answers
-    `404` both for a mount with no roles and for a path with no JWT/OIDC
-    method, so the guidance points to `vault.sys.auth.list` when the
-    list is empty. `role.read` and `config.read` let the `404` surface
+  - `role.list` turns Vault's empty-list `404` into `{"keys": []}`.
+    Vault answers `404` both for a mount with no roles and for a path
+    with no JWT/OIDC method; only the first is empty (see "Empty folder"
+    below), the second fails with `InvalidPath`, and the guidance points
+    to `vault.sys.auth.list`. `role.read` and `config.read` let the `404` surface
     as a `connector_error` with `exception_class="InvalidPath"`.
   - The write has a park-time permission preflight (see below) on
     `auth/<mount>/role/<name>`.
@@ -596,12 +615,17 @@ target registration) is documented in
   before Vault is asked and before it can wait for approval, and the
   handler refuses too. The refusal names `vault.token.create_and_store`
   (an orphan token, written to a Vault KV path or a Kubernetes Secret,
-  answered with the place). The op classifies `credential_mint`. `revoke_accessor` is
-  **surgical** — it revokes exactly one token by accessor; there is
+  answered with the place). The op classifies `credential_mint`. `revoke_accessor`
+  revokes the token that the accessor points to and every child token made under
+  it (Vault `POST /v1/auth/token/revoke-accessor`; orphan tokens have no parent
+  so they stay valid); there is
   intentionally **no bulk-revoke op** (the vault skill's loudest
   Don't-rule). Token accessors are non-secret reference handles, so they
   are not redacted (`revoke_accessor` / `lookup_accessor` param /
-  `list_accessors` response classify `other`).
+  `list_accessors` response classify `other`). A revoked token cannot
+  come back, so `revoke_accessor` declares that a person approves each
+  call (`declare_per_call_approval` in `ops_token.py`): no standing grant
+  and no run approval covers it.
 
   `lookup_accessor` (#2844, Initiative #2833) reads one token's metadata
   by its accessor (Vault's `POST /v1/auth/token/lookup-accessor`) —
@@ -913,13 +937,21 @@ needed its own `vault.kv.delete` call and its own approval.
   `k8s.secret.compare_to_ref` (a Kubernetes Secret key against one Vault
   copy; see `connectors-kubernetes.md`).
 
-**Empty folder (`vault.kv.list`, #5231).** Vault answers a LIST on an
-empty or missing folder with a `404`, which hvac raises as
-`InvalidPath`. Like `vault.identity.list`, `vault.token.list_accessors`
-and `vault.token.role.list`, `vault.kv.list` turns that `404` into
-`{"keys": []}` with `status: ok`, so an agent can tell "the folder is
-empty" from "something broke". A permission denial (`Forbidden`) is
-still an error.
+**Empty folder vs missing mount (every Vault list op).** Vault answers a
+LIST that finds nothing with `404` and the body `{"errors": []}`. A LIST
+on a mount that does not exist is a `404` too, but the body names the
+error (`no handler for route ...`). hvac raises both as `InvalidPath`.
+`list_answer.list_or_empty` returns `[]` only for the empty answer; any
+other `404` (missing mount, wrong path, a body that is no JSON) raises a
+new `InvalidPath` with a fixed text and no part of the body, so a typo in
+the mount is never "0 secrets". A `200` answer without a `data.keys` list
+of names raises `VaultListAnswerError`. `Forbidden`, `5xx` and timeouts
+are raised unchanged. Used by `vault.kv.list` (also `recursive`, and the
+walk of `vault.kv.folder.delete`), `vault.auth.jwt.role.list`,
+`vault.token.role.list`, `vault.token.list_accessors`,
+`vault.identity.list` and `vault.identity.oidc.role.list` / `key.list`.
+`ops_auth._extract_keys` (userpass and approle lists) uses the same strict
+`list_keys`.
 
 **Permanent delete (`vault.kv.metadata.delete`, #3424).** `kv.delete` is a
 soft delete: Vault keeps the data and an undelete brings it back.

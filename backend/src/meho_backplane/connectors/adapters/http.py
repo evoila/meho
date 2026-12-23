@@ -26,7 +26,13 @@ alone would collide two same-named targets in different tenants — target
 names are unique only per ``(tenant_id, name)`` — and since each pooled
 client is host-bound via ``base_url``, the collision would route one
 tenant's request to the other tenant's host and leak credentials across
-the tenant boundary (evoila/meho#1682).
+the tenant boundary (evoila/meho#1682). A target keeps one client in use:
+when a change of the target gives it a new pool key (below), the client
+built under the old key is set aside and never handed out again. It closes
+once it has been set aside for ``_SET_ASIDE_CLOSE_S``, no call holds it
+(``_request_json`` and ``_post_json`` hold it from the fetch to the end of
+the answer, login headers included), and it has no request in flight, so a
+call that still uses it is never cut off.
 
 **Cert-bundle / TLS-trust support:** httpx honours ``SSL_CERT_FILE``
 natively. The per-target TLS trust has three states, in precedence order:
@@ -91,10 +97,12 @@ import contextlib
 import contextvars
 import functools
 import hashlib
+import math
 import os
 import ssl
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any, ClassVar, cast
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from typing import Any, ClassVar, Final, cast
 
 import anyio
 import httpx
@@ -110,7 +118,12 @@ from meho_backplane.connectors._shared.cache_key import (
     effective_scheme,
     target_cache_key,
 )
+from meho_backplane.connectors._shared.call_headers import request_headers
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
+from meho_backplane.connectors._shared.http_client import (
+    _PRE_SEND_TRANSPORT_ERRORS,
+    _TrackedHttpClient,
+)
 from meho_backplane.connectors._shared.log_host import (
     UNPARSEABLE_ADDRESS,
     UNREADABLE_LOCATION_ERRORS,
@@ -122,6 +135,10 @@ from meho_backplane.connectors._shared.login_mark import (
     in_login_request,
     login_request,
     mark_as_login,
+    mark_operation_sent,
+)
+from meho_backplane.connectors._shared.login_mark import (
+    is_login as _is_login_request,
 )
 from meho_backplane.connectors._shared.pinned_transport import build_port_pinned_async_transport
 from meho_backplane.connectors.base import Connector
@@ -132,6 +149,81 @@ from meho_backplane.targets.ssrf_guard import (
 )
 
 logger = structlog.get_logger(__name__)
+
+_DEFAULT_CONNECT_TIMEOUT_S: Final[float] = 5.0
+_DEFAULT_READ_TIMEOUT_S: Final[float] = 30.0
+_DEFAULT_WRITE_TIMEOUT_S: Final[float] = 30.0
+_DEFAULT_POOL_TIMEOUT_S: Final[float] = 5.0
+
+#: Default HTTP read timeout (seconds) used for background ``--async`` runs
+#: where no synchronous caller is blocked waiting on the HTTP response (#8168).
+#: Connect and pool timeouts stay at 5s so unreachable targets still fail fast.
+DEFAULT_ASYNC_HTTP_READ_TIMEOUT_SECONDS: Final[float] = 120.0
+
+#: Hard upper bound (seconds) for any per-operation or async HTTP read timeout.
+MAX_OP_READ_TIMEOUT_SECONDS: Final[float] = 1800.0
+
+#: Set by :class:`~meho_backplane.operations.operation_run_service.OperationRunService`
+#: while executing a background ``--async`` run so slow vendor reads can outlast
+#: the 30s synchronous default without raising the global client timeout.
+async_operation_read_timeout_var: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "async_operation_read_timeout",
+    default=None,
+)
+
+
+def _clamp_phase(value: float | None, *, default: float, maximum: float) -> float:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    ):
+        return max(1.0, min(float(value), maximum))
+    return default
+
+
+def _normalize_op_timeout(raw: httpx.Timeout) -> httpx.Timeout:
+    """Enforce the shared connect/pool (<=5s) and read/write (<=1800s) bounds on class overrides."""
+    return httpx.Timeout(
+        connect=_clamp_phase(
+            raw.connect, default=_DEFAULT_CONNECT_TIMEOUT_S, maximum=_DEFAULT_CONNECT_TIMEOUT_S
+        ),
+        read=_clamp_phase(
+            raw.read, default=_DEFAULT_READ_TIMEOUT_S, maximum=MAX_OP_READ_TIMEOUT_SECONDS
+        ),
+        write=_clamp_phase(
+            raw.write, default=_DEFAULT_WRITE_TIMEOUT_S, maximum=MAX_OP_READ_TIMEOUT_SECONDS
+        ),
+        pool=_clamp_phase(
+            raw.pool, default=_DEFAULT_POOL_TIMEOUT_S, maximum=_DEFAULT_POOL_TIMEOUT_S
+        ),
+    )
+
+
+def _read_timeout(seconds: float) -> httpx.Timeout:
+    """Build an ``httpx.Timeout`` raising only the read phase to *seconds*."""
+    clamped = max(1.0, min(float(seconds), MAX_OP_READ_TIMEOUT_SECONDS))
+    return httpx.Timeout(
+        connect=_DEFAULT_CONNECT_TIMEOUT_S,
+        read=clamped,
+        write=_DEFAULT_WRITE_TIMEOUT_S,
+        pool=_DEFAULT_POOL_TIMEOUT_S,
+    )
+
+
+def _effective_request_timeout(timeout: Any) -> Any:
+    """Resolve per-request timeout: explicit override > async run read timeout > client default."""
+    if timeout is not httpx.USE_CLIENT_DEFAULT:
+        return timeout
+    async_read = async_operation_read_timeout_var.get()
+    if (
+        isinstance(async_read, (int, float))
+        and math.isfinite(async_read)
+        and async_read > _DEFAULT_READ_TIMEOUT_S
+    ):
+        return _read_timeout(async_read)
+    return httpx.USE_CLIENT_DEFAULT
 
 
 class SsrfBlockedError(httpx.ConnectError):
@@ -193,6 +285,11 @@ class ResponseTooLargeError(Exception):
 type Target = Any
 
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+# How long a client set aside after a target change stays open at least.
+# A call that fetched the client just before the change may still be
+# reading its login headers before it sends.
+_SET_ASIDE_CLOSE_S = 300.0
 
 
 def _build_insecure_ssl_context() -> ssl.SSLContext:
@@ -450,12 +547,13 @@ def _reject_stacked_content_codings(codings: list[str]) -> None:
     """Refuse a response that names more than one content coding.
 
     httpx decodes every layer of one wire chunk in a single step, before the
-    decoded-size check can run, so MEHO accepts at most one coding.
+    decoded-size check can run, so MEHO accepts at most one coding. The
+    message gives only the count: the coding names are the vendor's own text,
+    and callers log this message as it is.
     """
     if len(codings) > 1:
         raise ResponseTooLargeError(
-            f"vendor response names {len(codings)} content codings "
-            f"({', '.join(codings)}); MEHO accepts at most one"
+            f"vendor response names {len(codings)} content codings; MEHO accepts at most one"
         )
 
 
@@ -637,6 +735,7 @@ async def _stream_capped_json_response(
     extensions: dict[str, Any] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
     content: bytes | None = None,
+    follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> httpx.Response:
     """Issue the request with a streamed, byte-capped read of the response.
 
@@ -685,42 +784,53 @@ async def _stream_capped_json_response(
     # The check right before the request goes out, also for a client that has
     # no request hook (a connector that builds its own client).
     await check_before_send()
-    async with client.stream(
-        method,
-        path,
-        params=params,
-        json=json,
-        data=data,
-        content=content,
-        headers=headers,
-        extensions=extensions,
-        timeout=timeout,
-    ) as resp:
-        # A HEAD answer has no body: its Content-Length is the size of the
-        # resource (for example a large file), not of anything read here.
-        codings = _content_codings(resp)
-        if method.upper() != "HEAD":
-            _reject_oversize_content_length(resp)
-            _reject_stacked_content_codings(codings)
-        if not isinstance(resp.stream, httpx.AsyncByteStream):
-            raise RuntimeError("an async client returned a sync response stream")
-        resp.stream = _WireCappedStream(resp.stream)
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in resp.aiter_bytes():
-            total += len(chunk)
-            if total > _MAX_RESPONSE_BYTES:
-                raise _body_over_cap_error("decoded bytes")
-            chunks.append(chunk)
-        rebuilt = httpx.Response(
-            status_code=resp.status_code,
-            headers=_rebuilt_headers(resp, codings, total),
-            content=b"".join(chunks),
-            request=resp.request,
-            extensions=resp.extensions,
-        )
-        rebuilt.history = resp.history
-        return rebuilt
+    is_op_request = not (in_login_request() and not _operation_request.get())
+    try:
+        async with client.stream(
+            method,
+            path,
+            params=params,
+            json=json,
+            data=data,
+            content=content,
+            headers=headers,
+            extensions=extensions,
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+        ) as resp:
+            if is_op_request:
+                mark_operation_sent()
+            # A HEAD answer has no body: its Content-Length is the size of the
+            # resource (for example a large file), not of anything read here.
+            codings = _content_codings(resp)
+            if method.upper() != "HEAD":
+                _reject_oversize_content_length(resp)
+                _reject_stacked_content_codings(codings)
+            if not isinstance(resp.stream, httpx.AsyncByteStream):
+                raise RuntimeError("an async client returned a sync response stream")
+            resp.stream = _WireCappedStream(resp.stream)
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > _MAX_RESPONSE_BYTES:
+                    raise _body_over_cap_error("decoded bytes")
+                chunks.append(chunk)
+            rebuilt = httpx.Response(
+                status_code=resp.status_code,
+                headers=_rebuilt_headers(resp, codings, total),
+                content=b"".join(chunks),
+                request=resp.request,
+                extensions=resp.extensions,
+            )
+            rebuilt.history = resp.history
+            return rebuilt
+    except _PRE_SEND_TRANSPORT_ERRORS:
+        raise
+    except httpx.HTTPError:
+        if is_op_request and not isinstance(client, _TrackedHttpClient):
+            mark_operation_sent()
+        raise
 
 
 async def _read_capped_json_response(
@@ -735,6 +845,7 @@ async def _read_capped_json_response(
     extensions: dict[str, Any] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
     content: bytes | None = None,
+    follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> httpx.Response:
     """Issue the request with a streamed, byte-capped read (see the worker).
 
@@ -756,6 +867,7 @@ async def _read_capped_json_response(
             extensions=extensions,
             timeout=timeout,
             content=content,
+            follow_redirects=follow_redirects,
         )
     )
 
@@ -1005,7 +1117,7 @@ def _change_may_be_sent_again(
     )
 
 
-class _SameOriginRedirectClient(httpx.AsyncClient):
+class _SameOriginRedirectClient(_TrackedHttpClient):
     """An ``AsyncClient`` that follows redirects **only within one origin**.
 
     The shared pooled client must not transparently follow ``httpx``'s
@@ -1055,9 +1167,15 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         # (after a time limit, or of a 3xx before the next hop).
         # A streamed answer is closed later by the caller; that close is
         # protected too.
-        response = await _run_stop_safe(
-            lambda: self._send_same_origin(request, stream, auth), discard=_close_answer
-        )
+        # A per-call ``follow_redirects=False`` is stricter than the rule, so
+        # it runs as :func:`follow_no_redirect`; so does any other false
+        # value (``None``, ``0``). A per-call ``True`` stays ignored: it
+        # cannot undo the same-origin rule.
+        asks_no_follow = follow_redirects is not httpx.USE_CLIENT_DEFAULT and not follow_redirects
+        with follow_no_redirect() if asks_no_follow else contextlib.nullcontext():
+            response = await _run_stop_safe(
+                lambda: self._send_same_origin(request, stream, auth), discard=_close_answer
+            )
         if self._is_unfollowed_login_redirect(response):
             await response.aclose()
             # Imported here: the error module imports the login helpers.
@@ -1088,6 +1206,16 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         from meho_backplane.settings import get_settings
 
         return get_settings().redirect_on_change_result
+
+    def _is_login_for_send_tracking(self, request: httpx.Request) -> bool:
+        """Use the per-request login mark set in :meth:`_send_same_origin`.
+
+        ``_send_same_origin`` already resolves ``in_login_request() and not
+        _operation_request.get()`` onto the request before calling
+        ``super().send(...)``, so an explicit operation request nested inside a
+        login block is still recorded as sent.
+        """
+        return _is_login_request(request)
 
     def _build_redirect_request(
         self, request: httpx.Request, response: httpx.Response
@@ -1269,6 +1397,32 @@ def _as_login(method: Callable[..., Awaitable[dict[str, str]]]) -> Any:
     return auth_headers
 
 
+def _has_request_in_flight(client: httpx.AsyncClient) -> bool:
+    """Say whether *client* may have a request that is not finished.
+
+    The connection pool of the client's transport lists each request from
+    its send until its answer is closed. A client whose transport has no
+    such pool (a test double, for example) counts as busy, so it is never
+    closed under a caller.
+    """
+    pool = getattr(getattr(client, "_transport", None), "_pool", None)
+    requests = getattr(pool, "_requests", None)
+    return not isinstance(requests, list) or bool(requests)
+
+
+def _may_close_set_aside(client: httpx.AsyncClient, since: float, now: float) -> bool:
+    """Say whether a client set aside at *since* may close at *now*."""
+    return now - since >= _SET_ASIDE_CLOSE_S and not _has_request_in_flight(client)
+
+
+async def _close_quietly(client: httpx.AsyncClient) -> None:
+    """Close *client*; a failed close is logged, so the next client still closes."""
+    try:
+        await client.aclose()
+    except Exception as exc:
+        logger.warning("http_client_close_failed", error=type(exc).__name__)
+
+
 class HttpConnector(Connector):
     """Abstract HTTP-API connector with retry/timeout/cert-bundle support.
 
@@ -1321,6 +1475,13 @@ class HttpConnector(Connector):
         # port, evoila/meho#2873) from being served the stale client built
         # under the old material.
         self._clients: dict[tuple[str, ...], httpx.AsyncClient] = {}
+        # Clients set aside after a target change, with the time they were
+        # set aside. None is handed out again; :meth:`_http_client` closes
+        # each one when it may (see :func:`_may_close_set_aside`).
+        self._set_aside: list[tuple[httpx.AsyncClient, float]] = []
+        # Per client: the number of calls that hold it now
+        # (:meth:`_lease_http_client`). A held client is never closed.
+        self._in_use: dict[httpx.AsyncClient, int] = {}
         self._lock = asyncio.Lock()
 
     def extra_cache_dimensions(self, target: Target) -> tuple[object, ...]:
@@ -1415,11 +1576,53 @@ class HttpConnector(Connector):
             await assert_public_destination_async(str(target.host), self._dial_port(target))
         except TargetDestinationBlockedError as exc:
             raise SsrfBlockedError(str(exc), refusal=exc) from exc
+        # Close the set-aside clients that may close first, then pick the
+        # client. From the pick to the return there is no wait, so a call
+        # that holds the client (:meth:`_lease_http_client`) holds it
+        # before any other call can close it.
+        async with self._lock:
+            now = time.monotonic()
+            closing = [
+                old
+                for old, since in self._set_aside
+                if not self._in_use.get(old) and _may_close_set_aside(old, since, now)
+            ]
+            self._set_aside = [entry for entry in self._set_aside if entry[0] not in closing]
+        for old in closing:
+            await _close_quietly(old)
         cache_key = self._client_cache_key(target)
         async with self._lock:
-            if cache_key not in self._clients:
-                self._clients[cache_key] = self._build_http_client(target)
-            return self._clients[cache_key]
+            client = self._clients.get(cache_key)
+            if client is None:
+                # Built before anything leaves the pool: a build that fails
+                # (a bad CA pin, for example) changes nothing.
+                client = self._clients[cache_key] = self._build_http_client(target)
+                # A new key for a known target means its TLS trust or URL
+                # changed. The client built under the old values is set
+                # aside, not closed: a call may still be using it.
+                now = time.monotonic()
+                for key in [k for k in self._clients if k[:2] == cache_key[:2] and k != cache_key]:
+                    self._set_aside.append((self._clients.pop(key), now))
+        return client
+
+    @contextlib.asynccontextmanager
+    async def _lease_http_client(self, target: Target) -> AsyncIterator[httpx.AsyncClient]:
+        """Hold the pooled client of *target* for one call.
+
+        While held, the client is not closed, also when it was set aside
+        for longer than ``_SET_ASIDE_CLOSE_S`` (a slow login, for example).
+        It goes through :meth:`_http_client`, so a subclass override (the
+        Harbor cookie reset) still runs. Such an override must not wait
+        after the base method returns: the hold starts right after it.
+        """
+        client = await self._http_client(target)
+        self._in_use[client] = self._in_use.get(client, 0) + 1
+        try:
+            yield client
+        finally:
+            self._in_use[client] -= 1
+            if not self._in_use[client]:
+                del self._in_use[client]
 
     def _build_http_client(self, target: Target) -> httpx.AsyncClient:
         """Construct a new pinned-transport client for *target* (no SSRF pre-check).
@@ -1534,6 +1737,29 @@ class HttpConnector(Connector):
         except TargetDestinationBlockedError as exc:
             raise SsrfBlockedError(str(exc), refusal=exc) from exc
         return self._build_http_client(target)
+
+    #: Optional per-operation timeout overrides keyed by ``op_id`` for known
+    #: slow ingested calls (#8168). Keeps the 30s default for ordinary calls.
+    op_timeouts: ClassVar[Mapping[str, httpx.Timeout]] = {}
+
+    def op_timeout(self, op_id: str) -> httpx.Timeout | None:
+        """Return a per-operation :class:`httpx.Timeout` for *op_id*, or ``None``.
+
+        Checks ``self.op_timeouts`` first, then a declarative
+        ``profile.op_read_timeouts`` map when present on a profiled connector.
+        Returns ``None`` to keep the pooled client's 30s default (or the
+        background-run read timeout when executing under ``--async``).
+        """
+        explicit = self.op_timeouts.get(op_id)
+        if explicit is not None:
+            return _normalize_op_timeout(explicit)
+        profile = getattr(self, "profile", None)
+        profile_timeouts = getattr(profile, "op_read_timeouts", None)
+        if isinstance(profile_timeouts, Mapping):
+            seconds = profile_timeouts.get(op_id)
+            if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds > 0:
+                return _read_timeout(float(seconds))
+        return None
 
     async def mount_op_path(self, target: Target, path: str, operator: Operator) -> str:
         """Map an ingested-descriptor *path* onto the wire path for *target*.
@@ -1675,6 +1901,7 @@ class HttpConnector(Connector):
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> dict[str, Any]:
         """Retryable JSON request. Only idempotent verbs (GET, HEAD, OPTIONS).
 
@@ -1684,8 +1911,11 @@ class HttpConnector(Connector):
         ``_post_json`` or call the httpx client directly. ``operator`` is
         forwarded to :meth:`auth_headers` so the connector can resolve
         credentials under the operator's identity. ``extra_headers`` are
-        merged onto the connector-supplied :meth:`auth_headers` (e.g.
-        header-located op params; per-call values win on a key clash).
+        added to the connector-supplied :meth:`auth_headers` by
+        :func:`request_headers`: connector code's own headers (a session
+        token, an ``Accept`` version) win on a clash, while the caller's
+        header params (:class:`CallHeaders`) raise :exc:`ValueError` on a
+        reserved header or a clash with an auth header.
 
         A ``204 No Content`` — or any empty-body — response returns ``{}``
         instead of raising from the JSON parse (#3082); see
@@ -1697,51 +1927,102 @@ class HttpConnector(Connector):
                 f"_request_json only accepts idempotent methods "
                 f"{sorted(_IDEMPOTENT_METHODS)}; got {method!r}"
             )
-        client = await self._http_client(target)
-        headers = await self.auth_headers(target, operator)
-        if extra_headers:
-            headers = {**headers, **extra_headers}
-        # Flight-recorder vendor-call span (#3214). ``span_start`` is a single
-        # contextvar read that returns ``None`` when capture is off, so an
-        # un-recorded dispatch pays nothing; ``record_vendor_call`` is
-        # best-effort (F7) and redacts headers/bodies at capture (#3213). The
-        # span is recorded before ``raise_for_status`` so a vendor 4xx/5xx is
-        # captured too. A transport fault (timeout, refused connection) has no
-        # response, so it records an error span and re-raises (#3408). Each
-        # retry attempt is its own vendor call and gets its own span.
-        with flight_recorder_capture.request_body_values(json, path):
-            _fr_start = flight_recorder_capture.span_start()
-            trace_hops = _operation_request.set(True)
-            try:
-                resp = await _read_capped_json_response(
-                    client,
-                    method,
-                    path,
-                    params=params,
-                    json=json,
-                    headers=headers,
-                    extensions=self._request_extensions(target),
+        async with self._lease_http_client(target) as client:
+            headers = request_headers(await self.auth_headers(target, operator), extra_headers)
+            # Flight-recorder vendor-call span (#3214). ``span_start`` is a single
+            # contextvar read that returns ``None`` when capture is off, so an
+            # un-recorded dispatch pays nothing; ``record_vendor_call`` is
+            # best-effort (F7) and redacts headers/bodies at capture (#3213). The
+            # span is recorded before ``raise_for_status`` so a vendor 4xx/5xx is
+            # captured too. A transport fault (timeout, refused connection) has no
+            # response, so it records an error span and re-raises (#3408). Each
+            # retry attempt is its own vendor call and gets its own span.
+            with flight_recorder_capture.request_body_values(json, path):
+                _fr_start = flight_recorder_capture.span_start()
+                trace_hops = _operation_request.set(True)
+                try:
+                    resp = await _read_capped_json_response(
+                        client,
+                        method,
+                        path,
+                        params=params,
+                        json=json,
+                        headers=headers,
+                        extensions=self._request_extensions(target),
+                        timeout=_effective_request_timeout(timeout),
+                    )
+                except httpx.TransportError as exc:
+                    flight_recorder_capture.record_vendor_call_error(
+                        _fr_start, method=_failed_method(exc, method), exc=exc
+                    )
+                    raise
+                finally:
+                    _operation_request.reset(trace_hops)
+                # After a followed redirect the last request can have another method
+                # (an OPTIONS answered with a 303 is followed by a GET).
+                flight_recorder_capture.record_vendor_call(
+                    _fr_start,
+                    method=resp.request.method,
+                    request_headers=headers,
+                    response=resp,
+                    request_body=json if resp.request.method == method else None,
+                    request_content_type="application/json" if json is not None else None,
+                    response_body=self._trace_response_body(_fr_start, resp),
                 )
-            except httpx.TransportError as exc:
-                flight_recorder_capture.record_vendor_call_error(
-                    _fr_start, method=_failed_method(exc, method), exc=exc
-                )
-                raise
-            finally:
-                _operation_request.reset(trace_hops)
-            # After a followed redirect the last request can have another method
-            # (an OPTIONS answered with a 303 is followed by a GET).
-            flight_recorder_capture.record_vendor_call(
-                _fr_start,
-                method=resp.request.method,
-                request_headers=headers,
-                response=resp,
-                request_body=json if resp.request.method == method else None,
-                request_content_type="application/json" if json is not None else None,
-                response_body=self._trace_response_body(_fr_start, resp),
-            )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
+
+    async def _single_get_json_no_redirect(
+        self,
+        target: Target,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        not_found_ok: bool = False,
+    ) -> Any:
+        """Send strictly one GET request (no retries, no redirect following) and parse JSON.
+
+        Used by post-redirect read-back hooks so a single read-back can never
+        issue multiple HTTP requests via retries, reauth loops, or redirects.
+        Returns ``None`` only when *not_found_ok* is ``True`` and the target
+        answers HTTP 404.
+        """
+        async with self._lease_http_client(target) as client:
+            headers = request_headers(await self.auth_headers(target, operator), None)
+            with flight_recorder_capture.request_body_values(None, path):
+                _fr_start = flight_recorder_capture.span_start()
+                trace_hops = _operation_request.set(True)
+                try:
+                    resp = await _read_capped_json_response(
+                        client,
+                        "GET",
+                        path,
+                        params=params,
+                        headers=headers,
+                        extensions=self._request_extensions(target),
+                        follow_redirects=False,
+                    )
+                except httpx.TransportError as exc:
+                    flight_recorder_capture.record_vendor_call_error(
+                        _fr_start, method=_failed_method(exc, "GET"), exc=exc
+                    )
+                    raise
+                finally:
+                    _operation_request.reset(trace_hops)
+                flight_recorder_capture.record_vendor_call(
+                    _fr_start,
+                    method=resp.request.method,
+                    request_headers=headers,
+                    response=resp,
+                    request_body=None,
+                    request_content_type=None,
+                    response_body=self._trace_response_body(_fr_start, resp),
+                )
+        if resp.status_code == 404 and not_found_ok:
+            return None
+        resp.raise_for_status()
+        return resp.json()
 
     async def _get_json(
         self,
@@ -1791,22 +2072,22 @@ class HttpConnector(Connector):
         serialises a form-encoded body (``application/x-www-form-urlencoded``
         -- the shape OAuth2 token grants and session-login POSTs require).
 
-        ``extra_headers`` are merged onto the connector-supplied
-        :meth:`auth_headers` (header-located op params; the per-call values
-        win on a key clash). Retry on non-idempotent verbs is the caller's
-        responsibility -- this seam deliberately stays outside the
+        ``extra_headers`` are added to the connector-supplied
+        :meth:`auth_headers` the same way as in :meth:`_request_json`
+        (:func:`request_headers`). Retry on non-idempotent verbs is the
+        caller's responsibility -- this seam deliberately stays outside the
         :meth:`_request_json` tenacity wrapper.
 
         ``timeout`` overrides the pooled client's default timeout for this
-        one request only. It defaults to :data:`httpx.USE_CLIENT_DEFAULT`,
-        so every caller that omits it keeps the connector's 30s client
-        default byte-identically (httpx merges the sentinel to the client
-        timeout in ``build_request``). A caller passes an explicit
-        :class:`httpx.Timeout` only for a *synchronous* long-running POST
-        whose body transfer legitimately outlasts 30s -- the vCenter
-        library-item deploys, whose connection is held open for the whole
-        multi-GB disk copy (#3076). The global client default is left
-        untouched so ordinary reads/writes still fail fast on a dead target.
+        one request only. Precedence is: explicit per-request / per-operation
+        ``timeout`` -> background ``--async`` HTTP read inactivity timeout
+        (120 s when ``async_operation_read_timeout_var`` is set) -> the
+        pooled client's 30 s default (connect/pool stay at 5 s). A caller
+        passes an explicit :class:`httpx.Timeout` only for a *synchronous*
+        long-running request whose body transfer legitimately outlasts 30s
+        -- such as vCenter library-item deploys (#3076) or declared slow
+        ingested calls (#8168). The global client default is left untouched
+        so ordinary synchronous calls still fail fast on a dead target.
 
         A ``204 No Content`` — or any empty-body — response returns ``{}``
         instead of raising from the JSON parse (#3082): vCenter power
@@ -1822,45 +2103,45 @@ class HttpConnector(Connector):
             )
         if json is not None and data is not None:
             raise ValueError("_post_json accepts json= or data=, not both")
-        client = await self._http_client(target)
-        headers = await self.auth_headers(target, operator)
-        if extra_headers:
-            headers = {**headers, **extra_headers}
-        # Flight-recorder vendor-call span (#3214) -- see ``_request_json``.
-        # The request body is whichever of ``json`` / ``data`` was sent, with
-        # its matching content-type; a hard-excluded (login / token / DELETE)
-        # op has its body dropped by the redaction engine's family rules.
-        with flight_recorder_capture.request_body_values(json if json is not None else data, path):
-            _fr_start = flight_recorder_capture.span_start()
-            trace_hops = _operation_request.set(True)
-            try:
-                resp = await _read_capped_json_response(
-                    client,
-                    verb,
-                    path,
-                    params=params,
-                    json=json,
-                    data=data,
-                    headers=headers,
-                    extensions=self._request_extensions(target),
-                    timeout=timeout,
+        async with self._lease_http_client(target) as client:
+            headers = request_headers(await self.auth_headers(target, operator), extra_headers)
+            # Flight-recorder vendor-call span (#3214) -- see ``_request_json``.
+            # The request body is whichever of ``json`` / ``data`` was sent, with
+            # its matching content-type; a hard-excluded (login / token / DELETE)
+            # op has its body dropped by the redaction engine's family rules.
+            with flight_recorder_capture.request_body_values(
+                json if json is not None else data, path
+            ):
+                _fr_start = flight_recorder_capture.span_start()
+                trace_hops = _operation_request.set(True)
+                try:
+                    resp = await _read_capped_json_response(
+                        client,
+                        verb,
+                        path,
+                        params=params,
+                        json=json,
+                        data=data,
+                        headers=headers,
+                        extensions=self._request_extensions(target),
+                        timeout=_effective_request_timeout(timeout),
+                    )
+                except httpx.TransportError as exc:
+                    flight_recorder_capture.record_vendor_call_error(
+                        _fr_start, method=_failed_method(exc, verb), exc=exc
+                    )
+                    raise
+                finally:
+                    _operation_request.reset(trace_hops)
+                flight_recorder_capture.record_vendor_call(
+                    _fr_start,
+                    method=resp.request.method,
+                    request_headers=headers,
+                    response=resp,
+                    request_body=json if json is not None else data,
+                    request_content_type=_post_body_content_type(json, data),
+                    response_body=self._trace_response_body(_fr_start, resp),
                 )
-            except httpx.TransportError as exc:
-                flight_recorder_capture.record_vendor_call_error(
-                    _fr_start, method=_failed_method(exc, verb), exc=exc
-                )
-                raise
-            finally:
-                _operation_request.reset(trace_hops)
-            flight_recorder_capture.record_vendor_call(
-                _fr_start,
-                method=resp.request.method,
-                request_headers=headers,
-                response=resp,
-                request_body=json if json is not None else data,
-                request_content_type=_post_body_content_type(json, data),
-                response_body=self._trace_response_body(_fr_start, resp),
-            )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
 
@@ -1875,6 +2156,7 @@ class HttpConnector(Connector):
         data: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         extensions: dict[str, Any] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
         """Send one operation request through *client* and put it into the trace.
 
@@ -1883,14 +2165,18 @@ class HttpConnector(Connector):
         was sent, with its own method: each followed redirect and the last
         answer. Call it only for the operation's own request, never for a
         login, so login traffic stays out of the trace. The answer is
-        returned as it is; the caller checks its status.
+        returned as it is; the caller checks its status. The body is read
+        with the same byte cap and the same one-coding rule as
+        :meth:`_post_json`, so an answer over the cap raises
+        :exc:`ResponseTooLargeError` before it is all in memory.
         """
         body = json if json is not None else data
         with flight_recorder_capture.request_body_values(body, path):
             _fr_start = flight_recorder_capture.span_start()
             trace_hops = _operation_request.set(True)
             try:
-                resp = await client.request(
+                resp = await _read_capped_json_response(
+                    client,
                     method,
                     path,
                     json=json,
@@ -1898,6 +2184,7 @@ class HttpConnector(Connector):
                     params=params,
                     headers=headers,
                     extensions=extensions,
+                    timeout=_effective_request_timeout(timeout),
                 )
             except httpx.TransportError as exc:
                 flight_recorder_capture.record_vendor_call_error(
@@ -1918,8 +2205,10 @@ class HttpConnector(Connector):
         return resp
 
     async def aclose(self) -> None:
-        """Close all pooled clients. Called by lifespan or per-target cleanup."""
+        """Close all pooled and set-aside clients. Called by lifespan or per-target cleanup."""
         async with self._lock:
-            for client in self._clients.values():
-                await client.aclose()
+            clients = [*self._clients.values(), *(old for old, _ in self._set_aside)]
             self._clients.clear()
+            self._set_aside.clear()
+        for client in clients:
+            await _close_quietly(client)

@@ -78,7 +78,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 
 import structlog
 from pydantic import SecretStr
@@ -111,6 +111,7 @@ __all__ = [
     "INGEST_AUDIT_METHOD",
     "INGEST_AUDIT_PATH",
     "INGEST_OPERATOR_SUB",
+    "MAX_JSON_DEPTH",
     "IngestOutcome",
     "IngestPayloadError",
     "IngestVaultError",
@@ -269,22 +270,57 @@ def _dedupe_key(source: ResolvedSource, signed_message: bytes) -> str:
     return f"{source.id}:{hashlib.sha256(signed_message).hexdigest()}"
 
 
+#: Maximum container nesting depth accepted in a webhook JSON body.
+#: Stops hostile nesting (e.g. a 25 KB ``[[[...]]]``) from slipping past
+#: Python's implementation-dependent C-stack recursion ceiling and expanding
+#: quadratically when rendered downstream.
+MAX_JSON_DEPTH: Final[int] = 64
+
+
+def _exceeds_max_depth(value: object, max_depth: int) -> bool:
+    """Return True when dicts/lists in *value* nest deeper than *max_depth*.
+
+    Uses an explicit stack rather than recursion so an already-parsed deep
+    structure never triggers ``RecursionError``.
+    """
+    if not isinstance(value, (dict, list)):
+        return False
+    stack: list[tuple[object, int]] = [(value, 1)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            return True
+        if isinstance(current, dict):
+            for child in current.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, depth + 1))
+        elif isinstance(current, list):
+            for child in current:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, depth + 1))
+    return False
+
+
 def _parse_json_or_fail(raw_body: bytes) -> object:
     """Parse the raw body as JSON (normalise-lite). Raise on unparseable input.
 
     ``json.loads`` raises ``RecursionError`` -- not ``JSONDecodeError`` -- on a
-    deeply-nested body that still fits under the 256 KiB cap (e.g. a 120 KB
-    ``[[[...]]]``). It is caught here alongside the malformed-JSON errors so a
-    hostile-nesting body fails closed as a clean 400, never a 500.
+    very deeply-nested body, and on Python 3.14 can still parse thousands of
+    nested containers before hitting the C-stack ceiling. Both that
+    ``RecursionError`` and any container nesting past :data:`MAX_JSON_DEPTH`
+    fail closed as :class:`IngestPayloadError` (HTTP 400, never 500 or OOM).
 
     Runs only after auth + rate-limit have passed, so an unauthenticated
     sender never learns whether its body parsed -- the pre-parse failure it
     could otherwise distinguish is behind the uniform auth wall.
     """
     try:
-        return json.loads(raw_body)
+        parsed = json.loads(raw_body)
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise IngestPayloadError(f"body is not valid JSON: {type(exc).__name__}") from exc
+    if _exceeds_max_depth(parsed, MAX_JSON_DEPTH):
+        raise IngestPayloadError(f"body is nested deeper than {MAX_JSON_DEPTH} levels")
+    return parsed
 
 
 def _normalise(
@@ -335,6 +371,7 @@ def _build_audit_row(
     return AuditLog(
         id=audit_id,
         event_class=AuditEventClass.OPERATION_EXECUTION,
+        audit_query=False,
         occurred_at=now,
         operator_sub=INGEST_OPERATOR_SUB,
         tenant_id=source.tenant_id,

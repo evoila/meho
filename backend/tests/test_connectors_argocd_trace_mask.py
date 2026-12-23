@@ -16,6 +16,7 @@ Two layers are pinned here:
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import uuid
@@ -302,6 +303,132 @@ def test_the_trace_hook_withholds_a_body_the_mask_cannot_walk(
     assert _MADE_UP_HELM_VALUE not in json.dumps(redaction.response_body)
 
 
+#: A made-up client private key, as base64 text the way Argo CD sends it: no
+#: PEM header, and a field name the shared filter does not see as secret.
+_MADE_UP_CLUSTER_KEY = base64.b64encode(b"zz-made-up-cluster-key-88").decode()
+_MADE_UP_REPO_KEY = base64.b64encode(b"zz-made-up-repo-key-99").decode()
+_MADE_UP_BEARER = "zz-made-up-cluster-bearer-10"
+
+_CLUSTER_LIST: dict[str, Any] = {
+    "metadata": {},
+    "items": [
+        {
+            "server": "https://kubernetes.example.test:6443",
+            "name": "prod",
+            "config": {
+                "bearerToken": _MADE_UP_BEARER,
+                "tlsClientConfig": {
+                    "insecure": False,
+                    "certData": "Y2VydC1pcy1wdWJsaWM=",
+                    "keyData": _MADE_UP_CLUSTER_KEY,
+                },
+            },
+            "connectionState": {"status": "Successful"},
+        }
+    ],
+}
+
+_REPO_LIST: dict[str, Any] = {
+    "metadata": {},
+    "items": [
+        {
+            "repo": "https://git.example.test/team/apps.git",
+            "type": "git",
+            "tlsClientCertData": "Y2VydC1pcy1wdWJsaWM=",
+            "tlsClientCertKey": _MADE_UP_REPO_KEY,
+        }
+    ],
+}
+
+
+def test_the_trace_hook_masks_a_cluster_client_key_and_keeps_the_rest() -> None:
+    recorded = _hook(copy.deepcopy(_CLUSTER_LIST))
+
+    assert _MADE_UP_CLUSTER_KEY not in json.dumps(recorded)
+    tls = recorded["items"][0]["config"]["tlsClientConfig"]
+    assert tls == {"insecure": False, "certData": "Y2VydC1pcy1wdWJsaWM=", "keyData": LEFT_OUT}
+    assert recorded["items"][0]["name"] == "prod"
+    assert recorded["items"][0]["connectionState"] == {"status": "Successful"}
+
+
+def test_the_trace_hook_masks_a_repository_client_key() -> None:
+    recorded = _hook(copy.deepcopy(_REPO_LIST))
+
+    assert _MADE_UP_REPO_KEY not in json.dumps(recorded)
+    assert recorded["items"][0]["tlsClientCertKey"] == LEFT_OUT
+    assert recorded["items"][0]["tlsClientCertData"] == "Y2VydC1pcy1wdWJsaWM="
+    assert recorded["items"][0]["repo"] == "https://git.example.test/team/apps.git"
+
+
+@pytest.mark.parametrize(
+    "tls_client_config",
+    [
+        None,
+        "not-an-object",
+        [],
+        {},
+        {"keyData": None},
+        {"keyData": {"nested": _MADE_UP_CLUSTER_KEY}},
+        [{"keyData": _MADE_UP_CLUSTER_KEY}],
+        json.dumps({"keyData": _MADE_UP_CLUSTER_KEY}),
+        0,
+    ],
+    ids=[
+        "null",
+        "text",
+        "list",
+        "empty",
+        "null-key",
+        "object-key",
+        "list-with-key",
+        "json-text-with-key",
+        "number",
+    ],
+)
+def test_the_trace_hook_handles_an_odd_tls_client_config(tls_client_config: Any) -> None:
+    answer = {"items": [{"name": "prod", "config": {"tlsClientConfig": tls_client_config}}]}
+
+    recorded = _hook(answer)
+
+    assert _MADE_UP_CLUSTER_KEY not in json.dumps(recorded)
+    tls = recorded["items"][0]["config"]["tlsClientConfig"]
+    if isinstance(tls_client_config, dict):
+        if "keyData" in tls_client_config:
+            assert tls["keyData"] == LEFT_OUT
+    elif tls_client_config is not None:
+        assert tls == LEFT_OUT
+
+
+@pytest.mark.parametrize(
+    "tls_client_config",
+    [[{"keyData": _MADE_UP_CLUSTER_KEY}], json.dumps({"keyData": _MADE_UP_CLUSTER_KEY})],
+    ids=["list-with-key", "json-text-with-key"],
+)
+def test_the_filtered_trace_holds_no_key_in_a_tls_client_config_that_is_not_an_object(
+    tls_client_config: Any,
+) -> None:
+    answer = {"items": [{"name": "prod", "config": {"tlsClientConfig": tls_client_config}}]}
+
+    redaction = _filtered(httpx.Response(200, json=answer))
+
+    assert _MADE_UP_CLUSTER_KEY not in json.dumps(redaction.response_body)
+
+
+def test_the_trace_hook_leaves_key_data_outside_a_tls_client_config() -> None:
+    answer = {"kind": "ConfigMap", "data": {"keyData": "plain-setting"}}
+
+    assert _hook(copy.deepcopy(answer)) == answer
+
+
+def test_the_filtered_trace_holds_no_cluster_key_or_bearer() -> None:
+    redaction = _filtered(httpx.Response(200, json=_CLUSTER_LIST))
+
+    text = json.dumps(redaction.response_body)
+    assert _MADE_UP_CLUSTER_KEY not in text
+    assert _MADE_UP_BEARER not in text
+    assert redaction.uncertain is False
+
+
 def test_the_trace_keeps_a_json_string_answer_after_the_filter() -> None:
     redaction = _filtered(httpx.Response(200, json="hello"))
 
@@ -540,8 +667,12 @@ async def test_application_read_trace_and_agent_copy_hold_no_helm_value(
             },
         )
     assert result["status"] == "ok", f"{op_id} failed: {result.get('error')}"
-    # The caller's answer stays as Argo CD sent it.
-    assert _MADE_UP_PARAM_VALUE in json.dumps(result)
+    # The caller's answer masks free-form source values too, so daily reads stay safe.
+    result_text = json.dumps(result)
+    assert LEFT_OUT in result_text
+    assert "guestbook" in result_text
+    for made_up in (_MADE_UP_HELM_VALUE, _MADE_UP_PARAM_VALUE):
+        assert made_up not in result_text
 
     # The stored trace: the vendor answer is recorded, with the values masked.
     header, spans = await _stored_spans(operator.tenant_id)
@@ -609,3 +740,100 @@ async def test_diff_trace_and_agent_copy_hold_no_resource_text_that_does_not_par
     assert window["total_rows"] >= 1
     for made_up in (_MADE_UP_HELM_VALUE, _MADE_UP_PARAM_VALUE):
         assert made_up not in json.dumps(window)
+
+
+_KEY_READS: list[tuple[str, str, dict[str, Any], tuple[str, ...]]] = [
+    (
+        "argocd.cluster.list",
+        "/api/v1/clusters",
+        _CLUSTER_LIST,
+        (_MADE_UP_CLUSTER_KEY, _MADE_UP_BEARER),
+    ),
+    ("argocd.repo.list", "/api/v1/repositories", _REPO_LIST, (_MADE_UP_REPO_KEY,)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op_id", "path", "answer", "secrets"), _KEY_READS, ids=[row[0] for row in _KEY_READS]
+)
+async def test_cluster_and_repo_trace_hold_no_client_key_for_either_tenant(
+    recorded_argocd: Operator,
+    shared_store: ResultHandleStore,
+    op_id: str,
+    path: str,
+    answer: dict[str, Any],
+    secrets: tuple[str, ...],
+) -> None:
+    """Two tenants, each with a target of the same name: each trace is its own and holds no key."""
+    first = recorded_argocd
+    second_tenant = await _seed_tenant_and_target()
+    second = first.model_copy(update={"tenant_id": second_tenant, "sub": "argocd-trace-mask-other"})
+
+    for operator in (first, second):
+        with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
+            mock.get(path).respond(200, json=answer)
+            result = await call_operation(
+                operator,
+                {
+                    "connector_id": _CONNECTOR_ID,
+                    "op_id": op_id,
+                    "target": {"name": _TARGET_NAME},
+                    "params": {},
+                },
+            )
+        assert result["status"] == "ok", f"{op_id} failed: {result.get('error')}"
+        for secret in secrets:
+            assert secret not in json.dumps(result)
+
+        header, spans = await _stored_spans(operator.tenant_id)
+        assert header.tenant_id == operator.tenant_id
+        stored = json.dumps([span.attributes for span in spans])
+        assert LEFT_OUT in stored
+        for secret in secrets:
+            assert secret not in stored
+
+        handle_json = result["extras"][AGENT_TRACE_HANDLE_EXTRA_KEY]
+        window = await read_result_window(
+            operator, UUID(handle_json["handle_id"]), offset=0, limit=50
+        )
+        for secret in secrets:
+            assert secret not in json.dumps(window)
+
+
+@pytest.mark.asyncio
+async def test_k8s_exec_declares_credential_write_and_argocd_list_stays_safe() -> None:
+    """Registered ``k8s.exec`` carries ``credential='write'`` and ``argocd.app.list`` stays safe."""
+    from meho_backplane.connectors.argocd.ops_write_schemas import ARGOCD_WRITE_OPS
+    from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
+    from meho_backplane.connectors.kubernetes.ops_exec import EXEC_OP
+    from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.policy.level import _high_risk_reason, level_in_force
+
+    await KubernetesConnector.register_operations()
+    await ArgoCdConnector.register_operations()
+
+    async with get_sessionmaker()() as session:
+        k8s_exec_row = (
+            await session.scalars(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "k8s.exec")
+            )
+        ).first()
+        argocd_list_row = (
+            await session.scalars(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "argocd.app.list")
+            )
+        ).first()
+
+    assert k8s_exec_row is not None
+    assert EXEC_OP.credential == "write"
+    assert k8s_exec_row.credential == "write"
+    assert _high_risk_reason(k8s_exec_row, high_risk=True) == "high_risk_target"
+    assert level_in_force(k8s_exec_row, high_risk=True).level == "destructive"
+
+    app_set = next(op for op in ARGOCD_WRITE_OPS if op.op_id == "argocd.app.set")
+    assert app_set.credential == "write"
+
+    assert argocd_list_row is not None
+    assert argocd_list_row.safety_level == "safe"
+    assert level_in_force(argocd_list_row, high_risk=True).level == "safe"

@@ -71,6 +71,7 @@ from meho_backplane.connectors.profile import AuthSchemeName
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations.ingest.catalog import _compatibility_pattern_to_specifier
 from meho_backplane.operations.ingest.job_phase import IngestJobPhase
+from meho_backplane.operations.ingest.setup_file_format import SetupFileOutcome
 from meho_backplane.operations.ingest.spec_address import (
     MAX_STORED_ADDRESS,
     MarkedSpecAddressError,
@@ -422,6 +423,20 @@ class IngestRequest(BaseModel):
             "at dispatch (never the values — those stay in the target's "
             "secret_ref). Omit for the per-scheme defaults. Requires auth_scheme."
         ),
+    )
+    setup_file: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=20 * 1024 * 1024,
+        description=(
+            "The text of a setup file exported from another MEHO "
+            "(GET /api/v1/connectors/{connector_id}/setup-file), for a new connector. "
+            "MEHO refuses it unless it was made from exactly the API files of this "
+            "import (SHA-256) and for the same product and version. Its groups are "
+            "used, so no language model runs. Its answers are stored as proposals "
+            "that nobody has confirmed, and every operation stays off."
+        ),
+        json_schema_extra={"x-omitempty": True},
     )
     dry_run: bool = False
     #: Background-mode opt-out. ``True`` (default) fires the
@@ -785,6 +800,10 @@ class IngestionResultModel(BaseModel):
             "operation of this connector already has the same id. The typed "
             "operation is left as it is. Empty in the common case."
         ),
+    )
+    setup_file: SetupFileOutcome | None = Field(
+        default=None,
+        description=("What the import did with the setup file. Null for an import without one."),
     )
 
 
@@ -1407,8 +1426,11 @@ class IngestJobStatusResponse(BaseModel):
       it ended in.
     * **Result vs error** -- keyed on status. ``succeeded`` populates
       ``ingestion`` (with optional ``grouping``) and leaves ``error``
-      ``None``; ``failed`` populates ``error`` / ``error_class`` and
-      leaves ``ingestion`` ``None`` (the pipeline raised, no result).
+      ``None``; ``failed`` populates ``error`` / ``error_class`` and may
+      also carry ``ingestion`` (with ``grouping`` set to ``None``) when
+      the register step already committed before grouping raised (#8330),
+      or leaves ``ingestion`` ``None`` when the failure happened before
+      register committed.
       ``degraded`` populates **both** — the pipeline returned a result
       (so ``ingestion`` carries the counts that landed) but a
       postcondition found it non-dispatchable (so ``error`` /

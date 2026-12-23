@@ -863,6 +863,20 @@ def test_a_missing_console_ca_file_names_the_command_of_form_2(
     )
 
 
+def test_a_missing_form_3_core_ca_file_does_not_name_meho_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Form 3 mounts `<release>-core-ca` at `/var/run/meho/core-ca/ca.crt` (#8181).
+    # Before the post-install ca-publish Job writes it (or if TLS still fails),
+    # the hint must stay Form-3 appropriate and never suggest Form 2's meho-host.
+    missing_core_ca = tmp_path / "core-ca" / "ca.crt"
+    line = _check_with_console_ca(monkeypatch, missing_core_ca, tmp_path / "ca.crt")
+
+    assert line.status == "fail"
+    assert "meho-host" not in line.message
+    assert "trust bundle of MEHO" in line.message
+
+
 def test_the_console_ca_adds_to_the_system_trust_bundle(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -932,7 +946,7 @@ def test_console_page_shows_the_same_list(monkeypatch: pytest.MonkeyPatch) -> No
         operators_seen.append(operator)
         return "up"
 
-    monkeypatch.setattr(first_start_page, "resolve_ui_operator", lift)
+    monkeypatch.setattr(first_start_page.ui_roles, "resolve_ui_operator", lift)
     monkeypatch.setattr(first_start, "_probe_one", probe)
     page_app = FastAPI()
     page_app.include_router(build_first_start_router())
@@ -967,7 +981,7 @@ def test_console_page_needs_an_admin(monkeypatch: pytest.MonkeyPatch, person: An
         seen.append(tenant_id)
         return []
 
-    monkeypatch.setattr(first_start_page, "resolve_ui_operator", lift)
+    monkeypatch.setattr(first_start_page.ui_roles, "resolve_ui_operator", lift)
     monkeypatch.setattr(first_start, "_live_targets", targets)
     page_app = FastAPI()
     page_app.include_router(build_first_start_router())
@@ -992,7 +1006,7 @@ def test_console_page_admits_a_platform_admin_with_the_reader_role(
         scopes.append(tenant_id)
         return []
 
-    monkeypatch.setattr(first_start_page, "resolve_ui_operator", lift)
+    monkeypatch.setattr(first_start_page.ui_roles, "resolve_ui_operator", lift)
     monkeypatch.setattr(first_start, "_live_targets", targets)
     page_app = FastAPI()
 

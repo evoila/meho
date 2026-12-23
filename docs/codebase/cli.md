@@ -578,7 +578,8 @@ Authorization Grant (RFC 8628). End-to-end shape:
    [`golang.org/x/oauth2`](https://pkg.go.dev/golang.org/x/oauth2)'s
    `Config.DeviceAuth`, the CLI POSTs `client_id` + `scope` (default
    `openid`) to the device-authorization endpoint and receives a
-   `device_code`, `user_code`, `verification_uri`, and `interval`.
+   `device_code`, `user_code`, `verification_uri`, `interval`, and
+   (optional, Keycloak sends it) `verification_uri_complete`.
    `--offline` (on by default since #5516) appends the OIDC
    `offline_access` scope (ensuring `openid` alongside) so Keycloak
    mints a long-lived refresh token that survives the SSO idle timeout.
@@ -590,11 +591,19 @@ Authorization Grant (RFC 8628). End-to-end shape:
    after a request is accepted, so the person sees one prompt. A scope
    the person named in `--scope` is never dropped. `--offline=false`
    asks for the short login.
-4. **Prompt.** The CLI prints the verification URL and `user_code` to
-   stdout (`stdoutPrompter`). The operator opens the URL on any device
-   with a browser, enters the `user_code`, signs in, and approves the
-   request. The CLI opens no browser, and the browser sends nothing back
+4. **Prompt.** `stdoutPrompter` prints to stdout, in this order: the
+   address with the code in it (`verification_uri_complete`), when the
+   login server sends one; the short address (`verification_uri`); and the
+   code (`user_code`). The person opens the first address and signs in, or
+   opens the short address on any device with a browser, enters the code,
+   and signs in.
+   If the page asks you to grant access, click Yes.
+   The CLI opens no browser, and the browser sends nothing back
    to the CLI: the CLI learns of the login only by polling (step 5).
+   A script that posts a typed code to the short address must send
+   `Accept: text/html`, as a browser does. Keycloak serves the device
+   request of a client at the same address, and picks it for
+   `Accept: */*`: the answer is then HTTP 401 `invalid_client`.
    Under `--print-token`
    this prompt is written to stderr instead, so stdout stays reserved
    for the token — see step 7.
@@ -736,7 +745,8 @@ implementations. `NewTokenStore` picks the backend at runtime:
 Every file the CLI writes for one person only goes through
 `internal/privatefile`: the token file, the config file, the
 migration marker, `settings export --out`, `targets export --out`,
-`dashboard export`, `policy export`, `sessions get`, the receipt of
+`dashboard export`, `policy export`, `sessions get`, the text that
+`conventions edit` opens in the editor, the receipt of
 `sessions push` (`meho-receipt.json`) and
 `connector ingest --save-converted`.
 
@@ -757,6 +767,9 @@ migration marker, `settings export --out`, `targets export --out`,
   kind of file (a named pipe, or a device such as `/dev/stdout`) gives
   an error and nothing is changed. The export commands then say that
   leaving out `--out` (or `--output`) prints the file to standard output.
+- An export command refuses `--out ""` (or `--output ""`) before it calls
+  MEHO (`privatefile.CheckOutFlag`), so a script with an unset variable
+  does not print the file into a log.
 - A link at `path` is checked through to its target. The write goes on
   when the target does not exist. Any other failure of that check (for
   example a target in a folder the person may not search) gives an
@@ -839,7 +852,13 @@ so unrelated outages don't silently route tokens to disk. On a
 size fallback the wrapper also **evicts** any entry the keyring
 still holds for the same `(service, user)` — a smaller earlier
 login that fit under the cap — so it can't linger as a stale shadow
-(#3320).
+(#3320). The other way round, a keyring `Save` that works removes the
+file entry for the same `(service, user)` that an earlier size fallback
+left, so no stale refresh token stays in `credentials.json`. If that
+file cleanup fails (rights, lock, broken JSON), `Save` returns an
+error naming both stores, so the operator learns the old login is
+still on disk. The keyring cleanup on a size fallback stays
+best-effort.
 
 An `offline_access` refresh token (from `meho login`, the default
 since #5516) is not time-boxed and rides in the same bundle, so on macOS it makes
@@ -974,7 +993,7 @@ field, so a response from an older backplane prints as it always did.
 | `DB: …` | `db` | `DB: migrated, revision 0115` |
 | `Server time: …` | `server_time` | `Server time: 2026-10-31T14:34:28Z` — the server's time in UTC (#5504); also printed for a login that chose no tenant |
 | `Readiness: …` | `readiness` | `Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)` |
-| `Approvals: …` | `approvals` | `Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured` (the first part follows your role in the current tenant; with no tenant or an unknown role it is neutral, and a login with several tenants that chose none gets the neutral line too; a Reader, who gets the liveness answer, sees `Approvals: you cannot run changes`; for an Operator, the text "a few operations, for example registering a target, need the Admin role: you cannot run them or approve them" is added only with the switch `MEHO_STATUS_ROLE_FLOOR_EXAMPLE=1`, which is off by default until it is measured in #7007) |
+| `Approvals: …` | `approvals` | `Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, who may approve one they asked for, also with a token or an agent; one that can change the approval sign-in never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured` (the first part follows your role in the current tenant; with no tenant or an unknown role it is neutral, and a login with several tenants that chose none gets the neutral line too; a Reader, who gets the liveness answer, sees `Approvals: you cannot run changes`; for an Operator, the text "a few operations, for example registering a target, need the Admin role: you cannot run them or approve them" is added only with the switch `MEHO_STATUS_ROLE_FLOOR_EXAMPLE=1`, which is off by default until it is measured in #7007) |
 | `Features: …` | `features` | `Features: all configured` or `Features: not configured: agent_runtime (needs KEYCLOAK_ADMIN_CLIENT_ID)` |
 | `Operation settings: written by release …` | `operation_catalog` | printed only when another release wrote the shared operation rows (#5019) |
 
@@ -1144,7 +1163,8 @@ lines (indented JSON, an error message) and keeps the line breaks.
   approves; on a pipe only the matching SHA-256 approves. A wrapper script
   can run `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.
   There is no `--yes` flag. A request that runs a script (operation
-  `linux.script.run`, or a preview with a script) is approved on its own,
+  `linux.script.run` or `linux.script.run_as_root`, or a preview with a
+  script) is approved on its own,
   with one id: with several ids and with `--in-order`, approve never asks
   about it and sends no decision for it, says to approve it with its id,
   and skips it or stops the run. With answers from a pipe, a run with
@@ -1185,6 +1205,20 @@ lines (indented JSON, an error message) and keeps the line breaks.
   to its width. The `server_text_escape_test.go` file of each package
   lists these renderers and checks that ESC and BEL show as `\x1b` and
   `\x07`.
+- `meho connector review` and `connector groups`, `meho docs search`
+  and `docs read`, `meho targets probe`, `discover` and `list`, the
+  human output of `meho operation result-query` (rows, and a `--path`
+  read, also a text part), and `dispatch.PrintGeneric` (the default
+  output of a vendor verb) escape server text the same way. The
+  `truncate` helper of the connector, docs and targets packages escapes
+  first, so every table cell they print is safe. JSON keeps C1
+  characters (U+0080 to U+009F) and bidi controls as they are, so the
+  pretty-printed JSON goes through `SafeLines` too. The tests also check
+  the one-byte C1 form of ESC [ (U+009B) and the right-to-left override
+  (U+202E). The connector kind, a target's sign-in model and who set
+  its high-risk mark, the result handle id and the `audit receipt:`
+  line are escaped too. `--json` and `targets discover --import-yaml`
+  print the data unchanged.
 - Commands not named here may print text from a server, a target or an
   API description as it is.
 
@@ -1227,17 +1261,21 @@ versions:
 - The CLI reads `GET /version` on the backplane. The route needs no
   login. Only `chart_version` is used; `git_sha` cannot be compared
   with a CLI release.
-- Supported: the same major version, and the CLI minor version is the
-  same as the backplane's or one lower (N-1).
-- Outside that range the CLI prints one line on **stderr**, for
-  example `warning: CLI v0.12.0 vs backplane 0.35.12 — this CLI is too
-  old for this backplane. Upgrade: <release page for v0.35.12>`.
+- A CLI older than the backplane always gets a warning, even when it
+  is only one minor or one patch version behind (`0.49.3` against
+  `0.50.0`, or `0.35.11` against `0.35.12`). A newer CLI gets a
+  warning only when its major or minor version differs.
+- The warning is one line on **stderr**, for example `warning: CLI
+  v0.49.3 vs backplane 0.50.0 — this CLI is older than the backplane.
+  Upgrade the CLI: <release page for v0.50.0>`.
   The CLI and the backplane share release tags, so the backplane's
   version names the CLI release to install.
 - No warning when the comparison makes no sense: a `dev` CLI build, a
-  backplane without `chart_version`, or any version that is not a plain
-  `X.Y.Z` release (a release candidate, or a main-branch build such as
-  `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`).
+  backplane without `chart_version`, an unstamped source chart
+  placeholder (`0.1.0` or `0.2.0`), or any version that is not a plain
+  `X.Y.Z` release (a release candidate, a main-branch build such as
+  `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`, or a number too large
+  to read).
 - The check is best effort. A missing route, a timeout, or a bad body
   prints nothing and never changes the exit code. stdout is not
   touched, so `meho status --json` stays one JSON document.
@@ -1403,7 +1441,10 @@ header, next to `Meho-Work-Ref`, on every backplane request.
   token stored by an older `meho` has no id, so the CLI sends no header
   until the next login.
 - The backplane reads the header in the audit middleware
-  (`audit.py`) and binds it for the whole request. It stores the id as
+  (`audit.py`) and binds it for the whole request. It does not read it
+  on `/mcp`, and it ignores a version-8 id, the shape of a signed MCP
+  session id (B-031): the header is not signed, so it must not put rows
+  in the MCP session of another person. It stores the id as
   `audit_log.agent_session_id` on the rows of the request, but only when
   no agent run or MCP session is bound. Such a row also gets
   `payload.session_from_client = true`. That key tells a CLI login
@@ -1421,8 +1462,8 @@ command names go into it, never an argument or a flag. The request
 editor and the hand-rolled requests send it in the `Meho-Command` header
 (`api.SetCommandHeader`, next to `api.SetWorkRefHeader`).
 
-The backplane reads it in the audit middleware. With the switch
-`AUDIT_SESSION_LINKS` on, a row of a CLI login session stores it as
+The backplane reads it in the audit middleware. A row of a CLI login
+session stores it as
 `payload.cli_command`. A command such as `meho vmware vm list` picks its
 operation itself (`GET:/vcenter/vm`), so the command path is how an
 uploaded agent session finds the audit rows of the commands it ran (see
@@ -1796,6 +1837,15 @@ own structured code:
   string. The only realistic 400 today is an invalid SSE cursor
   the operator hand-edited in a wrapper script.
 
+A `403` can carry a plain sentence next to its code, for example for a
+Reader who asks for a change: `{"detail": "insufficient_role", "message":
+"You have the Reader role. ..."}`. Every command prints that sentence
+after the code, and with `--json` the error object has it as `message`.
+The error codes and the exit codes stay. One helper does it for all
+commands: `StructuredError.WithRefusal` (`internal/output/format.go`). A
+new command that prints a server refusal must call it;
+`internal/cmd/refusal_message_test.go` checks the source.
+
 ### Output discipline
 
 Same Goal #11 §5 split as one-shot status:
@@ -2005,7 +2055,8 @@ narrow-waist contract.
   operation does not run, so no audit row is written for it. The HTTP
   request itself is audited like any other request: by default it writes
   one request row (`http.post:/api/v1/operations/preview`); with
-  `AUDIT_WRAPPER_ROWS_RETIRED=true` it writes none unless it is refused.
+  request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) it writes none
+  unless it is refused.
   The summary also prints the plan (`proposed_effect`)
   when the preview has one, or the `plan_note` when it does not (#4028). The `preview_hash` is the binding a
   `safety_level='destructive'` op requires (#3197): the dispatcher
@@ -2018,13 +2069,15 @@ narrow-waist contract.
   plain line with the risk level and what MEHO would do with this call
   for this caller and target (#3973 / #4923) — for example "Risk level:
   dangerous. This call waits for approval." The level is the level in
-  force of the call, read from `policy_reason`; when the operation is
-  registered at another level, the line names it too ("Risk level:
-  dangerous (registered at caution)."). The line names no approver:
+  force of the call, from `safety_level`; when the operation is
+  registered at another level (`registered_level`, #8077), the line
+  names it too ("Risk level: dangerous (registered at caution)."). An
+  older backplane sends no `registered_level`; the line then reads the
+  level in force from `policy_reason`. The line names no approver:
   an admin may approve the own call and an Operator may not, and the
   preview answer does not say which. `--json` carries
-  `safety_level`, `requires_approval`, `policy_verdict` and
-  `policy_reason`. The verb exits 1 on a non-ok
+  `safety_level`, `registered_level`, `requires_approval`,
+  `policy_verdict` and `policy_reason`. The verb exits 1 on a non-ok
   envelope (`status="error"` for input faults, `status="unavailable"` for
   a typed/composite op with no literal HTTP request to preview).
 - `meho operation result-query <handle_id> [--offset N] [--limit N] | [--where ...] [--select ...] [--group-by ...] [--aggregate ...] [--order-by ...] [--query-limit N] | [--path <pointer>]`
@@ -3373,7 +3426,7 @@ boundary:
   `meho-backplane` is the confidential resource-server client and is
   out of scope.
 - `--mcp-resource-uri` with a trailing slash → refuses, because the
-  backplane normalises `MCP_RESOURCE_URI` server-side and the
+  backplane expects `BACKPLANE_URL` + `/mcp`, and the
   audience claim in the token must match the no-slash form.
 - `--skip-user-provisioning` omitted but `--admin-user-username` /
   password unset → refuses with the specific missing-flag name.
@@ -3422,6 +3475,21 @@ boundary). The blanket-skip flag sends the admin credentials over an
 unverified connection, so a CA-bundle pin is the correct choice whenever
 the CA cert is available.
 
+**HTTPS only, no redirects.** `--keycloak-base-url` must be `https://`
+(`checkKeycloakBaseURL` in `baseurl.go`, run in `validate()` before
+any request). A plain `http://` URL is taken only with
+`--insecure-allow-http` and only when the host is this machine
+(`localhost`, `127.0.0.0/8`, `::1`) — the same rule `meho login` uses
+for the backplane URL. A URL with a user part, a query or a fragment
+is refused with a fixed error that does not repeat it, because each can
+hold a password or token and `--dry-run` prints the base URL.
+`Bootstrap` also wraps its HTTP client with
+`withoutRedirects`: any 3xx answer stops the run with a fixed error,
+because a 307/308 would resend the admin password form to the redirect
+target. The error names neither the redirect target nor the answer
+body (an error from `CheckRedirect` would carry the raw `Location`
+URL, so the 3xx is caught in the transport instead).
+
 ### Tests
 
 `bootstrap_test.go` drives a fake Keycloak (`httptest.Server` +
@@ -3456,6 +3524,13 @@ in-memory state maps) through these scenarios, among others:
   and mapper changes with old and new values), and on a half-made
   login flow. A real re-run on a matching realm sends no client PUT.
 - Skip-user-provisioning: 2 clients land, 5 groups, 0 users.
+- `baseurl_test.go`: `http://` to a routed host is refused even with
+  `--insecure-allow-http`, loopback `http://` needs the flag, a URL
+  with a user part, query or fragment is refused with no request and no
+  made-up secret in the output, and a
+  301/302/307/308 on the admin login or on a later admin API call
+  stops the run with no request to the redirect target and no
+  password or `Location` secret in the output.
 - Mandatory-flag validation: missing `--keycloak-base-url`,
   `--realm`, etc. each surface a flag-specific error.
 - Mapper-shape parity with the reference shell script:

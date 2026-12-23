@@ -41,7 +41,7 @@ from tests._targets_helpers import _insert_target
 pytestmark = pytest.mark.usefixtures(console_env.__name__)
 
 _NAME: Final = "marked-box"
-_PAGE: Final = f"/ui/connectors/{_NAME}"
+_PAGE: Final = f"/ui/connectors/target/{_NAME}"
 _EDIT: Final = f"{_PAGE}/edit"
 _RECENT: Final = f"{_PAGE}/recent-operations"
 _EDIT_BUTTON: Final = f'aria-label="Edit {_NAME}"'

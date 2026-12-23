@@ -117,7 +117,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", _BACKPLANE_URL)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     # A configured profile is read-only unless it says otherwise.
     profiles = {"watch": {"tools": "operate", "connectors": ["roprofile"]}}
@@ -364,7 +363,27 @@ def _mcp(
     path = "/mcp" if profile is None else f"/mcp?profile={profile}"
     with respx.mock(assert_all_called=False) as router:
         _mock_jwks(router, public_jwks(_KEY))
-        response = TestClient(main_app).post(
+        client = TestClient(main_app)
+        headers = {"Authorization": f"Bearer {signed_login}"}
+        init_resp = client.post(
+            path,
+            json={
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "1"},
+                },
+            },
+            headers=headers,
+        )
+        assert init_resp.status_code == 200, init_resp.text
+        session_id = init_resp.headers.get("Mcp-Session-Id")
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        response = client.post(
             path,
             json={
                 "jsonrpc": "2.0",
@@ -372,7 +391,7 @@ def _mcp(
                 "method": "tools/call",
                 "params": {"name": tool, "arguments": _arguments(op_id, target, extra)},
             },
-            headers={"Authorization": f"Bearer {signed_login}"},
+            headers=headers,
         )
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
@@ -554,17 +573,17 @@ async def test_a_reader_is_refused_a_declared_change_at_safe(
 
 
 @pytest.mark.usefixtures("stored")
-async def test_a_reader_gets_the_plain_role_answer_for_a_declared_read_at_safe() -> None:
-    """A declared read is no change: each door gives its plain answer, not the sentence."""
+async def test_a_reader_runs_a_declared_read_at_safe() -> None:
+    """A declared read is no change: each door lets the Reader in, and the policy gate runs it."""
     mcp = _mcp(
         "call_operation", "roprofile.thing.read", target=None, profile=None, role="read_only"
     )
     rest = _rest_call("roprofile.thing.read", target=None, role="read_only")
 
-    assert mcp["error"]["message"] == "forbidden: 'call_operation' requires a higher role", mcp
-    assert rest.status_code == 403, rest.text
-    assert rest.json() == {"detail": "insufficient_role"}
-    assert _RAN == []
+    assert mcp["result"]["structuredContent"]["status"] == "ok", mcp
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["status"] == "ok", rest.text
+    assert _RAN == ["roprofile.thing.read", "roprofile.thing.read"]
 
 
 @pytest.mark.usefixtures("stored")
@@ -579,7 +598,7 @@ async def test_a_typed_change_at_safe_with_no_approval_has_no_request_preview(
     assert preview["status"] == "unavailable", preview
 
 
-def test_a_declared_change_at_safe_is_a_change_for_the_reader_rule_only() -> None:
+async def test_a_declared_change_at_safe_is_a_change_for_the_reader_rule_only() -> None:
     row = EndpointDescriptor(
         product="roprofile",
         version="1.x",
@@ -592,7 +611,7 @@ def test_a_declared_change_at_safe_is_a_change_for_the_reader_rule_only() -> Non
         effect="change",
     )
 
-    assert asks_for_change(row, {}) is True
+    assert await asks_for_change(uuid.UUID(DEFAULT_TENANT_ID), row, {}) is True
     assert _is_mutating(row) is False
 
 

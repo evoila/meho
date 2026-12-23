@@ -1852,6 +1852,9 @@ async def test_bounded_closure_names_the_root_when_a_hop_runs_out_of_time(
     """When the lookup finished but a hop did not, the root is still named."""
     await _seed_new_dense_mesh_fixture(layers=2, width=2)
     monkeypatch.setattr(query_module, "_CLOSURE_STEP_SQL_REVERSE", text("SELECT pg_sleep(5)"))
+    monkeypatch.setattr(
+        query_module, "_CLOSURE_STEP_SQL_REVERSE_WITH_STITCHED", text("SELECT pg_sleep(5)")
+    )
 
     started = time.monotonic()
     answer = await bounded_closure(
@@ -1939,7 +1942,7 @@ async def test_switch_off_walk_and_path_show_stored_properties_and_hide_only_sti
     with their stored properties. They follow a ``same-as`` edge that a
     connector reports and leave out an edge the stitcher owns.
     """
-    monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
     get_settings.cache_clear()
     stored = {"provider_id": "cloud://worker-01", "external_ip": "198.51.100.7"}
     now = datetime.now(UTC)

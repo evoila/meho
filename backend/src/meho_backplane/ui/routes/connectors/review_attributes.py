@@ -9,7 +9,11 @@ MEHO's suggestion
 (:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggestion_for`).
 It lists each operation that the import says deletes while its stored
 answer says it does not delete.
-An Admin confirms the group "as suggested" with one button.
+An Admin confirms the group "as suggested" with one button. The button
+carries the check value of the group the drawer showed
+(:func:`~meho_backplane.operations.ingest.bulk_confirm.group_check`); when
+an import changed the group since, the confirm stores nothing and asks the
+person to load the drawer again.
 
 The click needs a fresh sign-in: the console check of a direct change
 (:func:`~meho_backplane.ui.routes.approvals.sign_in.console_run_auth`).
@@ -22,12 +26,13 @@ API share one check and one audit row.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from meho_backplane.api.v1.connectors_group_attributes import (
     ConfirmGroupAttributesBody,
@@ -37,8 +42,15 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts
+from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
+from meho_backplane.operations.ingest.bulk_confirm import group_check, row_tenant_clause
 from meho_backplane.operations.ingest.connector_copies import CopyName
+from meho_backplane.operations.ingest.group_attributes import (
+    not_confirmable_reason,
+    unknown_delete_op_ids,
+)
+from meho_backplane.operations.ingest.imported_groups import listed_imported_row_clauses
 from meho_backplane.operations.ingest.payload import ConnectorReviewPayload
 from meho_backplane.ui.routes.approvals.sign_in import console_run_auth, fresh_sign_in_url
 from meho_backplane.ui.routes.connectors.review_copy import (
@@ -58,19 +70,29 @@ __all__ = [
 #: Where a person goes back to after signing in again.
 _RETURN_TO = "/ui/connectors/registry"
 
+#: The drawer's line when the group changed between its two reads.
+_CHANGED_WHILE_BUILT = "This group changed while the page was built. Load it again to confirm."
+
 
 @dataclass(frozen=True)
 class GroupAttributes:
     """The drawer's view of one group: its mark and one suggestion per imported operation.
 
     *new_deletes* holds the op ids that the import found to delete while the
-    stored answer says they do not delete.
+    stored answer says they do not delete. *not_confirmable* says why
+    "Confirm as suggested" would be refused, so the button can say so first;
+    ``None`` when it would not be. *imported_op_count* counts the group's
+    imported operations; the rest of its operations are typed. *check* is
+    the check value the "Confirm as suggested" button sends.
     """
 
     confirmed_by: str | None = None
     confirmed_at: datetime | None = None
     suggestions: dict[str, str] = field(default_factory=dict)
     new_deletes: list[str] = field(default_factory=list)
+    not_confirmable: str | None = None
+    imported_op_count: int = 0
+    check: str = ""
 
 
 def describe_facts(facts: OperationFacts) -> str:
@@ -93,8 +115,17 @@ def describe_facts(facts: OperationFacts) -> str:
     return ", ".join(parts)
 
 
-async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str) -> GroupAttributes:
-    """Read the mark of *group_key* and the suggestion for each imported operation of it."""
+async def load_group_attributes(
+    payload: ConnectorReviewPayload, group_key: str, *, shown: Mapping[str, bool]
+) -> GroupAttributes:
+    """Read the mark of *group_key* and the suggestion for each imported operation of it.
+
+    *shown* maps each operation the page shows to whether it is on, from
+    the read of *payload*. When a row of the check value is not in it, or
+    is on or off in another way, an import ran between the two reads: the
+    check value stays empty and *not_confirmable* asks the person to load
+    the group again, so the button cannot confirm what the page left out.
+    """
     async with get_sessionmaker()() as session:
         stmt = select(OperationGroup).where(
             OperationGroup.product == payload.product,
@@ -110,25 +141,43 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
         group = (await session.execute(stmt)).scalar_one_or_none()
         if group is None:
             return GroupAttributes()
-        rows = (
-            (
-                await session.execute(
-                    select(EndpointDescriptor).where(
-                        EndpointDescriptor.group_id == group.id,
-                        EndpointDescriptor.source_kind == "ingested",
+        # One statement reads the rows the drawer shows and marks the rows
+        # the check value covers, so an import that runs while the page is
+        # built cannot add an operation to the check that the page left out.
+        read = await session.execute(
+            select(EndpointDescriptor, and_(*listed_imported_row_clauses())).where(
+                EndpointDescriptor.group_id == group.id,
+                EndpointDescriptor.source_kind == "ingested",
+                row_tenant_clause(
+                    ConnectorScope(
+                        product=payload.product,
+                        version=payload.version,
+                        impl_id=payload.impl_id,
+                        tenant_id=payload.tenant_id,
                     )
-                )
+                ),
             )
-            .scalars()
-            .all()
         )
+        marked = [(row, bool(listed)) for row, listed in read.all()]
+        rows = [row for row, _listed in marked]
+        suggested = [(row.op_id, suggestion_for(row)) for row in rows]
+        listed_rows = [row for row, listed in marked if listed]
+        same_as_shown = all(shown.get(row.op_id) is bool(row.is_enabled) for row in listed_rows)
         return GroupAttributes(
             confirmed_by=group.attributes_confirmed_by,
             confirmed_at=group.attributes_confirmed_at,
-            suggestions={row.op_id: describe_facts(suggestion_for(row)) for row in rows},
+            suggestions={op_id: describe_facts(facts) for op_id, facts in suggested},
             new_deletes=sorted(
                 row.op_id for row in rows if row.deletes_at_import is True and row.deletes is False
             ),
+            not_confirmable=not_confirmable_reason(
+                sum(1 for _row, listed in marked if not listed),
+                len(unknown_delete_op_ids(suggested)),
+            )
+            if same_as_shown
+            else _CHANGED_WHILE_BUILT,
+            imported_op_count=len(rows),
+            check=group_check(group, listed_rows) if same_as_shown else "",
         )
 
 
@@ -163,9 +212,14 @@ async def submit_confirm(
     connector_id: str,
     group_key: str,
     operator: Operator,
+    check: str,
     prefer: CopyName | None = None,
 ) -> HTMLResponse | None:
     """Confirm *group_key* as suggested. ``None`` when it is stored; else a panel.
+
+    *check* is the check value the drawer's button sent. A group whose
+    members or suggestions changed since gives a panel that asks the person
+    to load it again, and nothing is stored.
 
     Without a fresh sign-in the panel asks the person to sign in again, and
     nothing is written. A refusal of the REST handler is a panel with its text.
@@ -193,6 +247,7 @@ async def submit_confirm(
             operator,
             prefer=prefer,
             one_copy_only=True,
+            check=check,
         )
     except HTTPException as exc:
         if names_several_copies(exc):

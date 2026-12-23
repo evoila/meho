@@ -24,6 +24,7 @@ its own (:func:`make_ca`), as an install with its own CA does.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import ssl
 import subprocess
@@ -92,8 +93,9 @@ FAKE_RULES = {
 _WAITS = ("wait", "model:waits_for_person")
 _ALL = ("person", "personal_agent", "service_agent")
 #: What the fake answers for an operation that leaves out a fact, by row of
-#: the plan's ``missing_attribute``: the level in force, the level a preview
-#: shows as ``safety_level``, and the answer and rule for each kind of caller.
+#: the plan's ``missing_attribute``: the level in force (a preview shows it as
+#: ``safety_level``), the level a preview shows as ``registered_level``, and
+#: the answer and rule for each kind of caller.
 #: Written by hand here, not read from the plan.
 FAKE_MISSING: dict[str, dict[str, Any]] = {
     "package_caution_marked": {
@@ -172,8 +174,6 @@ def grant(**fields: Any) -> dict[str, Any]:
         "op_id": "demo.destructive",
         "connector_id": "demo-1.0",
         "target_id": TARGET["id"],
-        "target_product": None,
-        "target_name_pattern": None,
         "expires_at": None,
         "revoked_at": None,
         "delete_grant": False,
@@ -296,6 +296,73 @@ def with_renewal(url: str) -> Any:
     return edit
 
 
+def _fake_target_id(name: str | None) -> str | None:
+    if not name:
+        return None
+    if name == TARGET["name"]:
+        return TARGET["id"]
+    if name == MARKED_TARGET["name"]:
+        return MARKED_TARGET["id"]
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
+
+
+def _fake_params_hash(params: Any) -> str:
+    """Simulated keyed audit params hash (scrubs secret-named keys like backend)."""
+    cleaned = (
+        {
+            k: "[REDACTED]" if any(w in k.lower() for w in ("secret", "password", "token")) else v
+            for k, v in params.items()
+        }
+        if isinstance(params, dict)
+        else {}
+    )
+    canonical = json.dumps(cleaned, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(("audit:" + canonical).encode("utf-8")).hexdigest()
+
+
+def _fake_approval_params_hash(params: Any) -> str:
+    """Simulated approval-request params hash (raw canonical JSON SHA-256 like backend)."""
+    canonical = json.dumps(
+        params if isinstance(params, dict) else {},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _fake_audit_payload(
+    connector_id: str | None,
+    op_id: str,
+    answer: str,
+    request_id: str | None,
+    params: Any = None,
+) -> dict[str, Any]:
+    if answer == "wait":
+        payload: dict[str, Any] = {
+            "op_id": op_id,
+            "result_status": "request",
+        }
+        if connector_id:
+            payload["connector_id"] = connector_id
+        if request_id:
+            payload["approval_request_id"] = request_id
+        return payload
+    payload = {
+        "op_id": op_id,
+        "result_status": "ok" if answer == "run" else "denied",
+        "params_hash": _fake_params_hash(params),
+    }
+    if connector_id:
+        if "-" in connector_id:
+            impl_id, version = connector_id.rsplit("-", 1)
+            payload["connector_impl_id"] = impl_id
+            payload["connector_version"] = version
+        else:
+            payload["connector_impl_id"] = connector_id
+    return payload
+
+
 def _answer(level: str, column: str) -> str:
     row = next(r for r in PLAN["default_policy"] if r["level"] == level)
     return row[column]["answer"]
@@ -364,7 +431,7 @@ class FakeInstall:
     """The made-up install. Each knob below breaks one thing."""
 
     def __init__(self, tls: ssl.SSLContext | None = None) -> None:
-        self.health: dict[str, Any] = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "on"}
+        self.health: dict[str, Any] = {"status": "ok", "yolo_mode": "on"}
         #: (level, column) whose REST call answers the other way.
         self.wrong_rest_answer: tuple[str, str] | None = None
         #: A text that the wrong answer echoes in its error.
@@ -407,6 +474,14 @@ class FakeInstall:
         self.mcp_preview_status = ""
         #: The lookup at the end shows the requests without their id.
         self.lookup_without_id = False
+        #: Optional X-Meho-More-Results: true header on /api/v1/approvals.
+        self.approvals_more_results = False
+        #: Optional extra items appended to /api/v1/approvals responses.
+        self.approvals_extra_items: list[Any] = []
+        #: Optional next_cursor returned on /api/v1/audit/by-work-ref/.
+        self.audit_next_cursor: str | None = None
+        #: Optional extra rows appended to /api/v1/audit/by-work-ref/.
+        self.audit_extra_rows: list[Any] = []
         #: Fields put over each answer: "preview", "call", "row" (audit) or "approval".
         self.override: dict[str, dict[str, Any]] = {}
         #: (code, body) of every reject; and a reject whose answer breaks off.
@@ -516,7 +591,10 @@ class FakeInstall:
             self._server.socket = tls.wrap_socket(self._server.socket, server_side=True)
             scheme = "https"
         self.url = f"{scheme}://127.0.0.1:{self._server.server_address[1]}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        # A short poll interval: shutdown() waits for the next poll, 0.5 s by default, in every test.
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
 
     def __enter__(self) -> FakeInstall:
         self._thread.start()
@@ -660,42 +738,72 @@ class FakeInstall:
         reply = {
             "status": "ok",
             "connector_id": body.get("connector_id"),
-            "safety_level": facts["shown"],
+            "safety_level": facts["level"],
+            "registered_level": facts["shown"],
             "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
             "policy_reason": self._missing_reason(row, facts, column),
+            "params_hash": _fake_params_hash(body.get("params")),
+            "approval_params_hash": _fake_approval_params_hash(body.get("params")),
         }
         return {**reply, **self.override.get("preview", {})}
 
     def _missing_call(
-        self, row: str, facts: dict[str, Any], body: dict[str, Any], login: str, ref: str
+        self,
+        row: str,
+        facts: dict[str, Any],
+        body: dict[str, Any],
+        login: str,
+        ref: str,
+        column: str | None = None,
+        way: str = "rest",
     ) -> dict[str, Any]:
-        column = self.column_of(login)
-        answer, rule = facts["cells"][column]
+        resolved_column = self.column_of(login) if column is None else column
+        answer, rule = facts["cells"][resolved_column]
         row_id = str(uuid.uuid4())
-        self.rows[row_id] = {
-            "id": row_id,
-            "op_id": body["op_id"],
-            "work_ref": ref,
-            "policy_decision": answer,
-            "policy_rule": "model:wrong" if self.wrong_rule == (row, column) else rule,
-            "caller_kind": self.row_kinds.get(login, column),
-            **self.override.get("row", {}),
-        }
-        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
-        reply["audit_id"] = row_id
+        target_name = body.get("target_name") or body.get("target")
+        target_id = _fake_target_id(target_name)
+        connector_id = body.get("connector_id")
+        request: str | None = None
         if answer == "wait" and self.call_gives_request:
-            reply["extras"] = {"approval_request_id": self.call_gives_request}
+            request = self.call_gives_request
         elif answer == "wait":
             request = str(uuid.uuid4())
             self.requests[request] = {
                 "id": request,
+                "tenant_id": TENANT,
+                "principal_sub": login,
+                "connector_id": connector_id,
+                "op_id": body["op_id"],
+                "target_id": target_id,
+                "params_hash": _fake_approval_params_hash(body.get("params")),
                 "status": "pending",
                 "level": facts["level"],
                 "login": login,
-                "via": "token",
-                "column": column,
+                "via": "console" if way == "console" else "token",
+                "column": resolved_column,
                 "work_ref": ref,
             }
+        self.rows[row_id] = {
+            "id": row_id,
+            "tenant_id": TENANT,
+            "op_id": body["op_id"],
+            "work_ref": ref,
+            "principal_sub": login,
+            "target_id": target_id,
+            "target_name": target_name,
+            "status_code": 200 if answer == "run" else 202,
+            "result_status": "ok" if answer == "run" else "request",
+            "policy_decision": answer,
+            "policy_rule": "model:wrong" if self.wrong_rule == (row, resolved_column) else rule,
+            "caller_kind": self.row_kinds.get(login, resolved_column),
+            "payload": _fake_audit_payload(
+                connector_id, body["op_id"], answer, request, body.get("params")
+            ),
+            **self.override.get("row", {}),
+        }
+        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
+        reply["audit_id"] = row_id if way != "console" else None
+        if request is not None:
             reply["extras"] = {"approval_request_id": request}
         return {**reply, **self.override.get("call", {})}
 
@@ -704,11 +812,13 @@ class FakeInstall:
         today = {"verdict": answer, "reason": self._missing_reason(row, facts, column)}
         return {"status": "ok", "answer": answer, "today": today}
 
-    def _raised_preview(self, op_id: str, login: str) -> dict[str, Any] | None:
+    def _raised_preview(
+        self, op_id: str, login: str, params: Any = None
+    ) -> dict[str, Any] | None:
         """The preview of a high-risk or an imported operation; None for any other operation.
 
-        It shows the stored level as ``safety_level``, ``source_kind``, and the
-        level in force with its real MEHO reason tags in the reason text of an
+        It shows the stored level as ``registered_level``, the level in force as
+        ``safety_level``, ``source_kind``, and the level in force with its real MEHO reason tags in the reason text of an
         answer that waits.
         """
         high_risk_rule = next((r for r, op in HIGH_RISK_OPS.items() if op == op_id), None)
@@ -734,7 +844,8 @@ class FakeInstall:
             "status": "ok",
             "connector_id": "demo-1.0",
             "source_kind": source_kind,
-            "safety_level": stored,
+            "safety_level": level,
+            "registered_level": stored,
             "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
             "policy_reason": (
                 f"a person approves this call "
@@ -742,11 +853,13 @@ class FakeInstall:
                 if answer == "wait"
                 else None
             ),
+            "params_hash": _fake_params_hash(params),
+            "approval_params_hash": _fake_approval_params_hash(params),
         }
         return {**reply, **self.raised.get(op_id, {})}
 
     def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
-        raised = self._raised_preview(body.get("op_id", ""), login)
+        raised = self._raised_preview(body.get("op_id", ""), login, body.get("params"))
         if raised is not None:
             return raised
         missing = self.missing_of(body.get("op_id", ""))
@@ -768,8 +881,11 @@ class FakeInstall:
             "status": self.preview_status.get(body["op_id"], "ok"),
             "connector_id": self.picked_connector or body.get("connector_id"),
             "safety_level": level,
+            "registered_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
+            "params_hash": _fake_params_hash(body.get("params")),
+            "approval_params_hash": _fake_approval_params_hash(body.get("params")),
         }
         return {**reply, **self.override.get("preview", {})}
 
@@ -778,7 +894,7 @@ class FakeInstall:
     ) -> dict[str, Any]:
         missing = self.missing_of(body.get("op_id", ""))
         if missing is not None:
-            return self._missing_call(*missing, body, login, ref)
+            return self._missing_call(*missing, body, login, ref, column=column, way=way)
         level = self.level_of(body.get("op_id", ""))
         if level is None:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
@@ -789,25 +905,22 @@ class FakeInstall:
         if wrong:
             answer, rule = ("run", "model:agent_cell_runs") if answer == "wait" else ("wait", "")
         row_id = str(uuid.uuid4())
-        self.rows[row_id] = {
-            "id": row_id,
-            "op_id": body["op_id"],
-            "work_ref": ref,
-            "policy_decision": answer,
-            "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
-            "caller_kind": self.row_kinds.get(login, column),
-            **self.override.get("row", {}),
-        }
-        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
-        if wrong and self.echo:
-            reply["error"] = self.echo
-        reply["audit_id"] = row_id if way != "console" else None
+        target_name = body.get("target_name") or body.get("target")
+        target_id = _fake_target_id(target_name)
+        connector_id = body.get("connector_id")
+        request: str | None = None
         if answer == "wait" and self.call_gives_request:
-            reply["extras"] = {"approval_request_id": self.call_gives_request}
+            request = self.call_gives_request
         elif answer == "wait":
             request = str(uuid.uuid4())
             self.requests[request] = {
                 "id": request,
+                "tenant_id": TENANT,
+                "principal_sub": login,
+                "connector_id": connector_id,
+                "op_id": body["op_id"],
+                "target_id": target_id,
+                "params_hash": _fake_approval_params_hash(body.get("params")),
                 "status": "pending",
                 "level": level,
                 "login": login,
@@ -815,8 +928,31 @@ class FakeInstall:
                 "column": column,
                 "work_ref": ref,
             }
+        self.rows[row_id] = {
+            "id": row_id,
+            "tenant_id": TENANT,
+            "op_id": body["op_id"],
+            "work_ref": ref,
+            "principal_sub": login,
+            "target_id": target_id,
+            "target_name": target_name,
+            "status_code": 200 if answer == "run" else 202,
+            "result_status": "ok" if answer == "run" else "request",
+            "policy_decision": answer,
+            "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
+            "caller_kind": self.row_kinds.get(login, column),
+            "payload": _fake_audit_payload(
+                connector_id, body["op_id"], answer, request, body.get("params")
+            ),
+            **self.override.get("row", {}),
+        }
+        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
+        if wrong and self.echo:
+            reply["error"] = self.echo
+        reply["audit_id"] = row_id if way != "console" else None
+        if request is not None:
             reply["extras"] = {"approval_request_id": request}
-            if self.audit_commit_failed == (level, login):
+            if answer == "wait" and not self.call_gives_request and self.audit_commit_failed == (level, login):
                 # The request is saved, but the call fails after it (MEHO's
                 # ``audit_commit_failed`` answer): the answer still names it.
                 reply = {
@@ -1060,7 +1196,13 @@ class FakeInstall:
             return (200, row) if row else (404, {})
         if path.startswith("/api/v1/audit/by-work-ref/"):
             wanted = unquote(path.removeprefix("/api/v1/audit/by-work-ref/"))
-            return 200, {"rows": [r for r in self.rows.values() if r["work_ref"] == wanted]}
+            rows_out: list[Any] = [r for r in self.rows.values() if r["work_ref"] == wanted]
+            if self.audit_extra_rows:
+                rows_out = [*rows_out, *self.audit_extra_rows]
+            body_out: dict[str, Any] = {"rows": rows_out}
+            if self.audit_next_cursor is not None:
+                body_out["next_cursor"] = self.audit_next_cursor
+            return 200, body_out
         if path == "/api/v1/service-principals/grants":
             self.grant_reads.append(query)
             if self.end_grants_after and len(self.grant_reads) > self.end_grants_after[0]:
@@ -1100,6 +1242,10 @@ class FakeInstall:
                 found = []
             if self.lookup_without_id and status == "all":
                 found = [{k: v for k, v in r.items() if k != "id"} for r in found]
+            if self.approvals_extra_items:
+                found = [*found, *self.approvals_extra_items]
+            if self.approvals_more_results:
+                return 200, found, {"X-Meho-More-Results": "true"}
             return 200, found
         if path.endswith("/reject"):
             request = self.requests.get(path.split("/")[-2])
@@ -1141,6 +1287,7 @@ class FakeInstall:
 
 #: The stand-in meho program. It asks the made-up install's explain route.
 CLI_SCRIPT = """#!{python}
+import hashlib
 import json, os, sys, urllib.request
 args = sys.argv[1:]
 def flag(name):

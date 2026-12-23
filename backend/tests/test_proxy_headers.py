@@ -226,12 +226,9 @@ def test_production_app_keeps_redirect_slashes_enabled() -> None:
     for k, v in {
         "KEYCLOAK_ISSUER_URL": "https://keycloak.test/realms/meho",
         "KEYCLOAK_AUDIENCE": "meho-backplane",
-        "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": "300",
-        "KEYCLOAK_JWT_LEEWAY_SECONDS": "30",
         "VAULT_ADDR": "https://vault.test",
         "VAULT_OIDC_ROLE": "meho-mcp",
         "VAULT_OIDC_MOUNT_PATH": "jwt",
-        "VAULT_TIMEOUT_SECONDS": "5.0",
     }.items():
         os.environ.setdefault(k, v)
 
@@ -282,20 +279,17 @@ def test_chart_configmap_renders_forwarded_allow_ips_env() -> None:
     every pytest environment; a substring check on the template is
     cheap and CI-environment-agnostic.
     """
-    configmap = (
-        Path(__file__).resolve().parents[2]
-        / "deploy"
-        / "charts"
-        / "meho"
-        / "templates"
-        / "configmap.yaml"
-    )
-    content = configmap.read_text(encoding="utf-8")
+    templates = Path(__file__).resolve().parents[2] / "deploy" / "charts" / "meho" / "templates"
+    # Both settings ConfigMaps take their data from `meho.configData`.
+    config_data = templates / "_config.tpl"
+    content = config_data.read_text(encoding="utf-8")
     assert "FORWARDED_ALLOW_IPS:" in content, (
-        f"{configmap} no longer renders FORWARDED_ALLOW_IPS; "
+        f"{config_data} no longer renders FORWARDED_ALLOW_IPS; "
         "the chart's forwardedAllowIps knob is unwired (Issue #730)"
     )
     assert ".Values.config.forwardedAllowIps" in content, (
-        f"{configmap} renders FORWARDED_ALLOW_IPS but not from "
+        f"{config_data} renders FORWARDED_ALLOW_IPS but not from "
         "config.forwardedAllowIps — the operator override path is broken"
     )
+    for name in ("configmap.yaml", "migrate-configmap.yaml"):
+        assert 'include "meho.configData"' in (templates / name).read_text(encoding="utf-8"), name

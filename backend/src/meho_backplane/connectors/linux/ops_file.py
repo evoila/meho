@@ -52,6 +52,7 @@ from meho_backplane.connectors.linux.ops import (
     confine_read_path,
     normalise_json_rows,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.linux.connector import LinuxSshConnector, Target
@@ -93,7 +94,7 @@ _HOST_ERROR_CAP: int = 200
 
 
 class LinuxFileReadError(RuntimeError):
-    """``linux.file.read`` could not read the file.
+    """``linux.file.read`` or ``linux.log.tail`` could not read the file.
 
     The message starts with ``permission_denied`` when the login may not
     open the file or search its folder, ``not_a_file`` for a folder, else
@@ -131,58 +132,28 @@ def _bounded_lines(raw: Any) -> int:
 def _opened_file_command(confined_path: str, reader: str) -> str:
     """Build the one command that opens *confined_path*, reports it and reads it.
 
-    Prints the ``MISSING_MARKER`` when nothing exists at the path (also
-    for a symlink whose target is gone). Otherwise the shell opens the
-    file once (``3<``) and, on that open file: prints the path the kernel
-    reports for it (``readlink /proc/self/fd/3``, every symlink followed)
-    as one line of hex digits (``od -An -v -tx1``, so a path with line
-    breaks or marker text in it cannot pose as the size line, the
-    marker or the content), its size (``stat -L``), the
-    ``CONTENT_MARKER``, and then the output of *reader* on the same open
-    file (``<&3``). When the open fails the ``UNREADABLE_MARKER`` is
-    printed instead.
+    The command opens the path first (``3<``) and, on that open file:
+    prints the path the kernel reports for it (``readlink /proc/self/fd/3``,
+    every symlink followed) as one line of hex digits (``od -An -v -tx1``,
+    so a path with line breaks or marker text in it cannot pose as the size
+    line, the marker or the content), its size (``stat -L``), the
+    ``CONTENT_MARKER``, and then checks for a folder (exit ``20``) before
+    running *reader* on the same open file (``<&3``, exit ``21`` on
+    failure).
 
-    The handler checks the reported path and returns the content only
-    when it passes. Path and content come from the same open file, so
-    there is no second lookup of the path that a change of the path or
-    of a parent directory could redirect. *confined_path* is already
-    checked by :func:`confine_read_path` and is ``shlex.quote``d here;
-    *reader* is a fixed command with numeric arguments only.
-    """
-    quoted = shlex.quote(confined_path)
-    return (
-        f"if [ ! -e {quoted} ]; then printf '%s\\n' {shlex.quote(MISSING_MARKER)}; exit 0; fi; "
-        f"{{ readlink /proc/self/fd/3 | od -An -v -tx1 | tr -d ' \\n'; echo; "
-        f"stat -L -c %s /proc/self/fd/3 2>/dev/null || echo -1; "
-        f"printf '%s\\n' {shlex.quote(CONTENT_MARKER)}; "
-        f"{reader} <&3 2>/dev/null; true; }} 2>/dev/null 3<{quoted} "
-        f"|| printf '%s\\n' {shlex.quote(UNREADABLE_MARKER)}"
-    )
+    Only when the open fails does it ask the host why, with ``head -c 0``
+    in the C locale: ``MISSING_MARKER`` is printed only when the host
+    answers ``No such file or directory``; any other error (no right to
+    open the file or search a parent folder, a name that is too long, a
+    non-folder parent) prints ``UNREADABLE_MARKER`` followed by
+    ``permission_denied`` or ``read_failed``, with the host's error line on
+    stderr.
 
-
-def build_file_read_command(confined_path: str, max_bytes: int) -> str:
-    """Build the fixed single-round-trip ``file.read`` command.
-
-    Like :func:`_opened_file_command` with ``head -c <max_bytes>`` as the
-    reader, with three differences:
-
-    * The command opens the path first. Only when the open fails does it
-      ask the host why, with ``head -c 0`` in the C locale. The
-      ``MISSING_MARKER`` is printed only when the host's own answer is
-      "No such file or directory". Any other answer (no right to search
-      a folder, a name that is too long, a part of the path that is not a
-      folder) is not called missing.
-    * After the path and size lines, a folder ends the command with exit
-      ``20``, and a failed ``head`` ends it with exit ``21``. Its error
-      line stays on stderr. So the handler checks the reported path
-      first and then sees why the content is not there.
-    * When the open fails for another reason, the line after the
-      ``UNREADABLE_MARKER`` says why: ``permission_denied`` when the host
-      answered "Permission denied", else ``read_failed``. The host's
-      answer is the last line on stderr.
-
-    *max_bytes* is an ``int`` (bounded by :func:`_bounded_max_bytes`), so
-    it is interpolated as a number -- no operator string reaches the shell.
+    Path and content come from the same open file, so there is no second
+    lookup that a path or parent-folder change could redirect.
+    *confined_path* is already checked by :func:`confine_read_path` and is
+    ``shlex.quote``d here; *reader* is a fixed command with numeric
+    arguments only.
     """
     quoted = shlex.quote(confined_path)
     return (
@@ -190,13 +161,23 @@ def build_file_read_command(confined_path: str, max_bytes: int) -> str:
         f"stat -L -c %s /proc/self/fd/3 2>/dev/null || echo -1; "
         f"printf '%s\\n' {shlex.quote(CONTENT_MARKER)}; "
         f"if [ -d /proc/self/fd/3 ]; then exit {_FOLDER_EXIT}; fi; "
-        f"head -c {int(max_bytes)} <&3 || exit {_READ_FAILED_EXIT}; }} 3<{quoted} "
+        f"{reader} <&3 || exit {_READ_FAILED_EXIT}; }} 3<{quoted} "
         f'|| {{ e="$(LC_ALL=C head -c 0 -- {quoted} 2>&1 >/dev/null)"; case "$e" in '
         f"*'No such file or directory'*) printf '%s\\n' {shlex.quote(MISSING_MARKER)}; exit 0;; "
         "*'Permission denied'*) k=permission_denied;; *) k=read_failed;; esac; "
         "printf '%s\\n' \"$e\" >&2; "
         f"printf '%s\\n%s\\n' {shlex.quote(UNREADABLE_MARKER)} \"$k\"; }}"
     )
+
+
+def build_file_read_command(confined_path: str, max_bytes: int) -> str:
+    """Build the fixed single-round-trip ``file.read`` command.
+
+    See :func:`_opened_file_command`; the reader is ``head -c <max_bytes>``.
+    *max_bytes* is an ``int`` (bounded by :func:`_bounded_max_bytes`), so
+    it is interpolated as a number -- no operator string reaches the shell.
+    """
+    return _opened_file_command(confined_path, f"head -c {int(max_bytes)}")
 
 
 def build_log_tail_command(confined_path: str, lines: int) -> str:
@@ -280,31 +261,6 @@ def parse_read_output(stdout: str, confined_path: str) -> ReadOutput:
     return ReadOutput(exists=True, real_path=real_path, size_bytes=size_bytes, content=content)
 
 
-async def _read_opened_file(
-    connector: LinuxSshConnector,
-    target: Target,
-    cmd: str,
-    confined_path: str,
-    operator: Operator | None,
-) -> ReadOutput:
-    """Run the read command and return its output once the opened file passed the check.
-
-    The path the host reports for the opened file goes through
-    :func:`confine_read_path`, so the file that is returned is the file
-    that was checked. A file deleted while it was open (the kernel marks
-    its path ``(deleted)``), an error exit or an unclear answer raise
-    :class:`PathConfinementError`, and the content never leaves this
-    function.
-    """
-    proc = await connector._run_command(target, cmd, operator=operator)
-    if getattr(proc, "exit_status", 0) != 0:
-        raise PathConfinementError(f"the read of {confined_path!r} did not finish cleanly")
-    stdout = getattr(proc, "stdout", None)
-    output = parse_read_output(stdout if isinstance(stdout, str) else "", confined_path)
-    _check_opened_path(output, confined_path)
-    return output
-
-
 def _check_opened_path(output: ReadOutput, confined_path: str) -> None:
     """Refuse a reported path that was deleted or lies outside the allowed roots."""
     if output.real_path is not None:
@@ -340,10 +296,10 @@ async def _read_file(
     confined_path: str,
     operator: Operator | None,
 ) -> ReadOutput:
-    """Run the ``file.read`` command; return the output of a file that was read.
+    """Run an opened-file read command; return the output of a file that was read.
 
-    The reported path is checked first, as in :func:`_read_opened_file`.
-    Then a folder, a failed ``head`` or a failed open raise
+    The reported path is checked first via :func:`_check_opened_path`.
+    Then a folder, a failed reader or a failed open raise
     :class:`LinuxFileReadError`, so partial content never leaves this
     function. A missing file returns ``exists=False``.
     """
@@ -432,15 +388,31 @@ async def linux_log_tail(
     then runs one command that opens the file, reports the path of the
     opened file and runs ``tail -n <lines>`` (default 200, hard cap 10000)
     on it. The rows are returned only when the reported path passes the
-    same check. Returns
-    ``{rows, total, path}``; a missing file gives no rows. The row list
-    spills to a ``result_query`` handle above the JSONFlux threshold.
+    same check. Returns ``{rows, total, path}``; a missing file gives no
+    rows. A file the login may not read, a folder, or a read that fails
+    raises :class:`LinuxFileReadError` with the host's error line. The row
+    list spills to a ``result_query`` handle above the JSONFlux threshold.
     """
     confined = confine_read_path(params["path"])
     lines = _bounded_lines(params.get("lines"))
     cmd = build_log_tail_command(confined, lines)
-    output = await _read_opened_file(connector, target, cmd, confined, operator)
-    return {**normalise_json_rows(output.content.splitlines()), "path": confined}
+    output = await _read_file(connector, target, cmd, confined, operator)
+    return {**normalise_json_rows(_log_rows(output.content)), "path": confined}
+
+
+def _log_rows(content: str) -> list[str]:
+    """The lines of *content* as ``tail`` counts them: split at each new line only.
+
+    A carriage return right before a new line is taken off. Any other
+    line mark (a carriage return alone, a form feed, a Unicode line mark)
+    stays inside its row, so a value that holds one is not cut in two
+    rows; the line rule of the redaction reads a carriage return alone as
+    the start of a line.
+    """
+    rows = content.split("\n")
+    if rows[-1] == "":
+        rows.pop()
+    return [row[:-1] if row.endswith("\r") else row for row in rows]
 
 
 _FILE_READ_OP = LinuxOp(
@@ -452,7 +424,9 @@ _FILE_READ_OP = LinuxOp(
         "the read-root allow-list (``/etc``, ``/var/log``, ``/var/lib``, "
         "``/run``, plus a few named ``/proc`` and ``/sys`` files such as "
         "``/proc/meminfo``); a path outside every root, or one using ``..`` "
-        "traversal, is rejected before any SSH command runs. The path of the "
+        "traversal, is rejected before any SSH command runs, with "
+        "``error_code: path_not_allowed`` and the allowed folders in "
+        "``allowed_folders``. The path of the "
         "file the host opened (symlinks followed) must pass the same check, "
         "and files that hold keys, tokens or password hashes are refused. "
         "Content is capped at ``max_bytes`` (default 65536, hard cap "
@@ -612,6 +586,10 @@ _LOG_TAIL_OP = LinuxOp(
     caller_address=False,
 )
 
+
+# Both read the same log files. ``rows`` is the list of log lines itself.
+register_untrusted_text_fields(_FILE_READ_OP.op_id, ("content",))
+register_untrusted_text_fields(_LOG_TAIL_OP.op_id, ("rows",))
 
 #: The file-content read tier composed onto ``LINUX_OPS``.
 FILE_OPS: tuple[LinuxOp, ...] = (_FILE_READ_OP, _LOG_TAIL_OP)

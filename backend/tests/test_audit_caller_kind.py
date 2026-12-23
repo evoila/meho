@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import uuid
 from typing import Any
 
@@ -149,8 +150,10 @@ class _Tokens:
         if kind in ("agent", "service"):
             claims["client_id"] = client_id or sub
         elif kind is None:
-            # A person's token comes from an interactive sign-in.
+            # A person's token comes from an interactive sign-in: it has the
+            # sign-in time, which makes it a person's token.
             claims["sid"] = "made-up-sign-in-session"
+            claims["auth_time"] = int(time.time())
         return mint_token(
             self.key,
             sub=sub,
@@ -221,8 +224,8 @@ def test_a_person_token_writes_personal_agent_and_the_login_client(
     row = _one_row(_READ_OP)
     assert (row.operator_sub, row.caller_kind) == (_PERSON, "personal_agent")
     assert row.payload["caller"] == {"azp": "meho-cli", "tool": None}
-    # AUDIT_CLIENT_IDENTITY is off: its own block is not written.
-    assert "client" not in row.payload
+    assert row.payload["client"]["azp"] == "meho-cli"
+    assert row.payload["client"]["channel"] == "token"
 
     # The audit API names the person and the kind.
     answer = tokens.send("GET", f"/api/v1/audit/show/{row.id}", token)
@@ -244,7 +247,6 @@ def test_an_mcp_call_writes_the_tool_name_the_client_sent(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
     _settings(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     _seed()
     token = tokens.token(_PERSON, azp="meho-mcp-code", audience=f"{_BACKPLANE_URL}/mcp")
@@ -284,7 +286,7 @@ def test_an_mcp_call_writes_the_tool_name_the_client_sent(
     row = _one_row(_READ_OP)
     assert (row.caller_kind, str(row.agent_session_id)) == ("personal_agent", session)
     assert row.payload["caller"] == {"azp": "meho-mcp-code", "tool": _TOOL}
-    assert "client" not in row.payload
+    assert row.payload["client"]["azp"] == "meho-mcp-code"
 
 
 @pytest.mark.parametrize("kind", ["agent", "service"])
@@ -482,3 +484,19 @@ def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> 
     finally:
         get_settings.cache_clear()
     assert row.caller_kind is None
+
+
+@pytest.mark.parametrize("sub", ["system", "system:external-user"])
+def test_a_real_token_whose_sub_looks_like_system_keeps_its_caller_kind(
+    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens, sub: str
+) -> None:
+    """An authenticated caller with sub='system' must not be mislabelled as caller_kind='system'."""
+    _settings(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+
+    token = tokens.token(sub, azp="meho-cli")
+    response = tokens.send("GET", "/api/v1/targets", token)
+    assert response.status_code == 200, response.text
+
+    row = _one_row("/api/v1/targets")
+    assert (row.operator_sub, row.caller_kind) == (sub, "personal_agent")

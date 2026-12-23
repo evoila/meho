@@ -53,6 +53,7 @@ from meho_backplane.mcp.schemas import (
     PROTOCOL_VERSION,
 )
 from meho_backplane.mcp.server import _MAX_REQUEST_BODY_BYTES
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.settings import get_settings
 from meho_backplane.version import deployed_version_label
 
@@ -116,9 +117,16 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         get_settings.cache_clear()
 
 
-def _post_mcp(client: TestClient, body: Any) -> Any:
+def _session_headers() -> dict[str, str]:
+    return {"Mcp-Session-Id": str(issue_session_id(_DISPATCH_TEST_OPERATOR))}
+
+
+def _post_mcp(client: TestClient, body: Any, *, session: bool = True) -> Any:
     """POST *body* (JSON) to ``/mcp`` and return the response object."""
-    return client.post("/mcp", json=body)
+    headers: dict[str, str] | None = None
+    if session and not (isinstance(body, dict) and body.get("method") == "initialize"):
+        headers = _session_headers()
+    return client.post("/mcp", json=body, headers=headers)
 
 
 # ---------------------------------------------------------------------------
@@ -179,11 +187,11 @@ def test_initialize_serverinfo_version_reports_deployed_build(
     ``docs/cross-repo/mcp-client-setup.md`` could not read the live build
     off it. It is now wired to
     :func:`~meho_backplane.version.deployed_version_label`, which renders
-    ``CHART_VERSION`` (``v``-prefixed) exactly as the UI footer does
-    (#1698). Setting ``CHART_VERSION`` and observing it on the wire proves
+    the image's ``MEHO_VERSION`` (``v``-prefixed) exactly as the UI footer
+    does (#1698, #8359). Setting it and observing it on the wire proves
     the handshake reports the deployed build rather than the dev stub.
     """
-    monkeypatch.setenv("CHART_VERSION", "0.27.0")
+    monkeypatch.setenv("MEHO_VERSION", "0.27.0")
     response = _post_mcp(
         client,
         {
@@ -310,14 +318,14 @@ def test_initialize_does_not_overwrite_client_supplied_session_id(
     """A resume / replay attempt that carries an inbound ``Mcp-Session-Id``
     is not overwritten by the server's issuance side.
 
-    Rationale: MEHO holds no session-state to validate against (v0.2
-    has no session registry), so the lenient posture is to accept the
-    client-supplied id (it's already on the contextvar via the
-    earlier ``_bind_mcp_session_id``) and not overwrite it on the
-    response. This preserves the client's correlation key across a
-    re-initialize handshake on the same logical session.
+    Rationale: the client-supplied id was given to this login before
+    (``_bind_mcp_session_id`` refuses any other id and has already put
+    this one on the contextvar), so the server accepts it and does not
+    overwrite it on the response. This preserves the client's
+    correlation key across a re-initialize handshake on the same
+    logical session.
     """
-    client_session = "11111111-2222-3333-4444-555555555555"
+    client_session = str(issue_session_id(_DISPATCH_TEST_OPERATOR))
     response = client.post(
         "/mcp",
         json={
@@ -580,7 +588,7 @@ def test_at_limit_body_still_dispatches(client: TestClient) -> None:
     response = client.post(
         "/mcp",
         content=_padded_ping_body(_MAX_REQUEST_BODY_BYTES),
-        headers={"content-type": "application/json"},
+        headers={"content-type": "application/json", **_session_headers()},
     )
 
     assert response.status_code == 200
@@ -708,7 +716,7 @@ def test_protocol_version_header_matching_supported_is_accepted(
     response = client.post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": 100, "method": "ping"},
-        headers={"MCP-Protocol-Version": PROTOCOL_VERSION},
+        headers={"MCP-Protocol-Version": PROTOCOL_VERSION, **_session_headers()},
     )
 
     assert response.status_code == 200
@@ -918,35 +926,14 @@ def _pin_chassis_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 
-def test_mcp_session_id_capture_mode_default_is_when_negotiated(
+def test_mcp_session_id_capture_mode_is_always_enforced(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Default env (no ``MCP_REQUIRE_SESSION_ID``) → ``"when_negotiated"`` (#2700).
-
-    Not ``"always"``: capture is header-driven, and a header-less
-    caller that skipped the handshake writes a NULL-session row. The
-    honest label states that a session id is captured only when the
-    client negotiated one.
-    """
+    """``mcp_session_id_capture_mode()`` is always ``"enforced"`` (#7380)."""
     from meho_backplane.mcp.server import mcp_session_id_capture_mode
 
     _pin_chassis_env(monkeypatch)
-    monkeypatch.delenv("MCP_REQUIRE_SESSION_ID", raising=False)
-    get_settings.cache_clear()
-    try:
-        assert mcp_session_id_capture_mode() == "when_negotiated"
-    finally:
-        get_settings.cache_clear()
-
-
-def test_mcp_session_id_capture_mode_enforced_when_env_set(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``MCP_REQUIRE_SESSION_ID=true`` → ``"enforced"``."""
-    from meho_backplane.mcp.server import mcp_session_id_capture_mode
-
-    _pin_chassis_env(monkeypatch)
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
+    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "false")
     get_settings.cache_clear()
     try:
         assert mcp_session_id_capture_mode() == "enforced"

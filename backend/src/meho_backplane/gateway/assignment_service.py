@@ -60,10 +60,10 @@ from meho_backplane.gateway.schemas import AssignmentDocument, AuthoredCheckItem
 from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
+from meho_backplane.operations.secret_ref import call_sets_secret_ref
 from meho_backplane.runner import wire
 from meho_backplane.runner.package_set import local_package_set, package_set_mismatch_message
 from meho_backplane.runner.satellite_tier import SatelliteMintTier, classify_satellite_tier
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.host_name import TARGET_HOST_INVALID, is_plain_host_name
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
@@ -233,11 +233,11 @@ async def materialize_assignment(
     runner sent) differs from central's own (#5038). The returned
     ``assignment_version`` is the content digest over the surviving items.
 
-    With ``RUNNER_CHECKS_ENABLED`` on, the Sensors bound to the runner are
-    added, but only when *runner_features* (what the runner named in its
-    request) holds :data:`~meho_backplane.runner.wire.FEATURE_SCHEDULED_CHECKS`.
-    An older runner would run them on every poll, so it gets none of them
-    and a warning is logged.
+    The Sensors bound to the runner are added when *runner_features* (what
+    the runner named in its request) holds
+    :data:`~meho_backplane.runner.wire.FEATURE_SCHEDULED_CHECKS`. An older
+    runner would run them on every poll, so it gets none of them and a
+    warning is logged.
 
     While a stored policy part of the tenant cannot be read, the assignment
     is empty (:func:`_stored_policy_not_readable`).
@@ -260,31 +260,30 @@ async def materialize_assignment(
         if work_item is not None and _package_set_matches(work_item, runner_package_set):
             work_items.append(work_item)
 
-    if get_settings().runner_checks_enabled:
-        sensors = await _active_runner_sensors(session, tenant_id, runner_name)
-        if sensors and wire.FEATURE_SCHEDULED_CHECKS not in runner_features:
-            _log.warning(
-                "assignment_sensor_items_withheld",
-                reason="runner_cannot_schedule",
-                runner=runner_name,
-                sensors=len(sensors),
-            )
-            if left_off is not None:
-                left_off.update({sensor.id: "runner_cannot_schedule" for sensor in sensors})
-            sensors = []
-        for sensor in sensors:
-            reasons: dict[UUID, str] = {}
-            sensor_item = await _materialize_sensor(
-                session,
-                tenant_id=tenant_id,
-                sensor=sensor,
-                principal=principal,
-                dropped=reasons,
-            )
-            if sensor_item is not None and _package_set_matches(sensor_item, runner_package_set):
-                work_items.append(sensor_item)
-            elif left_off is not None:
-                left_off[sensor.id] = reasons.get(sensor.id, "connector_package_set_mismatch")
+    sensors = await _active_runner_sensors(session, tenant_id, runner_name)
+    if sensors and wire.FEATURE_SCHEDULED_CHECKS not in runner_features:
+        _log.warning(
+            "assignment_sensor_items_withheld",
+            reason="runner_cannot_schedule",
+            runner=runner_name,
+            sensors=len(sensors),
+        )
+        if left_off is not None:
+            left_off.update({sensor.id: "runner_cannot_schedule" for sensor in sensors})
+        sensors = []
+    for sensor in sensors:
+        reasons: dict[UUID, str] = {}
+        sensor_item = await _materialize_sensor(
+            session,
+            tenant_id=tenant_id,
+            sensor=sensor,
+            principal=principal,
+            dropped=reasons,
+        )
+        if sensor_item is not None and _package_set_matches(sensor_item, runner_package_set):
+            work_items.append(sensor_item)
+        elif left_off is not None:
+            left_off[sensor.id] = reasons.get(sensor.id, "connector_package_set_mismatch")
 
     return wire.RunnerAssignment(
         assignment_version=compute_assignment_version(work_items),
@@ -307,7 +306,7 @@ async def _stored_policy_not_readable(
     if not (await load_approve_policy(tenant_id, session)).not_readable_in():
         return False
     _log.warning("assignment_withheld", reason=STORED_POLICY_NOT_READABLE, runner=runner_name)
-    if left_off is not None and get_settings().runner_checks_enabled:
+    if left_off is not None:
         sensors = await _active_runner_sensors(session, tenant_id, runner_name)
         left_off.update({sensor.id: STORED_POLICY_NOT_READABLE for sensor in sensors})
     return True
@@ -557,7 +556,8 @@ def runner_op_refusal(
     operator's rule that makes the op wait for approval counts at once. The
     rules are those of the central check loop, plus a handler the runner can
     import: the op is ``safe``, needs no approval, is not a write, and is not
-    a call that waits for a person on every call.
+    a call that waits for a person on every call (also one that names its
+    own secret in Vault, :mod:`~meho_backplane.operations.secret_ref`).
     """
     if not _is_runnable_safe(descriptor):
         return "op_unresolved_or_unsafe"
@@ -566,7 +566,7 @@ def runner_op_refusal(
         return "op_requires_approval"
     if is_safe_write(op_id):
         return "op_is_write"
-    if call_always_waits(op_id, params):
+    if call_always_waits(op_id, params) or call_sets_secret_ref(descriptor, params):
         return "op_waits_for_person"
     return None
 

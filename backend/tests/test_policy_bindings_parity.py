@@ -45,11 +45,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    for name in (
-        "JWT_ROLE_GROUPS",
-        "JWT_SELF_APPROVER_GROUP",
-        "JWT_TENANTS_CLAIM_NAME",
-    ):
+    for name in ("JWT_ROLE_GROUPS",):
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     yield
@@ -301,39 +297,6 @@ async def test_without_stored_bindings_no_login_notes_a_bound_kind(
         return
     assert login.bound_kind is None
     assert login.bound_categories == frozenset()
-
-
-@pytest.mark.asyncio
-async def test_a_custom_self_approval_group_next_to_an_operator_group_changes_no_login(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Ops-Self-Approve")
-    claims = _person(groups=["/MEHO-Operators", "/Ops-Self-Approve"])
-    login = await _login(monkeypatch, claims, None)
-    assert isinstance(login, Operator)
-    assert login.self_approver is False
-    assert login.bound_kind is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("group", "role", "extra"),
-    [
-        pytest.param("/MEHO-Admins", "tenant_admin", {}, id="admins"),
-        pytest.param("/MEHO-Readers", "read_only", {}, id="readers"),
-        pytest.param("/MEHO-Approvers", "read_only", {"approver": True}, id="approvers"),
-    ],
-)
-async def test_a_custom_self_approval_group_next_to_another_role_group_changes_no_login(
-    monkeypatch: pytest.MonkeyPatch, group: str, role: str, extra: dict[str, Any]
-) -> None:
-    """The self-approval group is not a role group: the role group decides the kind."""
-    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Ops-Self-Approve")
-    claims = _person(groups=[group, "/Ops-Self-Approve"], tenant_role=role, **extra)
-    login = await _login(monkeypatch, claims, None)
-    assert isinstance(login, Operator)
-    assert login.self_approver is False
-    assert login.bound_kind is None
 
 
 # ---------------------------------------------------------------------------

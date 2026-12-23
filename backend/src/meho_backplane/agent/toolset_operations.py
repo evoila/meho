@@ -15,15 +15,12 @@ builds the three tools from the registered MCP tools instead, like
 * the description is the MCP description. ``call_operation`` drops the part
   about the left-out ``async`` mode and adds one hosted sentence instead;
 * the role floor and capability are the MCP tool's own;
-* ``list_operation_groups`` and ``search_operations`` follow the
-  ``SEARCH_TYPED_FIRST`` switch like ``tools/list`` does
-  (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`):
-  with it off they have no ``include_raw`` input and no line about it. So
-  the toolset builds these tools for each run, not once at import;
-* ``list_operation_groups`` follows the ``GROUP_LISTING_OPERATIONS`` switch
-  the same way
-  (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`):
-  with it off it has no ``group`` input and no ``operations`` field.
+* ``list_operation_groups`` and ``search_operations`` always include the
+  ``include_raw`` input and its description line
+  (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`);
+* ``list_operation_groups`` always carries the ``group`` input and each
+  group's ``operations`` field
+  (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`).
 
 The handlers are the shared ones in
 :mod:`meho_backplane.operations.meta_tools`, the same ones the older copies
@@ -39,12 +36,7 @@ does not check the arguments against the schema:
 * an unknown ``op_id`` in exact-op mode goes back to the model as a failed
   tool result with ``reason: unknown_op``, so the run goes on.
 
-The toolset uses these tools only when the setting
-``agent_operation_tools_from_mcp`` is on (off by default). With the setting
-off, the hand-written copies run :func:`check_arguments` against their own
-schema. While ``SEARCH_TYPED_FIRST`` is on, their two discovery tools get the
-``include_raw`` input and its line too (:func:`with_include_raw_input`), so
-a hosted run can follow the note that names the flag.
+The toolset always uses these tools built from the registered MCP tools.
 """
 
 from __future__ import annotations
@@ -64,12 +56,8 @@ from meho_backplane.mcp.registry import ToolDefinition, get_tool
 # tools, so get_tool can resolve them below.
 from meho_backplane.mcp.tools import operations as _operations_mcp_tools  # noqa: F401
 from meho_backplane.mcp.tools._group_operations import group_operations_for_settings
-from meho_backplane.mcp.tools._include_raw import (
-    INCLUDE_RAW_INPUT_PROPERTY,
-    include_raw_for_settings,
-)
+from meho_backplane.mcp.tools._include_raw import include_raw_for_settings
 from meho_backplane.operations import meta_tools as _meta_tools
-from meho_backplane.operations._search_typed_first import INCLUDE_RAW_LINE
 from meho_backplane.operations.meta_tools import UnknownOperationError
 
 __all__ = [
@@ -78,7 +66,6 @@ __all__ = [
     "OPERATION_TOOL_NAMES",
     "build_operation_meta_tools",
     "check_arguments",
-    "with_include_raw_input",
 ]
 
 
@@ -114,8 +101,7 @@ LEFT_OUT_FIELDS: dict[str, tuple[str, ...]] = {
     _CALL_OPERATION: ("work_ref", "async", "run_id", "wait_seconds"),
 }
 
-#: The tools whose ``include_raw`` input follows the ``SEARCH_TYPED_FIRST``
-#: switch.
+#: The discovery tools that carry the ``include_raw`` input.
 INCLUDE_RAW_TOOLS: frozenset[str] = frozenset({_LIST_OPERATION_GROUPS, _SEARCH_OPERATIONS})
 
 #: Where the MCP ``call_operation`` text starts to explain ``async`` mode.
@@ -192,15 +178,16 @@ def _description(definition: ToolDefinition) -> str:
     return kept + _HOSTED_CALL_NOTE
 
 
-def _build(name: str) -> MetaToolSpec:
+def _build(name: str, *, apply_settings: bool = True) -> MetaToolSpec:
     entry = get_tool(name)
     if entry is None:  # pragma: no cover - defensive; the import registers all three
         raise RuntimeError(f"hosted operation tools need MCP tool {name!r} to be registered")
     definition, _mcp_handler = entry
-    if name in INCLUDE_RAW_TOOLS:
-        definition = include_raw_for_settings(definition)
-    if name == _LIST_OPERATION_GROUPS:
-        definition = group_operations_for_settings(definition)
+    if apply_settings:
+        if name in INCLUDE_RAW_TOOLS:
+            definition = include_raw_for_settings(definition)
+        if name == _LIST_OPERATION_GROUPS:
+            definition = group_operations_for_settings(definition)
     left_out = LEFT_OUT_FIELDS[name]
     return MetaToolSpec(
         name=name,
@@ -214,32 +201,11 @@ def _build(name: str) -> MetaToolSpec:
     )
 
 
-def build_operation_meta_tools() -> tuple[MetaToolSpec, ...]:
+def build_operation_meta_tools(*, apply_settings: bool = True) -> tuple[MetaToolSpec, ...]:
     """Build the three hosted operation tools from the registered MCP tools.
 
-    The result depends on the ``SEARCH_TYPED_FIRST`` switch, so call this
-    for each run.
+    Pass ``apply_settings=False`` at module import time when environment
+    settings are not yet loaded; :func:`_active_catalog` calls this with
+    ``apply_settings=True`` for each run.
     """
-    return tuple(_build(name) for name in OPERATION_TOOL_NAMES)
-
-
-def with_include_raw_input(spec: MetaToolSpec) -> MetaToolSpec:
-    """Return a hand-written discovery tool with the ``include_raw`` input.
-
-    For the hand-written copies while ``SEARCH_TYPED_FIRST`` is on: the same
-    input and description line as the MCP tool. The shared handler reads
-    the flag. *spec* has no argument check yet; the caller adds it, so the
-    check uses the new schema.
-    """
-    schema = spec.parameter_schema
-    return MetaToolSpec(
-        name=spec.name,
-        handler=spec.handler,
-        description=spec.description + INCLUDE_RAW_LINE,
-        parameter_schema={
-            **schema,
-            "properties": {**schema["properties"], **INCLUDE_RAW_INPUT_PROPERTY},
-        },
-        required_role=spec.required_role,
-        required_capability=spec.required_capability,
-    )
+    return tuple(_build(name, apply_settings=apply_settings) for name in OPERATION_TOOL_NAMES)

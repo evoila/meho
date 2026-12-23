@@ -166,6 +166,10 @@ func runUnblock(cmd *cobra.Command, authed *api.AuthedClient, url, sub string, r
 				strings.TrimSpace(strings.TrimPrefix(detail, reasonRequired+":"))), jsonOut)
 		case resp.StatusCode() == statusTokenRejected && strings.HasPrefix(detail, freshSignInRequired):
 			return output.RenderError(cmd.ErrOrStderr(), output.AuthExpired(detail), jsonOut)
+		case resp.StatusCode() == statusTokenRejected && strings.HasPrefix(detail, freshSignInAlreadyUsed):
+			return output.RenderError(cmd.ErrOrStderr(), output.AuthExpired(
+				"this sign-in was already used for another step. Sign in again for this step: "+
+					"run the same command again, it opens a new browser sign-in"), jsonOut)
 		}
 		return renderHTTPStatus(cmd, url, resp.StatusCode(), resp.Body, jsonOut)
 	}
@@ -310,8 +314,9 @@ var startFreshSignIn = approvals.BrowserApprovalSignIn
 
 // The machine-readable prefixes of the unblock refusals the command explains.
 const (
-	reasonRequired      = "unblock_reason_required"
-	freshSignInRequired = "fresh_sign_in_required"
+	reasonRequired         = "unblock_reason_required"
+	freshSignInRequired    = "fresh_sign_in_required"
+	freshSignInAlreadyUsed = "fresh_sign_in_already_used"
 )
 
 // statusTokenRejected is HTTP 401: the backplane did not accept the stored token.
@@ -356,7 +361,7 @@ func renderHTTPStatus(cmd *cobra.Command, backplaneURL string, statusCode int, b
 		return output.RenderError(cmd.ErrOrStderr(), output.AuthExpired(fmt.Sprintf(
 			"backplane rejected the stored token; run `meho login %s`", backplaneURL)), jsonOut)
 	case http.StatusForbidden:
-		return output.RenderError(cmd.ErrOrStderr(), output.InsufficientRole(detail), jsonOut)
+		return output.RenderError(cmd.ErrOrStderr(), output.InsufficientRole(detail).WithRefusal(http.StatusForbidden, string(body)), jsonOut)
 	case http.StatusNotFound, http.StatusConflict:
 		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(detail), jsonOut)
 	case http.StatusUnprocessableEntity:

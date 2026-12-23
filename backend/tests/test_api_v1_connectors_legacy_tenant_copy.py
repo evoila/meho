@@ -59,8 +59,6 @@ _LEGACY_OP = "GET:/api/v1/group-0/0"
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     yield
@@ -92,6 +90,7 @@ def _token(*, tenant_id: uuid.UUID, platform_admin: bool = False) -> tuple[Any, 
         tenant_id=str(tenant_id),
         tenant_role="tenant_admin",
         platform_admin=platform_admin,
+        fresh_sign_in=True,  # the group confirm asks for a recent sign-in
     )
     return key, token
 

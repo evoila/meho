@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Unit + integration coverage for ``require_role`` and the env-gated stub routes.
+"""Unit + integration coverage for ``require_role`` and the test-only stub routes.
 
 Covers Task #234's acceptance criteria:
 
@@ -16,9 +16,9 @@ Covers Task #234's acceptance criteria:
   operator-or-higher gate).
 * ``tenant_admin`` JWT → ``/api/v1/rbac-test/operator`` returns 200
   (admin >= operator under the linear ordering).
-* In production deploys (``MEHO_ENABLE_RBAC_TEST_ROUTE`` unset / falsy)
-  the test routes 404. The unit suite asserts on a freshly-built app
-  with the flag *off*.
+* The shipped app has no ``/api/v1/rbac-test`` route and no setting
+  that adds one (#8056); the stub routes live in
+  :mod:`tests._rbac_test_routes`.
 * The router-level dependency rejection enforces that the
   ``insufficient_role`` event includes the operator ``sub`` and both
   the actual and required role values — the on-call telemetry contract
@@ -27,12 +27,9 @@ Covers Task #234's acceptance criteria:
 Test strategy mirrors ``test_api_v1_health.py``:
 
 * Settings env vars are pinned per-test through monkeypatch +
-  ``get_settings.cache_clear`` so the autouse default DB and the
-  per-test ``MEHO_ENABLE_RBAC_TEST_ROUTE`` toggle interleave cleanly.
+  ``get_settings.cache_clear``.
 * Each test that needs the stub routes constructs its own
-  :class:`fastapi.FastAPI` (the module-level ``app`` in
-  :mod:`meho_backplane.main` was instantiated before the env-var
-  toggle existed; reusing it would leave the routes unmounted).
+  :class:`fastapi.FastAPI` and mounts them.
 * JWTs are signed locally with the shared
   ``tests._oidc_jwt_helpers`` minter; Keycloak discovery + JWKS are
   stubbed via :mod:`respx`, exactly as ``test_api_v1_health`` does.
@@ -44,6 +41,7 @@ Test strategy mirrors ``test_api_v1_health.py``:
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import logging
@@ -58,7 +56,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from structlog.tracebacks import ExceptionDictTransformer
 
-from meho_backplane.api.v1.rbac_test import router as rbac_test_router
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import (
@@ -67,7 +64,7 @@ from meho_backplane.auth.rbac import (
     require_role,
 )
 from meho_backplane.middleware import RequestContextMiddleware
-from meho_backplane.settings import get_settings
+from meho_backplane.settings import get_settings, parse_bool_env
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
@@ -75,6 +72,7 @@ from ._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from ._oidc_jwt_helpers import mint_token as _mint_token
 from ._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from ._oidc_jwt_helpers import public_jwks as _public_jwks
+from ._rbac_test_routes import router as rbac_test_router
 
 # ---------------------------------------------------------------------------
 # Settings + JWKS-cache fixtures (lifted from test_api_v1_health.py)
@@ -83,22 +81,13 @@ from ._oidc_jwt_helpers import public_jwks as _public_jwks
 
 @pytest.fixture(autouse=True)
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Pin every env var :class:`Settings` reads, around every test.
-
-    ``MEHO_ENABLE_RBAC_TEST_ROUTE`` is intentionally **not** set here;
-    individual tests that need the routes mounted set it (and rebuild
-    their app), and the prod-default-off test asserts the unset state.
-    """
+    """Pin every env var :class:`Settings` reads, around every test."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
-    monkeypatch.delenv("MEHO_ENABLE_RBAC_TEST_ROUTE", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -154,16 +143,10 @@ def _read_log_lines(buf: io.StringIO) -> list[dict[str, Any]]:
 def _build_app_with_rbac_test_routes() -> FastAPI:
     """Return a :class:`FastAPI` mirroring prod shape with the stub routes on.
 
-    We deliberately do **not** import :data:`meho_backplane.main.app`
-    and call ``app.include_router(rbac_test_router)`` after the fact:
-    the production gate runs at module-load time on ``get_settings()``,
-    and a test that mutated the production singleton would leak the
-    stub mount across files. A fresh :class:`FastAPI` is cheap and
-    isolates the test surface.
-
-    The mounted router is the *real* :data:`rbac_test_router` so the
-    integration coverage exercises the actual production path through
-    :func:`require_role` → :func:`verify_jwt_and_bind` → :func:`verify_jwt`.
+    A fresh :class:`FastAPI` keeps the stub routes out of the shipped
+    :data:`meho_backplane.main.app`. The routes use the real
+    :func:`require_role` → :func:`verify_jwt_and_bind` → :func:`verify_jwt`
+    path, so the check is end to end.
     """
     fresh = FastAPI()
     fresh.add_middleware(RequestContextMiddleware)
@@ -515,60 +498,31 @@ def test_missing_authorization_returns_401(rbac_client: TestClient) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Phase 3 — production-default-off contract
+# Phase 3 — the shipped product has no test route and no setting for it
 # ---------------------------------------------------------------------------
 
 
-def test_production_default_does_not_mount_rbac_test_routes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """AC: with ``MEHO_ENABLE_RBAC_TEST_ROUTE`` unset, the routes 404.
-
-    Builds a fresh app the same way :mod:`meho_backplane.main` does, but
-    inline (so the assertion does not depend on the production module's
-    import-time state). The autouse ``_settings_env`` fixture has
-    already deleted ``MEHO_ENABLE_RBAC_TEST_ROUTE``, so
-    :class:`Settings.enable_rbac_test_route` is the default ``False``;
-    the conditional import + include never runs and the routes are
-    genuinely unmounted (404, not 403).
-    """
-    fresh = FastAPI()
-    fresh.add_middleware(RequestContextMiddleware)
-    if get_settings().enable_rbac_test_route:
-        fresh.include_router(rbac_test_router)
-
-    test_client = TestClient(fresh)
-    for path in ("/api/v1/rbac-test/admin", "/api/v1/rbac-test/operator"):
-        response = test_client.get(path)
-        assert response.status_code == 404, path
-
-
-def test_settings_enable_rbac_test_route_default_is_false() -> None:
-    """The Settings field defaults to False even when the env var is unset."""
-    settings = get_settings()
-    assert settings.enable_rbac_test_route is False
-
-
-@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on"])
-def test_settings_enable_rbac_test_route_truthy_values(
-    monkeypatch: pytest.MonkeyPatch,
-    value: str,
-) -> None:
-    """The truthy spellings flip the flag on."""
-    monkeypatch.setenv("MEHO_ENABLE_RBAC_TEST_ROUTE", value)
+def test_shipped_app_has_no_rbac_test_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shipped app answers 404 on the stub paths, also with the old variable set (#8056)."""
+    monkeypatch.setenv("MEHO_ENABLE_RBAC_TEST_ROUTE", "1")
     get_settings.cache_clear()
-    assert get_settings().enable_rbac_test_route is True
+    from meho_backplane.main import app
+
+    paths = {getattr(route, "path", "") for route in app.routes}
+    assert not any(path.startswith("/api/v1/rbac-test") for path in paths)
+    assert importlib.util.find_spec("meho_backplane.api.v1.rbac_test") is None
 
 
-@pytest.mark.parametrize("value", ["0", "false", "no", "off", "", "disabled", "FOO"])
-def test_settings_enable_rbac_test_route_falsy_values(
-    monkeypatch: pytest.MonkeyPatch,
-    value: str,
-) -> None:
-    """Anything outside the truthy whitelist evaluates to False."""
-    monkeypatch.setenv("MEHO_ENABLE_RBAC_TEST_ROUTE", value)
-    get_settings.cache_clear()
-    assert get_settings().enable_rbac_test_route is False
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on", " on "])
+def test_parse_bool_env_truthy_values(value: str) -> None:
+    """The truthy spellings read as on."""
+    assert parse_bool_env(value) is True
+
+
+@pytest.mark.parametrize("value", [None, "0", "false", "no", "off", "", "disabled", "FOO"])
+def test_parse_bool_env_falsy_values(value: str | None) -> None:
+    """Anything outside the truthy list, and an unset variable, reads as off."""
+    assert parse_bool_env(value) is False
 
 
 # ---------------------------------------------------------------------------

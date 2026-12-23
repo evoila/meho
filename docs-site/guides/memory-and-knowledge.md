@@ -383,14 +383,13 @@ after you turn it on (see below).
 
 ### Instance settings
 
-Three chart values (Helm values) change how knowledge works on the whole
+Two chart values (Helm values) change how knowledge works on the whole
 instance:
 
 | Value | Default | What it does |
 |---|---|---|
 | `config.kbSharedTenantIds` | `""` (nothing shared) | Tenant ids, comma-separated, whose entries marked `shared` every tenant can read. Only the owner tenant can change them. |
-| `config.knowledgeUpkeepEnabled` | `"false"` | Set it to `"true"` to run the weekly upkeep: it merges duplicate entries, retires expired ones and writes one report per tenant (`meho audit query`, principal `system:knowledge-upkeep`). It is off by default because it changes which entries a knowledge search returns. |
-| `config.knowledgeUpkeepIntervalSeconds` | `604800` (one week) | How often the upkeep runs, from `60` to `604800` seconds. |
+| `config.knowledgeUpkeepEnabled` | `"false"` | Set it to `"true"` to run the weekly upkeep (fixed 7-day cadence): it merges duplicate entries, retires expired ones and writes one report per tenant (`meho audit query`, principal `system:knowledge-upkeep`). It is off by default because it changes which entries a knowledge search returns. |
 
 ### What changes for the tenant
 
@@ -447,8 +446,8 @@ meho kb add vcenter-session-auth-2 --body @./note.md --create-anyway  # create i
 On MCP the same inputs are `dry_run: true` and `create_anyway: true`;
 REST `POST /api/v1/kb` answers `409` when similar entries stop the
 create. The console editor and uploads have a "Create anyway" box.
-Directory ingest does not run this check. The score that counts as
-similar is the setting `KB_SIMILAR_MIN_SCORE` (default `0.85`).
+Directory ingest does not run this check. An entry counts as similar
+when its best passage scores at least `0.85` (fixed in code).
 
 This is also how the checks **investigator** closes its loop — when it
 diagnoses a red dashboard it writes its structured finding into tenant

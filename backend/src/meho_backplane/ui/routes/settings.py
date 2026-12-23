@@ -57,7 +57,7 @@ REST route. The apply owns its transaction:
 request's one audit row to the same transaction as the settings and the
 revision, and commits all of them together. The row is the one the audit
 middleware would write (``legacy_request``, or ``operation_execution``
-with ``AUDIT_WRAPPER_ROWS_RETIRED=true``), with the target, the login
+when request counting is on), with the target, the login
 details and the duration; the middleware then writes no row of its own.
 When any step of the apply fails (a read, a write, the revision or the
 commit), MEHO rolls everything back, keeps only the audit keys that name the
@@ -102,12 +102,11 @@ from meho_backplane.instance_settings.service import (
     list_history,
 )
 from meho_backplane.targets.schemas import TargetCreate
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.reason import MAX_REASON_CHARS, clean_reason
-from meho_backplane.ui.roles import resolve_ui_operator
-from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -195,7 +194,7 @@ async def require_ui_settings_admin(
     The person check runs first, as on the REST import, so an agent,
     service or runner login learns the real reason.
     """
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     ensure_ui_human(operator)
     if _may_use_settings(operator):
         return operator
@@ -234,7 +233,7 @@ async def lands_on_settings(session_ctx: UISessionContext) -> bool:
     except SQLAlchemyError as exc:
         _log.warning("ui_settings_first_run_unknown", reason=type(exc).__name__)
         return False
-    operator = await resolve_ui_operator(session_ctx)
+    operator = await ui_roles.resolve_ui_operator(session_ctx)
     return operator is not None and is_human_principal(operator) and _may_use_settings(operator)
 
 
@@ -250,7 +249,7 @@ def _summary_text(summary: dict[str, Any]) -> str:
 
 
 async def _history_rows(db_session: AsyncSession, operator: Operator) -> list[dict[str, Any]]:
-    rows = await list_history(db_session, operator, limit=_HISTORY_LIMIT)
+    rows = await list_history(db_session, operator, limit=_HISTORY_LIMIT, with_diff=False)
     return [{**row, "changed": _summary_text(row["summary"])} for row in rows]
 
 
@@ -332,14 +331,7 @@ def _render(
     response = get_templates().TemplateResponse(
         request, template, {"csrf_token": csrf_token, **context}, status_code=status_code
     )
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -412,7 +404,7 @@ async def _page_handler(
     not JSON. The preview and the apply answer such a person with JSON, as
     they are not pages.
     """
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     ensure_ui_human(operator)
     if not _may_use_settings(operator):
         _log.info(
@@ -466,7 +458,9 @@ async def _preview_handler(
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
     """``POST /ui/settings/preview``: the mistakes and the diff. Writes nothing."""
-    structlog.contextvars.bind_contextvars(audit_op_id=_OP_ID_PREVIEW, audit_op_class="read")
+    structlog.contextvars.bind_contextvars(
+        audit_op_id=_OP_ID_PREVIEW, audit_op_class="read", row_is_audit_query=False
+    )
     note_preview()
     content = await _read_file(request)
     if content is None:
@@ -550,7 +544,9 @@ async def _apply_handler(
     """
     # "read" until the service is about to write (it binds "write" there), so
     # a refused or unchanged file leaves no write in the audit log.
-    structlog.contextvars.bind_contextvars(audit_op_id=_OP_ID_IMPORT, audit_op_class="read")
+    structlog.contextvars.bind_contextvars(
+        audit_op_id=_OP_ID_IMPORT, audit_op_class="read", row_is_audit_query=False
+    )
     content = await _read_file(request)
     if content is None:
         return _refused(request, session_ctx, _NO_FILE)

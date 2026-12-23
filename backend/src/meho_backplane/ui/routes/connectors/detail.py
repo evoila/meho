@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``GET /ui/connectors/{name}`` -- the per-target detail surface.
+"""``GET /ui/connectors/target/{name}`` -- the per-target detail surface.
 
 Initiative #340 (G10.3 Connectors + Targets UI), Task #873 (T1) work
 items #2 / #6 / #7. The detail page renders four cards under the
@@ -16,7 +16,7 @@ target's identity header:
    :class:`~meho_backplane.connectors.schemas.FingerprintResult` from
    the most recent successful probe. Rendered as a structured
    summary (product/version/build/extras) plus a re-probe button.
-   The button (``hx-post`` to ``/ui/connectors/{name}/probe``) is
+   The button (``hx-post`` to ``/ui/connectors/target/{name}/probe``) is
    tenant_admin-gated -- the gate runs server-side in the
    :mod:`~meho_backplane.ui.routes.connectors.probe` handler; the
    template hides the button when the operator's session is not a
@@ -28,7 +28,7 @@ target's identity header:
    operator's tenant, rendered on the server. Since #3758 the card no
    longer listens to Broadcast (which carries agent announcements
    only): ``recent-ops-refresh.js`` re-fetches the same fragment from
-   ``GET /ui/connectors/{name}/recent-operations`` every 5 seconds
+   ``GET /ui/connectors/target/{name}/recent-operations`` every 5 seconds
    while the page is visible, and the card shows when it was last
    updated.
 
@@ -69,11 +69,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
-from urllib.parse import quote
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -99,7 +98,8 @@ from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT, never_answered_ids
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.routes.connectors.forms import target_page_path
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
@@ -547,14 +547,7 @@ async def _render_detail(
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(request, "connectors/detail.html", context)
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -569,7 +562,7 @@ def _recent_ops_context(target_name: str, rows: Iterable[AuditLog]) -> dict[str,
     return {
         "recent_ops": _project_audit_rows(rows),
         "recent_ops_forbidden": False,
-        "recent_ops_url": f"/ui/connectors/{quote(target_name, safe='')}/recent-operations",
+        "recent_ops_url": f"{target_page_path(target_name)}/recent-operations",
         "recent_ops_updated_at": datetime.now(UTC).isoformat(),
     }
 
@@ -622,8 +615,9 @@ async def _render_recent_ops(
 def build_detail_router() -> APIRouter:
     """Construct the targets-detail :class:`APIRouter`.
 
-    Registers ``GET /ui/connectors/{name}`` and its recent-ops refresh
-    fragment ``GET /ui/connectors/{name}/recent-operations``. The detail
+    Registers ``GET /ui/connectors/target/{name}``, its recent-ops refresh
+    fragment ``GET /ui/connectors/target/{name}/recent-operations`` and the
+    old address ``GET /ui/connectors/{name}``, which redirects to the page. The detail
     route name (``ui_connectors_detail``) is referenced by the list
     template's row "View" links and by the probe handler's
     HX-Redirect on the fingerprint-card refresh -- a rename here must
@@ -637,7 +631,7 @@ def build_detail_router() -> APIRouter:
         session_ctx: UISessionContext = _require_ui_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> HTMLResponse:
-        """``GET /ui/connectors/{name}``."""
+        """``GET /ui/connectors/target/{name}``."""
         # Both handlers call the role probe directly with the signed-in
         # session, not as a dependency: declared, the probe's optional
         # session argument becomes a JSON request body on the GET route.
@@ -656,7 +650,7 @@ def build_detail_router() -> APIRouter:
         session_ctx: UISessionContext = _require_ui_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> HTMLResponse:
-        """``GET /ui/connectors/{name}/recent-operations``."""
+        """``GET /ui/connectors/target/{name}/recent-operations``."""
         role_probe = await resolve_role_probe(request, session_ctx)
         return await _render_recent_ops(
             request,
@@ -666,15 +660,30 @@ def build_detail_router() -> APIRouter:
             role_probe=role_probe,
         )
 
+    async def _old_address_handler(
+        request: Request,
+        name: str,
+        _session: UISessionContext = _require_ui_operator_dep,
+    ) -> RedirectResponse:
+        """``GET /ui/connectors/{name}`` -- the old address of a target page.
+
+        Old bookmarks keep working. Temporary (307), so a browser does not
+        keep the redirect if a fixed page takes the word later.
+        """
+        query = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(
+            target_page_path(name) + query, status_code=status.HTTP_307_TEMPORARY_REDIRECT
+        )
+
     router.add_api_route(
-        "/ui/connectors/{name}/recent-operations",
+        "/ui/connectors/target/{name}/recent-operations",
         _recent_ops_handler,
         methods=["GET"],
         name="ui_connectors_recent_operations",
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}",
+        "/ui/connectors/target/{name}",
         _handler,
         methods=["GET"],
         name="ui_connectors_detail",
@@ -699,5 +708,13 @@ def build_detail_router() -> APIRouter:
                 "content": {"text/html": {}},
             },
         },
+    )
+    router.add_api_route(
+        "/ui/connectors/{name}",
+        _old_address_handler,
+        methods=["GET"],
+        name="ui_connectors_old_address",
+        response_class=RedirectResponse,
+        status_code=status.HTTP_307_TEMPORARY_REDIRECT,
     )
     return router

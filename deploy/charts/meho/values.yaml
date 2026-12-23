@@ -267,8 +267,9 @@ serviceMonitor:
 # header, and `/healthz` is always open. The backplane reads the token as
 # `METRICS_AUTH_TOKEN`.
 metricsAuth:
-  # -- Give the backplane a metrics token. `false` sets no token: `/metrics`
-  # and the whole `/ready` body then answer every caller.
+  # -- Give the backplane a metrics token. `false` sets no token and sets
+  # `METRICS_ALLOW_UNAUTHENTICATED=true`: `/metrics` and the whole `/ready`
+  # body then answer every caller.
   enabled: true
   # -- Name of a Secret you own that holds the token under `secretKey`.
   # Empty: the chart makes `<release>-metrics-auth` with a random
@@ -487,7 +488,9 @@ resources:
 # Required fields are placeholders; the chart fails-closed when they're left
 # empty (the backplane raises at startup, which surfaces as a CrashLoopBackOff).
 config:
-  # -- Bring-your-own Keycloak only: the issuer and the token audience.
+  # -- Bring-your-own Keycloak only: optional overrides of
+  # `keycloak.issuer` and `keycloak.audience`. Set the issuer and audience
+  # once, there. A value set here wins; empty uses the `keycloak.*` one.
   # Leave both empty with the built-in Keycloak (`coreKeycloak.enabled`),
   # which sets them.
   keycloakIssuerUrl: ""
@@ -517,12 +520,9 @@ config:
   # Ignored when `coreKeycloak.enabled` is true: the built-in realm has
   # `meho-cli-approve`.
   keycloakCliApproveClientId: "meho-cli-approve"
-  keycloakJwksCacheTtlSeconds: "300"
-  keycloakJwtLeewaySeconds: "30"
   vaultAddr: ""
   vaultOidcRole: "meho-mcp"
   vaultOidcMountPath: "jwt"
-  vaultTimeoutSeconds: "10.0"
   # Credential backend a schemeless target `secret_ref` (and the
   # `/api/v1/health` federation proof) resolves through (#2227). `vault`
   # (the default) keeps every existing install on today's Vault KV-v2 read
@@ -539,7 +539,8 @@ config:
   # secrets under (#2227). Empty is correct for every Vault install; a
   # `gsm`-backend install sets it to the project hosting the MEHO target
   # credentials + the `meho-test-federation` probe secret. Rendered as
-  # `GSM_PROJECT`. Typically mirrors the top-level `gsm.project`.
+  # `GSM_PROJECT`. Optional override: with `gsm.enabled`, empty renders the
+  # top-level `gsm.project`, so set the project once, there.
   gsmProject: ""
   # Optional service account the GSM backend impersonates when reading
   # Secret Manager (#2227). Empty (the default) reads directly under the
@@ -548,23 +549,15 @@ config:
   # service-account JSON key is ever used. Rendered as `GSM_IMPERSONATE_SA`.
   gsmImpersonateSa: ""
   databasePoolSize: "10"
-  databasePoolTimeout: "30.0"
-  # MCP audience binding (G0.8-T4 #633). The `/mcp` router is mounted
-  # unconditionally; every `/mcp` Bearer token must carry
-  # `aud == MCP_RESOURCE_URI`. Leave both blank for the common
-  # ingress-fronted deploy: the chart derives
-  # `BACKPLANE_URL=https://<ingress.host>` (scheme follows
-  # `ingress.tls.enabled`) and `MCP_RESOURCE_URI=${BACKPLANE_URL}/mcp`
-  # so the documented default actually materialises. Set `backplaneUrl`
-  # explicitly when the public URL differs from the Ingress host (split
-  # horizon, external LB). Set `mcpResourceUri` explicitly only for a
-  # non-default MCP mount point. When neither is set AND no Ingress is
-  # configured, the backend fails loudly at startup with the remediation
-  # (it does NOT serve a dark, silent `/mcp`). The operator must still
-  # add a matching Keycloak oidc-audience-mapper — see
-  # `docs/cross-repo/mcp-client-setup.md` Step 1.
+  # The public address of the backplane, with no trailing slash. Leave it
+  # blank for the common ingress-fronted deploy: the chart then uses
+  # `https://<ingress.host>` (`http` when `ingress.tls.enabled` is false).
+  # Set it when the public address is not the Ingress host (split horizon,
+  # external LB). Every `/mcp` Bearer token must carry
+  # `aud == ${BACKPLANE_URL}/mcp`, so add a matching Keycloak
+  # oidc-audience-mapper: see `docs/cross-repo/mcp-client-setup.md` Step 1.
+  # With no address and no Ingress host, the chart does not render.
   backplaneUrl: ""
-  mcpResourceUri: ""
   # Retrieval substrate (G0.4-T2 #259). The default model is BAKED INTO
   # THE IMAGE at /opt/meho/model-cache (backend/Dockerfile warm step,
   # evoila/meho#574) so first boot is offline + version-locked and does
@@ -586,6 +579,7 @@ config:
   # `kbIngestRoot` via `extraVolumes` + `extraVolumeMounts`, or repoint
   # this value to wherever the content lives. A chassis-only deploy
   # that never ingests carries the default harmlessly.
+  # Each tenant ingests only from its own folder `<kbIngestRoot>/<tenant_id>`.
   kbIngestRoot: "/opt/meho/kb-ingest"
   # -- Reverse-proxy trust list. The backplane Dockerfile invokes uvicorn with
   # `--proxy-headers`, which honours `X-Forwarded-Proto` /
@@ -772,12 +766,6 @@ config:
   # `{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}`. Empty
   # means none. A bad value stops the start. See `docs/codebase/mcp.md`.
   mcpConnectorProfiles: ""
-  # -- `mcpClientPerToolKind` is rendered into `MCP_CLIENT_PER_TOOL_KIND`.
-  # When `"true"`, Claude Code and Claude Desktop sign in with their own
-  # login client (`meho-mcp-code`, `meho-mcp-desktop`). MEHO lists a client
-  # only when it finds it in Keycloak, through the admin client. See
-  # `docs-site/install/keycloak-realm.md`.
-  mcpClientPerToolKind: "false"
   # -- Tenants whose knowledge entries marked `shared` every tenant on
   # this instance can read. Comma-separated tenant ids. Rendered into
   # `KB_SHARED_TENANT_IDS`. Empty (the default): no tenant may share, and
@@ -785,16 +773,12 @@ config:
   # See `docs/codebase/kb.md`.
   kbSharedTenantIds: ""
   # -- The weekly knowledge upkeep job. It merges duplicate entries,
-  # retires expired ones and writes one report per tenant.
+  # retires expired ones and writes one report per tenant (once a week).
   # `knowledgeUpkeepEnabled` is rendered into `KNOWLEDGE_UPKEEP_ENABLED`.
   # Off by default (`"false"`): the job changes which entries knowledge
-  # search returns, so an operator turns it on with `"true"`.
-  # `knowledgeUpkeepIntervalSeconds` is
-  # rendered into `KNOWLEDGE_UPKEEP_INTERVAL_SECONDS`: how often it runs,
-  # from 60 to 604800 seconds (one week, the default). See
+  # search returns, so an operator turns it on with `"true"`. See
   # `docs/codebase/kb.md`.
   knowledgeUpkeepEnabled: "false"
-  knowledgeUpkeepIntervalSeconds: 604800
   # -- Operator-console (`/ui/*`) OAuth client_id (#2594, Goal #336). The
   # browser BFF login (`GET /ui/auth/login`) runs an OAuth 2.1
   # authorization-code + PKCE grant server-side against the operator's
@@ -834,12 +818,6 @@ config:
     region: ""
     # -- Days a tenant's sessions are kept when the tenant set no period (`90`).
     retentionDaysDefault: ""
-    # -- Largest compressed archive in bytes (`26214400`, 25 MiB).
-    maxUploadBytes: ""
-    # -- Largest unpacked archive in bytes (`268435456`, 256 MiB).
-    maxUnpackedBytes: ""
-    # -- Most entries (files and folders) in one archive (`2000`).
-    maxFiles: ""
     # -- `"true"` or `"false"`: run the cleanup job (`true`).
     cleanupEnabled: ""
     # -- Seconds between cleanup runs, at least 60 (`3600`).
@@ -1079,7 +1057,7 @@ vault:
 # validates (required when `config.credentialBackend: gsm`), paired with
 # the runtime `config.gsmProject` / `config.gsmImpersonateSa` env values the
 # backplane reads. A Vault install leaves this at `enabled: false` and the
-# block is inert.
+# block is inert (only `allowedProjects` renders, when set).
 gsm:
   # -- Whether the deployment uses the GSM credential backend. Set true
   # together with `config.credentialBackend: gsm` for a Vault-free,
@@ -1088,9 +1066,18 @@ gsm:
   enabled: false
   # -- GCP project id hosting the MEHO target credentials and the
   # `meho-test-federation` health-probe secret. Required (non-empty) when
-  # `gsm.enabled: true`. Typically the same value as `config.gsmProject`
-  # (which is the value the backplane actually reads at runtime).
+  # `gsm.enabled: true`. Rendered as `GSM_PROJECT`; a non-empty
+  # `config.gsmProject` wins over it.
   project: ""
+  # -- Google Cloud projects whose `gsm:` secrets MEHO may read: a target's
+  # own login and a `gsm:` ref named in an operation parameter. Rendered
+  # comma-separated as `GSM_PARAM_ALLOWED_PROJECTS`. Empty (the default)
+  # with `gsm.enabled: true` allows only the project above. Empty with
+  # `gsm.enabled: false` renders nothing, so no project is allowed. List
+  # every project the install reads from; the list replaces the default,
+  # so include the project above if you still need it. A
+  # `GSM_PARAM_ALLOWED_PROJECTS` entry in `extraEnv` still wins.
+  allowedProjects: []
   # -- Workload Identity Federation parameters for per-operator GCP token
   # exchange (#2232). Wired into the ConfigMap as the `GSM_WIF_*` env vars
   # the backend reads (#2642 — these were declared-but-unrendered stubs
@@ -1201,13 +1188,17 @@ checkRunner:
     secretKey: client_secret
 
 keycloak:
-  # -- Keycloak issuer URL — MUST be set for a bring-your-own Keycloak;
+  # -- Keycloak issuer URL — MUST be set for a bring-your-own Keycloak,
+  # here or in `config.keycloakIssuerUrl` (which wins when set); both
   # empty fails the schema. Leave it empty with the built-in Keycloak
-  # (`coreKeycloak.enabled`), which sets the issuer itself. The JWT
-  # validator uses this as the `iss` claim expectation and to discover JWKS.
+  # (`coreKeycloak.enabled`), which sets the issuer itself. Rendered as
+  # `KEYCLOAK_ISSUER_URL`: the JWT validator uses it as the `iss` claim
+  # expectation and to discover JWKS.
   issuer: ""
   # -- Keycloak audience (= the client ID in Keycloak that fronts the
-  # backplane). The JWT `aud` claim must contain this value.
+  # backplane). The JWT `aud` claim must contain this value. Rendered as
+  # `KEYCLOAK_AUDIENCE` for a bring-your-own Keycloak unless
+  # `config.keycloakAudience` is set (that key wins).
   audience: meho-backplane
   # -- Vault path the chart's downstream automation reads to recover the
   # Keycloak client secret (v0.2 wiring; v0.1 uses ESO directly).
@@ -1245,13 +1236,6 @@ agent:
   # matches the ESO target rendered by `eso.agent` when that path is
   # enabled, so operators who opt into both don't have to reconcile names.
   secretKey: api_key
-  # -- Most output tokens the agent asks the model for in one answer
-  # (`AGENT_MAX_OUTPUT_TOKENS`). Output tokens are the text the model writes
-  # back. Used by the Anthropic backend only. Range 1 to 128000. A higher
-  # value costs more, can make one answer take much longer, and above about
-  # 21000 the request is sent as a stream. The default 4096 keeps requests
-  # as they were before this setting existed.
-  maxOutputTokens: 4096
   # -- Which model backend every agent run uses (`AGENT_MODEL_BACKEND`):
   # `anthropic`, `openai` (the endpoint in `agent.openai` below), `bedrock`
   # or `vcf-paif`. Empty: the chart does not set it, and the backplane uses
@@ -2040,7 +2024,8 @@ networkPolicy:
   enabled: true
   # -- Namespace label value selecting the ingress controller. `ingress-nginx`
   # is only an example. RKE2 and k3s run Traefik in `kube-system`; set the
-  # namespace of your own controller.
+  # namespace of your own controller. Not used with `global.openshift: true`:
+  # then the rule lets OpenShift's router in by its label.
   ingressControllerNamespace: ingress-nginx
   # -- Let the backplane reach its own console address (`ingress.host`).
   # The first-start `certificate` check opens a TLS connection to it. A
@@ -2124,6 +2109,10 @@ networkPolicy:
   #       ports:
   #         - port: 8000
   #           protocol: TCP
+  # For a chat channel (approval notices) on your own Mattermost server, open
+  # its one address and port. A Kubernetes NetworkPolicy cannot filter by
+  # host name, so do not open 0.0.0.0/0 for Slack or Teams: see "Chat
+  # channels: network and hosts" in docs/deploying.md.
   extraEgress: []
 
 # -- Node selector applied to the Pod template.

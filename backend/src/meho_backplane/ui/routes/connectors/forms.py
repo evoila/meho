@@ -24,18 +24,18 @@ re-probe); this module layers the **write** surface on top:
   list with the new row); a Pydantic ``ValidationError`` (port out of
   1-65535, empty name, ...) re-renders the modal with per-field error
   messages and HTTP 422.
-* **``GET /ui/connectors/{name}/edit``** -- HTMX-loaded edit modal,
+* **``GET /ui/connectors/target/{name}/edit``** -- HTMX-loaded edit modal,
   fields pre-populated server-side from the resolved target.
-* **``PATCH /ui/connectors/{name}``** -- submit handler. Builds a
+* **``PATCH /ui/connectors/target/{name}``** -- submit handler. Builds a
   :class:`~meho_backplane.targets.schemas.TargetUpdate` and delegates
   to :func:`~meho_backplane.api.v1.targets.update_target`.
-* **``GET /ui/connectors/{name}/delete``** -- HTMX-loaded delete-confirm
+* **``GET /ui/connectors/target/{name}/delete``** -- HTMX-loaded delete-confirm
   modal (G0.15-T10 #1218). Pre-checks the ``graph_node.target_id``
   cascade count so the modal surfaces the impact before the operator
   confirms. The same count drives the modal's submit URL to pre-set
   ``?force=true`` (mirroring the REST 409+``?force=true`` flow on
   :func:`~meho_backplane.api.v1.targets.delete_target`).
-* **``POST /ui/connectors/{name}/delete``** -- submit handler. Calls
+* **``POST /ui/connectors/target/{name}/delete``** -- submit handler. Calls
   :func:`~meho_backplane.api.v1.targets.delete_target` in-process so
   the UI delete and the REST delete share one cascade-count + soft-
   delete + audit code path. Success -> 204 + ``HX-Redirect: /ui/connectors``.
@@ -95,15 +95,21 @@ from meho_backplane.connectors.registry import registered_product_tokens
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.db.models import GraphNode
 from meho_backplane.targets.high_risk import high_risk_view
-from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.targets.resolver import (
+    TargetNotFoundError,
+    resolve_target,
+    resolve_target_by_id,
+)
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.forms_declared import (
     DeclaredForm,
     check_declared,
+    check_declared_changes,
     declared_view,
     load_declared,
+    port_after_product_change,
 )
 from meho_backplane.ui.routes.connectors.forms_realm import (
     is_keycloak,
@@ -124,23 +130,6 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
-
-
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Mirror the chassis CSRF cookie posture for the modal renders.
-
-    Same attributes T1's list / detail / probe renders set so the
-    freshly-minted double-submit token lines up with the cookie the
-    browser sends back on the form submit.
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
 
 
 def _product_options() -> list[str]:
@@ -206,6 +195,9 @@ def _validation_errors_by_field(exc: ValidationError) -> dict[str, str]:
 async def render_create_modal(
     request: Request,
     session_ctx: UISessionContext,
+    operator: Operator,
+    *,
+    product: str = "",
 ) -> HTMLResponse:
     """Render the HTMX-loaded create modal fragment.
 
@@ -213,14 +205,22 @@ async def render_create_modal(
     route dep). The product dropdown is server-rendered from the
     registered-connector product set; the auth_model dropdown from the
     :class:`~meho_backplane.connectors.schemas.AuthModel` enum.
+
+    With *product* the form opens with that product picked, its declared
+    settings shown and its declared port filled in. A product that the
+    dropdown does not offer is ignored.
     """
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
-    response = get_templates().TemplateResponse(
-        request,
-        "connectors/_create_modal.html",
-        _build_form_context(csrf_token, mode="create"),
-    )
-    _set_csrf_cookie(response, csrf_token)
+    context = _build_form_context(csrf_token, mode="create")
+    if product in _product_options():
+        values = {"product": product}
+        declared = await load_declared(operator, product)
+        if declared is not None:
+            context["declared"] = declared_view(declared, values={})
+            values["port"] = port_after_product_change(None, None, declared.chosen.default_port)
+        context["values"] = values
+    response = get_templates().TemplateResponse(request, "connectors/_create_modal.html", context)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -234,7 +234,7 @@ async def render_edit_modal(
 ) -> HTMLResponse:
     """Render the edit modal pre-populated from the resolved target.
 
-    Called by ``GET /ui/connectors/{name}/edit`` (tenant_admin-gated).
+    Called by ``GET /ui/connectors/target/{name}/edit`` (tenant_admin-gated).
     Resolves the target tenant-scoped via
     :func:`~meho_backplane.targets.resolver.resolve_target` (404 on a
     cross-tenant or unknown name, so an admin in tenant B can never
@@ -281,7 +281,7 @@ async def render_edit_modal(
         "connectors/_edit_modal.html",
         context,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -318,7 +318,7 @@ def _redirect_to_list() -> HTMLResponse:
 
 def target_page_path(name: str) -> str:
     """The web address of one target's own page; the name is one path segment."""
-    return f"/ui/connectors/{quote(name, safe='')}"
+    return f"/ui/connectors/target/{quote(name, safe='')}"
 
 
 def _redirect_to_target(path: str) -> HTMLResponse:
@@ -482,8 +482,15 @@ async def submit_edit(
         "preferred_impl_id": preferred_impl_id or "",
         **(extra_values or {}),
     }
-    declared, extras, impl_id, errors = await _read_declared(
-        operator, product, managed_realm, preferred_impl_id, extra_values
+    found = await resolve_target(db_session, session_ctx.tenant_id, target_name)
+    target = await resolve_target_by_id(
+        db_session, session_ctx.tenant_id, found.id, for_update=True
+    )
+    if target is None:
+        raise TargetNotFoundError(target_name, [])
+    stored = dict(target.extras or {})
+    declared, extras_changes, impl_id, errors = await _read_declared_edit(
+        operator, product, managed_realm, preferred_impl_id, extra_values, stored
     )
     if errors:
         return _render_form_with_errors(
@@ -493,13 +500,11 @@ async def submit_edit(
             values=raw_values,
             errors=errors,
             declared=declared,
+            stored=stored,
         )
     try:
-        merged = await _merged_extras(
-            db_session, session_ctx, target_name, product, managed_realm, declared, extras
-        )
         body = _update_body(
-            merged,
+            extras_changes or None,
             impl_id,
             product=product,
             host=host,
@@ -518,6 +523,7 @@ async def submit_edit(
             exc=exc,
             values=raw_values,
             declared=declared,
+            stored=stored,
         )
 
     updated = await update_target(
@@ -542,7 +548,7 @@ async def _read_declared(
     preferred_impl_id: str | None,
     extra_values: Mapping[str, str] | None,
 ) -> tuple[DeclaredForm | None, dict[str, object], str | None, dict[str, str]]:
-    """The declarations, the extras, the chosen class and the field errors of a submit."""
+    """The declarations, the extras, the chosen class and the field errors of a create submit."""
     declared = await load_declared(operator, product, preferred_impl_id)
     extras: dict[str, object] = {}
     impl_id: str | None = None
@@ -555,30 +561,31 @@ async def _read_declared(
     return declared, extras, impl_id, errors
 
 
-async def _merged_extras(
-    db_session: AsyncSession,
-    session_ctx: UISessionContext,
-    target_name: str,
+async def _read_declared_edit(
+    operator: Operator,
     product: str,
     managed_realm: str | None,
-    declared: DeclaredForm | None,
-    extras: Mapping[str, object],
-) -> dict[str, object] | None:
-    """The stored extras with the submitted declared values and realm put in.
-
-    ``None`` when the form has nothing to change in the extras. Keys the
-    connector does not declare stay as they are.
-    """
-    keycloak_realm = is_keycloak(product) and bool(managed_realm)
-    fields = declared.fields if declared is not None else ()
-    if not keycloak_realm and not fields:
-        return None
-    target = await resolve_target(db_session, session_ctx.tenant_id, target_name)
-    merged = dict(target.extras or {})
-    for field in fields:
-        merged.pop(field.key, None)
-    merged.update(extras)
-    return realm_extras(merged, str(managed_realm)) if keycloak_realm else merged
+    preferred_impl_id: str | None,
+    extra_values: Mapping[str, str] | None,
+    stored: Mapping[str, object],
+) -> tuple[DeclaredForm | None, dict[str, object], str | None, dict[str, str]]:
+    """The declarations, changed extras, chosen class and field errors of an edit submit."""
+    declared = await load_declared(operator, product, preferred_impl_id)
+    changes: dict[str, object] = {}
+    impl_id: str | None = None
+    errors = dict(realm_field_error(product, managed_realm) or {})
+    if declared is not None:
+        changes, impl_id, extra_errors = check_declared_changes(
+            declared, extra_values or {}, preferred_impl_id, stored
+        )
+        errors.update(extra_errors)
+    if (
+        is_keycloak(product)
+        and managed_realm
+        and ("managed_realm" not in stored or stored["managed_realm"] != managed_realm)
+    ):
+        changes["managed_realm"] = managed_realm
+    return declared, changes, impl_id, errors
 
 
 def _create_body(
@@ -630,7 +637,7 @@ def _create_body(
 
 
 def _update_body(
-    merged_extras: dict[str, object] | None,
+    extras_changes: dict[str, object] | None,
     impl_id: str | None,
     *,
     product: str,
@@ -644,8 +651,8 @@ def _update_body(
 ) -> TargetUpdate:
     """Build the :class:`TargetUpdate` of an edit form (may raise a validation error)."""
     update_data: dict[str, object] = {}
-    if merged_extras is not None:
-        update_data["extras"] = merged_extras
+    if extras_changes:
+        update_data["extras_changes"] = extras_changes
     if impl_id:
         update_data["preferred_impl_id"] = impl_id
     update_data.update(
@@ -686,7 +693,7 @@ async def render_delete_modal(
 ) -> HTMLResponse:
     """Render the delete-confirm modal pre-checked against the cascade count.
 
-    G0.15-T10 #1218. Called by ``GET /ui/connectors/{name}/delete``
+    G0.15-T10 #1218. Called by ``GET /ui/connectors/target/{name}/delete``
     (tenant_admin-gated server-side). Resolves the target tenant-scoped
     via :func:`~meho_backplane.targets.resolver.resolve_target` (404 on
     cross-tenant / unknown -- the same gate the REST delete handler
@@ -717,7 +724,7 @@ async def render_delete_modal(
         "connectors/_delete_modal.html",
         context,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -769,6 +776,7 @@ def _render_form_with_errors(
     exc: ValidationError | ValueError | None = None,
     errors: dict[str, str] | None = None,
     declared: DeclaredForm | None = None,
+    stored: Mapping[str, object] | None = None,
 ) -> HTMLResponse:
     """Re-render the modal form fragment carrying per-field errors + 422.
 
@@ -791,7 +799,7 @@ def _render_form_with_errors(
     context["errors"] = errors
     context["values"] = values
     if declared is not None:
-        context["declared"] = declared_view(declared, values=values, errors=errors)
+        context["declared"] = declared_view(declared, values=values, stored=stored, errors=errors)
     if mode == "edit":
         # The edit modal reads ``target.name`` for the form action URL;
         # echo it back from the submitted values so the re-render posts
@@ -806,5 +814,5 @@ def _render_form_with_errors(
         context,
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response

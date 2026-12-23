@@ -42,6 +42,7 @@ from tests._params_nul_character_helpers import (
     CONNECTOR_ID,
     READ_OP,
     approval_requests,
+    audit_row_by_id,
     call,
     call_tool,
     holds_nul,
@@ -61,8 +62,8 @@ _SPOTS = [
     pytest.param({"name": "a\x00b"}, "$.name", id="top-level-text"),
     pytest.param({"name": "\x00"}, "$.name", id="only-the-character"),
     pytest.param({"labels": ["ok", "b\x00"]}, "$.labels[1]", id="text-in-a-list"),
-    pytest.param({"spec": {"owner": {"note": "x\x00"}}}, "$.spec.owner.note", id="nested-text"),
-    pytest.param({"spec": {"ok": 1, "ke\x00y": "v"}}, "$.spec.<key 2>", id="key-name"),
+    pytest.param({"spec": {"owner": {"note": "x\x00"}}}, "$.spec.<key>.<key>", id="nested-text"),
+    pytest.param({"spec": {"ok": 1, "ke\x00y": "v"}}, "$.spec.<key>", id="key-name"),
 ]
 
 #: Texts the database stores, so the rule lets them through.
@@ -98,7 +99,7 @@ async def _stand_in_ops(
 def test_the_rule_names_the_param_and_never_holds_the_text(
     params: dict[str, Any], path: str
 ) -> None:
-    entries = nul_character_errors(params)
+    entries = nul_character_errors(params, helpers.PARAMS_SCHEMA)
 
     assert [entry["path"] for entry in entries] == [path]
     assert set(entries[0]) == {"path", "validator", "expected", "remediation"}
@@ -120,10 +121,10 @@ def test_values_that_are_not_text_pass() -> None:
 def test_every_bad_spot_is_named_in_the_order_sent() -> None:
     params = {"name": "a\x00", "spec": {"k\x00": "v\x00", "fine": "x"}, "labels": ["\x00"]}
 
-    assert [entry["path"] for entry in nul_character_errors(params)] == [
+    assert [entry["path"] for entry in nul_character_errors(params, helpers.PARAMS_SCHEMA)] == [
         "$.name",
-        "$.spec.<key 1>",
-        "$.spec.<key 1>",
+        "$.spec.<key>",
+        "$.spec.<key>",
         "$.labels[0]",
     ]
 
@@ -136,7 +137,7 @@ def test_a_key_name_and_a_text_get_their_own_words() -> None:
 
 
 def test_every_bad_spot_is_counted_and_the_first_ten_are_named() -> None:
-    entries = nul_character_errors({"labels": ["\x00"] * (MAX_ENTRIES * 50)})
+    entries = nul_character_errors({"labels": ["\x00"] * (MAX_ENTRIES * 50)}, helpers.PARAMS_SCHEMA)
 
     assert len(entries) == MAX_ENTRIES * 50
     assert [entry["path"] for entry in entries[:MAX_ENTRIES]] == [
@@ -150,7 +151,7 @@ def test_every_bad_spot_is_counted_and_the_first_ten_are_named() -> None:
 
 
 def test_ten_bad_spots_are_all_named() -> None:
-    entries = nul_character_errors({"labels": ["\x00"] * MAX_ENTRIES})
+    entries = nul_character_errors({"labels": ["\x00"] * MAX_ENTRIES}, helpers.PARAMS_SCHEMA)
 
     assert [entry["path"] for entry in entries] == [
         f"$.labels[{index}]" for index in range(MAX_ENTRIES)
@@ -168,12 +169,13 @@ def test_params_nested_very_deep_do_not_end_the_check() -> None:
     assert entry["validator"] == NUL_CHARACTER_VALIDATOR
 
 
-def test_a_stored_entry_names_a_sent_key_by_its_place() -> None:
-    params = {"name": "a\x00", "extra": {"token-like-key": "b\x00"}}
+def test_an_entry_names_only_the_keys_the_schema_declares() -> None:
+    params = {"name": "a\x00", "spec": {"size": "b\x00"}, "extra": {"token-like-key": "c\x00"}}
+    schema = {"properties": {"name": {}, "spec": {"properties": {"size": {}}}}}
 
-    entries = nul_character_errors(params, stored=True, fields={"name"})
+    entries = nul_character_errors(params, schema)
 
-    assert [entry["path"] for entry in entries] == ["$.name", "$.<key 2>.<key 1>"]
+    assert [entry["path"] for entry in entries] == ["$.name", "$.spec.size", "$.<key>.<key>"]
 
 
 def test_the_rule_comes_before_the_schema_and_is_the_whole_list() -> None:
@@ -190,15 +192,15 @@ def test_the_rule_comes_before_the_schema_and_is_the_whole_list() -> None:
 def test_the_rule_holds_for_an_operation_without_a_schema(schema: dict[str, Any]) -> None:
     [entry] = validate_params(schema, {"anything": "a\x00b"})
 
-    assert entry["path"] == "$.anything"
+    assert entry["path"] == "$.<key>"
 
 
-def test_the_rule_names_stored_keys_by_place_through_the_params_check() -> None:
+def test_the_rule_marks_an_undeclared_key_through_the_params_check() -> None:
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
 
-    entries = validate_params(schema, {"name": "ok", "sent": "a\x00"}, stored=True)
+    entries = validate_params(schema, {"name": "ok", "sent": "a\x00"})
 
-    assert [entry["path"] for entry in entries] == ["$.<key 2>"]
+    assert [entry["path"] for entry in entries] == ["$.<key>"]
 
 
 def test_the_operations_own_check_does_not_replace_the_rule() -> None:
@@ -285,11 +287,14 @@ async def test_the_tool_call_row_of_the_refusal_is_stored_without_the_character(
 
     assert result["status"] == "error"
     assert refused_paths(result["extras"]) == ["$.name"]
-    [row] = await tool_rows(_TENANT)
-    assert row.status_code == 400
-    assert row.payload["result_status"] == "error"
-    assert row.payload["error_code"] == "invalid_params"
+    assert result["audit_id"] is not None
+    row = await audit_row_by_id(_TENANT, result["audit_id"])
+    assert row is not None
+    assert row.path == op_id
+    assert row.payload["result_status"] == "denied"
+    assert row.payload["error"]["error_code"] == "invalid_params"
     assert not holds_nul(row.payload)
+    assert await tool_rows(_TENANT) == []
     assert await approval_requests(_TENANT) == []
     assert helpers.ran == []
 

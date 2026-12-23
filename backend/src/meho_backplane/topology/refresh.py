@@ -50,9 +50,10 @@ from __future__ import annotations
 import inspect
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
@@ -79,6 +80,7 @@ from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
 )
+from meho_backplane.operations.live_read_gate import ensure_live_read_allowed
 from meho_backplane.topology.history import (
     edge_snapshot,
     node_snapshot,
@@ -86,7 +88,7 @@ from meho_backplane.topology.history import (
     record_node_change,
 )
 from meho_backplane.topology.identity_mode import read_identity_mode, scope_for_discovered_node
-from meho_backplane.topology.refresh_read_scope import ensure_refresh_in_read_scope
+from meho_backplane.topology.refresh_dns import keep_skipped_zone_records
 
 __all__ = ["RefreshResult", "refresh_target_topology"]
 
@@ -104,6 +106,11 @@ _REFRESH_OP_CLASS = "read"
 #: a non-HTTP write records ``method`` as a verb token and ``path`` as
 #: the canonical op_id (see :mod:`meho_backplane.operations._audit`).
 _AUDIT_METHOD = "REFRESH"
+
+#: The login of the target a refresh used: ``caller`` is the main login under
+#: the identity of whoever runs the refresh, ``background`` the target's
+#: ``background_secret_ref`` (:mod:`meho_backplane.targets.background_login`).
+type RefreshLogin = Literal["caller", "background"]
 
 
 class RefreshResult(BaseModel):
@@ -550,6 +557,7 @@ def _soft_delete_missing_nodes(
     *,
     existing_by_key: dict[tuple[str, str], GraphNode],
     discovered_by_key: dict[tuple[str, str], NodeHint],
+    kept: Mapping[tuple[str, str], uuid.UUID],
     tenant_id: uuid.UUID,
     target_id: uuid.UUID,
     now: datetime,
@@ -573,11 +581,13 @@ def _soft_delete_missing_nodes(
       absence from *this* target's snapshot is expected, not a
       removal; the owning target's own refresh decides their fate;
     * rows already soft-deleted on a prior refresh (not a fresh
-      removal).
+      removal);
+    * *kept* rows: DNS names of a zone the snapshot could not read
+      (:func:`~meho_backplane.topology.refresh_dns.keep_skipped_zone_records`).
     """
     removed = 0
     for key, row in existing_by_key.items():
-        if key in discovered_by_key:
+        if key in discovered_by_key or key in kept:
             continue
         if row.source == "curated":
             continue
@@ -606,6 +616,7 @@ async def _reconcile_nodes(
     now: datetime,
     audit_id: uuid.UUID,
     scoped: bool = False,
+    kept: Mapping[tuple[str, str], uuid.UUID] | None = None,
 ) -> tuple[
     int,
     int,
@@ -632,6 +643,7 @@ async def _reconcile_nodes(
     existing_by_key = {_node_key(r.kind, r.name): r for r in existing_rows}
 
     discovered_by_key = {_node_key(n.kind, n.name): n for n in nodes}
+    kept = kept or {}
     added = updated = 0
     live_key_to_id: dict[tuple[str, str], uuid.UUID] = {}
     all_key_to_id: dict[tuple[str, str], uuid.UUID] = {
@@ -686,6 +698,7 @@ async def _reconcile_nodes(
         session,
         existing_by_key=existing_by_key,
         discovered_by_key=discovered_by_key,
+        kept=kept,
         tenant_id=tenant_id,
         target_id=target_id,
         now=now,
@@ -693,6 +706,10 @@ async def _reconcile_nodes(
         scoped=scoped,
     )
 
+    # The edge and link passes look only at edges whose two ends are in
+    # this map, so a kept DNS name keeps its edges as they are.
+    for key in kept:
+        all_key_to_id.pop(key, None)
     return added, updated, removed, live_key_to_id, all_key_to_id
 
 
@@ -1005,6 +1022,7 @@ async def _write_audit(
     operator: Operator,
     target_id: uuid.UUID,
     result: RefreshResult,
+    login: RefreshLogin,
 ) -> None:
     """Write the audit row in the reconcile transaction.
 
@@ -1013,6 +1031,8 @@ async def _write_audit(
     holds: if the audit insert fails the whole refresh rolls back. No
     Broadcast event is published (#3758). The row carries the session of
     the call: the MCP session, the agent run, or the CLI login session.
+    ``login`` says which login of the target the refresh used. The path is
+    left out: agents may read audit rows, and they do not see store paths.
     """
     counts = {
         "added_nodes": result.added_nodes,
@@ -1026,6 +1046,7 @@ async def _write_audit(
         AuditLog(
             id=audit_id,
             event_class=AuditEventClass.OPERATION_EXECUTION,
+            audit_query=False,
             occurred_at=datetime.now(UTC),
             operator_sub=operator.sub,
             agent_session_id=resolve_audit_session_id(),
@@ -1040,6 +1061,11 @@ async def _write_audit(
                 "op_id": _REFRESH_OP_ID,
                 "op_class": _REFRESH_OP_CLASS,
                 "target_id": str(target_id),
+                "login": login,
+                # ``False``: the refresh asked the target nothing (no discovery
+                # for the product, or the switch holds it). The estate status
+                # must not count it as a successful discovery.
+                "target_read": result.no_populator_for_product is None,
                 **counts,
                 **tenant_role_source_payload(operator),
             },
@@ -1058,6 +1084,7 @@ async def _apply_reconcile(
     started: float,
     no_populator_for_product: str | None,
     populated_products: tuple[str, ...] | None,
+    login: RefreshLogin,
 ) -> RefreshResult:
     """Run the node + edge diff + history writes + audit write in one txn.
 
@@ -1080,6 +1107,16 @@ async def _apply_reconcile(
         # cut-over cannot switch modes while this reconcile runs.
         scoped = await read_identity_mode(session, lock=True) == "scoped"
         now = datetime.now(UTC)
+        dns = await keep_skipped_zone_records(
+            session,
+            hints,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            scoped=scoped,
+            now=now,
+            audit_id=audit_id,
+        )
+        hints = dns.hints
         (
             added_nodes,
             updated_nodes,
@@ -1095,7 +1132,9 @@ async def _apply_reconcile(
             now=now,
             audit_id=audit_id,
             scoped=scoped,
+            kept=dns.kept,
         )
+        updated_nodes += dns.updated
         added_edges, updated_edges, removed_edges = await _reconcile_edges(
             session,
             tenant_id=tenant_id,
@@ -1117,6 +1156,7 @@ async def _apply_reconcile(
             links=hints.links,
             live_node_key_to_id=live_key_to_id,
             all_node_key_to_id=all_key_to_id,
+            kept_node_ids=frozenset(dns.kept.values()),
             now=now,
             audit_id=audit_id,
         )
@@ -1186,6 +1226,7 @@ async def _apply_reconcile(
             operator=operator,
             target_id=target_id,
             result=result,
+            login=login,
         )
     return result
 
@@ -1230,6 +1271,7 @@ async def _record_held_refresh(
     target_id: uuid.UUID,
     discovered_by: str,
     started: float,
+    login: RefreshLogin,
 ) -> RefreshResult:
     """Write only the audit row of a refresh the switch holds; the graph stays as it is."""
     result = RefreshResult(
@@ -1251,6 +1293,7 @@ async def _record_held_refresh(
             operator=operator,
             target_id=target_id,
             result=result,
+            login=login,
         )
     return result
 
@@ -1316,9 +1359,38 @@ async def _invoke_discover_topology(
     return await method(target)
 
 
+async def _discover_on_own_connector(
+    connector_cls: type[Connector], target: Any, operator: Operator
+) -> TopologyHints:
+    """Discover with a connector instance that only this refresh uses.
+
+    A connector keeps logins, sessions and connections on its instance, and
+    some connectors key them on the target only. On the shared instance, the
+    background refresh could reuse a person's session, and a person's call
+    could reuse the background one. The instance is closed afterwards; a
+    failed close does not change the outcome.
+    """
+    connector = connector_cls()
+    try:
+        return await _invoke_discover_topology(connector, target, operator)
+    finally:
+        close = getattr(connector, "aclose", None)
+        if callable(close):
+            try:
+                await close()
+            except Exception as exc:
+                _log.warning(
+                    "topology_background_connector_close_failed",
+                    target_id=str(target.id),
+                    error_class=type(exc).__name__,
+                )
+
+
 async def refresh_target_topology(
     target: Any,
     operator: Operator,
+    *,
+    login: RefreshLogin = "caller",
 ) -> RefreshResult:
     """Discover ``target``'s topology and reconcile it into the graph.
 
@@ -1343,6 +1415,10 @@ async def refresh_target_topology(
             under and the ``audit_log`` attribution. The scheduler
             synthesises a per-tenant system operator; the on-demand CLI
             path forwards the authenticated operator.
+        login: Which login of the target this refresh uses. Only the
+            scheduler passes ``"background"``, with a copy of the target
+            that carries its background login. Such a refresh shares no
+            kept login or connection with any other call.
 
     Returns:
         A :class:`RefreshResult` with the disjoint per-class counts.
@@ -1352,20 +1428,21 @@ async def refresh_target_topology(
         coverage gap rather than a clean no-op (#2093).
 
     Raises:
-        RefreshReadScopeDeniedError: *operator* is a service login and
+        LiveReadDeniedError: *operator* is an agent whose grants do not
+            let it refresh *target* at once, or a service login and
             *target* is outside its read scope. MEHO checks this first,
             so the connector is not called.
     """
-    await ensure_refresh_in_read_scope(operator, target)
+    await ensure_live_read_allowed(operator, op_id=_REFRESH_OP_ID, target=target)
     started = time.perf_counter()
     target_id: uuid.UUID = target.id
     discovered_by = getattr(target, "product", "unknown")
     tenant_id = operator.tenant_id
 
     connector_cls = resolve_connector(target)
-    connector: Connector = get_or_create_connector_instance(connector_cls)
-    # A kept login must follow a change of the target, here as in a dispatch.
-    await forget_target_if_changed(target)
+    if login == "caller":
+        # A kept login must follow a change of the target, here as in a dispatch.
+        await forget_target_if_changed(target)
     # #2093 — discriminate the two all-zero-count no-op classes. A
     # connector inheriting the base discover_topology no-op
     # returns an empty snapshot every time; stamping the gap
@@ -1373,11 +1450,15 @@ async def refresh_target_topology(
     # semantics intact — the empty snapshot still soft-deletes stale nodes
     # this target adopted earlier, and the audit/broadcast contract is unchanged.
     if _switch_holds_discovery(connector_cls):
-        return await _record_held_refresh(operator, target_id, discovered_by, started)
+        return await _record_held_refresh(operator, target_id, discovered_by, started, login)
     no_populator_for_product: str | None = None
     populated_products: tuple[str, ...] | None = None
     if _has_populator(connector_cls):
-        hints = await _invoke_discover_topology(connector, target, operator)
+        if login == "background":
+            hints = await _discover_on_own_connector(connector_cls, target, operator)
+        else:
+            connector = get_or_create_connector_instance(connector_cls)
+            hints = await _invoke_discover_topology(connector, target, operator)
     else:
         hints = TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
         no_populator_for_product = discovered_by
@@ -1395,10 +1476,12 @@ async def refresh_target_topology(
         started=started,
         no_populator_for_product=no_populator_for_product,
         populated_products=populated_products,
+        login=login,
     )
 
     _log.info(
         "topology_refresh_applied",
+        login=login,
         target_id=str(target_id),
         tenant_id=str(tenant_id),
         added_nodes=result.added_nodes,

@@ -36,7 +36,7 @@ TOOL_ROW_PATH = "/mcp/tools/call/call_operation"
 #: The params each handler run got, oldest first.
 ran: list[dict[str, Any]] = []
 
-_SCHEMA: dict[str, Any] = {
+PARAMS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "name": {"type": "string"},
@@ -86,7 +86,7 @@ async def register_stand_in_ops() -> None:
             handler=_handler,
             summary="A stand-in operation.",
             description="Used by the NUL character tests.",
-            parameter_schema=_SCHEMA,
+            parameter_schema=PARAMS_SCHEMA,
             when_to_use=None,
             safety_level=level,
             requires_approval=waits,
@@ -141,6 +141,16 @@ async def tool_rows(tenant_id: uuid.UUID) -> list[AuditLog]:
             .order_by(AuditLog.occurred_at)
         )
         return list((await session.execute(stmt)).scalars().all())
+
+
+async def audit_row_by_id(tenant_id: uuid.UUID, audit_id: str) -> AuditLog | None:
+    """Fetch a stored audit row by receipt ID, scoped to *tenant_id*."""
+    async with get_sessionmaker()() as session:
+        stmt = select(AuditLog).where(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.id == uuid.UUID(audit_id),
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
 
 
 def holds_nul(value: Any) -> bool:

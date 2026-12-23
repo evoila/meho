@@ -649,7 +649,6 @@ def test_restage_hint_without_secret_ref_says_where_to_read_it() -> None:
 
 _CALLERS = [
     pytest.param(PrincipalKind.USER, id="person"),
-    pytest.param(PrincipalKind.AGENT, id="agent"),
 ]
 
 
@@ -1069,11 +1068,58 @@ async def test_dispatch_restage_hint_shows_an_unsafe_vault_path_on_its_own_line(
         secret_ref=path,
     )
 
+    from meho_backplane.operations._cli_hint import escape_hint_value
+
+    shown_path = escape_hint_value(path)
     for text in (error, remediation):
-        assert f"\n{path}\n" in text
+        assert f"\n{shown_path}\n" in text
         assert "`meho vault kv put secret <path> --data @<file>`" in text
         assert f"kv put secret {path}" not in text
         assert "kv put secret tenants/" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("secret_ref", "default_store", "target_name"),
+    [
+        pytest.param("tenants/tid/vrli-lab", "vault", "vrli-lab", id="vault-ref"),
+        pytest.param("vault:tenants/tid/vrli-lab#password", "vault", "vrli-lab", id="vault-field"),
+        pytest.param("gsm:proj-x/vrli/versions/5", "vault", "vrli-lab", id="gsm-pinned"),
+        pytest.param("proj-x/vrli", "gsm", "vrli-lab", id="gsm-default"),
+        pytest.param(None, "vault", "vrli-lab", id="no-ref"),
+        pytest.param("tenants/tid/a;touch m1", "vault", "a;touch m1", id="unsafe-values"),
+    ],
+)
+async def test_dispatch_restage_hint_hides_secret_ref_and_commands_from_agents(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    secret_ref: str | None,
+    default_store: str,
+    target_name: str,
+) -> None:
+    """Agents get a short operator-escalation hint, never secret_ref or store paths."""
+    monkeypatch.setenv("CREDENTIAL_BACKEND", default_store)
+    get_settings.cache_clear()
+
+    error, remediation = await _restage_hint_via_dispatch(
+        session=session,
+        embedding=stub_embedding_service.encode_one.return_value,
+        caller=PrincipalKind.AGENT,
+        target_name=target_name,
+        secret_ref=secret_ref,
+    )
+
+    for text in (error, remediation):
+        assert "Ask an operator to check and restage the target's secret, then retry." in text
+        assert "meho vault kv put" not in text
+        assert "meho targets describe" not in text
+        assert "meho targets update" not in text
+        assert "secret_ref" not in text
+        assert "tenants/tid" not in text
+        assert "proj-x" not in text
+        if secret_ref:
+            assert secret_ref.strip() not in text
 
 
 def test_restage_hint_uses_the_default_store_when_settings_cannot_load(
@@ -1084,7 +1130,9 @@ def test_restage_hint_uses_the_default_store_when_settings_cannot_load(
     def _no_settings() -> None:
         raise KeyError("DATABASE_URL")
 
-    monkeypatch.setattr("meho_backplane.operations._errors.get_settings", _no_settings)
+    monkeypatch.setattr(
+        "meho_backplane.operations._errors.connector_auth.get_settings", _no_settings
+    )
 
     text = _auth_restage_remediation("vrli-lab", "tenants/tid/vrli-lab")
 
@@ -1357,6 +1405,26 @@ def test_result_connector_auth_failed_call_stage_uses_connector_remediation() ->
     assert out.extras["cause"] == "vim_fault_NoPermission"
     assert out.extras["http_status"] == 500
     assert out.extras["remediation"] == "Grant the missing privilege, then retry."
+
+
+@pytest.mark.parametrize("secret_ref", [None, "", "vault:secret/x/vc-a"])
+def test_result_connector_auth_failed_call_stage_without_advice_points_at_the_right(
+    secret_ref: str | None,
+) -> None:
+    """A ``call``-stage error with no advice of its own does not blame the credential."""
+    err = ConnectorAuthError(
+        "the call was refused", status_code=403, cause="call_403", stage="call"
+    )
+    target = _FakeTarget(name="vc-a")
+    target.secret_ref = secret_ref
+    out = result_connector_auth_failed("vmware.x", err, target, 1.0)
+    assert out.error is not None
+    for text in (out.error, out.extras["remediation"]):
+        assert "password" not in text.lower()
+        assert "stale or wrong" not in text
+        assert "vault kv put" not in text
+    assert "refused this operation, not the sign-in" in out.extras["remediation"]
+    assert "'vc-a'" in out.extras["remediation"]
 
 
 def test_result_connector_auth_failed_after_relogin_stage_prefers_connector_remediation() -> None:

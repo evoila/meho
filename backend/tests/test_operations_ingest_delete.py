@@ -555,7 +555,7 @@ async def test_reingest_after_delete_re_registers_connector() -> None:
     assert (_PRODUCT, _VERSION, _IMPL_ID) not in all_connectors_v2()
 
     stub_embedding: Any = AsyncMock()
-    stub_embedding.encode_one.return_value = [0.25] * 384
+    stub_embedding.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     stub_embedding.dimension = 384
     result = await register_ingested_operations(
         product=_PRODUCT,

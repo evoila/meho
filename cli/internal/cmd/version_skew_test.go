@@ -67,7 +67,7 @@ func TestStatus_WarnsOnVersionSkew(t *testing.T) {
 	if err != nil {
 		t.Fatalf("status returned error: %v\nstderr:\n%s", err, stderr.String())
 	}
-	want := "warning: CLI v0.12.0 vs backplane 0.35.12 — this CLI is too old for this backplane. Upgrade: " +
+	want := "warning: CLI v0.12.0 vs backplane 0.35.12 — this CLI is older than the backplane. Upgrade the CLI: " +
 		version.ReleaseURLBase + "v0.35.12\n"
 	if stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)
@@ -97,9 +97,30 @@ func TestStatus_JSON_SkewWarningStaysOffStdout(t *testing.T) {
 	}
 }
 
-// TestStatus_NoWarningWithinSupportedSkew — same minor or N-1 is quiet.
+// TestStatus_WarnsWhenOneVersionBehind — a CLI one minor or one patch
+// version behind the backplane still gets the warning on stderr.
+func TestStatus_WarnsWhenOneVersionBehind(t *testing.T) {
+	for _, cli := range []string{"v0.34.2", "v0.35.11"} {
+		t.Run(cli, func(t *testing.T) {
+			withCLIVersion(t, cli)
+			url := fakeVersionedBackplane(t, "0.35.12")
+			seedStatusCreds(t, url)
+
+			_, stderr, err := runStatus(t)
+			if err != nil {
+				t.Fatalf("status returned error: %v", err)
+			}
+			if !strings.Contains(stderr.String(), "this CLI is older than the backplane") {
+				t.Errorf("want the upgrade warning, got %q", stderr.String())
+			}
+		})
+	}
+}
+
+// TestStatus_NoWarningWithinSupportedSkew — the same version, a newer
+// patch, or a CLI version that cannot be compared is quiet.
 func TestStatus_NoWarningWithinSupportedSkew(t *testing.T) {
-	for _, cli := range []string{"v0.35.0", "v0.34.2"} {
+	for _, cli := range []string{"v0.35.12", "v0.35.13", "dev", "not-a-version"} {
 		t.Run(cli, func(t *testing.T) {
 			withCLIVersion(t, cli)
 			url := fakeVersionedBackplane(t, "0.35.12")
@@ -111,6 +132,28 @@ func TestStatus_NoWarningWithinSupportedSkew(t *testing.T) {
 			}
 			if stderr.Len() != 0 {
 				t.Errorf("want no warning, got %q", stderr.String())
+			}
+		})
+	}
+}
+
+// TestStatus_NoWarningForUnstampedSourceChart — a backplane installed
+// from the chart's source folder reports the placeholder chart_version
+// (0.2.0 or 0.1.0). Never emit a warning telling the operator to
+// downgrade to v0.2.0 (#8182).
+func TestStatus_NoWarningForUnstampedSourceChart(t *testing.T) {
+	for _, chartVersion := range []string{"0.2.0", "0.1.0"} {
+		t.Run(chartVersion, func(t *testing.T) {
+			withCLIVersion(t, "v0.49.0")
+			url := fakeVersionedBackplane(t, chartVersion)
+			seedStatusCreds(t, url)
+
+			_, stderr, err := runStatus(t)
+			if err != nil {
+				t.Fatalf("status returned error: %v", err)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("want no warning for unstamped chart %q, got %q", chartVersion, stderr.String())
 			}
 		})
 	}

@@ -91,10 +91,10 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.broadcast import stream as stream_module
-from meho_backplane.ui.routes.kb import routes as kb_routes
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
+from tests.test_ui_auth_flow import sign_in_return_url
 
 from ._ui_role_helpers import allow_ui_operator_role
 
@@ -110,6 +110,7 @@ _TENANT_B = uuid.UUID("bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb")
 _TENANT_C = uuid.UUID("cccccccc-3333-3333-3333-cccccccccccc")
 
 _ENTRY_A_READERS = f"{_TENANT_A}:team-a:Readers"
+_ENTRY_A_OPERATORS = f"{_TENANT_A}:team-a:Operators"
 _ENTRY_B_OPERATORS = f"{_TENANT_B}:team-b:Operators"
 _ENTRY_B_ADMINS = f"{_TENANT_B}:team-b:Admins"
 
@@ -294,8 +295,7 @@ def test_login_with_two_tenants_opens_the_picker(
     _seed_tenants((_TENANT_A, "team-a"), (_TENANT_B, "team-b"))
     response, row = _login(monkeypatch, _two_tenant_token(keypair))
 
-    assert response.status_code == 302
-    assert response.headers["location"] == "/ui/tenant"
+    assert sign_in_return_url(response) == "/ui/tenant"
     assert row.tenant_chosen is False
     assert row.can_switch_tenant is True
 
@@ -318,7 +318,7 @@ def test_login_with_one_tenant_shows_no_picker(
     token = mint_token(keypair, sub=_PERSON, tenant_id=str(_TENANT_A), tenant_role="operator")
     response, row = _login(monkeypatch, token)
 
-    assert response.headers["location"] == "/ui/connectors"
+    assert sign_in_return_url(response) == "/ui/connectors"
     assert row.tenant_chosen is True
     assert row.can_switch_tenant is False
     page = _client(row.id).get("/ui/connectors")
@@ -476,10 +476,14 @@ def _seed_target_and_approval(tenant_id: uuid.UUID, name: str) -> None:
 
 
 def test_pages_show_only_the_current_tenant(keypair: Any) -> None:
+    """The person is an Operator in both tenants, so both approval lists open."""
     _seed_tenants((_TENANT_A, "team-a"), (_TENANT_B, "team-b"))
     _seed_target_and_approval(_TENANT_A, "target-in-a")
     _seed_target_and_approval(_TENANT_B, "target-in-b")
-    session_id = _seed_session(_two_tenant_token(keypair), tenant_id=_TENANT_A)
+    token = _two_tenant_token(
+        keypair, extra_claims={"meho_tenants": [_ENTRY_A_OPERATORS, _ENTRY_B_OPERATORS]}
+    )
+    session_id = _seed_session(token, tenant_id=_TENANT_A)
     client = _client(session_id)
 
     def _seen() -> tuple[str, str, str]:
@@ -502,6 +506,27 @@ def test_pages_show_only_the_current_tenant(keypair: Any) -> None:
     assert "target-in-b.op.create" in approvals and "target-in-a.op.create" not in approvals
     assert f'data-meho-tenant="{_TENANT_B}"' in dashboard
     assert "Tenant team-b" in dashboard
+
+
+def test_a_reader_in_one_tenant_gets_no_approval_list_there(keypair: Any) -> None:
+    """A Reader in tenant A gets 403, as on REST; an Operator in tenant B sees B's list."""
+    _seed_tenants((_TENANT_A, "team-a"), (_TENANT_B, "team-b"))
+    _seed_target_and_approval(_TENANT_A, "target-in-a")
+    _seed_target_and_approval(_TENANT_B, "target-in-b")
+    session_id = _seed_session(_two_tenant_token(keypair), tenant_id=_TENANT_A)
+    client = _client(session_id)
+
+    refused = client.get("/ui/approvals", headers={"HX-Request": "true"})
+    assert refused.status_code == 403
+    assert refused.json() == {"detail": "insufficient_role"}
+    assert "target-in-a" not in refused.text and "target-in-b" not in refused.text
+
+    assert _switch(client, session_id, str(_TENANT_B)).status_code == 303
+
+    approvals = client.get("/ui/approvals", headers={"HX-Request": "true"})
+    assert approvals.status_code == 200, approvals.text
+    assert "target-in-b.op.create" in approvals.text
+    assert "target-in-a.op.create" not in approvals.text
 
 
 # ---------------------------------------------------------------------------
@@ -569,7 +594,9 @@ def test_switch_while_a_write_runs_is_refused(
     )
     session_id = _seed_session(token, tenant_id=_TENANT_A)
     client = _client(session_id)
-    original_load = kb_routes.load_fresh_session
+    from meho_backplane.ui import roles as ui_roles
+
+    original_load = ui_roles.load_fresh_session
 
     async def _load_after_a_switch_in_another_tab(loaded_id: uuid.UUID) -> Any:
         await save_session_tenant(
@@ -577,7 +604,7 @@ def test_switch_while_a_write_runs_is_refused(
         )
         return await original_load(loaded_id)
 
-    monkeypatch.setattr(kb_routes, "load_fresh_session", _load_after_a_switch_in_another_tab)
+    monkeypatch.setattr(ui_roles, "load_fresh_session", _load_after_a_switch_in_another_tab)
 
     response = client.post(
         "/ui/kb/new",
@@ -826,8 +853,7 @@ def test_login_with_the_first_tenant_blocked_opens_the_picker(
 
     response, row = _login(monkeypatch, _two_tenant_token(keypair))
 
-    assert response.status_code == 302
-    assert response.headers["location"] == "/ui/tenant"
+    assert sign_in_return_url(response) == "/ui/tenant"
     client = _client(row.id)
     assert client.get("/ui/tenant").status_code == 200
     refused = _switch(client, row.id, str(_TENANT_A))

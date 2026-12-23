@@ -53,6 +53,18 @@ from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.settings import get_settings
 
+
+@pytest.fixture(autouse=True)
+def _no_live_views_to_keep() -> Iterator[None]:
+    """apply_views first reads the live config files for views it would remove.
+
+    These tests are about other steps; the removal check has its own tests
+    in ``test_connectors_bind9_view_guard.py``.
+    """
+    with patch("meho_backplane.connectors.bind9.ops_config.ensure_no_view_removed", AsyncMock()):
+        yield
+
+
 _CONNECTOR_ID = "bind9-ssh-9.x"
 _TENANT_ID = UUID("00000000-0000-0000-0000-000000000953")
 
@@ -119,7 +131,10 @@ class _RecordingBind9Connector(Bind9Connector):
         self, target: Any, cmd: str, *, operator: Operator | None = None, timeout: float = 30.0
     ) -> Any:
         self.commands.append(cmd)
-        return _proc("www.example.test.\t300\tIN\tA\t192.0.2.10\n")
+        return _proc(
+            ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n"
+            "www.example.test.\t300\tIN\tA\t192.0.2.10\n"
+        )
 
     async def _remote_bash_with_sudo(self, *args: Any, **kwargs: Any) -> Any:
         self.commands.append("sudo-bash")
@@ -200,7 +215,7 @@ async def test_record_get_runs_dig_for_a_plain_name(fqdn: str) -> None:
     )
     assert result.status == "ok", result
     assert recorder.commands[-1] == (
-        f"dig @localhost -q {shlex.quote(fqdn)} A +noall +answer +nocomments"
+        f"dig @localhost -q {shlex.quote(fqdn)} A +noall +answer +comments"
     )
 
 

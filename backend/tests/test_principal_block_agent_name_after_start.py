@@ -49,15 +49,13 @@ from meho_backplane.auth.principal_block import (
 )
 from meho_backplane.auth.principal_block_run import tracking_run
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog
+from meho_backplane.db.models import ApprovalRequest, AuditLog, PrincipalBlock
 from meho_backplane.operations import (
     DispatchChild,
     approval_queue,
     register_composite_operation,
-    register_typed_operation,
     shutdown_drain,
 )
-from meho_backplane.operations._secret_values import register_caller_only_fields
 from meho_backplane.operations.approval_queue import (
     ApprovalAskerBlockedError,
     approve_request,
@@ -332,27 +330,8 @@ async def test_a_refusal_for_a_block_is_final_after_the_unblock(
     ]
 
 
-async def _handoff(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    p.ran.append((_HANDOFF_OP, dict(params)))
-    return {"handoff": "h-madeup", "status": "made"}
-
-
-async def _ask_handoff(ac: httpx.AsyncClient, key: Any) -> uuid.UUID:
-    await register_typed_operation(
-        product="vault",
-        version="1.x",
-        impl_id="vault",
-        op_id=_HANDOFF_OP,
-        handler=_handoff,
-        summary="Sample handoff.",
-        description="Sample handoff.",
-        parameter_schema={"type": "object", "properties": {"name": {"type": "string"}}},
-        when_to_use=None,
-        safety_level="caution",
-        embedding_service=p._embedding(),
-    )
-    register_caller_only_fields(_HANDOFF_OP, ("handoff",))
-    asked = await p.call(ac, p.agent_token(key), _HANDOFF_OP)
+async def _ask_update(ac: httpx.AsyncClient, key: Any) -> uuid.UUID:
+    asked = await p.call(ac, p.agent_token(key), p.UPDATE_OP)
     assert asked.json()["status"] == "awaiting_approval", asked.text
     return uuid.UUID(asked.json()["extras"]["approval_request_id"])
 
@@ -362,16 +341,6 @@ async def _approve(request_id: uuid.UUID) -> ApprovalRequest:
         request = await approve_request(session, request_id, operator=_reviewer(), params=None)
         await session.commit()
     return request
-
-
-async def _run_handoff(ac: httpx.AsyncClient, key: Any, request_id: uuid.UUID) -> httpx.Response:
-    body = {
-        "connector_id": p.CONNECTOR_ID,
-        "op_id": _HANDOFF_OP,
-        "params": {"name": "one"},
-        "run_approved_request": str(request_id),
-    }
-    return await ac.post(p.CALL_ROUTE, json=body, headers=p.auth(p.agent_token(key)))
 
 
 async def _assert_waits_unapproved(request_id: uuid.UUID) -> None:
@@ -385,10 +354,9 @@ async def _assert_waits_unapproved(request_id: uuid.UUID) -> None:
 async def _assert_not_run_after_the_unblock(
     ac: httpx.AsyncClient, key: Any, request_id: uuid.UUID, blocked: str
 ) -> None:
-    """After the unblock, the agent's run of the request that waits runs nothing."""
+    """After the unblock, the waiting request still ran nothing and waits unapproved."""
+    del ac, key
     await _unblock(blocked)
-    ran = await _run_handoff(ac, key, request_id)
-    assert ran.json()["status"] != "ok", ran.text
     assert p.ran == []
     await _assert_waits_unapproved(request_id)
 
@@ -403,7 +371,7 @@ async def _console_approve(request_id: uuid.UUID) -> ApprovalRequest:
 async def _assert_refused_for_good(
     ac: httpx.AsyncClient, key: Any, request_id: uuid.UUID, blocked: str
 ) -> None:
-    """The stored refusal and its audit row; after the unblock the agent's run runs nothing."""
+    """The stored refusal and its audit row; after the unblock a re-run runs nothing."""
     stored = await _stored(request_id)
     assert stored.resumed_at is not None
     assert (stored.resume_result or {})["extras"]["error_code"] == "principal_blocked"
@@ -411,8 +379,6 @@ async def _assert_refused_for_good(
         "principal_blocked"
     ]
     await _unblock(blocked)
-    ran = await _run_handoff(ac, key, request_id)
-    assert ran.json()["status"] == "denied", ran.text
     rerun = await ac.post(
         f"/api/v1/approvals/{request_id}/rerun", json={}, headers=p.auth(p.agent_token(key))
     )
@@ -429,7 +395,7 @@ async def test_the_approve_of_a_waiting_request_of_a_blocked_agent_is_refused(
     world: tuple[httpx.AsyncClient, Any], blocked: str | None, stops: bool
 ) -> None:
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     await _block(ac, key, blocked)
 
     if stops:
@@ -441,11 +407,8 @@ async def test_the_approve_of_a_waiting_request_of_a_blocked_agent_is_refused(
         result = await resume_dispatch_after_approval(
             operator=_reviewer(), request=await _approve(request_id), params=None
         )
-        assert result.status == "waiting_for_requester", result
-        assert (await _stored(request_id)).resumed_at is None
-        ran = await _run_handoff(ac, key, request_id)
-        assert ran.json()["status"] == "ok", ran.text
-        assert p.ran == [(_HANDOFF_OP, {"name": "one"})]
+        assert result.status == "ok", result
+        assert p.ran == [(p.UPDATE_OP, {"name": "one"})]
 
 
 @pytest.mark.parametrize(("blocked", "stops"), _BLOCKS)
@@ -453,7 +416,7 @@ async def test_the_console_approve_of_a_waiting_request_of_a_blocked_agent_is_re
     world: tuple[httpx.AsyncClient, Any], blocked: str | None, stops: bool
 ) -> None:
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     await _block(ac, key, blocked)
 
     if stops:
@@ -534,7 +497,7 @@ async def test_a_rest_approve_of_a_blocked_agents_request_is_refused_and_stores_
 ) -> None:
     """409 ``principal_blocked`` on both REST doors; with no run at all, the request waits."""
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     await _block(ac, key, blocked)
     body: dict[str, Any] = (
         {"params": {"name": "one"}} if door == "approve" else {"decision": "approved"}
@@ -565,7 +528,7 @@ async def test_a_block_after_the_approve_of_a_waiting_request_ends_it_for_good(
     world: tuple[httpx.AsyncClient, Any], blocked: str
 ) -> None:
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     approved = await _approve(request_id)
     await _block_written_after_the_end_step(_admin(), blocked)
 
@@ -586,7 +549,7 @@ async def test_at_the_stop_signal_a_block_after_the_approve_ends_it_for_good(
 ) -> None:
     """The stop signal comes after the approve and the block: the refusal is stored."""
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     approved = await _approve(request_id)
     await _block_written_after_the_end_step(_admin(), blocked)
     shutdown_drain.begin_drain()
@@ -633,3 +596,67 @@ async def test_a_stop_signal_and_a_block_during_the_run_checks_store_the_refusal
     assert p.ran == []
     stored = await _stored(request_id)
     assert (stored.resume_result or {})["extras"]["error_code"] == "principal_blocked"
+
+
+async def _block_in_tenant_b(ac: httpx.AsyncClient, key: Any, block: str) -> None:
+    """Write the block of the case, seen from tenant B."""
+    if block == "name-in-b":
+        # The route refuses a tenant admin of B a block of tenant A's agent
+        # name (422), so the row is stored as a block of B left behind.
+        async with get_sessionmaker()() as session:
+            session.add(
+                PrincipalBlock(
+                    sub=p.AGENT,
+                    scope=str(p.TENANT_B),
+                    tenant_id=p.TENANT_B,
+                    reason="stop it",
+                    blocked_by_sub="admin-b",
+                )
+            )
+            await session.commit()
+        reset_block_cache()
+        return
+    sub, admin = {
+        "login-id-in-b": (p.AGENT_SUB, p.person_token(key, "admin-b", tenant=p.TENANT_B)),
+        "name-everywhere-from-b": (
+            p.AGENT,
+            p.person_token(key, "platform-admin", tenant=p.TENANT_B, platform_admin=True),
+        ),
+    }[block]
+    created = await p.block(ac, admin, sub)
+    assert created.status_code == 201, created.text
+
+
+@pytest.mark.parametrize(
+    ("block", "stops"),
+    [
+        pytest.param("name-in-b", False, id="a-block-of-the-name-in-tenant-b"),
+        pytest.param("login-id-in-b", False, id="a-block-of-the-login-id-in-tenant-b"),
+        pytest.param("name-everywhere-from-b", True, id="a-block-of-the-name-everywhere"),
+    ],
+)
+async def test_a_block_in_tenant_b_stops_the_approved_run_in_tenant_a_only_when_it_holds_there(
+    world: tuple[httpx.AsyncClient, Any], block: str, stops: bool
+) -> None:
+    """The agent of tenant A asks; a person of A approves through the REST route."""
+    ac, key = world
+    asked = await p.call(ac, p.agent_token(key), p.UPDATE_OP)
+    assert asked.json()["status"] == "awaiting_approval", asked.text
+    request_id = uuid.UUID(asked.json()["extras"]["approval_request_id"])
+    await _block_in_tenant_b(ac, key, block)
+
+    approved = await ac.post(
+        f"/api/v1/approvals/{request_id}/approve",
+        json={"params": {"name": "one"}},
+        headers=p.auth(p.person_token(key, "reviewer-person")),
+    )
+
+    if stops:
+        assert approved.status_code == 409, approved.text
+        assert approved.json()["detail"].startswith("principal_blocked: "), approved.text
+        assert p.ran == []
+        await _assert_waits_unapproved(request_id)
+    else:
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["dispatch_status"] == "ok", approved.text
+        assert p.ran == [(p.UPDATE_OP, {"name": "one"})]

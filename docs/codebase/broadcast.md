@@ -23,10 +23,16 @@ was closed as not planned).
 1. **Writer side.** Only `publish_agent_announcement`
    (`broadcast/publisher.py`), reached through `meho_broadcast_announce`
    / `POST /api/v1/broadcast/announce`, and only for a trusted agent
-   identity (#3736). It stores the row first (**fail-loud**), then writes
-   one `XADD meho:feed:{tenant_id}` entry, `MAXLEN ~ 10_000`
-   (**fail-soft**: a failed write returns `delivery_pending=true` and
-   counts on `broadcast_publish_errors_total`).
+   identity (#3736). Before persisting or publishing, every free-text field
+   (`activity`, `target`, `targets[]`, `scope`, `work_ref`) runs the shared
+   secret-shape check (`broadcast/agent_events.py::check_announcement_for_secrets`
+   via `redaction/free_text_secret_check.py`); matching secrets are refused
+   (HTTP 422 / JSON-RPC `-32602`, `code="secret_detected"`) with zero secret
+   echo and one synchronous `policy_decision` audit row
+   (`policy_rule="secret_check:broadcast"`). Clean announcements store the
+   row first (**fail-loud**), then write one `XADD meho:feed:{tenant_id}`
+   entry, `MAXLEN ~ 10_000` (**fail-soft**: a failed write returns
+   `delivery_pending=true` and counts on `broadcast_publish_errors_total`).
 
 2. **Fanout side.** There is no fanout worker. Readers scan the archive
    and use `XREAD BLOCK` on the stream only as a wake-up; when Valkey
@@ -60,7 +66,7 @@ was closed as not planned).
 
    **A stream ends when its login ends.** `/api/v1/feed` ends the
    stream at the token's `exp` plus the JWT leeway, and after
-   `FEED_STREAM_MAX_SECONDS` (default 3600) at the latest. At this end
+   3600 seconds at the latest. At this end
    the stream stops waiting for an archive read that is still running:
    a slow Valkey call is cancelled, and a read error after the end
    sends no `feed_error` frame. A database read is not stopped in the
@@ -116,7 +122,7 @@ was closed as not planned).
   history list).
 - *Recent operations.* The dashboard tray (`GET /ui/dashboard/recent-operations`,
   newest 50 via the audit reader) and the connector card
-  (`GET /ui/connectors/{name}/recent-operations`, newest 10) render on
+  (`GET /ui/connectors/target/{name}/recent-operations`, newest 10) render on
   the server from `operation_execution` audit rows. `recent-ops-refresh.js`
   swaps in a fresh copy every 5 seconds while the page is visible; the
   card shows when it was updated. Both need the `operator` role, the
@@ -733,7 +739,7 @@ had no durable home until T2.
 
 **Archive table.** `publish_agent_announcement` writes an append-only
 `agent_announcement` row (migration `0067`, model
-`db/models.py::AgentAnnouncement`) keyed on the event's minted UUID
+`db/models/broadcast.py::AgentAnnouncement`) keyed on the event's minted UUID
 (`event_id`), persisting the typed claim fields (T1 #2544) and lineage.
 The row is written **before** the `XADD` so a stream-side failure never
 costs the durable record; the archive leg is fail-loud, the stream leg

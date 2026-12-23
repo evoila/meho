@@ -17,7 +17,8 @@ passthrough plus a small identity/task surface:
 | op_id | group | safety | approval | endpoint |
 |---|---|---|---|---|
 | `proxmox.about` | `proxmox-identity` | safe | no | `GET /version` + `GET /nodes` |
-| `proxmox.api.get` | `proxmox-api-read` | safe | no; **yes** for a read inside a guest or of a secret (below) | `GET`/`HEAD <path>` (allowlisted) |
+| `proxmox.api.get` | `proxmox-api-read` | safe | no; refuses a path whose answer can hold a secret, and waits when the node fetches a caller address (below) | `GET`/`HEAD <path>` (allowlisted) |
+| `proxmox.api.get_secret` | `proxmox-api-read` | dangerous | **yes**, on every call | `GET <path>`, only a path whose answer can hold a secret |
 | `proxmox.task.status` | `proxmox-tasks` | safe | no | `GET /nodes/{node}/tasks/{upid}/status` |
 | `proxmox.api.write` | `proxmox-api-write` | dangerous | **yes** | `POST`/`PUT`/`DELETE <path>` (allowlisted) |
 
@@ -140,25 +141,60 @@ header.` MEHO reads no body of these answers either. On a satellite runner, the 
 same text after `HTTPStatusError: `. The `GET` and the `HEAD` work the same
 way. A ticket login inside the call follows a redirect on the same host, as
 everywhere.
-`api_get` sends its request inside `follow_no_redirect()` from
+`api_get` and `api_get_secret` send their request inside `follow_no_redirect()` from
 `connectors/adapters/http.py`. Every other Proxmox operation keeps the
 shared rule: a read follows a redirect on the same origin.
 
-### Reads that wait for a person
+### Reads of a secret have their own operation
 
-Most `proxmox.api.get` calls run at once: nodes, VM lists, VM status and
-`config`, snapshots, storage, tasks. Some paths can return a secret, so
-such a call is a credential call: it counts at least as `dangerous`, so
-it waits for a person, also for a person's own call. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call"). `op_classes.py` of the connector tells them apart by
-the path (`path_reads_guest_or_secret`, registered with
-`declare_credential_check`):
+`proxmox.api.get` declares no credential read (`credential="none"`), so it
+reads no path whose answer can hold a secret. It refuses such a path with
+`invalid_params` before any request is sent, and the handler checks the path
+again. The plain reads run at once: nodes, VM lists, VM status and `config`,
+snapshots, storage, tasks.
+
+`proxmox.api.get_secret` reads only those paths, by `GET`. Its row declares
+the credential read (`credential="read"`, class `credential_read` in
+`op_classes.py`), so the rule table gives it `dangerous`, every call waits
+for a person, the broadcast shows only a count and the flight recorder
+keeps no body. It is marked with `declare_per_call_approval`, so no standing
+grant, agent grant or run approval covers it: grant create and run approval
+create refuse it. It refuses every other path, and the three paths whose
+`GET` changes something (above).
+
+The caller gets the keys and list sizes of the answer, and every value is
+hidden (`[REDACTED:secret_value]`, `_VALUE_HIDING_OPS` in
+`operations/_secret_values.py`). The file text of `agent/file-read` has no
+secret-shaped name, so the name rule alone would not hide it. The audit row
+keeps fingerprints in place of the values. A person sees the values only on
+a value page of the web console (`reveal_secret: true`). The approval card
+(`connectors/proxmox/preview.py`) shows the method, the `path` and the
+`query`, with Proxmox ticket keys (`ticket`, `vncticket`), secret-named
+query values, value-shaped secrets, and tenant redaction rules hidden. When
+a call carries a `ticket` or `vncticket` query parameter, MEHO keeps the
+params only in the encrypted approval handoff (`declare_hidden_stored_param`)
+so `approval_request.params` never stores the ticket in plain text, and
+`redaction/url_secret.py` scrubs `ticket`/`vncticket` query values from URLs
+in errors and audit rows.
+
+When `proxmox.api.get` reads a QEMU or LXC guest config (`config`, `pending`,
+or `snapshot/<snap>/config`), the connector replaces the secret-bearing keys
+(`args`, `cipassword`, `lxc`) with `<left out by MEHO: can hold a secret>`
+before returning (and in flight-recorder traces) so plain reads and
+`proxmox.migration.inventory` stay safe without exposing inline QEMU/LXC
+secrets. Both `proxmox.api.get` and `proxmox.api.get_secret` refuse paths
+with empty `//` or `.` segments before policy or approval.
+
+`path_reads_guest_or_secret` in `op_classes.py` decides which paths belong
+to `proxmox.api.get_secret` (and are refused by `proxmox.api.get`):
 
 - a read inside a guest: a guest agent read under
   `nodes/<node>/qemu/<vmid>/agent/`, except the reads in
   `PLAIN_AGENT_READS` (`get-osinfo`, `get-fsinfo`, `get-host-name`,
   `get-users`, `network-get-interfaces`, `info` and the other `get-*`
   reads of the system state). So `file-read` (a file in the guest) and any
-  read MEHO does not know wait. The list itself (`.../agent`) runs at once;
+  read MEHO does not know go to `proxmox.api.get_secret`. The list itself
+  (`.../agent`) is a plain read;
 - the cloud-init data of a VM: `nodes/<node>/qemu/<vmid>/cloudinit` and
   everything under it (`cloudinit/dump`);
 - a console or a tunnel: any path with a `vncwebsocket`,
@@ -166,13 +202,29 @@ the path (`path_reads_guest_or_secret`, registered with
 - a path whose answer can hold a stored secret: `cluster/acme/plugins`
   (the API data of a DNS plugin), `cluster/notifications/endpoints/webhook`,
   `cluster/metrics/server`, `cluster/sdn/ipams`, `cluster/sdn/dns`,
-  `access/domains/<realm>` and `nodes/<node>/subscription`, each with
-  everything under it.
+  `access/domains/<realm>`, `nodes/<node>/subscription` and
+  `nodes/<node>/vzdump/extractconfig`, each with everything under it.
+
+Paths where the node itself sends a request to an address the caller puts
+in the query stay on `proxmox.api.get`, and wait for a person through
+`path_waits_for_a_person` (`declare_credential_check`):
+
+- every storage scan under `nodes/<node>/scan/...` outside the local scans
+  (`lvm`, `lvmthin`, `usb`, `zfs`) — including `nfs`, `cifs`, `pbs`,
+  `iscsi`, `nvmeof`, `glusterfs`, deeper paths, and any unknown future
+  scan — plus `nodes/<node>/query-url-metadata`,
+  `nodes/<node>/query-oci-repo-tags`, `cluster/acme/meta`, and
+  `cluster/acme/tos`, each with everything under it. Only `nodes/<node>/scan`
+  and the four local scans (`lvm`, `lvmthin`, `usb`, `zfs`) run at once.
 
 MEHO compares the path in lower case. A path it cannot read (not text, an
-empty or a `.` segment) waits too. The `query` param does not change the
-answer: the path alone decides. A sensor never runs a call that waits, and
-the migration inventory reads only paths that run at once.
+empty, `.`, or `..` segment) counts as a secret path. The `query` param
+does not change the answer: the path alone decides. The check of
+`declare_credential_check` (`path_waits_for_a_person`) stays on
+`proxmox.api.get` for the caller-address paths and as a second line so a
+sensor of a secret or waiting path is refused when it is made. A sensor
+never runs `proxmox.api.get_secret` (it is not `safe`), and the migration
+inventory reads only plain paths.
 
 ### Async writes → UPID → task poll
 
@@ -182,12 +234,16 @@ colon field as the node). The agent follows it with `proxmox.task.status`
 (`wait=true`), which polls `GET /nodes/{node}/tasks/{upid}/status` until
 `status == "stopped"` (terminal) or the bounded timeout
 (`poll_timeout_seconds`, default 300, at most 1800), returning the
-`exitstatus` (`OK` on success) and `timed_out`.
+`exitstatus` (`OK` on success) and `timed_out`. `node` and `upid` must each
+be one path part (no `/`, not `.` or `..`); anything else is refused before a
+request is sent. An answer with no `status` raises `ProxmoxAnswerError`
+instead of reading as a task that is still running.
 
 ### Fingerprint / probe
 
 `fingerprint` issues `GET /version` (→ `version` / `release` / `repoid`) and
-`GET /nodes` (→ per-node `[{node, status}]`). Both require authentication (PVE
+`GET /nodes` (→ per-node `[{node, status}]`; `None`, meaning unknown, when
+that answer has the wrong shape). Both require authentication (PVE
 has no unauthenticated identity endpoint), so a background/`operator=None`
 call runs under the synthesised system operator and fails closed → `reachable=
 False`. `probe` delegates to `fingerprint`.
@@ -246,7 +302,8 @@ captured wire paths against it — catching a typo or renamed endpoint at PR tim
 instead of against a live cluster. The declared set is captured from live
 handler execution (a `_get_json`-recording subclass), so an inline path edit
 flows into the reconcile automatically; the generic `proxmox.api.get` /
-`proxmox.api.write` passthroughs carry no hand-coded path and are excluded. The
+`proxmox.api.get_secret` / `proxmox.api.write` passthroughs carry no hand-coded
+path and are excluded. The
 schema is pinned on the operator's spec-shelf (`docs/proxmox-8.4/`, AGPL-3.0),
 found through the `MEHO_CONSUMER_DOCS_ROOT` env var; the lane skips cleanly
 where the shelf is not provisioned. Standard:

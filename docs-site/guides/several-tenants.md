@@ -314,8 +314,8 @@ meho keycloak group member add --target keycloak-main \
 ```
 
 Each command waits for approval. It is a change of rights in MEHO's own
-login realm, so a second person who is a platform admin approves it in
-the web console, never the person who asked with the command line:
+login realm, so a platform admin approves it in the web console. That may
+be the platform admin who asked with the command line:
 
 ```bash
 meho approvals list
@@ -325,6 +325,9 @@ The rules:
 
 - One role group per tenant. Two groups of the **same** tenant: MEHO
   refuses the login with `401 multiple_role_groups` and names the groups.
+  This also holds when MEHO cannot read the group of one entry (for
+  example a typo in `meho_tenant`), but the entry starts with the UUID
+  of a tenant the list already names.
 - Groups of two **different** tenants are fine.
 - A person may also be only in the groups of an extra tenant, for
   example only in `MEHO-team-b-Admins`. MEHO reads their tenant from the

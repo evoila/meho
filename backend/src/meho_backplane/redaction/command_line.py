@@ -39,7 +39,7 @@ value of a flag may be on the next line.
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import Any, Final
 
 from meho_backplane.broadcast.events import is_secret_param_name
 from meho_backplane.redaction.bind_secret import is_bind_key_value
@@ -134,6 +134,10 @@ _BIND_QUOTES = '\\"'
 #: The quotes and backslashes in a word: the simple reading of the ``-c`` word
 #: drops them, beside :func:`~.shell_words.unquote`.
 _QUOTES = re.compile(r"""['"\\]""")
+
+#: A redirect operator: ``>``, ``>>``, ``<``, ``2>&``, ``&>``. It and its
+#: destination do not end the wait of a secret flag for its value.
+_REDIRECT = re.compile(r"&?[<>]+[&|]?")
 
 #: A command-line flag: ``-u``, ``--password``.
 _FLAG = re.compile(r"^--?(?P<name>[A-Za-z][A-Za-z0-9_-]*)$")
@@ -283,7 +287,8 @@ def hide_command_text(
     * An unquoted shell operator (``;``, ``&&``, ``|``) ends the command
       before it: a flag that still waits for its value gets none, and the
       next word is a new command, shown.
-    * After a secret flag, the whole word is the value: hidden.
+    * After a secret flag, the whole word is the value: hidden. Only
+      ``--`` alone is not a value: it ends the options and stays.
     * A word that is one quoted part and starts with a secret-named
       assignment (``"PGPASSWORD=a b"``) is that assignment: hidden whole.
       Not after ``-c``: there it is a shell string.
@@ -318,8 +323,11 @@ def hide_command_text(
     hidden, also glued to it.
     """
     words = (SHELL_TOKEN if shell else _ARGUMENT_TOKEN).findall(text)
-    snmp, scripts = read_snmp_words(words, shell=shell, at_start=at_start)
+    snmp, scripts = read_snmp_words(
+        words, shell=shell, at_start=at_start, operators=not shell and at_start
+    )
     previous = ""
+    redirects = _redirect_parts(words) if shell else frozenset()
     p_start = _P_FLAG if p_programs is None else _P_NONE
     p_rule = _P_GLUED if p_programs is not None and p_program_before else p_start
     for index, word in enumerate(words):
@@ -328,35 +336,27 @@ def hide_command_text(
                 pending = None
                 p_rule = p_start
             continue
+        if pending is not None and index in redirects:
+            continue  # the shell passes no redirect on: the flag still waits
         if shell and word[0] in OPERATOR_CHARS:
             pending = None
             previous = ""
             p_rule = p_start
             continue
-        if shell and not _QUOTED_STRING.fullmatch(word):
-            # The shell removes a line continuation inside a word too: ``-u\\``
-            # and a new line is the flag ``-u``. A quoted string is read as it is.
-            word = word.replace("\\\n", "")
+        word = _shell_word(word) if shell else word
         previous, prior = word, previous
-        # Two readings of a ``-c`` word: as the shell passes it, and simple
-        # (without quotes, backslashes and line continuations). Either makes
-        # it the flag; when they differ, it is not sure.
-        flag, sure = unquote(word)
-        simple = _QUOTES.sub("", word.replace("\\\n", ""))
-        if index in snmp and "-c" in (flag[:2], simple[:2]):
-            hidden, pending = _hide_community(flag, sure=sure and flag == simple)
-        else:
-            hidden, pending = _hide_word(
-                word,
-                words,
-                index,
-                prior=prior,
-                pending=pending,
-                shell=shell,
-                p_rule=p_rule,
-                p_programs=p_programs,
-                script=index in scripts,
-            )
+        hidden, pending = _hide_at(
+            word,
+            words,
+            index,
+            snmp=index in snmp,
+            prior=prior,
+            pending=pending,
+            shell=shell,
+            p_rule=p_rule,
+            p_programs=p_programs,
+            script=index in scripts,
+        )
         if p_programs is not None and p_programs.fullmatch(word.rsplit("/", 1)[-1]):
             p_rule = _P_GLUED
         if hidden is None:
@@ -367,7 +367,65 @@ def hide_command_text(
     return "".join(words), pending
 
 
-def _hide_community(word: str, *, sure: bool) -> tuple[str | None, str | None]:
+def _shell_word(word: str) -> str:
+    """*word* without its line continuations, unless it is one quoted string.
+
+    The shell removes a line continuation inside a word too: ``-u\\`` and a
+    new line is the flag ``-u``. A quoted string is read as it is.
+    """
+    return word if _QUOTED_STRING.fullmatch(word) else word.replace("\\\n", "")
+
+
+def _hide_at(
+    word: str, words: list[str], index: int, *, snmp: bool, pending: str | None, **rest: Any
+) -> tuple[str | None, str | None]:
+    """One word: ``-c`` of a Net-SNMP tool (*snmp*), else :func:`_hide_word`.
+
+    A flag that waits for its value takes the word first, also ``-c``.
+    """
+    community = _community_flag(word) if pending is None and snmp else None
+    if community is not None:
+        return _hide_community(*community)
+    return _hide_word(word, words, index, pending=pending, **rest)
+
+
+def _redirect_parts(words: list[str]) -> frozenset[int]:
+    """The indexes of the redirects of a shell string: each operator, its destination and stream.
+
+    The stream is a number right before the operator (``2>``), the
+    destination the next word after it.
+    """
+    parts: set[int] = set()
+    destination = False
+    for index, word in enumerate(words):
+        if _SHELL_SPACE_TOKEN.fullmatch(word):
+            continue
+        if _REDIRECT.fullmatch(word):
+            parts.add(index)
+            destination = True
+        elif destination:
+            parts.add(index)
+            destination = False
+        elif word.isdigit() and index + 1 < len(words) and _REDIRECT.fullmatch(words[index + 1]):
+            parts.add(index)
+    return frozenset(parts)
+
+
+def _community_flag(word: str) -> tuple[str, bool] | None:
+    """``-c`` (or ``-cVALUE``) in *word* as the shell passes it, and whether that is sure.
+
+    Two readings of the word: as the shell passes it, and simple (without
+    quotes, backslashes and line continuations). Either makes it the flag;
+    when they differ, it is not sure. ``None`` when *word* is not ``-c``.
+    """
+    flag, sure = unquote(word)
+    simple = _QUOTES.sub("", word.replace("\\\n", ""))
+    if "-c" not in (flag[:2], simple[:2]):
+        return None
+    return flag, sure and flag == simple
+
+
+def _hide_community(word: str, sure: bool) -> tuple[str | None, str | None]:
     """``-c`` of a Net-SNMP tool waits for the community; ``-cVALUE`` is hidden.
 
     *word* is the flag as the shell gives it (:func:`~.shell_words.unquote`).
@@ -406,14 +464,22 @@ def _hide_word(
     def value() -> str:
         return word if shell else "".join(words[index:])
 
-    if pending is not None and not word.startswith("-"):
+    if pending is not None and word != "--":
         return hide_flag_value(pending, value()), None
     assignment = _secret_assignment(word)
     after_c = reads_shell_script(prior)
     quoted_assignment = assignment is not None and assignment.start() == 1 and not after_c
     if shell and not quoted_assignment and _QUOTED_STRING.fullmatch(word):
+        # The quoted text is a new command after ``-c`` or as a script; else it
+        # is one more argument of this command, so ``-p`` keeps its reading:
+        # ``mysql '-pVALUE'`` hides the value as ``mysql -pVALUE`` does.
         inner, waiting = hide_command_text(
-            word[1:-1], None, shell=after_c, p_programs=p_programs, at_start=script
+            word[1:-1],
+            None,
+            shell=after_c,
+            p_programs=p_programs,
+            p_program_before=p_rule == _P_GLUED and not (after_c or script),
+            at_start=script,
         )
         return f"{word[0]}{inner}{word[0]}", waiting
     if assignment is not None:
@@ -436,11 +502,15 @@ def _hide_glued_value(word: str, *, p_rule: str, script_mode: bool) -> str | Non
 
     ``-pVALUE`` when *p_rule* allows a glued ``-p``. In a shell script also
     ``-uuser:password`` (``curl -uuser:password``): the password is hidden.
+    The word is read as written and as the shell passes it
+    (:func:`~.shell_words.unquote`), so a quoted flag (``'-pMy!Pass'``,
+    ``'-uuser:My'"'"'Pass'``) counts too.
     """
-    if p_rule == _P_GLUED and word.startswith("-p") and len(word) > 2:
-        return f"-p{HIDDEN}"
-    if script_mode and word.startswith("-u") and ":" in word:
-        return f"-u{_hide_user_password(word[2:])}"
+    for form in (word, unquote(word)[0]):
+        if p_rule == _P_GLUED and form.startswith("-p") and len(form) > 2:
+            return f"-p{HIDDEN}"
+        if script_mode and form.startswith("-u") and ":" in form:
+            return f"-u{_hide_user_password(form[2:])}"
     return None
 
 

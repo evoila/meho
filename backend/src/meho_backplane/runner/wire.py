@@ -73,6 +73,7 @@ from meho_backplane.auth.operator import PrincipalKind, TenantRole
 __all__ = [
     "FEATURES_HEADER",
     "FEATURE_SCHEDULED_CHECKS",
+    "RESULTS_PER_BATCH_MAX",
     "SCHEMA_VERSION",
     "SET_ASIDE_NOTICES_MAX",
     "WIRE_VERSION_HEADER",
@@ -235,15 +236,13 @@ class RunnerWorkItem(BaseModel):
     depth), the principal context, and the resolved target descriptor
     (``None`` for targetless synthetic ops such as ``net.*``).
 
-    Remote-write signing (#3189): a ``caution`` / ``remote-write`` item
-    additionally carries the centre's Ed25519 ``signature`` over its
-    canonical payload and the ``expires_at`` freshness bound the signature
-    covers, both verified in
+    Signing (#3189): an item delivered as a gateway command, at every tier,
+    carries the centre's Ed25519 ``signature`` over its canonical payload and
+    the ``expires_at`` freshness bound the signature covers, both verified in
     :func:`~meho_backplane.runner.executor._screen_item` before execution.
-    Both are ``None`` for a ``safe`` read item (the recurring assignment
-    path materialises only ``safe`` ops and never signs them) -- signing is
-    a write-tier property, so their absence on a ``safe`` item is correct,
-    not a missing field.
+    Both are ``None`` on a recurring assignment item (the materialiser builds
+    the assignment from ``safe`` ops only and does not sign it), so their
+    absence there is correct, not a missing field.
 
     Connector packages (#5038): ``package_set`` is the digest of the
     connector package set the item needs
@@ -350,6 +349,11 @@ class RefusedResult(BaseModel):
     reason: str
 
 
+#: The most results of one batch: 1,000. MEHO refuses a batch with more
+#: (422); the runner splits its results into batches of at most this many.
+RESULTS_PER_BATCH_MAX = 1000
+
+
 #: The most set-aside notices of one post: 1,000. The runner sends no more in
 #: one post, and MEHO reads only the first 1,000.
 SET_ASIDE_NOTICES_MAX = 1000
@@ -447,7 +451,7 @@ class RunnerResultBatch(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     runner_id: str
-    results: list[RunnerResult] = Field(default_factory=list)
+    results: list[RunnerResult] = Field(default_factory=list, max_length=RESULTS_PER_BATCH_MAX)
     set_aside: list[SetAsideNotice] = Field(default_factory=list)
     set_aside_total: Annotated[int | None, BeforeValidator(_count_or_none)] = None
     set_aside_last_at: Annotated[datetime | None, BeforeValidator(_time_or_none)] = None

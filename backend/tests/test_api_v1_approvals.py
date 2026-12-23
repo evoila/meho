@@ -70,12 +70,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin every env var :class:`~meho_backplane.settings.Settings` requires."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -666,14 +663,13 @@ async def test_the_approver_claim_does_not_open_the_approvals_list() -> None:
     assert response.json() == {"detail": "insufficient_role"}
 
 
-def test_approve_only_principal_denied_call_operation_dispatch(client: TestClient) -> None:
-    """The decoupling contract, end-to-end: the approver cannot dispatch.
+def test_approve_only_principal_call_gets_a_readers_answer(client: TestClient) -> None:
+    """The decoupling contract, end-to-end: the approver flag opens no door.
 
-    ``POST /api/v1/operations/call`` needs the ``operator`` role, so a
-    ``read_only`` + ``approver`` token is refused 403 ``insufficient_role``
-    — the orthogonal capability never leaks into the dispatch gate (#3243). A
-    valid body is sent so the role gate, not body validation, owns the 403.
-    The operation is not registered here, so the answer is the plain one.
+    ``POST /api/v1/operations/call`` takes every role and the policy gate
+    decides, so a ``read_only`` + ``approver`` token gets the answer of a
+    Reader — the orthogonal capability never leaks into the dispatch gate
+    (#3243). The operation is not registered here, so nothing runs.
     """
     key = make_rsa_keypair("kid-appr-dispatch")
     with respx.mock as r:
@@ -683,8 +679,8 @@ def test_approve_only_principal_denied_call_operation_dispatch(client: TestClien
             json={"connector_id": "vault-1.x", "op_id": "vault.kv.put"},
             headers={"Authorization": f"Bearer {_approve_only_token(key)}"},
         )
-    assert response.status_code == 403, response.text
-    assert response.json() == {"detail": "insufficient_role"}
+    assert response.status_code == 200, response.text
+    assert response.json()["extras"]["error_code"] == "unknown_op", response.text
 
 
 @pytest.mark.asyncio

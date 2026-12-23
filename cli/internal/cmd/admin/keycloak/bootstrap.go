@@ -135,6 +135,11 @@ type BootstrapOptions struct {
 	// other than a read is answered in the process (dryRunTransport).
 	DryRun bool
 
+	// InsecureAllowHTTP true → a plain http:// KeycloakBaseURL is taken
+	// when its host is this machine (--insecure-allow-http). Any other
+	// http:// URL is refused; see checkKeycloakBaseURL.
+	InsecureAllowHTTP bool
+
 	// Out / Err are where structured progress lines go. nil → stdout
 	// / stderr.
 	Out io.Writer
@@ -198,6 +203,9 @@ func (o BootstrapOptions) validate() error {
 	if o.KeycloakBaseURL == "" {
 		return errors.New("--keycloak-base-url is required")
 	}
+	if err := checkKeycloakBaseURL(o.KeycloakBaseURL, o.InsecureAllowHTTP); err != nil {
+		return err
+	}
 	if o.Realm == "" {
 		return errors.New("--realm is required")
 	}
@@ -223,7 +231,7 @@ func (o BootstrapOptions) validate() error {
 	if strings.HasSuffix(o.MCPResourceURI, "/") {
 		return errors.New(
 			"--mcp-resource-uri must not have a trailing slash " +
-				"(MEHO normalises MCP_RESOURCE_URI server-side; the " +
+				"(MEHO expects BACKPLANE_URL + /mcp; the " +
 				"audience claim in the token must match the no-slash form)")
 	}
 	for _, t := range toolMCPClients {
@@ -632,7 +640,7 @@ func (o BootstrapOptions) desiredMCPClient() *clientRep {
 // toolMCPClients are the login clients of the AI tool kinds (#6210):
 // one for the Claude Code plugin and one for the Claude Desktop
 // extension. They have the same settings as the MCP browser-flow
-// client. With MCP_CLIENT_PER_TOOL_KIND on, MEHO lists them in
+// client. MEHO lists them in GET /api/v1/auth-config when they exist.
 // GET /api/v1/auth-config, and each tool signs in with its own one and
 // keeps a saved login of its own. The names match the backend list
 // (api/v1/auth_config.py MCP_TOOL_CLIENTS).
@@ -742,6 +750,7 @@ func Bootstrap(
 	if httpClient == nil {
 		httpClient = defaultHTTPClient()
 	}
+	httpClient = withoutRedirects(httpClient)
 
 	if opts.DryRun {
 		fmt.Fprintln(out, "==> DRY RUN — reads the realm and changes nothing. "+
@@ -1544,7 +1553,7 @@ func buildConfigKeySummary(opts BootstrapOptions) []string {
 		"MCP browser-flow client_id (paste into your MCP client config — mcp-remote shim / MCP Inspector / Claude Code): " + opts.MCPClientID,
 		"",
 		"Clients of the AI tool kinds: meho-mcp-code (Claude Code), meho-mcp-desktop (Claude Desktop).",
-		"# Set MCP_CLIENT_PER_TOOL_KIND=true on the backplane to list them in GET /api/v1/auth-config;",
-		"# then each tool signs in with its own client and keeps a saved login of its own.",
+		"# Listed automatically in GET /api/v1/auth-config once present in Keycloak;",
+		"# each tool then signs in with its own client and keeps a saved login of its own.",
 	}, profileConfigKeySummary(opts)...)
 }

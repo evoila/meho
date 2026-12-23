@@ -8,7 +8,7 @@ Resources deployed:
 {{- if .Values.ingress.enabled }}
   - Ingress    / {{ include "meho.fullname" . }} (host={{ .Values.ingress.host }})
 {{- end }}
-  - ConfigMap  / {{ include "meho.fullname" . }}-config
+  - ConfigMap  / {{ include "meho.fullname" . }}-settings
 {{- if .Values.serviceAccount.create }}
   - ServiceAccount / {{ include "meho.serviceAccountName" . }}
 {{- end }}
@@ -44,18 +44,11 @@ Built-in PostgreSQL (corePostgres):
 
 Built-in OpenBao (coreVault), the password safe:
   - StatefulSet / {{ include "coreVault.fullname" . }}; pods reach it at http://{{ include "coreVault.fullname" . }}:{{ .Values.coreVault.service.port }}.
-  - It unseals itself after every restart while the Secret {{ $unseal }} exists.
-    Copy the unseal key to the clipboard (use the line for your desktop), then paste it into your key store now:
-      macOS:           kubectl -n {{ .Release.Namespace }} get secret {{ $unseal }} -o jsonpath='{.data.key}' | base64 -d | pbcopy
-      Linux (X11):     kubectl -n {{ .Release.Namespace }} get secret {{ $unseal }} -o jsonpath='{.data.key}' | base64 -d | xclip -selection clipboard
-      Linux (Wayland): kubectl -n {{ .Release.Namespace }} get secret {{ $unseal }} -o jsonpath='{.data.key}' | base64 -d | wl-copy
-    Do not run it without the last pipe: the key would show on screen. Clear the clipboard after you save it.
-    For a keyholder at every restart, delete the Secret and restart OpenBao:
-      kubectl -n {{ .Release.Namespace }} delete secret {{ $unseal }}
-      kubectl -n {{ .Release.Namespace }} rollout restart statefulset {{ include "coreVault.fullname" . }}
-    In keyholder mode, unseal by hand with:
-      kubectl -n {{ .Release.Namespace }} exec -it {{ include "coreVault.fullname" . }}-0 -c {{ .Values.coreVault.binary }} -- {{ .Values.coreVault.binary }} operator unseal
-    Never create the Secret again just to unseal once: that switches back to self-unseal.
+  - It keeps its unseal key in the Secret {{ $unseal }} and unseals itself after every restart.
+    Do not copy the key and do not delete the Secret.
+    Back up the Secret {{ $unseal }} and the OpenBao disk together in an encrypted backup store.
+    Restore the Secret first, then the disk; if either one is missing, every password stored in MEHO is lost and must be typed in again.
+    Backup, restore and keyholder at boot: https://evoila.github.io/meho/latest/install/openbao-unseal-key/
   - MEHO logs in at {{ $vault.addr }} with the role {{ $vault.role }} on {{ $vault.mountPath }}/.
     Each tenant reads and writes only secret/tenants/<its tenant id>/.
 {{- end }}
@@ -66,12 +59,9 @@ Built-in core: what this install made
   Passwords and keys: Secrets named {{ .Release.Name }}-core-*. They are made once and kept on
   every upgrade. List them with:
        kubectl -n {{ .Release.Namespace }} get secrets -l meho.evoila.com/managed-by=core-bootstrap
-  Read once, then keep in your own key store:
 {{- if .Values.coreKeycloak.enabled }}
+  Read once, then keep in your own key store:
     - {{ .Release.Name }}-core-first-login: the Admin login's temporary password (below)
-{{- end }}
-{{- if .Values.coreVault.enabled }}
-    - {{ .Release.Name }}-core-vault-unseal: OpenBao's unseal key (above)
 {{- end }}
 {{- if $madeTls }}
   Certificate: the install made one for {{ .Values.ingress.host }}. Its CA is not secret. Get it from
@@ -167,7 +157,7 @@ WARNING: checkRunner.enabled=true on a Vault credential backend (#2642).
   backplane logs sensor_runner_refused. Each read the runner makes must also
   stay inside the sensor's tenant path.
 
-  The check-runner principal mints its token with aud={{ .Values.config.keycloakAudience }}
+  The check-runner principal mints its token with aud={{ (include "meho.keycloakSettings" . | fromYaml).audience }}
   (the KEYCLOAK_AUDIENCE this release renders into the ConfigMap).
   The {{ .Values.config.vaultOidcRole }} JWT role this project documents binds on
   bound_audiences alone -- no bound_subject, no bound_claims -- and its
@@ -215,4 +205,44 @@ WARNING: approvalHandoff.enabled=false, so APPROVAL_HANDOFF_ENCRYPTION_KEY is no
       | curl -s -H @- https://<your-backplane>/ready
 {{- end }}
   Steps and key rotation: docs/codebase/approvals.md.
+{{- end }}
+{{- if eq .Values.config.credentialBackend "gsm" }}
+{{- $gsmProject := .Values.config.gsmProject }}
+{{- if .Values.gsm.enabled }}
+{{- $gsmProject = .Values.config.gsmProject | default .Values.gsm.project }}
+{{- end }}
+{{- $gsmAllowed := .Values.gsm.allowedProjects | default list }}
+{{- if and (not $gsmAllowed) .Values.gsm.enabled $gsmProject }}
+{{- $gsmAllowed = list $gsmProject }}
+{{- end }}
+{{- $gsmAllowedExtraEnvSeen := false }}
+{{- $gsmAllowedExtraEnvConfigured := false }}
+{{- range .Values.extraEnv }}
+{{- if eq .name "GSM_PARAM_ALLOWED_PROJECTS" }}
+{{- $gsmAllowedExtraEnvSeen = true }}
+{{- if .valueFrom }}
+{{- $gsmAllowedExtraEnvConfigured = true }}
+{{- else }}
+{{- $gsmAllowedExtraEnvConfigured = ne (regexReplaceAll "[,\\s]" (default "" .value) "") "" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $gsmAllowedEffective := gt (len $gsmAllowed) 0 }}
+{{- if $gsmAllowedExtraEnvSeen }}
+{{- $gsmAllowedEffective = $gsmAllowedExtraEnvConfigured }}
+{{- end }}
+{{- if not $gsmAllowedEffective }}
+
+WARNING: config.credentialBackend=gsm, but no allowed Google Cloud projects are configured (GSM_PARAM_ALLOWED_PROJECTS is empty).
+
+  MEHO refuses every gsm: target login until at least one Google Cloud project
+  is listed.
+
+  To fix it:
+    Set gsm.allowedProjects (for example --set 'gsm.allowedProjects={my-gcp-project}')
+    or enable gsm.enabled=true with gsm.project=<your-gcp-project>, then run helm upgrade.
+
+  Check the state any time on GET /ready under features.gsm_allowed_projects
+  or on GET /api/v1/health.
+{{- end }}
 {{- end }}

@@ -14,9 +14,9 @@ ships the umbrella :func:`build_router` that aggregates:
   detail + edit-in-place + delete, ``/ui/memory/tags`` autocomplete.
 * :mod:`~meho_backplane.ui.routes.connectors` -- the connectors
   surface (G10.3-T1 #873): ``/ui/connectors`` targets list
-  (sortable / filterable), ``/ui/connectors/<name>`` per-target
+  (sortable / filterable), ``/ui/connectors/target/<name>`` per-target
   detail (full row + fingerprint card + recent-ops SSE-live +
-  available-operations matrix), ``POST /ui/connectors/<name>/probe``
+  available-operations matrix), ``POST /ui/connectors/target/<name>/probe``
   tenant_admin re-probe.
 * :mod:`~meho_backplane.ui.routes.agents` -- the agents console
   surface (G10.8-T1 #1825): ``GET /ui/agents`` definitions list,
@@ -97,6 +97,7 @@ from meho_backplane.ui.routes.approvals import (
     build_approvals_router,
     build_in_order_router,
     build_outcome_check_router,
+    build_passkey_touch_router,
     build_touch_router,
 )
 from meho_backplane.ui.routes.audit import build_audit_router
@@ -109,6 +110,7 @@ from meho_backplane.ui.routes.corpus import build_corpus_router
 from meho_backplane.ui.routes.dashboard import build_dashboard_router
 from meho_backplane.ui.routes.event_source import build_event_source_router
 from meho_backplane.ui.routes.first_start import build_first_start_router
+from meho_backplane.ui.routes.get_started import build_get_started_router
 from meho_backplane.ui.routes.grants import build_grants_router
 from meho_backplane.ui.routes.kb import build_kb_router
 from meho_backplane.ui.routes.keycloak import build_keycloak_router
@@ -193,8 +195,8 @@ def build_router() -> APIRouter:
     sub-path; broadcast lands ``/ui/broadcast`` + ``/ui/broadcast/stream``,
     topology lands ``/ui/topology`` + ``/ui/topology/node/{id}``,
     memory lands ``/ui/memory`` + ``/ui/memory/{scope}/{slug}``,
-    connectors lands ``/ui/connectors`` + ``/ui/connectors/{name}`` +
-    ``POST /ui/connectors/{name}/probe``, kb lands ``/ui/kb`` +
+    connectors lands ``/ui/connectors`` + ``/ui/connectors/target/{name}`` +
+    ``POST /ui/connectors/target/{name}/probe``, kb lands ``/ui/kb`` +
     ``/ui/kb/{slug}`` (+ search / preview), and runbooks lands
     ``/ui/runbooks`` + ``/ui/runbooks/list`` + ``/ui/runbooks/{slug}``
     -- each owning its path. ``/ui/runbooks/list`` is registered before
@@ -269,6 +271,8 @@ def build_router() -> APIRouter:
     router.include_router(build_outcome_check_router())
     # The passkey touch of a dangerous or destructive approve (#6215).
     router.include_router(build_touch_router())
+    # The same touch right on the approvals page, with a MEHO passkey.
+    router.include_router(build_passkey_touch_router())
     # The "the run has ended" notice on every page (#5110).
     router.include_router(build_run_notices_router())
     # Scheduler lands ``/ui/scheduler`` + ``/ui/scheduler/{trigger_id}`` +
@@ -358,6 +362,9 @@ def build_router() -> APIRouter:
     # signed-in ``GET /api/v1/first-start`` endpoint. Literal path, registered
     # before the stubs.
     router.include_router(build_first_start_router())
+    # The guide for a new person: ``/ui/get-started``. Literal path, registered
+    # before the stubs.
+    router.include_router(build_get_started_router())
     # Vault / secrets console KV browser (G10.18-T1 #1956): ``/ui/vault`` +
     # ``/ui/vault/list`` + ``/ui/vault/versions``. The
     # literal sub-route segments register before any future ``{param}``

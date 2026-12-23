@@ -18,7 +18,7 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Admit tcp/<service.port> (default 6379) only from the backplane Pods.
+    # Admit tcp/6379 only from the backplane Pods.
     # The backplane carries `app.kubernetes.io/name: meho` (the umbrella
     # chart's `meho.selectorLabels`) — `networkPolicy.backplanePodLabels`
     # holds those labels so the selectors line up. `.Release.Name` scopes
@@ -37,6 +37,9 @@ spec:
               {{- toYaml . | nindent 14 }}
         {{- end }}
       ports:
-        - port: {{ .Values.service.port }}
+        # Kubernetes checks the policy against the Pod port, not the Service
+        # port. Valkey always listens on 6379; `service.port` only changes
+        # the Service's front port.
+        - port: 6379
           protocol: TCP
 {{- end }}

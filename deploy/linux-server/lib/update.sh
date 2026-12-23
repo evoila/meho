@@ -25,6 +25,8 @@ readonly REBOOT_REQUIRED_FILE=/run/reboot-required
 # The appliance's console banner (deploy/appliance/firststart/banner.sh).
 # A form-2 machine does not have it.
 readonly APPLIANCE_BANNER=/opt/meho/appliance/firststart/banner.sh
+# Ubuntu's daily package-list download and automatic update (unattended-upgrades).
+readonly AUTOMATIC_UPDATE_TIMERS=(apt-daily.timer apt-daily-upgrade.timer)
 readonly RKE2_VERSION_RE='^v([0-9]+)\.([0-9]+)\.([0-9]+)\+rke2r[0-9]+$'
 readonly MEHO_VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 
@@ -493,17 +495,65 @@ upgrade_os_packages() {
     ok "installed the OS updates from the OS-package file (apt's log: /var/log/apt/term.log)"
 }
 
+# turn_off_automatic_updates: the appliance gets its OS updates only from
+# the OS-package file. Ubuntu's daily timers run unattended-upgrades against
+# the Ubuntu archive, and it writes its logs in /var/log with 0644, so
+# CIS 6.1.4.1 fails a day after the first start. harden.sh masks the timers
+# in a new appliance; this masks them in an older one. A mask stays through
+# package updates. --now stops the timers, not a run that already started.
+turn_off_automatic_updates() {
+    if systemctl mask --now "${AUTOMATIC_UPDATE_TIMERS[@]}" >/dev/null; then
+        ok "Ubuntu's daily automatic update is off: the OS updates come only from the OS-package file"
+    else
+        warn "could not turn off Ubuntu's daily automatic update. The update goes on. After it, run: systemctl mask --now ${AUTOMATIC_UPDATE_TIMERS[*]}"
+    fi
+}
+
 # install_os_packages <file>: only on the appliance (form-2 design, section
 # 7, step 3; form-1 design, section 7).
 install_os_packages() {
     unpack_os_packages "$1"
     read_os_packages_index "$OS_PACKAGES_WORK"
     upgrade_os_packages "$OS_PACKAGES_WORK"
+    turn_off_automatic_updates
     remove_os_packages_work
     trap - EXIT
     if [[ -f ${HOST_ROOT}${REBOOT_REQUIRED_FILE} ]]; then
         note "the new OS packages need a restart of this machine. Restart it after the update; RKE2 and MEHO start again by themselves."
     fi
+}
+
+# logs_at_most_0640: only on the appliance. CIS 6.1.4.1 (the rule
+# permissions_local_var_log) wants every file in /var/log at 0640 or less.
+# The build sets them with the rule's own fix (cis/harden.sh), and the first
+# start sets the logs it writes (at_most_0640 in firststart.sh). The update
+# runs apt, RKE2 and the MEHO core again, and each of them may write a log
+# with 0644, so the update ends with the rule's fix. Like the rule, it
+# leaves the login records alone (wtmp, btmp, lastlog): the group utmp
+# writes them. A /var/log that is a link or no folder fails the update,
+# because find would check nothing there. -type f skips links, and -execdir
+# runs chmod from each file's own folder, so chmod never follows a link,
+# also not one that replaces a folder while find runs.
+logs_at_most_0640() {
+    local log_dir="${HOST_ROOT}/var/log" changed names
+    local fix="run: sudo find -P /var/log -type f -perm /u+xs,g+xws,o+xwrt ! -name '[bw]tmp*' ! -name 'lastlog*' -execdir chmod u-xs,g-xws,o-xwrt -- {} +"
+    [[ -d $log_dir && ! -L $log_dir ]] ||
+        fail "/var/log is a link or no folder, so the update cannot check the CIS rule 6.1.4.1. MEHO itself is updated." \
+            "make /var/log a plain folder, then $fix"
+    changed=$(find -P "$log_dir" -type f -perm /u+xs,g+xws,o+xwrt \
+        ! -name '[bw]tmp' ! -name '[bw]tmp.*' ! -name '[bw]tmp-*' ! -name 'lastlog' ! -name 'lastlog.*' \
+        -print -execdir chmod u-xs,g-xws,o-xwrt -- {} +) ||
+        fail "The update could not set the files in /var/log to 0640 or less, so the CIS rule 6.1.4.1 fails. MEHO itself is updated." "$fix"
+    if [[ -z $changed ]]; then
+        ok "every file in /var/log is at 0640 or less (CIS 6.1.4.1)"
+        return 0
+    fi
+    mapfile -t names <<<"$changed"
+    names=("${names[@]#"${HOST_ROOT}"}")
+    if ((${#names[@]} > 50)); then
+        names=("${names[@]:0:50}" "and $((${#names[@]} - 50)) more")
+    fi
+    ok "set these files in /var/log to 0640 or less (CIS 6.1.4.1): $(join_by ', ' "${names[@]}")"
 }
 
 # refresh_console_banner <download folder>: the banner shows the connector

@@ -30,7 +30,8 @@ to drive interactively.
 RBAC enforcement happens at two layers: the registry filter
 (``required_role`` hides write tools from ``tools/list`` for non-admins)
 and the dispatcher's call-time re-check. Reads require ``operator``;
-writes require ``tenant_admin``.
+writes require ``tenant_admin`` and a person login: an agent, service or
+runner login gets ``human_principal_required``, the same as on REST.
 
 In-process call into the service
 ================================
@@ -63,9 +64,11 @@ import structlog
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from meho_backplane.agents.grant_sets import AGENT_SETUP_PERSON_ONLY
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope
 from meho_backplane.input_refusal import refusal_text
+from meho_backplane.mcp.human_only import ensure_human_mcp_caller, person_only_check
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
 from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
 from meho_backplane.mcp.tools._work_ref_argument import work_ref_argument
@@ -78,9 +81,9 @@ from meho_backplane.scheduler.service import (
     CheckSourceNotFoundError,
     SchedulerAdminService,
 )
-from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
+
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per tool.
 #: Same identifiers the REST routes use so a row's op_id is transport-
@@ -261,6 +264,7 @@ async def _create_handler(
         audit_trigger_kind=payload.kind.value,
         audit_tenant_scope=("other" if target_tenant != operator.tenant_id else "self"),
     )
+    ensure_human_mcp_caller(operator, "meho_scheduler_create", AGENT_SETUP_PERSON_ONLY)
     service = SchedulerAdminService()
     try:
         entry = await service.create(
@@ -276,12 +280,6 @@ async def _create_handler(
     return {"trigger_id": str(entry.id), "trigger": _row_to_dict(entry)}
 
 
-_CHECK_SOURCE_AFTER: Final[str] = "dispatched by the event drain, not the clock. "
-_CHECK_SOURCE_SENTENCE: Final[str] = (
-    "Instead of event_filter, check_source ({kind: sensor|dashboard, id or "
-    "name, only_worsening}) starts the agent on a Sensor or Dashboard "
-    "change; no id and no name means any. "
-)
 _CHECK_SOURCE_INPUT: Final[dict[str, Any]] = {
     "type": ["object", "null"],
     "description": (
@@ -300,29 +298,6 @@ _CHECK_SOURCE_INPUT: Final[dict[str, Any]] = {
 }
 
 
-def _create_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
-    """Show the ``check_source`` input only while ``CHECKS_AGENT_EVENTS`` is on.
-
-    With the switch off the tool has the same text and input as before
-    ``check_source`` existed, and the input check refuses the field.
-    """
-    del operator
-    if not get_settings().checks_agent_events:
-        return definition
-    schema = definition.inputSchema
-    return definition.model_copy(
-        update={
-            "description": definition.description.replace(
-                _CHECK_SOURCE_AFTER, _CHECK_SOURCE_AFTER + _CHECK_SOURCE_SENTENCE, 1
-            ),
-            "inputSchema": {
-                **schema,
-                "properties": {**schema["properties"], "check_source": _CHECK_SOURCE_INPUT},
-            },
-        }
-    )
-
-
 register_mcp_tool(
     definition=ToolDefinition(
         feature="scheduler",
@@ -330,7 +305,7 @@ register_mcp_tool(
         surface=ToolSurface.OPERATOR,
         description=(
             "Create one scheduled trigger under the operator's tenant. "
-            "Tenant_admin only. Args: kind "
+            "Tenant_admin only, person login only. Args: kind "
             "('cron'|'one_off'|'event'), agent_definition_id (UUID of an "
             "agent definition in the operator's tenant), and exactly one "
             "of cron_expr (for kind=cron), fire_at (ISO 8601 string for "
@@ -338,6 +313,9 @@ register_mcp_tool(
             "kind=event trigger fires whenever a MEHO event's payload "
             "contains its event_filter (payload @> event_filter); it is "
             "dispatched by the event drain, not the clock. "
+            "Instead of event_filter, check_source ({kind: sensor|dashboard, id or "
+            "name, only_worsening}) starts the agent on a Sensor or Dashboard "
+            "change; no id and no name means any. "
             "A webhook (external) event fires only a trigger whose "
             "event_filter names its event source: "
             "{source: {slug: '<source-slug>'}} or {source: {id: ...}}. For "
@@ -388,6 +366,7 @@ register_mcp_tool(
                         "source: source.slug or source.id."
                     ),
                 },
+                "check_source": _CHECK_SOURCE_INPUT,
                 "timezone": {
                     "type": "string",
                     "maxLength": 64,
@@ -441,7 +420,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class="write",
-        for_settings=_create_for_settings,
+        caller_check=person_only_check("meho_scheduler_create", AGENT_SETUP_PERSON_ONLY),
     ),
     handler=_create_handler,
 )
@@ -462,6 +441,7 @@ async def _cancel_handler(
         audit_op_class="write",
         audit_trigger_id=str(trigger_id),
     )
+    ensure_human_mcp_caller(operator, "meho_scheduler_cancel", AGENT_SETUP_PERSON_ONLY)
     service = SchedulerAdminService()
     # Same look-up-then-act shape the REST route uses so we can
     # distinguish 404 (absent / cross-tenant) from 409 (already
@@ -482,7 +462,7 @@ register_mcp_tool(
         surface=ToolSurface.OPERATOR,
         description=(
             "Cancel one scheduled trigger by id. "
-            "Tenant_admin only. Transitions status='cancelled'; the row "
+            "Tenant_admin only, person login only. Transitions status='cancelled'; the row "
             "is retained for audit but never fires again. Idempotent on "
             "an already-cancelled trigger. Cross-tenant / absent id -> "
             "'trigger_not_found' (existence not leaked across tenants). "
@@ -503,6 +483,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class="write",
+        caller_check=person_only_check("meho_scheduler_cancel", AGENT_SETUP_PERSON_ONLY),
     ),
     handler=_cancel_handler,
 )

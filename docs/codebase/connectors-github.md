@@ -48,7 +48,13 @@ multiple L2 sub-ops into one governed call. T4 ships the first one,
   with no `endpoint_descriptor` lookup — the #2251 direct-session
   substrate (migrated at #2255). The PR read fires sequentially (drives
   the head SHA used in the next step), then the check-runs and reviews
-  reads fire in parallel via `asyncio.gather`. Partial-failure tolerance
+  reads fire in parallel via `asyncio.gather`. Both read every page (100
+  rows a page, at most 10 pages); GitHub's default page holds only 30. A
+  status is built only from a list read to the end: check runs fewer than
+  `total_count`, or reviews past the page cap, give `"unknown"`. So do a
+  page sent twice, a check run or review seen twice, and a `total_count`
+  that changes between pages. The PR's `head.sha` goes into the check-runs
+  path only when it is hex; anything else raises. Partial-failure tolerance
   is part of the contract — a failure on either secondary read surfaces
   as `null` for that field plus `checks_status="unknown"` /
   `review_status="unknown"`, never bailing mid-flight. The PR read itself
@@ -283,10 +289,47 @@ Two guards make "safe" true:
   there are more than 100) or `unknown` (the folder could not be read);
 - `ticket_event_workflows`: `[{path, events}]`, or `null` when unknown;
 - `ticket_write_warning`: the text to show, or `null`;
-- `workflow_check_error`: why the check is incomplete or unknown.
+- `workflow_check_error`: why the check is incomplete or unknown. A failed
+  read names only the error class and the HTTP status, never the error text.
 
 A missing folder (404) means no workflows. Any other failed read is
 `unknown`, never "no workflows".
+
+**The target host.** `host` is either a bare host name with a dot (such as
+`api.github.com`) or a host name and `owner/repo`:
+`api.github.com/repos/<owner>/<repo>`, `api.github.com/<owner>/<repo>`, or
+`<owner>/<repo>`. The owner must be a GitHub login (letters, digits and `-`,
+no dot). The repository must be a plain GitHub name (letters, digits, `.`,
+`-` and `_`; not `.` or `..`). One `/` at either end is ignored. A value
+that is not text, is empty, has an empty path part, or holds any character
+other than letters, digits, `.`, `-`, `_`, `:` and `/` is refused. So are
+`api.github.com/repos/acme/..`, `../acme/widgets`, `acme/widgets/actions`
+and `api.github.com/repos/acme/widgets/actions/secrets`. A refused host
+sends no request, not even the secret read: the probe answers
+`reachable: false` with reason `other` and a fixed `host_problem` text, and
+the target can run no ticket writes. The probe encodes owner and repository
+on their own in `/repos/{owner}/{repo}`.
+
+**Answers in the wrong shape.** The issue list, search, sub-issue, parent
+and comment reads, the issue itself, the tree read and the probe check
+GitHub's answer (`connectors/github/answer.py`). A list must be a list of
+objects; a search answer must hold `items`, a whole `total_count` of 0 or
+more and a true/false `incomplete_results`; an issue must hold a whole
+`comments` count; a parent must be an object with a whole `number`; a tree
+must hold a `tree` list and a true/false `truncated`. Anything else fails
+the call with a fixed text that never holds the answer. Before, such an
+answer read as "no issues", a count of 0, no parent, or a whole tree.
+
+- A 404 on the parent read means no parent. A 404 on page 1 of the
+  sub-issues means none (the number is a pull request). A 404 on a later
+  page, or more pages than MEHO reads, fails the call, so the list is never
+  cut short without saying so. `sub_issue_add` fails before the write when
+  its first parent read is in the wrong shape.
+- The probe needs `{installations: [objects], total_count: whole number}`
+  from `GET /user/installations`, or an object with a whole `id` and a
+  non-empty `full_name` from `GET /repos/{owner}/{repo}`. A body that is not
+  JSON or is in another shape answers `reachable: false` with reason
+  `other`, and the workflow check does not run.
 
 **End-to-end acceptance.**
 `backend/tests/test_github_board_composite_flow.py` drives the full

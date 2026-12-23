@@ -112,7 +112,6 @@ async def _env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "operator-role")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     reset_dispatcher_caches()
@@ -212,6 +211,13 @@ async def test_in_the_approved_run_no_answer_names_the_realm_or_the_target(
     first = await _send(connector_id, op_id, params)
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(ApprovalRequest))).scalars().all()
+    if op_id == "secret.handoff.export":
+        assert first.status == "denied", first
+        assert first.extras.get("reason_code") == "agent_handoff_refused"
+        assert rows == []
+        _names_nothing(await _everything(first))
+        assert keycloak.calls.call_count == 0
+        return
     assert first.status == "awaiting_approval", first
     assert len(rows) == 1
     async with get_sessionmaker()() as session:

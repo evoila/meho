@@ -26,6 +26,7 @@ from meho_backplane.broadcast.history import OP_CLASS_ENUM
 from meho_backplane.connectors.github.composites._sub_issues import MOVE_OP_ID
 from meho_backplane.connectors.github.op_classes import TICKET_WRITE_OP_IDS
 from meho_backplane.connectors.registry import _eager_import_connectors
+from meho_backplane.connectors.targets.probe import TARGETS_PROBE_OP_ID
 from meho_backplane.op_classes import (
     DECLARABLE_OP_CLASSES,
     declare_op_classes,
@@ -123,12 +124,13 @@ def test_only_declared_safe_writes_count_as_safe_writes(fresh_registry: None) ->
     assert not op_classes.is_safe_write("example.never.declared")
 
 
-def test_the_only_safe_writes_are_the_github_ticket_writes() -> None:
+def test_the_only_safe_writes_are_the_github_ticket_writes_and_the_target_probe() -> None:
     # Ops of other connectors declared as a change (for example the Kubernetes
     # secret create) stay reads for health checks and satellite runners.
     _eager_import_connectors()
-    # The sub-issue move declares its own class in its feature module.
-    assert {*TICKET_WRITE_OP_IDS, MOVE_OP_ID} == op_classes._SAFE_WRITES
+    # The sub-issue move declares its own class in its feature module; the
+    # probe of a target stores what it found on MEHO's own target row.
+    assert {*TICKET_WRITE_OP_IDS, MOVE_OP_ID, TARGETS_PROBE_OP_ID} == op_classes._SAFE_WRITES
     assert declared_op_class("k8s.secret.create") == "credential_write"
     assert not op_classes.is_safe_write("k8s.secret.create")
 
@@ -165,7 +167,7 @@ def test_ssh_connectors_mark_their_root_writes_at_import() -> None:
     for op_id in (
         "linux.file.write",
         "linux.service.control",
-        "linux.script.run",
+        "linux.script.run_as_root",
         "linux.sysctl.write",
         "linux.firewall.load",
         "linux.firewall.confirm",
@@ -196,6 +198,8 @@ def test_ssh_connectors_mark_their_root_writes_at_import() -> None:
     # A read with a fixed command never waits for approval, so it has no mark.
     assert not op_classes.is_root_shell("linux.firewall.show")
     assert not op_classes.is_root_shell("linux.file.read")
+    # #3551 -- a script run as the SSH login is not a root shell; its root twin is.
+    assert not op_classes.is_root_shell("linux.script.run")
     assert not op_classes.is_root_shell("pfsense.config.show")
     assert not op_classes.is_root_shell("pfsense.diag.ping")
 

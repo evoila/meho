@@ -331,6 +331,47 @@ async def test_default_client_fails_closed_without_key(
         get_settings.cache_clear()
 
 
+async def test_openai_compat_client_sends_the_schema_and_reports_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Synthesis on an OpenAI-compatible server: same schema, same truncation check.
+
+    The answer schema reaches the server as its ``json_schema`` response
+    format, and a ``length`` stop (the server's output-token cutoff) is
+    ``cause=truncated``, as with Anthropic's ``max_tokens``.
+    """
+    import httpx2
+
+    from meho_backplane.operations.ingest import OpenAICompatJsonLlmClient
+
+    from ._httpx2_capture import OPENAI_TEXT_REPLY, capture_httpx2_requests
+
+    reply = {
+        **OPENAI_TEXT_REPLY,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": '{"answer": "The maximum is 10,'},
+                "finish_reason": "length",
+            }
+        ],
+    }
+    sent = capture_httpx2_requests(monkeypatch, lambda _req: httpx2.Response(200, json=reply))
+    from openai import AsyncOpenAI
+
+    client = OpenAICompatJsonLlmClient(
+        client=AsyncOpenAI(base_url="http://model-server.invalid/v1", api_key="fake"),
+        model="test-model",
+    )
+
+    with pytest.raises(DocsSynthesisError) as excinfo:
+        await synthesize_docs_answer("max?", DocsSearchResult(chunks=[_CHUNK_A]), llm_client=client)
+
+    assert excinfo.value.cause == SYNTHESIS_CAUSE_TRUNCATED
+    response_format = json.loads(sent[0].content)["response_format"]
+    assert response_format["json_schema"]["schema"] == _SYNTHESIS_RESPONSE_FORMAT["schema"]
+
+
 # ---------------------------------------------------------------------------
 # Untrusted-content envelope at the synthesis read boundary (#304)
 # ---------------------------------------------------------------------------

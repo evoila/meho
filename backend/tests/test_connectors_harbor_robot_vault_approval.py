@@ -84,7 +84,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -253,7 +252,6 @@ async def test_no_standing_grant_and_no_run_approval_cover_robot_create(
                 principal_sub="svc:robot-maker",
                 op_id=_OP_ID,
                 connector_id=_CONNECTOR_ID,
-                target_id=None,
                 reason="fixture: try to grant harbor.robot.create",
                 expires_at=None,
             ),

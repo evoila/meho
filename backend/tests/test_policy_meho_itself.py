@@ -24,6 +24,7 @@ from tests.approval_table import register_all_descriptors
 
 #: The packages under ``meho_backplane.connectors`` that work on MEHO itself.
 _MEHO_PACKAGES = (
+    "addon",
     "audit",
     "inventory",
     "policy",

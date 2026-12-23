@@ -6,14 +6,16 @@
 With the built-in PostgreSQL the chart runs ``python -m
 meho_backplane.db.migrate`` as an init container of every backplane pod.
 The database starts at the same time, and two replicas can start at once.
-These tests pin the four behaviours that makes safe:
+These tests pin what makes that safe:
 
 * the runner waits for a database that is not up yet, and fails with the
   ``migration_failed`` line after its time limit;
 * a login the server refuses fails at once, without waiting;
 * two runs at the same time do not both migrate: one waits for the
   advisory lock, then finds the schema at head;
-* a database that is ahead of the image is left alone (rollback contract).
+* a database that is ahead of the image is left alone (rollback contract);
+* a removed variable that stops the backplane start stops the run before
+  it opens the database.
 
 The lock tests start PostgreSQL with testcontainers and run the runner as
 real processes, as two pods would. They skip where Docker is absent.
@@ -40,6 +42,7 @@ from alembic.script import ScriptDirectory
 from meho_backplane.db import migrate
 from meho_backplane.db.migrate import MIGRATION_LOCK_KEY, main
 from meho_backplane.db.migrations import alembic_config
+from meho_backplane.removed_variables import REMOVED_VARIABLES, STOPS_WHEN_TRUE
 from tests._container_ready import start_test_container
 from tests._pgvector_image import pgvector_test_image
 
@@ -83,7 +86,7 @@ def test_runner_waits_for_a_database_that_is_down_then_fails_at_its_limit(
     monkeypatch.setenv(
         "DATABASE_URL", f"postgresql+asyncpg://meho:x@127.0.0.1:{_closed_port()}/meho"
     )
-    monkeypatch.setenv("MIGRATION_DB_WAIT_SECONDS", "1")
+    monkeypatch.setattr(migrate, "DB_WAIT_SECONDS", 1.0)
 
     started = time.monotonic()
     code = main()
@@ -96,7 +99,7 @@ def test_runner_waits_for_a_database_that_is_down_then_fails_at_its_limit(
     assert re.match(r"migration_db_waiting: ConnectionRefusedError; waited \d+ s of 1 s", err[0])
     assert err[-1].startswith(
         "migration_failed: DatabaseNotReadyError: the database did not accept a connection "
-        "within 1 s (MIGRATION_DB_WAIT_SECONDS); last error: ConnectionRefusedError"
+        "within 1 s; last error: ConnectionRefusedError"
     )
 
 
@@ -157,27 +160,32 @@ async def test_runner_does_not_wait_when_the_server_refuses_the_login(
     assert "migration_db_waiting" not in capfd.readouterr().err
 
 
-@pytest.mark.parametrize("raw", ["abc", "-1", "nan", "inf"])
-def test_a_wrong_wait_setting_fails_the_run(
-    raw: str, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
-) -> None:
+@pytest.mark.parametrize("raw", ["1", "0", "45", "abc", "-1", ""])
+def test_migration_db_wait_env_var_is_ignored(raw: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``MIGRATION_DB_WAIT_SECONDS`` is no longer read; the wait is fixed at 300 s."""
     monkeypatch.setenv("MIGRATION_DB_WAIT_SECONDS", raw)
 
-    assert main() == 1
-    assert capfd.readouterr().err.startswith(
-        "migration_failed: ValueError: MIGRATION_DB_WAIT_SECONDS must be a number of seconds"
+    assert migrate._db_wait_seconds() == 300.0
+
+
+def test_guard_no_file_under_backend_src_names_fixed_database_or_scheduler_vars() -> None:
+    """None of the four removed env vars may be referenced under ``backend/src/``."""
+    removed = (
+        "ALEMBIC_CONFIG",
+        "MIGRATION_DB_WAIT_SECONDS",
+        "DATABASE_POOL_TIMEOUT",
+        "SCHEDULER_AGENT_SECRET_ENV_PATTERN",
     )
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"), [("", 300.0), ("  ", 300.0), ("0", 0.0), ("45", 45.0)]
-)
-def test_wait_setting_default_and_values(
-    raw: str, expected: float, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("MIGRATION_DB_WAIT_SECONDS", raw)
-
-    assert migrate._db_wait_seconds() == expected
+    src_root = _BACKEND_DIR / "src"
+    hits: list[tuple[str, str]] = []
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for var in removed:
+            if var in text:
+                hits.append((str(path.relative_to(_BACKEND_DIR)), var))
+    assert hits == []
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +201,35 @@ def test_runner_upgrades_an_empty_database_to_head(
 
     assert main() == 0
     # Read through a new connection: the runner's migrations were committed.
+    assert _version(url) == [_head()]
+
+
+@pytest.mark.parametrize("name", sorted(STOPS_WHEN_TRUE))
+def test_a_variable_that_stops_the_start_stops_the_run_before_the_database(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    url = f"sqlite+aiosqlite:///{tmp_path / 'untouched.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv(name, "true")
+
+    code = main()
+
+    err = capfd.readouterr().err
+    assert code == 1
+    assert f"migration_failed: RemovedVariableError: {name} is set to a true value" in err
+    assert not (tmp_path / "untouched.db").exists()
+
+
+@pytest.mark.parametrize("value", ["false", "", "example-value"])
+def test_a_removed_variable_that_does_not_stop_the_start_lets_the_run_go_on(
+    value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = f"sqlite+aiosqlite:///{tmp_path / 'migrated.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    for name in REMOVED_VARIABLES:
+        monkeypatch.setenv(name, value)
+
+    assert main() == 0
     assert _version(url) == [_head()]
 
 
@@ -259,7 +296,7 @@ async def pg_database(pg_server: dict[str, Any]) -> dict[str, str]:
 
 
 async def _start_runner(url: str) -> asyncio.subprocess.Process:
-    env = {**os.environ, "DATABASE_URL": url, "MIGRATION_DB_WAIT_SECONDS": "30"}
+    env = {**os.environ, "DATABASE_URL": url}
     return await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",

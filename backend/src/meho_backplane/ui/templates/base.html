@@ -183,6 +183,9 @@
     {#- Keeps the Run button of the operations Run dialog disabled while its
        run goes on (#5111). -#}
     <script src="/ui/static/src/app/operation-run-lock.js" defer></script>
+    {#- "Touch to approve" with a MEHO passkey, right in the approval
+       window, which opens on every console page. Plain JS. -#}
+    <script src="/ui/static/src/app/approval-passkey-touch.js" defer></script>
     {#- App-shell native-<dialog> modal controller (G0.26-T3 #1803).
        Loaded OUTSIDE ``component_scripts`` so it ships on EVERY console
        page: it opens HTMX-injected ``<dialog class="modal">`` fragments
@@ -342,6 +345,18 @@
 
             {# Everyday operations & governance #}
             <ul class="menu menu-vertical w-full gap-0.5 p-0">
+              {# The guide for a new person. Like the dashboard it is no feature
+                 area, so it is not in ``nav_surfaces``. #}
+              <li>
+                <a
+                  href="/ui/get-started"
+                  class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == 'get-started' %} menu-active font-medium{% endif %}"
+                  {% if active_surface == 'get-started' %}aria-current="page"{% endif %}
+                >
+                  {{ icon("check", class="size-4 shrink-0") }}
+                  <span class="truncate">Get started</span>
+                </a>
+              </li>
               <li>
                 <a
                   href="/ui/"
@@ -501,8 +516,10 @@
          controller (``app/modal-dialogs.js``) opens each swapped-in dialog
          via ``showModal()`` and strips any lingering ``modal-open`` on its
          native ``close`` event, so the close button / ESC / backdrop all
-         dismiss it (#1803). #}
-      <div id="meho-approvals-modal-container"></div>
+         dismiss it (#1803). A page that shows an approval window from the
+         start puts it in this block, so there is only one on the page and
+         the next one replaces it. #}
+      <div id="meho-approvals-modal-container">{% block approvals_modal %}{% endblock %}</div>
     </div>
 
     {# "The run has ended" notices (#5110), added by ``run-notices.js``. #}

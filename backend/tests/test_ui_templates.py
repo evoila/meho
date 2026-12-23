@@ -135,14 +135,17 @@ def test_base_template_renders_chart_version_label(
     (``0.1.0-dev`` by design, never tracking the deployed image). The
     ``app_version`` global now binds the deployed-build label from the
     same ``CHART_VERSION`` / ``GIT_SHA`` env vars ``GET /version``
-    reads. On a chart deploy the label is the ``v``-prefixed release,
-    so the template no longer hardcodes a ``v`` of its own.
+    reads. On a tagged image the label is the ``v``-prefixed release,
+    so the template no longer hardcodes a ``v`` of its own. A chart from
+    a git checkout (``0.2.0`` placeholder) does not change it (#8359).
     """
-    monkeypatch.setenv("CHART_VERSION", "0.14.0")
+    monkeypatch.setenv("MEHO_VERSION", "v0.14.0")
+    monkeypatch.setenv("CHART_VERSION", "0.2.0")
     monkeypatch.setenv("GIT_SHA", "2bbea9ad00112233445566778899aabbccddeeff")
     html = get_jinja_env().get_template("base.html").render(ready=True)
     assert "v0.14.0" in html
     assert "vv0.14.0" not in html
+    assert "v0.2.0" not in html
     assert __version__ not in html
 
 
@@ -155,6 +158,7 @@ def test_base_template_version_label_degrades_to_unknown(
     explicitly, so a bare-env render (this test) and every surface
     route get the same label for free.
     """
+    monkeypatch.delenv("MEHO_VERSION", raising=False)
     monkeypatch.delenv("CHART_VERSION", raising=False)
     monkeypatch.delenv("GIT_SHA", raising=False)
     html = get_jinja_env().get_template("base.html").render(ready=True)
@@ -318,8 +322,9 @@ def test_styles_declares_explicit_tailwind_sources() -> None:
 # ``.close()`` fully dismisses; the same controller strips any lingering
 # ``modal-open`` on the native ``close`` event as a belt-and-suspenders.
 #
-# The console has no browser test harness (Playwright is not wired here), so
-# these server-side assertions pin the load-bearing invariants: (a) no
+# These server-side assertions run in the normal test jobs, which have no
+# browser (the browser tests are in ``tests/browser``, see
+# ``docs/codebase/ui.md``). They pin the load-bearing invariants: (a) no
 # HTMX-injected ``<dialog>`` ships a static ``modal-open`` that ``.close()``
 # cannot clear, and (b) the shared open/close controller is present and wired
 # into every page via ``base.html``.

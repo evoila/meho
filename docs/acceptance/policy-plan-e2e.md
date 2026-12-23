@@ -96,7 +96,7 @@ answer and, when it waits, the level in force and the rule of the reason
 text. It counts only when:
 
 - MEHO shows the operation stored below the level the rule raises to
-  (`safety_level` of the preview). Else the raise does not show, and the
+  (`registered_level` of the preview). Else the raise does not show, and the
   line is "not covered".
 - For `high_risk_target`: the operation names a target, and the admin's
   read of that target (`GET /api/v1/targets/<name>`) shows
@@ -108,7 +108,7 @@ force for one stored level and one level that the confirmed facts give.
 Each cell has a case: one REST preview, with the admin's token, of the
 operation that the stand-in file names under `imported_level` for the
 cell (the key is `<stored>:<facts>`, for example `safe:dangerous`). The
-line compares the stored level (`safety_level`), the answer and, when it
+line compares the stored level (`registered_level`), the answer and, when it
 waits, the level in force and the rule.
 
 MEHO shows the stored level and the level in force, but no answer of
@@ -191,10 +191,14 @@ What a line compares:
 | `meho policy explain` | the answer; when it waits, the level in force and the rule |
 
 **The level in force and the registered level are two fields.** The
-preview field `safety_level` is the level the package registered. It is
-not the level in force, so no line compares it with the level in force.
-A preview line of a package row compares `safety_level` with the
-registered level of the plan's row.
+preview field `registered_level` is the level the package registered.
+The preview field `safety_level` is the level in force: it is never
+below `registered_level`. A preview line of a package row compares
+`registered_level` with the registered level of the plan's row. Every
+preview line fails when `safety_level` is missing, below
+`registered_level`, or, for an answer that waits, not the level in force
+that the reason text names. A preview with no `registered_level` fails
+its line: the run never reads `safety_level` in its place.
 
 **Where the level in force and the rule are.** Only an answer that waits
 carries them, in its reason text (`policy_reason` of a preview,
@@ -202,8 +206,11 @@ carries them, in its reason text (`policy_reason` of a preview,
 `rule model:waits_for_person`. The runner reads only the level word and
 the rule id, and compares each with the plan's row. A right level with
 another rule is a failed line. A waiting answer that names no level in
-force, or no rule, is a failed line too. An answer that runs, and a
-call, carry no level in force in any field. A call line compares the
+force, or no rule, is a failed line too. An answer that runs names no
+level in force in its reason text, and that is all it leaves out: its
+preview still shows `safety_level` and `registered_level`, and the
+checks above still apply.
+A call carries no level in force in any field. A call line compares the
 answer, and the rule on its audit row. A preview or explain line of an
 answer that runs compares the answer.
 
@@ -224,19 +231,37 @@ The ways in, for each kind of caller:
 
 | Kind of caller | Ways in |
 | --- | --- |
-| a person | `meho policy explain` (the console way is Task #7715) |
+| a person | web console (via `--console-plan` and `--console-done`); `meho policy explain` |
 | a personal agent (a person's token) | REST; MCP `call_operation`; MCP `preview_operation`; `meho policy explain` |
 | a service agent (an agent or service login) | REST; MCP `call_operation`; MCP `preview_operation`; `meho policy explain` |
 
 Only the web console makes a person. A person's token used by REST, MCP
 or the command line is a personal agent.
 
-The runner uses REST and MCP. The console way is Task #7715. So every
-console line is "not covered", with the note "not covered: the console
-way is Task #7715". So is a "who approves" case whose request a person
-makes in the console (own request, another person's request), when that
-request can wait. When it can never wait, the case is "proven by test"
-(see "Proven by test").
+The runner uses REST and MCP directly, and covers the web console way
+through two flags ("the kit clicks, the runner checks"):
+
+1. `--console-plan <file>` writes a JSON list of the web-console calls the
+   test install's own kit should run in the console's run window, each
+   tagged with a strict work reference (`policy-plan-e2e-<8 hex>:console:<n>`).
+   It emits only operations marked `may_run: true`, and skips "who approves"
+   cells whose request runs at once or never waits. For `other_person`
+   approve cells it picks a person login distinct from the approver from
+   `callers.person`, `requesters.other_person`, or `requesters.other_person_2`.
+2. `--console-done <file>` loads the completed call list from the kit. The
+   runner verifies each console call back over REST via
+   `GET /api/v1/audit/by-work-ref/<work_ref>` and counts it only when the
+   audit row proves `caller_kind == "person"`, no `actor_sub` is set, and
+   `principal_sub` matches that login's verified `sub` from `/api/v1/health`.
+   Waiting console requests are verified by `work_ref` via
+   `GET /api/v1/approvals?status=all&work_ref=<work_ref>`, checked by the
+   `own` and `other_person` "who approves" cases, and rejected cleanly at
+   the end of the run.
+
+Without `--console-done`, every console line and every console-made "who
+approves" cell stays "not covered", with the note "not covered: the console
+way is Task #7715". When a request can never wait, the case is "proven by
+test" (see "Proven by test").
 The hard-limit cases with an agent rule or a standing grant count only
 after the runner proves the rule or the grant: see "The agent-rule and
 standing-grant cases" below.
@@ -296,8 +321,7 @@ checks:
     `destructive` operation: make the grant while the operation is below
     `destructive`, then raise its level (for example with an override
     of its risk level).
-  - **The target.** The same target ID, or a target selector that fits
-    the target's product and name. Without a target, only a grant
+  - **The target.** The same target ID. Without a target, only a grant
     without a target counts.
 
 The runner reads the grants again for each REST and MCP check of the
@@ -642,8 +666,8 @@ stays "not covered" with its reason.
 ## Rules
 
 - It starts only on a test install: `/api/v1/health` says `yolo_mode: on`.
-  The health answer has no `sandbox_mode` field. Else it stops with exit
-  code 2 before any other call.
+  Else it stops with exit code 2 before any other call. An old
+  `sandbox_mode` field in the answer counts for nothing.
 - The install address must be `https://`. Plain `http://` is only for
   `localhost` and the loopback address.
 - No HTTP call of the runner follows a redirect. A redirect is the
@@ -957,9 +981,11 @@ same result and note with and without its audit row. The class
 `MissingAttributeTest` runs only the cases of an operation that leaves
 out a fact: all pass on a build that equals the plan, and another level
 in force, a waiting answer with no level in force, another registered
-level, a wrong rule on the audit row, another rule in the reason text
-alone, a waiting answer with no rule and another answer each fail their
-lines. The CI job
+level, a preview with no `registered_level` or no `safety_level`, a
+`safety_level` below `registered_level` or not the level in force of the
+reason text, a wrong rule on the audit row, another rule in the reason
+text alone, a waiting answer with no rule and another answer each fail
+their lines. The CI job
 `policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 

@@ -81,8 +81,8 @@ another case.
   stored, and the file imports again with "No change.". A tenant with no
   stored bindings gets no `bindings` part.
 - No login path calls `bind`, and the shipped bindings
-  (`shipped_binding_documents`, made from the login settings
-  `JWT_ROLE_GROUPS` and `JWT_SELF_APPROVER_GROUP`) count nowhere. A
+  (`shipped_binding_documents`, made from the login setting
+  `JWT_ROLE_GROUPS` and the old group `MEHO-SA-Operators`) count nowhere. A
   login's kind, role and approve flags come from its token.
 
 ## The import checks
@@ -136,7 +136,7 @@ attribute values with the tenant's name in them.
 
 - `auth/operator.py`: `RoleGroup`, `group_grant`, `is_human_principal`.
 - `policy/document.py`: the file models, `GROUP_KINDS`, `ALL_CATEGORIES`.
-- `db/models.py`: `TenantPolicy`.
+- `db/models/policy.py`: `TenantPolicy`.
 
 ## Known issues
 

@@ -213,7 +213,7 @@ reason.
 | `bind9.about` | `Bind9Connector.about` | `safe` | Operator-facing wrapper around fingerprint; returns vendor / product / version / build / os / named_conf_path |
 | `bind9.zone.list` | `Bind9Connector.bind9_zone_list` | `safe` | Parse `named-checkconf -p` into zone rows: `{name, file, type, view}` per declared zone (`view` is the enclosing `view "<name>"` block, or `null` outside any view — disambiguates split-horizon) |
 | `bind9.zone.read` | `Bind9Connector.bind9_zone_read` | `safe` | Resolve zonefile via `named-checkconf -p`, read + parse via dnspython; row per rrset member `{name, ttl, class, type, rdata}` |
-| `bind9.record.get` | `Bind9Connector.bind9_record_get` | `safe` | `dig @localhost <fqdn> <type>` parsed into structured rows; defaults to A; supports A / AAAA / CNAME / MX / TXT |
+| `bind9.record.get` | `Bind9Connector.bind9_record_get` | `safe` | `dig @localhost <fqdn> <type>` parsed into structured rows; defaults to A; supports A / AAAA / CNAME / MX / TXT. Empty rows only for NOERROR / NXDOMAIN; a failed dig, SERVFAIL, REFUSED or a missing status line is an error |
 | `bind9.record.add` | `Bind9Connector.bind9_record_add` | `caution` | Atomic A/AAAA record write with snapshot rollback; it adds one record line and raises the SOA serial, and every other line of the zone file stays byte for byte, so the records already at the name keep their TTL and comments (the new record takes the TTL of the records of the same name and type); a zone file whose SOA record is not written in the usual form (the word `SOA`, then names and numbers; not `TYPE6` and not hex data), or that has more than one SOA record, is refused with a sentence that says how to fix it, and nothing is staged; so is an edit whose parsed zone is not the zone before plus the record with the serial raised once; a name outside the zone is refused the same way; resolves owning zone via longest-suffix match when `zone` omitted; optional `view` disambiguates split-horizon zones (#2897); verify predicate = `dig` returns the new IP, or `rndc zonestatus` serial-match when a `view` is given |
 | `bind9.record.remove` | `Bind9Connector.bind9_record_remove` | `destructive` | Governed whole-name clear (#3247): atomic remove of **every** A + AAAA at the given FQDN with snapshot rollback; same `view` disambiguation as `record.add`; verify predicate = `dig` no longer resolves the FQDN, or `rndc zonestatus` serial-match when a `view` is given. Promoted from `caution` by the #3247 operator ruling — as the broadest DNS removal it rides the same governed gate as `record.delete`: mandatory human approval + preview-hash binding + whole-name blast-radius (the name + every A/AAAA value that dies) |
 | `bind9.record.delete` | `Bind9Connector.bind9_record_delete` | `destructive` | Governed-delete tier (#3231): deletes exactly ONE record scoped by `(zone, name, type, rdata?)` — never zone-wide, never a whole-rrset sweep. Mandatory human approval + preview-hash binding + blast-radius (the exact record + its siblings). Fail-closed structured refusals `not_found` / `ambiguous` (candidates named) / `unmanaged_zone`; verify predicate confirms the single deleted value is gone (view → `rndc zonestatus`) |
@@ -268,9 +268,12 @@ Layout mirrors the record write ops:
   `argocd.ops_write_preview`) via a side-effect import in `bind9/__init__.py`.
   Builds the `blast_radius` block (object = the exact record; children = its
   current sibling values; `irreversibility="recreatable"` — a DNS record can
-  be re-added from the captured rdata). Declines (→ park refused
-  `blast_radius_required`) when the zone is unmanaged or the zonefile is
-  unreadable.
+  be re-added from the captured rdata). It reads the zone file the way the
+  delete does: with sudo, under the server lock. When the zone is unmanaged,
+  the zone file cannot be read or parsed, or the params are not a record the
+  delete accepts, it raises: the park is refused `blast_radius_required` and
+  the reason names the cause (`the preview builder failed: ...`). It returns
+  no block only when there is no connector or target to read.
 
 All refusal envelopes carry `status` / `deleted=False` / `guidance` — the
 `vm.destroy` structured-refusal shape. See the approvals-plane note in
@@ -315,8 +318,7 @@ orthogonal — `record.remove` stays `write` there, the same class as
   sharing the `_resolve_zone_and_read` preamble. Builds the whole-name
   `blast_radius` block (object = the `dns_name`; children = every current A and
   AAAA value; `irreversibility="recreatable"`; `match_count` = total values
-  that die). Declines (→ park refused `blast_radius_required`) when the zone is
-  unmanaged or the zonefile is unreadable.
+  that die). Reads and fails like the delete builder above.
 
 An agent wanting to retire a *single* record (one value, not the whole name)
 is directed to `record.delete` by the op's `llm_instructions`.
@@ -381,12 +383,13 @@ These reads run as the SSH login, without sudo:
 `bind9.config.show` (`realpath`, then `cat`); `bind9.zone.list`
 (`named-checkconf -p`); `bind9.zone.read` (`named-checkconf -p`, then
 `cat`); the zone lookup of `bind9.record.add`, `bind9.record.remove`
-and `bind9.record.delete` (`named-checkconf -p`); the preview of
-`bind9.record.delete` (`cat`); the topology read (`named-checkconf
+and `bind9.record.delete` (`named-checkconf -p`); the topology read (`named-checkconf
 -p`, then `cat` of each zone file); and the health check
 (`named-checkconf -p`). A file that MEHO creates has mode 640 and owner
 `root:bind`, so these reads need the SSH login to be in the group
-`bind`.
+`bind`. The previews of `bind9.record.delete` and `bind9.record.remove`
+read the zone file with sudo under the server lock, like the writes, so a
+delete can wait for approval even when the SSH login is not in `bind`.
 
 ### Two writes at the same time
 
@@ -468,6 +471,8 @@ emits and returns `(zone_name, zonefile_path, view)`:
     same zone tie with itself and report the opaque `ambiguous`; now the
     error names the views and tells the caller to pass `view`.
 * No suffix match / no writable `file` -> `reason="unresolvable"`.
+
+`bind9.record.add` also runs this zone/view resolution in a pre-approval park check (`_refuse_unresolvable_bind9_zone` in `ops_record_delete_preview.py`), so an unmanaged zone, unknown view, or ambiguous split-horizon zone fails immediately before creating an approval request and names the candidate views; transient SSH outages during the park check fail soft so the approval can still park.
 
 `ZoneResolutionError` renders a human-actionable `str(exc)` (not the
 bare reason code) so the surfaced `exception_message` says what to do.
@@ -645,6 +650,34 @@ the real path, before anything is written:
   `<mode> <owner> <path>` lines with `read`, which drops such a
   character, so the mode is always set back on the same file.
 
+## apply_views keeps the live views and ACLs
+
+Each key of `files` in `bind9.config.apply_views` becomes the **whole**
+file at that path: `named.conf.local` replaces all of
+`/etc/bind/named.conf.local`, not one block in it, and `db.x` lands at
+`/etc/bind/db.x` (`zones/db.x` lands at `/etc/bind/zones/db.x`). A call
+that passed only a generated views block as `named.conf.local` once
+removed the catch-all `view "default"`; `named-checkconf` and the reload
+still passed, and the server then refused most clients.
+
+So before the write, `_view_guard.py` reads the current version of each
+staged config file (every staged file that is not a zone file), as root
+and under the shared server lock that writes take, in one SSH call. It
+lists the names of the `acl` and `view` blocks in the old and the new
+files (comments are skipped, and text in strings is never read as a
+block). When a name of an old file is in none of the new files, the call
+raises `ViewRemovalRefusedError` with the names and their files, and
+nothing is written. A view that moves between two staged files is not a
+removal; a view that moves to a file the call does not stage is. A read
+that fails, or answers in a shape MEHO cannot read, raises
+`ViewGuardReadError` and nothing is written.
+
+`allow_removal: true` (CLI `--allow-removal`) skips the check, to remove
+views or ACLs on purpose. Any other value keeps the check. The guard
+records the SHA-256 hash (or missing state) of every checked file and
+passes it to the exclusive-lock write step, which aborts with nothing
+written if any guarded file changed between the read and the write.
+
 ## DNS name rule
 
 Every BIND9 parameter that goes on a `dig` command line as a DNS name
@@ -734,10 +767,23 @@ zone. Only reads run; no sudo (see
 - **Skipped, not failed.** A zone file the SSH user may not read
   (`Permission denied`) is skipped with reason `not_allowed`; a missing
   file with `file_missing`; a file that is not a text zone file (for
-  example the `raw` format of a secondary zone) with `not_text`.
+  example the `raw` format of a secondary zone) with `not_text`. An
+  answer that is not UTF-8 text has no exit status from the SSH helper,
+  so MEHO reads the exit status of the same `cat` alone (its output goes
+  to `/dev/null`): `0` gives `not_text`, any other status `read_failed`.
 - **Failed.** A failed `named-checkconf -p`, any other `cat` error or an
-  SSH error raises. The refresh then stores nothing, so a failed read
-  never looks like an empty zone.
+  SSH error raises. The refresh then stores nothing.
+- **Known records of a skipped zone stay** (`topology/refresh_dns.py`).
+  Only live `dns-record` nodes of this target count. A node with a
+  record of a zone in `zones_skipped` (same zone and view) that the
+  snapshot does not hold is kept: it is not marked as removed, and its
+  "last seen" time, edges and links stay as they are. Its records of a
+  zone that was read are dropped (not for a node a person promoted). A
+  name that the refresh read in another zone or view keeps the records
+  of the skipped one, with the alias edges and links they give. So a
+  zone that was not read never looks like a zone with no records. A zone
+  that was read and has lost a name, and a zone that is gone from the
+  configuration, lose their names.
 - **Nodes.** The DNS server's own `target` node carries `dns_source`,
   `zones_read` and `zones_skipped` (zone, reason). Each DNS name becomes
   one `dns-record` node (lower case, no trailing dot) with `source` and

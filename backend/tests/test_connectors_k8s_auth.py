@@ -84,7 +84,6 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -331,7 +330,7 @@ def test_default_loader_propagates_yaml_parse_errors(
     install_fake_client(monkeypatch, secret={"kubeconfig": "key: 'unterminated"})
 
     async def _check() -> None:
-        with pytest.raises(ValueError, match="failed to parse"):
+        with pytest.raises(ValueError, match="is not valid YAML"):
             await load_kubeconfig_from_vault(_TARGET_A, _make_operator())
 
     asyncio.run(_check())
@@ -1181,7 +1180,7 @@ def test_parse_kubeconfig_yaml_normalises_parser_errors_to_value_error(
     broken_yaml: str,
 ) -> None:
     """``yaml.YAMLError`` (parser/scanner) is re-raised as ``ValueError``."""
-    with pytest.raises(ValueError, match="failed to parse"):
+    with pytest.raises(ValueError, match="is not valid YAML"):
         parse_kubeconfig_yaml(broken_yaml)
 
 

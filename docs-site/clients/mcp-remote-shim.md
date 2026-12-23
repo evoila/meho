@@ -103,7 +103,7 @@ login mode. The exact config key differs per client (`command` + `args`,
 an `mcp.json`, a settings pane). The command is the same:
 
 ```bash
-npx -y mcp-remote@0.1.38 https://meho.example.com/mcp 8456 \
+npx -y mcp-remote@0.1.39 https://meho.example.com/mcp 8456 \
   --static-oauth-client-info '{"client_id": "meho-mcp"}' \
   --static-oauth-client-metadata '{"scope": "mcp:read mcp:execute offline_access"}'
 ```
@@ -121,7 +121,7 @@ If your login belongs to several tenants, add the tenant header to the
 command, in the same way for the sign-in and for the client:
 
 ```bash
-npx -y mcp-remote@0.1.38 https://meho.example.com/mcp 8456 \
+npx -y mcp-remote@0.1.39 https://meho.example.com/mcp 8456 \
   --static-oauth-client-info '{"client_id": "meho-mcp"}' \
   --static-oauth-client-metadata '{"scope": "mcp:read mcp:execute offline_access"}' \
   --header 'Meho-Tenant:<tenant name or ID>'
@@ -222,8 +222,11 @@ Without it, the browser warns at the sign-in in step 4.
 
     The command must be exactly the same as in step 2: the same address,
     the same `--header` parts and the same `mcp-remote` version. The shim
-    files the login under the address and the headers (and keeps it in a
-    folder named for the version). With any difference, it finds no
+    files the login under the address and the headers, in a folder under
+    `~/.mcp-auth`. The folder name has a version number, and that number
+    can differ from the version in your command: in one test,
+    `mcp-remote` 0.1.38 made the folder `mcp-remote-0.1.37`. That is how
+    the shim names it. With any difference in the command, it finds no
     login and starts a new sign-in, which a headless client cannot finish.
     With several tenants, the tenant header must be in both places.
 
@@ -242,7 +245,7 @@ is a list of words. This was run with opencode 1.19.6:
     "meho": {
       "type": "local",
       "command": [
-        "npx", "-y", "mcp-remote@0.1.38", "https://meho.example.com/mcp", "8456",
+        "npx", "-y", "mcp-remote@0.1.39", "https://meho.example.com/mcp", "8456",
         "--static-oauth-client-info", "{\"client_id\": \"meho-mcp\"}",
         "--static-oauth-client-metadata", "{\"scope\": \"mcp:read mcp:execute offline_access\"}"
       ],
@@ -330,7 +333,7 @@ Configure the client's MCP server as a local stdio command running
 same:
 
 ```bash
-npx -y mcp-remote@0.1.38 https://meho.example.com/mcp \
+npx -y mcp-remote@0.1.39 https://meho.example.com/mcp \
   --header 'Authorization:${MEHO_TOKEN}'
 ```
 

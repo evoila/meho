@@ -11,14 +11,13 @@ groups and their logins.
   ``tenant_admin`` role floor, and a check that only a person asks.
 * **Approval** -- every call waits; the card names the person by id; an
   agent and an ``operator`` are refused; a tenant admin approves and the
-  sign-out runs, also the admin who asked; the switch off refuses the call
-  before any approval request.
+  sign-out runs, also the admin who asked.
 * **Run** -- only the chosen tool of the chosen person ends; the audit row
   names the admin who ran it, the admin who asked, the person and the login
   client. The approved run signs
   out the id on the card, never a person found again by name.
 * **Bad cases** -- a person of another tenant, an unknown person, a card
-  without a person, the switch off, the web console, and a Keycloak
+  without a person, the web console, and a Keycloak
   failure are errors, and no "signed out" row is written.
 """
 
@@ -43,7 +42,6 @@ from meho_backplane.auth.tool_sign_out import TOOL_SIGN_OUT_AUDIT_PATH
 from meho_backplane.connectors.tools.ops import (
     NEEDS_PERSON,
     NO_CARD_USER,
-    SWITCH_OFF,
     TOOLS_CONNECTOR_ID,
     TOOLS_SIGN_OUT_OP_ID,
     register_tools_sign_out_operation,
@@ -88,7 +86,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ADMIN_URL", _ADMIN_URL)
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_ID", "meho-admin")
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "made-up-admin-secret")
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "true")
     get_settings.cache_clear()
     clear_jwks_cache()
     reset_dispatcher_caches()
@@ -370,19 +367,18 @@ async def test_a_tenant_admin_approves_their_own_request() -> None:
     assert row.payload["requested_by"] == "p-admin"
 
 
-async def test_the_switch_off_refuses_before_any_approval_request(
+async def test_old_switch_env_var_does_not_disable_tools_sign_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
     get_settings.cache_clear()
+    assert tools_sign_out_requester_refusal(_operator(), {}) is None
     with respx.mock(assert_all_called=False) as router:
         realm = _FakeRealm(router)
         call = await call_operation(_operator(), _args("bob"))
 
-    assert call["status"] == "denied", call
-    assert "MCP_CLIENT_PER_TOOL_KIND" in str(call)
-    assert tools_sign_out_requester_refusal(_operator(), {}) == SWITCH_OFF
-    assert await _approval_rows() == []
+    assert call["status"] == "awaiting_approval", call
+    assert len(await _approval_rows()) == 1
     assert (_BOB, _DESKTOP) in realm.offline
 
 
@@ -516,18 +512,6 @@ async def test_a_person_outside_the_tenant_or_unknown_is_not_found(user: str) ->
     assert "in your tenant" in _error_text(result)
     assert (_CAROL, _DESKTOP) in realm.offline
     assert await _sign_out_rows() == []
-
-
-async def test_the_switch_off_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
-    get_settings.cache_clear()
-    with respx.mock(assert_all_called=False) as router:
-        realm = _FakeRealm(router)
-        result = await _run("bob")
-
-    assert result.status == "error", result
-    assert "MCP_CLIENT_PER_TOOL_KIND" in _error_text(result)
-    assert (_BOB, _DESKTOP) in realm.offline
 
 
 async def test_the_web_console_cannot_be_signed_out() -> None:

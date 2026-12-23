@@ -168,9 +168,9 @@ async def _resolve_value_inputs(
     """
     string_data: dict[str, str] = dict(params.get("string_data") or {})
     data: dict[str, str] = dict(params.get("data") or {})
-    for inline, ref_field, mount_field in (
-        (string_data, "string_data_secret_ref", "string_data_secret_mount"),
-        (data, "data_secret_ref", "data_secret_mount"),
+    for inline, ref_field, mount_field, should_strip in (
+        (string_data, "string_data_secret_ref", "string_data_secret_mount", False),
+        (data, "data_secret_ref", "data_secret_mount", True),
     ):
         refs = params.get(ref_field)
         if refs:
@@ -182,6 +182,7 @@ async def _resolve_value_inputs(
                     mount=str(params.get(mount_field) or DEFAULT_KV_MOUNT).strip(),
                     param=ref_field,
                     op_id=_OP_UPDATE,
+                    strip=should_strip,
                 )
             )
     return string_data, data
@@ -326,6 +327,9 @@ _SECRET_UPDATE_SCHEMA: dict[str, Any] = {
             "description": "Already-base64-encoded key->value map.",
         },
         "string_data_secret_ref": {
+            # The caller names the secret MEHO reads, so a call that sets
+            # it waits for a person (meho_backplane.operations.secret_ref).
+            "x-meho-secret-ref": True,
             "type": "object",
             "additionalProperties": {"type": "string"},
             "description": (
@@ -343,6 +347,9 @@ _SECRET_UPDATE_SCHEMA: dict[str, Any] = {
             ),
         },
         "data_secret_ref": {
+            # The caller names the secret MEHO reads, so a call that sets
+            # it waits for a person (meho_backplane.operations.secret_ref).
+            "x-meho-secret-ref": True,
             "type": "object",
             "additionalProperties": {"type": "string"},
             "description": (

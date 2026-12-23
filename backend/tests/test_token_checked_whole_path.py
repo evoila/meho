@@ -73,7 +73,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", _BACKPLANE_URL)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -132,7 +131,24 @@ def test_a_person_token_on_the_mcp_call_operation_is_marked_at_dispatch(
     token = mint_token(key, sub="person-mcp", audience=_MCP_AUDIENCE)
     with respx.mock as router:
         _mock_jwks(router, public_jwks(key))
-        resp = TestClient(main_app).post(
+        client = TestClient(main_app)
+        auth_headers = {"Authorization": f"Bearer {token}"}
+        init = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            },
+            headers=auth_headers,
+        )
+        assert init.status_code == 200, init.text
+        resp = client.post(
             "/mcp",
             json={
                 "jsonrpc": "2.0",
@@ -140,7 +156,7 @@ def test_a_person_token_on_the_mcp_call_operation_is_marked_at_dispatch(
                 "method": "tools/call",
                 "params": {"name": "call_operation", "arguments": _CALL_ARGUMENTS},
             },
-            headers={"Authorization": f"Bearer {token}"},
+            headers={**auth_headers, "Mcp-Session-Id": init.headers["mcp-session-id"]},
         )
     assert resp.status_code == 200, resp.text
     (operator,) = seen

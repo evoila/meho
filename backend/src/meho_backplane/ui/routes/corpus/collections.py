@@ -63,7 +63,7 @@ The table is read-only and shows the registry, so it renders for any
 operator; :func:`resolve_role_probe` (soft-hide) drives the
 ``is_tenant_admin`` flag that gates the "Register collection" button. The
 register GET (modal) and POST (submit) hard-gate via
-:func:`resolve_operator_or_403` -- a crafted POST from a non-admin gets a
+:func:`resolve_human_admin_or_403` -- a crafted POST from a non-admin gets a
 server-side 403 regardless of whether the button rendered.
 
 CSRF
@@ -106,11 +106,12 @@ from meho_backplane.docs_collections import (
     project_doc_collection_create_response,
 )
 from meho_backplane.docs_collections.schemas import DocCollectionBackend
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
-    resolve_operator_or_403,
+    resolve_human_admin_or_403,
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.corpus.collections_form import (
@@ -119,7 +120,6 @@ from meho_backplane.ui.routes.corpus.collections_form import (
     parse_products,
     validation_errors_by_field,
 )
-from meho_backplane.ui.routes.corpus.routes import _resolve_operator
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_corpus_collections_router"]
@@ -142,7 +142,7 @@ _BACKEND_REF_MAX = 16384
 #: chassis dashboard / topology / connectors routes (no function calls in
 #: default argument positions).
 _require_operator_dep = Depends(require_ui_operator)
-_require_admin_dep = Depends(resolve_operator_or_403)
+_require_admin_dep = Depends(resolve_human_admin_or_403)
 _role_probe_dep = Depends(resolve_role_probe)
 _get_session_dep = Depends(get_session)
 
@@ -193,24 +193,6 @@ def _project_row(row: DocCollectionORM) -> dict[str, object]:
     }
 
 
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the ``meho_csrf`` double-submit cookie on *response*.
-
-    Mirrors the SameSite=Strict + Secure + non-HttpOnly posture every UI
-    surface's CSRF cookie carries (HTMX must read it to populate
-    ``X-CSRF-Token``); the value MUST equal the token the rendered markup
-    echoes via ``hx-headers`` or the CSRF middleware rejects the submit.
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-
-
 async def _render_table(
     request: Request,
     *,
@@ -226,7 +208,7 @@ async def _render_table(
     :func:`_resolve_operator` for tenant scope, then the FULL registry is
     listed (no entitlement filter).
     """
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     rows = [_project_row(row) for row in await _list_tenant_collections(operator)]
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
@@ -243,7 +225,7 @@ async def _render_table(
         else "corpus/collections.html"
     )
     response = get_templates().TemplateResponse(request, template, context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -274,7 +256,7 @@ async def _render_register_modal(
         "corpus/_register_modal.html",
         _build_modal_context(csrf_token),
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -304,7 +286,7 @@ def _render_modal_with_errors(
         context,
         status_code=status_code,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

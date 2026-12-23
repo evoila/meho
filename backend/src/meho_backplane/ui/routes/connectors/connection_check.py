@@ -54,7 +54,6 @@ from meho_backplane.api.v1.targets import (
     update_target,
 )
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.credential_backend import (
     SecretReadFailure,
     watch_secret_reads,
@@ -68,6 +67,7 @@ from meho_backplane.connectors._shared.fingerprint import (
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
     secret_field_map_of,
 )
 from meho_backplane.connectors.base import Connector
@@ -165,7 +165,8 @@ _TITLE_READ: Final[str] = "First read"
 
 
 def _secret_failure(
-    exc: TargetSecretNotFoundError | TargetSecretForbiddenError, op: Operator
+    exc: TargetSecretNotFoundError | TargetSecretForbiddenError | TargetSecretUnconfiguredError,
+    op: Operator,
 ) -> Step:
     detail = target_secret_error_detail(exc, tenant_id=op.tenant_id)
     return Step(
@@ -395,7 +396,6 @@ def _reason_step(reason: ProbeFailureReason | None, refusal: str | None) -> Step
     return Step(_TITLE_PRODUCT, "failed", text, todo)
 
 
-@logs_without_store_text  # the whole probe: no log line holds store text
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
     secret_read_failures: list[SecretReadFailure] = []
     try:
@@ -405,7 +405,11 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
             fp = await probe_and_store_fingerprint(
                 session, target, operator=operator, asked_as=target.name, store_target_errors=False
             )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
         cause = exc.__cause__
@@ -513,7 +517,7 @@ async def safe_reads_without_input(operator: Operator, connector_id: str) -> lis
                 row.safety_level = policy.safety_level
                 row.requires_approval = policy.requires_approval
                 row.policy_always_wait = policy.always_wait
-                if asks_for_change(row, {}):
+                if await asks_for_change(operator.tenant_id, row, {}):
                     continue
                 if _empty_call_problems(row.op_id, row.parameter_schema, row.source_kind):
                     continue
@@ -549,7 +553,7 @@ _ERROR_TEXTS: Final[dict[str, str]] = {
 def _read_failure_text(envelope: dict[str, Any]) -> str:
     extras = envelope.get("extras") or {}
     code = str(extras.get("error_code") or envelope.get("status") or "error")
-    if code == "target_secret_not_found":
+    if code in {"target_secret_not_found", "target_no_login"}:
         return str(envelope.get("error") or "MEHO found no secret for this target.")
     text = _ERROR_TEXTS.get(code)
     if text is not None:
@@ -583,7 +587,7 @@ async def _declared_read(operator: Operator, cls: type[Connector], connector_id:
         return None
     if getattr(row, "policy_always_wait", False):
         return None
-    if asks_for_change(row, {}):
+    if await asks_for_change(operator.tenant_id, row, {}):
         return None
     return op_id
 

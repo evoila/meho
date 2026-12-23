@@ -67,9 +67,9 @@ For each request, oldest first:
 -----------------------------------------------------------------
 
 The modal shows, for each pending step, whether this person may approve
-it and why not: the same answer the request window shows
-(:func:`~meho_backplane.operations.approval_rights.approve_right`, the
-service checks of ``approve_request``). When a step the run has not
+it and why not: the service checks of ``approve_request``
+(:func:`~meho_backplane.operations.approval_rights.approve_right_on_list`),
+with no approve for a step that cannot run any more. When a step the run has not
 reached yet says no, the modal says where the run will stop. This is not
 a new gate: each step's approval checks again. A step the run approved as
 a self-approval says so on its row, and the done banner counts them.
@@ -102,14 +102,17 @@ from typing import Any, Final
 from urllib.parse import quote
 
 import structlog
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
 from starlette.datastructures import FormData
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
-from meho_backplane.operations.approval_context import resolve_reviewer_context
+from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
+    resolve_reviewer_context,
+)
 from meho_backplane.operations.approval_outcome import AWAITING_APPROVAL, _uuid_or_none
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
@@ -124,7 +127,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.approval_rights import (
     WEB_APPROVAL_HINT,
     ApproveRight,
-    approve_right,
+    approve_right_on_list,
     self_approval_confirmation,
 )
 from meho_backplane.operations.approved_reveal import (
@@ -136,17 +139,18 @@ from meho_backplane.operations.approved_reveal import (
     waits_for_requester,
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui import roles as ui_roles
+from meho_backplane.ui.auth.middleware import UISessionContext
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import OperationRef
 from meho_backplane.ui.routes.approvals import routes as _routes
+from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
     operation_of,
     operations_for,
     project_request_to_view,
-    set_csrf_cookie,
 )
 from meho_backplane.ui.routes.approvals.sign_in import fresh_sign_in_url
 from meho_backplane.ui.routes.approvals.step_limit import (
@@ -198,10 +202,15 @@ _SIGN_IN_AGAIN: Final[str] = (
     "Sign in again, then start this run again. The steps that ran OK are skipped."
 )
 
+_TOUCH_NEEDED: Final[str] = (
+    "This step needs your passkey touch. Open the request, approve it there "
+    "with your passkey, then start this run again. The steps that ran OK are skipped."
+)
+
 #: The machine-readable prefix of a refusal that a new sign-in fixes.
 _SIGN_IN_PREFIX: Final[str] = "fresh_sign_in_required"
 
-_require_session = Depends(require_ui_session)
+_require_session = Depends(require_ui_approvals_access)
 
 
 @dataclass
@@ -263,7 +272,7 @@ def build_in_order_router() -> APIRouter:
         ref, refused = _ticket(work_ref)
         if refused is not None:
             return _render_refused(request, refused)
-        operator = await _routes._resolve_operator(session)
+        operator = await ui_roles.lift_ui_operator(session)
         run = _Run(steps=await _load_steps(operator, ref))
         run.warnings = group_warnings([s.row for s in run.steps])
         return await _render(request, session, ref, run, reason="", started=False)
@@ -281,7 +290,7 @@ def build_in_order_router() -> APIRouter:
         ref, refused = _ticket(work_ref)
         if refused is not None:
             return _render_refused(request, refused)
-        operator = await _routes._resolve_operator(session)
+        operator = await ui_roles.lift_ui_operator(session)
         confirmed = _parse_confirm_id(confirm_id)
         shown = {_parse_request_id(raw, "step_id") for raw in step_id}
         run = _Run(steps=await _load_steps(operator, ref))
@@ -471,7 +480,7 @@ def _right_if_pending(
 ) -> ApproveRight | None:
     if row.status != ApprovalRequestStatus.PENDING.value:
         return None
-    return approve_right(operator, row, policy=policy)
+    return approve_right_on_list(operator, row, policy=policy)
 
 
 def _next_refused(run: _Run) -> _Step | None:
@@ -664,6 +673,10 @@ async def _approve_step(
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         if detail.startswith(_SIGN_IN_PREFIX):
             step.outcome, step.detail, step.sign_in_needed = "stopped", _SIGN_IN_AGAIN, True
+        elif _routes._refusal_code(detail) == _routes.TOUCH_REQUIRED_CODE:
+            # APPROVAL_PRESENCE_TOUCH=required (#6216): the list approves no
+            # dangerous or destructive step without the passkey touch.
+            step.outcome, step.detail = "stopped", _TOUCH_NEEDED
         else:
             step.outcome = "stopped"
             step.detail = f"The approval was refused: {detail} {WEB_APPROVAL_HINT}"
@@ -754,8 +767,17 @@ async def _render(
 ) -> HTMLResponse:
     waiting_context: Any = None
     if run.waiting is not None:
-        async with get_sessionmaker()() as db_session:
-            waiting_context = await resolve_reviewer_context(db_session, run.waiting.row)
+        try:
+            async with get_sessionmaker()() as db_session:
+                waiting_context = await resolve_reviewer_context(db_session, run.waiting.row)
+        except CompositeRiskLookupError as exc:
+            refusal = StepRefusal(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                text=str(exc),
+            )
+            if not _routes._is_htmx(request):
+                return refused_step_page(request, refusal, reason=reason)
+            return refused_step_window(request, refusal, reason=reason)
     csrf_token = mint_csrf_token(str(session.session_id))
     # Every step of the group shows its operation, the same as a list row.
     operations = await operations_for(

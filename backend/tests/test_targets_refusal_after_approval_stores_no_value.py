@@ -8,12 +8,12 @@ and no map key that the caller sent:
 
 * a Keycloak realm that is not a plain name: the text names the field and
   the reason;
-* a ``secret_field_map`` key that is too long: the text names the key by its
-  place (``<key 2>``), not by its text;
+* a ``secret_field_map`` key that is too long: the text holds a fixed mark
+  (``<key>``), not the key;
 * a Vault login mount that is not a plain mount path: the text keeps the
   fixed reason of the mount check;
-* a stored schema that changes while the call waits: the schema check names
-  a sent map key by its place;
+* a stored schema that changes while the call waits: the schema check
+  holds the fixed mark for a sent map key;
 * a ``targets.remove`` call with a ``target_id`` that is not a UUID: the
   text names the field and the kind of error.
 
@@ -136,7 +136,16 @@ async def _no_target() -> None:
         assert (await session.execute(select(TargetORM))).scalars().all() == []
 
 
-async def test_a_refused_realm_after_approval_stores_the_field_not_the_value() -> None:
+def _skip_check_before_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take away the check before the wait, so the call meets the handler's check."""
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, TARGETS_REGISTER_OP_ID)
+
+
+async def test_a_refused_realm_after_approval_stores_the_field_not_the_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The check before the wait refuses this realm too.
+    _skip_check_before_wait(monkeypatch)
     made = f"m{secrets.token_hex(6)}"
 
     ran = await _approve_and_run(
@@ -183,14 +192,18 @@ async def test_a_long_map_key_after_approval_is_stored_by_its_place(
 
     text = json.dumps(ran.model_dump(mode="json"), default=str)
     assert ran.status == "error", text
-    assert "secret_field_map.<key 2>.[key]" in text
+    assert "secret_field_map.<key>.[key]" in text
     for part in ("api_password", made, "kkkk"):
         assert part not in text
         assert part not in await _stored_results()
     await _no_target()
 
 
-async def test_a_refused_vault_login_mount_keeps_its_fixed_reason() -> None:
+async def test_a_refused_vault_login_mount_keeps_its_fixed_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The check before the wait refuses this mount too.
+    _skip_check_before_wait(monkeypatch)
     made = f"m{secrets.token_hex(6)}"
     params = {
         "name": "vault-01",
@@ -236,16 +249,16 @@ async def _change_stored_schema(op_id: str, extras_schema: dict[str, Any]) -> No
     [
         (
             {"type": "object", "additionalProperties": {"type": "string"}},
-            '"$.extras.<key 2>"',
+            '"$.extras.<key>"',
         ),
         (
             {"type": "object", "properties": {"site": {}}, "additionalProperties": False},
-            "undeclared property: <key 2>",
+            "undeclared property: <key>",
         ),
     ],
     ids=["type", "undeclared"],
 )
-async def test_a_schema_change_while_waiting_stores_a_sent_key_by_its_place(
+async def test_a_schema_change_while_waiting_stores_a_mark_for_a_sent_key(
     extras_schema: dict[str, Any], expected: str
 ) -> None:
     made = f"m{secrets.token_hex(6)}"

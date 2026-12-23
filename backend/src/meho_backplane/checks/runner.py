@@ -4,7 +4,7 @@
 """Deterministic, no-LLM sensor check-runner (#2505).
 
 The lifespan-owned background loop at the heart of Initiative #2416's check
-layer. On each cadence (default 10 s, ``SENSOR_RUNNER_TICK_INTERVAL_SECONDS``)
+layer. On each fixed 10 s cadence (:data:`TICK_INTERVAL_SECONDS`)
 it claims every due :class:`~meho_backplane.db.models.Sensor` row (#2503),
 resolves each sensor's stored ``target`` through the shared ``call_operation``
 seam and dispatches its ``safe`` read-only op through the operations
@@ -22,9 +22,9 @@ sensors ride the tick grid directly; ``>=1``-minute *cron* sensors advance via
 :func:`~meho_backplane.scheduler.cron.next_fire_after`. Both share the durable
 claim/advance discipline the #804 scheduler proved out. **Sub-tick cadences
 quantize to the tick grid**: a sensor whose ``interval_seconds`` is below
-``SENSOR_RUNNER_TICK_INTERVAL_SECONDS`` fires at most once per tick, not once
+:data:`TICK_INTERVAL_SECONDS` (10 s) fires at most once per tick, not once
 per its nominal interval (the precedent #2245 documented for the scheduler's
-30 s grid). Operators wanting finer granularity lower the tick interval.
+30 s grid).
 
 Replica-safety (copied from ``scheduler/loop.py``'s belt-and-braces)
 ===================================================================
@@ -183,6 +183,7 @@ from meho_backplane.operations.failed_call import (
 )
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
 from meho_backplane.operations.reducer import FullResultCapture, full_result_capture_var
+from meho_backplane.operations.secret_ref import call_sets_secret_ref
 from meho_backplane.operations.shutdown_drain import is_draining
 from meho_backplane.scheduler.cron import (
     InvalidCronExpressionError,
@@ -342,8 +343,10 @@ async def _sensor_operator(snap: _SensorSnapshot) -> Operator:
     bounded role; unset, that marker is a no-op and the login keeps
     ``vault_oidc_role``. The inbound event intake
     (:func:`~meho_backplane.events.ingest.service._build_ingest_operator`)
-    is the only other site that sets the marker: it presents the same
-    runner token, so it must log in under the same role.
+    and the topology refresh of a target with a background login
+    (:func:`~meho_backplane.topology.scheduler._background_operator`) are the
+    only other sites that set the marker: they present the same runner
+    token, so they must log in under the same role.
     """
     return Operator(
         sub=snap.identity_sub,
@@ -537,7 +540,7 @@ async def _safe_tier_floor(snap: _SensorSnapshot) -> AssertionOutcome | None:
         # A ``safe`` write (for example a GitHub ticket write) needs no
         # approval, but it is not a read: never run it on a tick.
         return _unknown_outcome("op_is_write_at_dispatch", safety_level=descriptor.safety_level)
-    if call_always_waits(snap.op_id, snap.params):
+    if call_always_waits(snap.op_id, snap.params) or call_sets_secret_ref(descriptor, snap.params):
         # A call that waits for a person on every call (a read inside a
         # guest, for example) never runs on a tick, and never fills the
         # approval queue with a request per tick.
@@ -723,17 +726,16 @@ async def _count_auth_outcome(
     if not parked or row is None:
         return None
     _log().warning("sensor_paused", sensor_id=str(snap.id), reason=AUTH_PARK_REASON)
-    if settings.checks_agent_events:
-        await publish_sensor_parked(
-            session,
-            tenant_id=snap.tenant_id,
-            sensor_id=row.id,
-            sensor_name=row.name,
-            target=row.target,
-            connector_id=row.connector_id,
-            op_id=row.op_id,
-            parked_at=evaluated_at,
-        )
+    await publish_sensor_parked(
+        session,
+        tenant_id=snap.tenant_id,
+        sensor_id=row.id,
+        sensor_name=row.name,
+        target=row.target,
+        connector_id=row.connector_id,
+        op_id=row.op_id,
+        parked_at=evaluated_at,
+    )
     return ParkNotice(
         tenant_id=snap.tenant_id,
         sensor_id=row.id,
@@ -783,11 +785,9 @@ async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> 
     record_history = settings.checks_evidence_retention_days > 0
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        previous_state: str | None = None
-        if settings.checks_agent_events:
-            # #6180: remember the committed state before the persist moves it.
-            before = await session.get(Sensor, snap.id)
-            previous_state = before.last_state if before is not None else None
+        # #6180: remember the committed state before the persist moves it.
+        before = await session.get(Sensor, snap.id)
+        previous_state: str | None = before.last_state if before is not None else None
         recorded = await record_sensor_result(
             session,
             sensor_id=snap.id,
@@ -808,7 +808,7 @@ async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> 
                 snap.id,
                 not_later_than=evaluated_at + timedelta(seconds=row.retry_backoff_seconds),
             )
-        if settings.checks_agent_events and recorded.changed and row is not None:
+        if recorded.changed and row is not None:
             # #6180: the event shares this transaction with ``last_state``, so
             # both commit, or neither does.
             await publish_sensor_changed(
@@ -1049,7 +1049,9 @@ def sensor_runner_refusal() -> str | None:
     start as before.
     """
     settings = get_settings()
-    if not (settings.check_runner_client_id and settings.check_runner_client_secret):
+    if not (
+        settings.check_runner_client_id and settings.check_runner_client_secret.get_secret_value()
+    ):
         return None
     if settings.vault_addr is None:
         return None
@@ -1063,6 +1065,10 @@ def sensor_runner_refusal() -> str | None:
         "VAULT_CHECK_RUNNER_ROLE to it (docs/cross-repo/vault-provisioning.md, "
         '"Bounding the check-runner principal").'
     )
+
+
+#: Fixed check-runner tick interval in seconds (10 s).
+TICK_INTERVAL_SECONDS: Final[int] = 10
 
 
 async def _runner_loop() -> None:
@@ -1084,28 +1090,26 @@ async def _runner_loop() -> None:
     if refusal is not None:
         _log().error("sensor_runner_refused", reason=refusal)
         return
-    interval = get_settings().sensor_runner_tick_interval_seconds
-    _log().info("sensor_runner_started", interval_seconds=interval)
+    _log().info("sensor_runner_started", interval_seconds=TICK_INTERVAL_SECONDS)
     while True:
-        await asyncio.sleep(get_settings().sensor_runner_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await run_one_sensor_tick()
         except asyncio.CancelledError:
             raise
         except Exception:
             _log().warning("sensor_runner_tick_failed", exc_info=True)
-        note_loop_tick("sensor_runner", get_settings().sensor_runner_tick_interval_seconds)
+        note_loop_tick("sensor_runner", TICK_INTERVAL_SECONDS)
 
 
 def start_sensor_runner() -> asyncio.Task[None]:
     """Start the background runner loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind the
-    ``SENSOR_RUNNER_ENABLED`` setting. The returned task is cancelled on
-    lifespan shutdown; :func:`stop_sensor_runner` awaits the cancellation.
-    Returning the task keeps a strong reference alive so it is not GC'd
-    mid-flight (the "Task was destroyed but it is pending!" warning the
-    lifecycle test bars). Mould:
+    Always started in :func:`meho_backplane.main.lifespan`. The returned
+    task is cancelled on lifespan shutdown; :func:`stop_sensor_runner`
+    awaits the cancellation. Returning the task keeps a strong reference
+    alive so it is not GC'd mid-flight (the "Task was destroyed but it is
+    pending!" warning the lifecycle test bars). Mould:
     :func:`meho_backplane.memory.expiry.start_memory_expiry_sweeper`.
     """
     return asyncio.create_task(_runner_loop(), name="sensor-runner")

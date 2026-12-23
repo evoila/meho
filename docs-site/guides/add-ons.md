@@ -69,7 +69,8 @@ health shows in the `pairings` field of `GET /api/v1/health` and of
 
 ## Operations access
 
-When you pair an add-on, you choose whether it may use operations.
+When you pair an add-on, you choose whether it may use operations. You can
+change the choice later.
 
 - **No operations** (the default):
   `meho addon pair <name> --contract-version <v> --min-backplane-version <v>`.
@@ -86,59 +87,53 @@ When you pair an add-on, you choose whether it may use operations.
   reject or make a grant.
 
 A paired add-on reaches only a short list of routes. Every other route
-answers 403, also with operations access. `meho addon list` shows the
-choice. MEHO knows a paired add-on by the login id (sub) of its current
+answers 403, also with operations access. `meho addon show <name>` and
+`meho addon list` show the choice and the sub of the add-on's login. Read
+limits and standing grants are set for that sub. MEHO knows a paired add-on by the login id (sub) of its current
 pairing: a login with an add-on client id (`addon:<name>`) that is not the
 login of a current pairing reaches no route. This also holds for the old
 login after the same name is paired anew.
 
-There is no change of the choice in place. To change it, follow these
-steps in this order. Steps 1 to 3 run on the release you have; when you
-change the choice as part of an upgrade, they run ahead of the upgrade, and
-steps 4 to 8 after it.
+### Change the choice
 
-1. Read the pairing: `meho addon show <name> --json`. Write down
-   `owner_sub`, `addon_contract_version` and `addon_min_backplane_version`.
-2. Read the sub of the add-on's login in Keycloak: client `addon:<name>`,
-   the id of its service-account user. Then keep the answer of
-   `meho service-principals read-scope show <old-sub> --json`: each scope
-   entry, or `"status": "not_set"` when the login has no read limit. Keep
-   the standing grants too. One call gives one page of at most 100 grants:
-   `meho service-principals grants list --principal <old-sub> --json --limit 100 --offset 0`.
-   Then run it with `--offset 100`, `--offset 200` and so on, and keep
-   every page; the last page is the first one with fewer than 100 grants.
-   For each grant keep
-   its operation, connector, reason, target limits and end time.
-3. Let the add-on finish its open work and read its results.
-4. Unpair it: `meho addon unpair <name>`. From here the old login reaches
-   no route.
-5. Pair it with the other choice, with the three values of step 1:
-   `meho addon pair <name> --operations --contract-version <v> --min-backplane-version <v> --owner-sub <owner-sub>`
-   (leave out `--operations` for the choice with no operations). Without
-   `--owner-sub`, the person who pairs becomes the owner.
-6. Read the sub of the new login in Keycloak the same way.
-7. Set the read limits for the new sub, with one `--target` for each target
-   entry, one `--selector` for each selector entry, and `--no-target` when
-   the old scope has it:
-   `meho service-principals read-scope set <new-sub> --target <target-id> --selector 'product=<product>,name=<name-pattern>' --no-target`.
-   When step 2 showed `not_set`, skip this command: the new login has the
-   same default (it reads every target of its tenant), and a
-   `read-scope set` with no entry is refused.
-   Then make each standing grant for the new sub, with its own limits. Put
-   each value in single quotes as shown, so the shell keeps a `*` of a name
-   pattern as it is. A grant for calls with no target limit:
-   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason '<reason>' --expires <expires-at>`.
-   A grant on one target:
-   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason '<reason>' --target <target-id> --expires <expires-at>`.
-   A grant with selectors:
-   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason '<reason>' --target-product '<product>' --target-name-pattern '<name-pattern>' --expires <expires-at>`.
-   Leave out `--expires` for a grant with no end time.
-8. Give the add-on its new client secret. The client id stays
-   `addon:<name>`.
+One command changes the choice of a paired add-on:
 
-To go back to an older MEHO release, first unpair every add-on that has
-operations access. An older release does not know the short list: it gives
-an add-on login with the Operator role every route of that role.
+- Turn operations on: `meho addon set-operations <name> --on`.
+- Turn operations off: `meho addon set-operations <name> --off`.
+
+You need the Admin role to ask. The command prints the id of an approval
+request, and nothing changes yet. An Admin approves the request in the web
+console. The approval card names the add-on and says what it reaches after
+the change.
+
+The add-on keeps its login and its client secret. Its read limits, its
+standing grants and its open requests stay as they are. When you turn
+operations on, standing grants that the login already has count again, so
+look at them first:
+`meho service-principals grants list --principal <login-sub> --limit 100 --offset 0`
+(repeat with `--offset 100`, `200`, and so on until a page returns fewer than
+100 grants).
+
+- **On:** the add-on can use operations with the next token it gets. Both a
+  Reader token issued before approval and an older Operator token issued before
+  an off/on change are refused on operations routes until the add-on fetches a
+  new token.
+- **Off:** the operations routes are closed at once, also for the token the
+  add-on has now.
+
+If Keycloak cannot be reached while turning operations on, nothing is changed
+(an add-on without operations stays closed, and one that already had them keeps
+them). While turning operations off, the operations routes are closed at once,
+and the result of the request says how to finish the role change in Keycloak.
+
+To go back to v0.49.0 or an older MEHO release, first confirm every paired
+add-on's Keycloak login holds the `read_only` role — including any pairing MEHO
+already lists as off whose previous `--off` failed in Keycloak (re-run and
+approve `meho addon set-operations <name> --off` until it succeeds, or verify
+the login's `tenant_role` mapper in Keycloak) — and wait for all previously
+issued Operator tokens to expire before downgrading. An older release does not
+know the short list: it gives an add-on login with the Operator role every
+route of that role.
 
 ## The two add-ons
 

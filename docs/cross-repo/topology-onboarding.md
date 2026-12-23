@@ -38,10 +38,7 @@ lifespan starts a background loop that sweeps **every tenant's targets**
 on a cadence. No per-tenant opt-in flag exists; a tenant's targets are
 refreshed as soon as they are registered.
 
-Tune the cadence with the `TOPOLOGY_REFRESH_INTERVAL_SECONDS` env var
-on the backplane deployment (default `3600` — one hour). Lower it for
-faster drift detection at the cost of more vendor-API discovery load;
-raise it for quieter, slower-moving inventories. Two backplane replicas
+The cadence is fixed at `3600` seconds (one hour). Two backplane replicas
 sharing one Postgres are safe: each `(tenant, target)` refresh takes a
 PG advisory lock, so they never stampede the same target, and a target
 whose connector keeps failing is put on exponential backoff (capped at

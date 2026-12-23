@@ -31,7 +31,7 @@ Tier table:
   is pinned ``credential_write`` and previews only at park time via its
   bespoke builder: the approver reads the script body and its SHA-256
   (:mod:`~meho_backplane.connectors.linux.script_preview`) and each ``env``
-  name with its value, never the argument values. A credential
+  name with its value and the argument words. A credential
   the script needs is instead passed by reference via ``secret_env``
   (``ENV_NAME -> "<vault-path>#<field>"``), resolved from Vault server-side at
   execution time (the same ``_resolve_secret`` seam the sudo password uses) and
@@ -66,16 +66,26 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import shlex
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
+import hvac.exceptions
+import requests.exceptions
+
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.vault import VaultClientError
+from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors._shared.vault_creds import (
+    DEFAULT_KV_MOUNT,
     CredentialsReadError,
+    SecretRefScopeError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretReadFailedError,
+    _is_api_path_shaped,
     check_param_secret_ref,
     strip_credential_value,
 )
@@ -93,12 +103,17 @@ from meho_backplane.connectors.linux.ops_host import (
     validate_unit_name,
 )
 from meho_backplane.connectors.linux.script_preview import (
+    ARGUMENTS_MAX_BYTES,
     SCRIPT_MAX_BYTES,
+    SCRIPT_OP_IDS,
+    argument_preview_fields,
+    arguments_have_secret_shape,
     has_secret_shape,
     script_matches_expected,
     script_preview_fields,
     script_too_large_message,
 )
+from meho_backplane.operations._preview import BLAST_RADIUS_KEY
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.redaction.command_line import is_secret_shaped_name
 
@@ -124,6 +139,7 @@ __all__ = [
     "linux_file_write",
     "linux_firewall_load",
     "linux_script_run",
+    "linux_script_run_as_root",
     "linux_service_control",
     "linux_sysctl_write",
     "register_linux_write_previews",
@@ -155,6 +171,20 @@ class LinuxWriteOwnMessageError(ConnectorOwnMessage, LinuxWriteError):
     def __init__(self, message: str, *, remediation: str | None = None) -> None:
         super().__init__(message)
         self.remediation = remediation
+
+
+#: Fixed messages when ``linux.script.run`` ends without an exit code (no
+#: host output, script text, or secret can enter these sentences).
+_SCRIPT_ENDED_BY_SIGNAL_SENTENCE: Final[str] = (
+    "linux.script.run ended by a signal before returning an exit code."
+)
+_SCRIPT_NO_EXIT_CODE_SENTENCE: Final[str] = (
+    "linux.script.run lost the SSH connection before returning an exit code."
+)
+_SCRIPT_INTERRUPTED_REMEDIATION: Final[str] = (
+    "Check the host to see whether the script is still running or made "
+    "partial changes before running it again."
+)
 
 
 class LinuxWriteSafetyError(ValueError):
@@ -223,6 +253,17 @@ _FILE_WRITE_LOCK_FILE: str = "/root/.meho-file-write.lock"
 #: Seconds ``linux.file.write`` waits for the lock of the host before it
 #: refuses the write.
 _FILE_WRITE_LOCK_WAIT_S: int = 5
+
+#: Seconds the ``validate_command`` of ``linux.file.write`` may run. Then the
+#: script stops it and puts the old content back. The write call has 60 seconds
+#: (:func:`run_remote_bash_with_sudo`): 5 for the lock, 40 for the check, 5 to
+#: stop the check and a few for the other steps, so the script prints its
+#: status line before MEHO stops waiting.
+_FILE_WRITE_CHECK_LIMIT_S: int = 40
+
+#: Seconds between the normal stop signal and the hard one, when the check of
+#: ``linux.file.write`` and the processes it started do not end in time.
+_FILE_WRITE_CHECK_STOP_WAIT_S: int = 5
 
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
@@ -373,6 +414,8 @@ _FILE_WRITE_OUTSIDE_ROOTS = "===MEHO_WRITE_OUTSIDE_ROOTS==="
 _FILE_WRITE_IS_LOCK_FILE = "===MEHO_WRITE_IS_LOCK_FILE==="
 _FILE_WRITE_KEPT_GONE = "===MEHO_WRITE_KEPT_GONE==="
 _FILE_WRITE_CONTROL_SIGN = "===MEHO_WRITE_CONTROL_SIGN==="
+_FILE_WRITE_CHECK_TIMED_OUT = "===MEHO_WRITE_CHECK_TIMED_OUT==="
+_FILE_WRITE_ROOT_MISSING = "===MEHO_WRITE_ROOT_MISSING==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -415,26 +458,66 @@ def confine_write_path(requested: str, roots: tuple[str, ...] = LINUX_WRITE_ROOT
     )
 
 
+_NO_SUDO_CREDENTIAL_MESSAGE: Final[str] = (
+    "the target's Vault secret carries no sudo_password / password; a "
+    "governed root write needs a sudo credential"
+)
+
+#: Secret-store read/availability exceptions handled uniformly by both
+#: :func:`_resolve_secret_env` (wrapped in :class:`LinuxWriteOwnMessageError`
+#: with fixed MEHO text) and :func:`_refuse_missing_sudo_credential` (fail-soft
+#: at park time; runtime still fails closed). ``load_vault_secret_data`` leaves
+#: ``hvac`` / ``requests`` read failures unwrapped, so they are listed here too.
+_STORE_READ_ERRORS: Final[tuple[type[Exception], ...]] = (
+    VaultClientError,
+    CredentialsReadError,
+    TargetSecretReadFailedError,
+    hvac.exceptions.VaultError,
+    requests.exceptions.RequestException,
+    OSError,
+)
+
+_SUDO_PRECHECK_IGNORE_ERRORS: Final[tuple[type[Exception], ...]] = (
+    TargetSecretNotFoundError,
+    TargetSecretForbiddenError,
+    VaultClientError,
+    CredentialsReadError,
+    TargetSecretReadFailedError,
+    hvac.exceptions.VaultError,
+    requests.exceptions.RequestException,
+    OSError,
+)
+
+
+def _extract_sudo_password(secret: Mapping[str, Any]) -> str | None:
+    """Return stripped ``sudo_password`` (or fallback ``password``), or ``None`` if absent/blank."""
+    for key in ("sudo_password", "password"):
+        raw = secret.get(key)
+        if raw is not None:
+            cleaned = strip_credential_value(raw)
+            if cleaned:
+                return cleaned
+    return None
+
+
 async def _resolve_sudo_password(
     connector: LinuxSshConnector, target: Any, operator: Operator | None
 ) -> str:
     """Resolve the sudo password from the target's Vault secret.
 
     Keys on a dedicated ``sudo_password`` field first, falling back to the SSH
-    ``password`` (the estate convention). Raises :class:`LinuxWriteError` when
-    neither is set -- a root write cannot legitimately proceed without a sudo
-    credential. The value is whitespace-stripped (a trailing-newline artifact
+    ``password`` (the estate convention). Raises :class:`LinuxWriteOwnMessageError`
+    when neither is set -- a root write cannot legitimately proceed without a sudo
+    credential, and MEHO's own refusal text must stay visible (never withheld as
+    vendor text). The value is whitespace-stripped (a trailing-newline artifact
     is the common storage case); the copied sudo primitive additionally rejects
     an *internal* control character before opening the connection.
     """
     secret = await connector._resolve_secret(target, operator)
-    password = secret.get("sudo_password") or secret.get("password")
-    if not password:
-        raise LinuxWriteOwnMessageError(
-            "the target's Vault secret carries no sudo_password / password; a "
-            "governed root write needs a sudo credential"
-        )
-    return strip_credential_value(password)
+    cleaned = _extract_sudo_password(secret) if isinstance(secret, Mapping) else None
+    if not cleaned:
+        raise LinuxWriteOwnMessageError(_NO_SUDO_CREDENTIAL_MESSAGE)
+    return cleaned
 
 
 def _stdout(proc: Any) -> str:
@@ -519,6 +602,11 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
             'real_of() { got="$(cd -P -- "$1" 2>/dev/null && env pwd -P 2>/dev/null && echo x)" '
             '|| return 1; got="${got%x}"; got="${got%$\'\\n\'}"; }'
         ),
+        # A path under a write root that is not there on the host: the exact name first.
+        f"for root in {q_roots}; do",
+        '  case "$path" in "${root%/}"/*) real_of "$root" ||'
+        f' {{ echo "{_FILE_WRITE_ROOT_MISSING}"; exit 4; }} ;; esac',
+        "done",
         'if ! cd -P -- "$(dirname -- "$path")" 2>/dev/null || ! real_of .; then',
         '  echo "===MEHO_WRITE_ERR:folder===" >&2; exit 4',
         "fi",
@@ -575,22 +663,47 @@ def _file_write_keep_lines(*, with_check: bool) -> list[str]:
     ]
 
 
-def _file_write_check_lines(validate_command: str) -> list[str]:
+def _file_write_check_lines(validate_command: str, check_limit_s: int) -> list[str]:
     """Script lines that run the check and act on its result.
 
     The check runs in the folder where the script started, with the real path
-    of the file as ``MEHO_FILE``. The rollback and the last step work in the
-    real folder. When one of them fails, ``say_kept`` says when the saved copy
-    is not there.
+    of the file as ``MEHO_FILE``, in a process group of its own (``set -m``).
+    When it has not ended after *check_limit_s* seconds, the script sends the
+    group a normal stop signal, and a hard one after
+    :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds, so the processes the check
+    started end too. An ended check counts as a failed check. Only bash
+    builtins and ``sleep`` do this, so no ``timeout`` tool is needed. The wait
+    is in steps of 0.2 seconds, or of 1 second where ``sleep`` takes only whole
+    seconds. The rollback and the last step work in the real folder. When one
+    of them fails, ``say_kept`` says when the saved copy is not there.
     """
     q_vb64 = shlex.quote(_b64(validate_command))
+    # Waits while $1 is true, for at most $2 tenths of a second.
+    nap = (
+        'wait_while() { n=0; while eval "$1" && [ "$n" -lt "$2" ]; do '
+        "if sleep 0.2 2>/dev/null; then n=$((n + 2)); else sleep 1; n=$((n + 10)); fi; done; }"
+    )
     return [
         'export MEHO_FILE="$real/$name"',
         f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
         f'say_kept() {{ [ -e "$keep" ] || [ -L "$keep" ] || echo "{_FILE_WRITE_KEPT_GONE}"; }}',
+        nap,
         # The validator writes to stderr, so its output never looks like a status line.
         # It does not get the lock (9<&-): a process it leaves running never holds it.
-        'if ! (cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&-; then',
+        "set -m",
+        '(cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&- &',
+        "check=$!",
+        "set +m",
+        f"wait_while 'kill -0 $check 2>/dev/null' {check_limit_s * 10}",
+        "ended=0",
+        'if kill -0 "$check" 2>/dev/null; then',
+        "  ended=1",
+        '  kill -TERM -- "-$check" 2>/dev/null',
+        f"  wait_while 'kill -0 -- -$check 2>/dev/null' {_FILE_WRITE_CHECK_STOP_WAIT_S * 10}",
+        '  kill -KILL -- "-$check" 2>/dev/null',
+        "fi",
+        'wait "$check"; checked=$?',
+        'if [ "$ended" = 1 ] || [ "$checked" != 0 ]; then',
         '  if [ -n "$keep" ]; then',
         # -T: the old file goes back to its exact name, never into a folder with that name.
         '    if ! mv -fT "$keep" "$file"; then',
@@ -606,6 +719,7 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
         f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
         "    exit 5",
         "  fi",
+        f'  if [ "$ended" = 1 ]; then echo "{_FILE_WRITE_CHECK_TIMED_OUT}"; fi',
         f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
         "  exit 3",
         "fi",
@@ -629,6 +743,7 @@ def build_file_write_script(
     backup: bool,
     validate_command: str | None,
     write_roots: tuple[str, ...] | None = None,
+    check_limit_s: int = _FILE_WRITE_CHECK_LIMIT_S,
 ) -> str:
     """Render the root-owned atomic file-write bash script.
 
@@ -681,7 +796,9 @@ def build_file_write_script(
     the real path of the written file exported as ``MEHO_FILE`` so a validator
     can reference it.
     The validator's output goes to stderr: the status lines on stdout come only
-    from the script itself.
+    from the script itself. The check may run *check_limit_s* seconds
+    (:func:`_file_write_check_lines`); a path under a write root that is not
+    there on the host is refused before any step.
     """
     roots = LINUX_WRITE_ROOTS if write_roots is None else write_roots
     q_b64 = shlex.quote(_b64(content))
@@ -723,7 +840,7 @@ def build_file_write_script(
         'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
     ]
     if validate_command is not None:
-        lines += _file_write_check_lines(validate_command)
+        lines += _file_write_check_lines(validate_command, check_limit_s)
     lines.append(f'echo "{_FILE_WRITE_OK}"')
     return "\n".join(lines) + "\n"
 
@@ -736,6 +853,10 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     (
         _FILE_WRITE_OUTSIDE_ROOTS,
         "a link in the path leads to a folder outside the write roots, so nothing was changed",
+    ),
+    (
+        _FILE_WRITE_ROOT_MISSING,
+        "the write root of the path is not there on the host, so nothing was changed",
     ),
     (
         _FILE_WRITE_IS_LOCK_FILE,
@@ -837,6 +958,15 @@ def _file_write_sentence(template: str, lines: list[str]) -> str:
     return template.format(kept=kept)
 
 
+#: The error of a write whose check did not end in time. The write is undone
+#: first, then the call raises :class:`LinuxWriteOwnMessageError` so callers
+#: and the audit log record an error rather than a successful write.
+_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE: str = (
+    f"the check did not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds, so MEHO stopped it "
+    "and undid the write: the old content is back, or a new file is removed"
+)
+
+
 #: The next step for the caller, by status line. Each one is a fixed sentence
 #: of MEHO, like the messages above.
 _FILE_WRITE_REMEDIATIONS: dict[str, str] = {
@@ -884,6 +1014,8 @@ def parse_file_write_output(
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in status:
+        if _FILE_WRITE_CHECK_TIMED_OUT in status:
+            raise LinuxWriteOwnMessageError(_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE)
         return {
             "written": False,
             "path": confined_path,
@@ -970,11 +1102,13 @@ def build_service_control_script(action: str, unit: str, *, daemon_reload: bool)
     """Render the ``systemctl <action> <unit>`` command (optional daemon-reload).
 
     *action* is a member of :data:`SERVICE_ACTIONS` (validated by the caller);
-    *unit* is charset-validated and ``shlex.quote``d.
+    *unit* is charset-validated, ``shlex.quote``d and put after ``--``, so a
+    unit such as ``--help`` is never read as an option (which would exit 0
+    and look like a done restart).
     """
     q_unit = shlex.quote(unit)
     prefix = "systemctl daemon-reload; " if daemon_reload else ""
-    return f"set -e; {prefix}systemctl {action} {q_unit}\n"
+    return f"set -e; {prefix}systemctl {action} -- {q_unit}\n"
 
 
 async def linux_service_control(
@@ -1185,27 +1319,39 @@ async def _resolve_secret_env(
             # dispatcher answers vault_credentials_read_error with only the
             # path's first segment.
             check_param_secret_ref(operator, path, param="secret_env")
+            store_err: LinuxWriteOwnMessageError | None = None
             try:
                 secret_data = await connector._resolve_secret(stub, operator)
             except TargetSecretNotFoundError as exc:
-                raise LinuxWriteError(
+                # Preserve the typed MEHO error as __cause__ for callers/tests,
+                # while severing any underlying raw secret-store exception chain.
+                exc.__cause__ = None
+                exc.__context__ = None
+                raise LinuxWriteOwnMessageError(
                     f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
                     "Vault has no secret at that path"
                 ) from exc
             except TargetSecretForbiddenError as exc:
-                raise LinuxWriteError(
+                exc.__cause__ = None
+                exc.__context__ = None
+                raise LinuxWriteOwnMessageError(
                     f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
                     "Vault refused to read that path"
                 ) from exc
-            except (VaultClientError, CredentialsReadError) as exc:
-                # The underlying errors name the target / field / secret_ref
-                # path, never a credential value; add the ENV for the operator.
-                raise LinuxWriteError(
-                    f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: {exc}"
-                ) from exc
+            except _STORE_READ_ERRORS:
+                # Fixed MEHO-authored text: never echo raw store error text or
+                # Vault URL. Raised outside the except block so neither __cause__
+                # nor __context__ retains raw store text for log_store_error.
+                store_err = LinuxWriteOwnMessageError(
+                    f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
+                    "MEHO could not read the secret from the secret store"
+                )
+            if store_err is not None:
+                raise store_err
+            assert secret_data is not None
             cache[path] = secret_data
         if not isinstance(secret_data, dict) or field not in secret_data:
-            raise LinuxWriteError(
+            raise LinuxWriteOwnMessageError(
                 f"secret_env[{name!r}] vault path {path!r} has no field {field!r}"
             )
         value = strip_credential_value(secret_data[field])
@@ -1268,17 +1414,101 @@ def build_script_run_wrapper(
     return "\n".join(lines) + "\n"
 
 
+#: What ``linux.script.run`` puts in its output in place of a ``secret_env``
+#: value that the script printed.
+SECRET_ENV_HIDDEN: Final[str] = "[REDACTED:secret_env]"
+
+
+def hide_secret_env_values(text: str, values: Iterable[str]) -> str:
+    """Return *text* with each of the ``secret_env`` *values* replaced.
+
+    A value with line breaks is hidden whole and line by line, so a key
+    printed one line at a time is hidden too. Longer values go first, so a
+    value that holds a shorter one is hidden whole. All values are replaced
+    in one pass, so a value that is part of the replacement text never
+    changes a replacement made before. An empty or blank value or line is
+    skipped. A value the script changed (for example, as base64) stays.
+    """
+    parts: set[str] = set()
+    for value in values:
+        parts.add(value)
+        parts.update(line.rstrip("\r") for line in value.splitlines())
+    ordered = sorted((p for p in parts if p.strip()), key=len, reverse=True)
+    if not ordered:
+        return text
+    pattern = re.compile("|".join(re.escape(p) for p in ordered))
+    return pattern.sub(lambda _match: SECRET_ENV_HIDDEN, text)
+
+
+def _script_run_output(proc: Any, secrets: Iterable[str]) -> tuple[list[str], str]:
+    """Return the stdout lines and the capped stderr of a run, secrets hidden.
+
+    A script can print a ``secret_env`` value. Each one is hidden here,
+    before the result goes to the caller and to the audit row. Stderr is cut
+    to its cap after this, so a value at the cap is never cut in two first.
+    Output that is not text is refused: an empty answer would look like a
+    clean run.
+    """
+    raw_stdout = getattr(proc, "stdout", None)
+    raw_stderr = getattr(proc, "stderr", None)
+    if not isinstance(raw_stdout, str) or not isinstance(raw_stderr, str):
+        raise LinuxWriteOwnMessageError(
+            "the host's answer to the script run is not text, so the result is unknown"
+        )
+    secrets = list(secrets)
+    stdout_lines = hide_secret_env_values(raw_stdout, secrets).splitlines()
+    return stdout_lines, hide_secret_env_values(raw_stderr, secrets)[:_STDERR_CAP]
+
+
 async def linux_script_run(
     connector: LinuxSshConnector,
     target: Target,
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``linux.script.run`` (approved-resume path only).
+    """Handler for ``linux.script.run``: the script runs as the SSH login, never as root.
+
+    Running as root is its own operation, ``linux.script.run_as_root``
+    (:func:`linux_script_run_as_root`), so its level and the grants for it
+    never depend on a parameter. A request that waited from before the split
+    with ``use_sudo`` set is refused, so a root run the approver saw never
+    goes ahead as a plain run.
+    """
+    if params.get("use_sudo"):
+        raise LinuxWriteSafetyError(_USE_SUDO_MOVED)
+    return await _run_script(connector, target, params, operator, as_root=False)
+
+
+async def linux_script_run_as_root(
+    connector: LinuxSshConnector,
+    target: Target,
+    params: dict[str, Any],
+    operator: Operator | None = None,
+) -> dict[str, Any]:
+    """Handler for ``linux.script.run_as_root``: the script runs as root through ``sudo``."""
+    return await _run_script(connector, target, params, operator, as_root=True)
+
+
+#: Why a ``use_sudo`` parameter is refused: the choice is now the operation.
+_USE_SUDO_MOVED: Final[str] = (
+    "use_sudo is no longer a parameter. Call linux.script.run to run the script "
+    "as the SSH login, or linux.script.run_as_root to run it as root."
+)
+
+
+async def _run_script(
+    connector: LinuxSshConnector,
+    target: Target,
+    params: dict[str, Any],
+    operator: Operator | None,
+    *,
+    as_root: bool,
+) -> dict[str, Any]:
+    """Run a script for ``linux.script.run`` or ``linux.script.run_as_root`` (approved resume only).
 
     Uploads the operator-declared ``script`` to a ``umask 077`` temp file and
-    runs it under ``interpreter`` (default ``/bin/bash``), optionally under
-    sudo, with the declared ``arguments`` / ``working_directory`` / ``env`` /
+    runs it under ``interpreter`` (default ``/bin/bash``), under sudo when
+    *as_root*, with the declared ``arguments`` / ``working_directory`` / ``env`` /
     ``timeout_seconds``. Returns ``{stdout, stderr, exit_code, ...}`` where
     ``stdout`` is a list of lines that spills to a ``result_query`` handle when
     large. The intentional arbitrary-code surface -- a typed verb governed by
@@ -1289,7 +1519,9 @@ async def linux_script_run(
     -- under the dispatching operator, and injected as an env var alongside
     ``env``. Only the mapping (never a resolved value) is persisted on the
     approval row / audit params, so a script can receive a credential without a
-    bare secret ever landing on the durable park.
+    bare secret ever landing on the durable park. A resolved value the script
+    prints is hidden in ``stdout`` and ``stderr`` (:func:`hide_secret_env_values`),
+    so it reaches neither the caller nor the audit row.
     """
     script = params["script"]
     if not isinstance(script, str):
@@ -1302,13 +1534,14 @@ async def linux_script_run(
     arguments = params.get("arguments")
     if arguments is not None and not isinstance(arguments, str):
         raise LinuxWriteSafetyError("arguments, when set, must be a string")
+    if arguments is not None and "\x00" in arguments:
+        raise LinuxWriteSafetyError(_nul_byte_message("arguments"))
     working_directory = params.get("working_directory")
     if working_directory is not None:
         working_directory = _validate_abspath(working_directory, "working_directory")
     env = _validate_env(params.get("env"))
     secret_env_refs = _validate_secret_env(params.get("secret_env"), env_names=set(env))
     timeout = _bounded_timeout(params.get("timeout_seconds"))
-    use_sudo = bool(params.get("use_sudo", False))
 
     # Resolve secret_env at EXECUTION time only. This handler runs on the
     # ``_approved=True`` resume path (or a non-parking dispatch), never at park
@@ -1330,7 +1563,7 @@ async def linux_script_run(
         env=combined_env,
     )
 
-    if use_sudo:
+    if as_root:
         sudo_password = await _resolve_sudo_password(connector, target, operator)
         proc = await run_remote_bash_with_sudo(
             connector,
@@ -1353,14 +1586,30 @@ async def linux_script_run(
             stdin=wrapper,
         )
 
-    stdout_lines = _stdout(proc).splitlines()
+    exit_code = getattr(proc, "exit_status", None)
+    exit_signal = getattr(proc, "exit_signal", None)
+    ended_by_signal = bool(exit_signal) and (
+        isinstance(exit_signal, str) or (isinstance(exit_signal, tuple) and bool(exit_signal[0]))
+    )
+    if (
+        ended_by_signal
+        or not isinstance(exit_code, int)
+        or isinstance(exit_code, bool)
+        or exit_code < 0
+    ):
+        raise LinuxWriteOwnMessageError(
+            _SCRIPT_ENDED_BY_SIGNAL_SENTENCE if ended_by_signal else _SCRIPT_NO_EXIT_CODE_SENTENCE,
+            remediation=_SCRIPT_INTERRUPTED_REMEDIATION,
+        ) from ConnectionError("SSH channel ended without an exit status")
+
+    stdout_lines, stderr = _script_run_output(proc, resolved_secret_env.values())
     return {
         "stdout": stdout_lines,
         "total": len(stdout_lines),
-        "stderr": _stderr(proc),
-        "exit_code": getattr(proc, "exit_status", None),
+        "stderr": stderr,
+        "exit_code": exit_code,
         "interpreter": interpreter,
-        "used_sudo": use_sudo,
+        "used_sudo": as_root,
     }
 
 
@@ -1567,7 +1816,32 @@ async def _linux_file_write_preview(ctx: PreviewContext) -> dict[str, Any] | Non
 
 
 async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | None:
-    """Preview builder for ``linux.script.run`` -- the script and the ``env`` values.
+    """Preview builder for ``linux.script.run``: :func:`_script_preview` with ``use_sudo`` false."""
+    return await _script_preview(ctx, as_root=False)
+
+
+async def _linux_script_run_as_root_preview(ctx: PreviewContext) -> dict[str, Any] | None:
+    """Preview builder for ``linux.script.run_as_root``: the script preview and its blast radius.
+
+    ``linux.script.run_as_root`` is ``destructive``, and MEHO refuses a
+    ``destructive`` call whose card has no ``blast_radius`` block. A script
+    run as root can change or delete anything on the host, so the block
+    names the whole host as the object, lists no child objects, and says
+    the change is ``permanent``: MEHO cannot undo it.
+    """
+    preview = await _script_preview(ctx, as_root=True)
+    if preview is None:
+        return None
+    preview[BLAST_RADIUS_KEY] = {
+        "object": {"target": preview["target"], "runs_as": "root"},
+        "children": [],
+        "irreversibility": "permanent",
+    }
+    return preview
+
+
+async def _script_preview(ctx: PreviewContext, *, as_root: bool) -> dict[str, Any] | None:
+    """The preview of a script run -- the script and the ``env`` values.
 
     ``linux.script.run`` classifies ``credential_write`` (its ``arguments`` /
     ``env`` may carry secrets). ``preview_operation`` returns
@@ -1577,14 +1851,16 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     The script body is the change the approver decides on, so the preview
     shows it with its SHA-256 and the optional check against a reviewed copy
     (:func:`~meho_backplane.connectors.linux.script_preview.script_preview_fields`).
-    Next to it: the target, the interpreter, the argument byte size, the
-    env-var names, each ``env`` name with its value (``env``, sorted by name,
+    Next to it: the target, the interpreter, the arguments as the words the
+    interpreter gets, each quoted for the shell
+    (:func:`~meho_backplane.connectors.linux.script_preview.argument_preview_fields`),
+    the env-var names, each ``env`` name with its value (``env``, sorted by name,
     each value as the handler exports it) and the line :data:`ENV_NOTE`, the
     ``secret_env`` reference mapping (non-secret ``ENV -> path#field`` Vault
-    pointers), the working directory, the sudo intent, and the timeout --
-    never the argument values. An ``env`` value can change which code the
-    script runs (``TAR_OPTIONS``, ``GIT_SSH_COMMAND``), so the approver reads
-    every one; the params hash binds them to the approved run.
+    pointers), the working directory, the sudo intent, and the timeout. An
+    ``env`` value can change which code the script runs (``TAR_OPTIONS``,
+    ``GIT_SSH_COMMAND``), so the approver reads every one; the params hash
+    binds them to the approved run.
     Declines (``None``) on malformed params.
     """
     script = ctx.params.get("script")
@@ -1595,11 +1871,11 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
         "target": _target_label(ctx.target),
         "interpreter": interpreter,
         **await asyncio.to_thread(script_preview_fields, ctx.params),
-        "use_sudo": bool(ctx.params.get("use_sudo", False)),
+        "use_sudo": as_root,
     }
     arguments = ctx.params.get("arguments")
     if isinstance(arguments, str) and arguments:
-        preview["argument_bytes"] = len(arguments.encode("utf-8"))
+        preview.update(await asyncio.to_thread(argument_preview_fields, arguments))
     env = ctx.params.get("env")
     if isinstance(env, dict) and env:
         preview["env_var_names"] = sorted(str(name) for name in env)
@@ -1638,12 +1914,17 @@ _SEND_IN_SECRET_ENV: Final[str] = (
 
 
 def _refuse_nul_byte(params: dict[str, Any]) -> str | None:
-    """Refuse an ``env`` value or a ``secret_env`` reference with a NUL byte.
+    """Refuse ``arguments``, an ``env`` value or a ``secret_env`` reference with a NUL byte.
 
-    A value passed to a script cannot hold a NUL byte: bash would cut it.
-    A ``secret_env`` value is read from Vault only when the approved run
-    starts, so :func:`_resolve_secret_env` checks it then.
+    A value passed to a script cannot hold a NUL byte: bash would drop it,
+    so the script would get other words than the approver read
+    (``--pass\\x00word`` runs as ``--password``). A ``secret_env`` value is
+    read from Vault only when the approved run starts, so
+    :func:`_resolve_secret_env` checks it then.
     """
+    arguments = params.get("arguments")
+    if isinstance(arguments, str) and "\x00" in arguments:
+        return _nul_byte_message("arguments")
     for key in ("env", "secret_env"):
         mapping = params.get(key)
         if not isinstance(mapping, dict):
@@ -1654,9 +1935,138 @@ def _refuse_nul_byte(params: dict[str, Any]) -> str | None:
     return None
 
 
+async def _refuse_unreadable_secret_env(ctx: PreviewContext) -> str | None:
+    """Refuse ``secret_env`` entries that MEHO's Vault policy cannot read, before approval.
+
+    Checks local scope rules (:func:`check_param_secret_ref`) and KV-v2 path shape
+    first, then issues a single batched ``sys/capabilities-self`` read capability
+    probe (never reading any secret value). When Vault answers ``will_be_denied``
+    for a path, the call is refused immediately naming the ``secret_env`` key and
+    reference so no human spends an approval on a doomed run. Fails soft when
+    Vault cannot be reached at park time; runtime resolution still fails closed.
+    """
+    raw_secret_env = ctx.params.get("secret_env")
+    if not isinstance(raw_secret_env, dict) or not raw_secret_env:
+        return None
+    raw_env = ctx.params.get("env")
+    env_names = {str(k) for k in raw_env} if isinstance(raw_env, dict) else set()
+    try:
+        refs = _validate_secret_env(raw_secret_env, env_names=env_names)
+    except LinuxWriteSafetyError as exc:
+        return str(exc)
+
+    from meho_backplane.connectors.vault.ops import vault_capabilities_preflight
+    from meho_backplane.settings import get_settings
+
+    default_backend = get_settings().credential_backend
+    op_id = ctx.descriptor.op_id
+    auth_path_to_ref: dict[str, tuple[str, str, str]] = {}
+    for name, (path, field) in refs.items():
+        try:
+            check_param_secret_ref(ctx.operator, path, param="secret_env")
+        except SecretRefScopeError:
+            return (
+                f"secret_env[{name!r}] ({path}#{field}) is outside the allowed secret scope "
+                f"for this tenant. Move the secret into an allowed path before calling {op_id}."
+            )
+        effective_backend, store_path = split_credential_ref(path, default_backend=default_backend)
+        if effective_backend != "vault":
+            continue
+        if _is_api_path_shaped(store_path):
+            return (
+                f"secret_env[{name!r}] ({path}#{field}) uses a Vault KV-v2 API path "
+                f"(with '/data/'). Pass the plain secret path without 'secret/data/' before "
+                f"calling {op_id}."
+            )
+        auth_path = f"{DEFAULT_KV_MOUNT}/data/{store_path.lstrip('/')}"
+        auth_path_to_ref.setdefault(auth_path, (name, path, field))
+
+    if not auth_path_to_ref or ctx.operator is None:
+        return None
+    checks = [(auth_path, frozenset({"read"})) for auth_path in auth_path_to_ref]
+    preflight = await vault_capabilities_preflight(
+        ctx.operator, op_id, checks, target=None, report_probe_failure=False
+    )
+    if not isinstance(preflight, dict) or preflight.get("will_be_denied") is not True:
+        return None
+    denied_auth_path = str(preflight.get("path") or next(iter(auth_path_to_ref)))
+    name, path, field = auth_path_to_ref.get(
+        denied_auth_path, next(iter(auth_path_to_ref.values()))
+    )
+    if is_agent_caller(ctx.operator):
+        return (
+            f"secret_env[{name!r}] ({path}#{field}) cannot be read by Vault policy: "
+            f"MEHO lacks read permission on that path. Ask an operator to grant read access "
+            f"or move the secret to an allowed path before calling {op_id}."
+        )
+    return (
+        f"secret_env[{name!r}] ({path}#{field}) cannot be read by Vault policy: "
+        f"MEHO's Vault token lacks 'read' on '{denied_auth_path}'. Move the secret under "
+        f"an allowed path or grant read access before calling {op_id}."
+    )
+
+
+async def _refuse_missing_sudo_credential(ctx: PreviewContext) -> str | None:
+    """Refuse a root Linux write before approval when the target secret has no sudo password.
+
+    Inspects only whether ``sudo_password`` or ``password`` is non-empty in the
+    target's secret (never logging, storing, or returning any secret value).
+    Fails soft when the secret store cannot be reached at park time so offline
+    tests and transient store blips do not mask store outages as missing fields;
+    runtime execution still fails closed with :data:`_NO_SUDO_CREDENTIAL_MESSAGE`.
+    """
+    target = ctx.target
+    connector = ctx.connector_instance
+    if target is None or connector is None:
+        return None
+    if not (getattr(target, "secret_ref", None) or "").strip():
+        return None
+    resolve_secret = getattr(connector, "_resolve_secret", None)
+    if not callable(resolve_secret):
+        return None
+    try:
+        secret = await resolve_secret(target, ctx.operator)
+    except _SUDO_PRECHECK_IGNORE_ERRORS:
+        return None
+    if isinstance(secret, Mapping) and _extract_sudo_password(secret) is None:
+        return _NO_SUDO_CREDENTIAL_MESSAGE
+    return None
+
+
 async def _refuse_before_wait(ctx: PreviewContext) -> str | None:
     """The check of ``linux.script.run`` before the call waits for approval."""
-    return _refuse_nul_byte(ctx.params) or await _refuse_secret_in_env(ctx)
+    reason = (
+        _refuse_nul_byte(ctx.params)
+        or await _refuse_secret_in_env(ctx)
+        or await _refuse_secret_in_arguments(ctx)
+        or await _refuse_unreadable_secret_env(ctx)
+    )
+    if reason is not None:
+        return reason
+    descriptor = getattr(ctx, "descriptor", None)
+    if descriptor is not None and getattr(descriptor, "op_id", None) == "linux.script.run_as_root":
+        return await _refuse_missing_sudo_credential(ctx)
+    return None
+
+
+async def _refuse_secret_in_arguments(ctx: PreviewContext) -> str | None:
+    """Refuse a ``linux.script.run`` call with a secret in ``arguments``, before it waits.
+
+    The approval card shows every argument word, so a secret must not be
+    there. The rules are the ones of the script text (a secret flag value,
+    a password in a URL, a token with a known shape). The answer never
+    repeats the value.
+    """
+    arguments = ctx.params.get("arguments")
+    if isinstance(arguments, str) and await asyncio.to_thread(
+        arguments_have_secret_shape, arguments
+    ):
+        return (
+            "The arguments hold a value that looks like a secret. Send it in "
+            "secret_env, as a Vault path and field, and read it in the script: "
+            "the approver sees every argument."
+        )
+    return None
 
 
 async def _refuse_secret_in_env(ctx: PreviewContext) -> str | None:
@@ -1685,7 +2095,7 @@ def _person_only_keys_shown_to_agents() -> bool:
 
 
 def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
-    """Params check of ``linux.script.run``: refuse a script over the size limit.
+    """Params check of both script runs: refuse a script or arguments over the size limit.
 
     A script that is not valid UTF-8 (it holds a lone surrogate) is refused
     too, with a plain sentence, since it has no size in bytes and cannot run.
@@ -1695,11 +2105,14 @@ def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
     When ``maxLength`` fails too, this plain sentence replaces its error
     (``params_errors``).
     """
+    from meho_backplane.operations._validate import params_problem
+
+    arguments_problem = _check_arguments_size(params.get("arguments"))
+    if arguments_problem is not None:
+        return arguments_problem
     script = params.get("script")
     if not isinstance(script, str):
         return None
-    from meho_backplane.operations._validate import params_problem
-
     try:
         size = len(script.encode("utf-8"))
     except UnicodeEncodeError:
@@ -1715,6 +2128,35 @@ def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
         "script",
         f"a script of at most {SCRIPT_MAX_BYTES:,} bytes",
         script_too_large_message(size),
+    )
+
+
+def _check_arguments_size(arguments: Any) -> dict[str, Any] | None:
+    """Refuse ``arguments`` that are not valid UTF-8 or over :data:`ARGUMENTS_MAX_BYTES`.
+
+    The approval card shows every argument word, so the arguments must fit
+    on one page and have a UTF-8 form.
+    """
+    if not isinstance(arguments, str):
+        return None
+    from meho_backplane.operations._validate import params_problem
+
+    try:
+        size = len(arguments.encode("utf-8"))
+    except UnicodeEncodeError:
+        return params_problem(
+            "arguments",
+            "arguments that are valid UTF-8 text",
+            "The arguments are not valid UTF-8 text. Send them as UTF-8 text.",
+        )
+    if size <= ARGUMENTS_MAX_BYTES:
+        return None
+    return params_problem(
+        "arguments",
+        f"arguments of at most {ARGUMENTS_MAX_BYTES:,} bytes",
+        f"The arguments are {size:,} bytes. MEHO accepts at most "
+        f"{ARGUMENTS_MAX_BYTES:,} bytes, so the approver can read every word. "
+        "Put long input in the script or in a file on the host.",
     )
 
 
@@ -1738,11 +2180,25 @@ def register_linux_write_previews() -> None:
 
     register_preview_builder("linux.file.write", _linux_file_write_preview)
     register_preview_builder("linux.script.run", _linux_script_run_preview)
-    register_params_check("linux.script.run", _check_script_size)
-    register_park_check("linux.script.run", _refuse_before_wait)
-    register_person_only_preview_keys(
-        "linux.script.run", _person_only_keys_shown_to_agents, _PERSON_ONLY_SCRIPT_RUN_KEYS
+    register_preview_builder(
+        "linux.script.run_as_root", _linux_script_run_as_root_preview, blast_radius=True
     )
+    for _root_op in (
+        "linux.file.write",
+        "linux.service.control",
+        "linux.sysctl.write",
+        "linux.firewall.load",
+        "linux.firewall.confirm",
+        "linux.power.reboot",
+        "linux.packages.upgrade",
+    ):
+        register_park_check(_root_op, _refuse_missing_sudo_credential)
+    for op_id in SCRIPT_OP_IDS:
+        register_params_check(op_id, _check_script_size)
+        register_park_check(op_id, _refuse_before_wait)
+        register_person_only_preview_keys(
+            op_id, _person_only_keys_shown_to_agents, _PERSON_ONLY_SCRIPT_RUN_KEYS
+        )
 
 
 # ===========================================================================
@@ -1760,12 +2216,16 @@ _FILE_WRITE_OP = LinuxOp(
         "a path outside every root, or one using traversal, is rejected before "
         "any SSH command runs. A path that is a link, a folder or another thing "
         "that is not a regular file is refused, and nothing changes. One "
-        "linux.file.write runs per host at a time: a second one is refused while "
-        "one runs, and nothing changes. Flow: back up the existing file (unless "
+        "linux.file.write runs per host at a time: a second one waits up to 5 "
+        "seconds for the lock and is refused if the lock is still held then, and "
+        "nothing changes. Flow: back up the existing file (unless "
         "backup=false), write the new content atomically (umask 077, temp + "
         "rename) as root, then -- if validate_command is set -- run it and put "
         "the old content back when it fails, also with backup=false, so a bad "
         "config never stays live. "
+        f"A validate_command that does not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds "
+        "is stopped with the processes it started, the write is undone, and the call "
+        "ends in an error. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "
@@ -1776,9 +2236,9 @@ _FILE_WRITE_OP = LinuxOp(
         "rollback. A backup that cannot be made before the write is an error "
         "and the file is not changed. When the saved copy cannot be put in its "
         "place after a passed check, the new content stays and the call is an "
-        "error that says where the old content is. "
-        "When validate fails and the old content cannot be put back, the call "
-        "is an error that says where the old content is. The content is never "
+        "error. When validate fails and the old content cannot be put back, the "
+        "call is an error. Such an error names the saved copy of the old content "
+        "if it is still there, and says so when it is gone. The content is never "
         "echoed."
     ),
     parameter_schema={
@@ -1944,11 +2404,11 @@ _SERVICE_CONTROL_OP = LinuxOp(
 _SCRIPT_RUN_OP = LinuxOp(
     op_id="linux.script.run",
     handler_attr="script_run",
-    summary="Upload and run an operator-declared script under an interpreter (optionally sudo).",
+    summary="Upload and run an operator-declared script as the SSH login (never as root).",
     description=(
         "Uploads an operator-declared script to a umask 077 temp path and runs "
-        "it under interpreter (default /bin/bash), optionally under sudo, with "
-        "an argument string, working directory, env map, and a wall-clock "
+        "it under interpreter (default /bin/bash) as the SSH login, never as "
+        "root, with an argument string, working directory, env map, and a wall-clock "
         "timeout; the temp file is removed afterwards. A credential the script "
         "needs is passed by reference via secret_env (ENV_NAME -> "
         "'<vault-path>#<field>'), resolved server-side from Vault at run time "
@@ -1956,8 +2416,9 @@ _SCRIPT_RUN_OP = LinuxOp(
         "approval row, in audit params, or the result. This is the intentional "
         "arbitrary-code surface -- a typed verb governed by approval, NOT an "
         "interactive shell. safety_level=dangerous, requires_approval=true: it "
-        "parks for a human. Returns {stdout, stderr, exit_code, ...}; stdout is "
-        "a line list that spills to a result handle when large."
+        "parks for a human. To run the script as root, call "
+        "linux.script.run_as_root. Returns {stdout, stderr, exit_code, ...}; "
+        "stdout is a line list that spills to a result handle when large."
     ),
     parameter_schema={
         "type": "object",
@@ -2016,6 +2477,9 @@ _SCRIPT_RUN_OP = LinuxOp(
                 ),
             },
             "secret_env": {
+                # The caller names the secret MEHO reads, so a call that sets
+                # it waits for a person (meho_backplane.operations.secret_ref).
+                "x-meho-secret-ref": True,
                 "type": "object",
                 # Checked by the dispatcher before the call waits for approval,
                 # so a bad name or too many entries fail at once (#3554).
@@ -2045,13 +2509,15 @@ _SCRIPT_RUN_OP = LinuxOp(
                 "maximum": _MAX_TIMEOUT_S,
                 "description": "Wall-clock timeout (default 120).",
             },
-            "use_sudo": {
-                "type": "boolean",
-                "description": "Run the script as root via sudo (default false).",
-            },
         },
         "required": ["script"],
         "additionalProperties": False,
+        "examples": [
+            {
+                "script": "#!/bin/bash\nset -eu\ndf -h /\n",
+                "timeout_seconds": 60,
+            }
+        ],
     },
     response_schema={
         "type": "object",
@@ -2075,7 +2541,8 @@ _SCRIPT_RUN_OP = LinuxOp(
     llm_instructions={
         "when_to_use": (
             "Call to run an operator-declared remediation script on a Linux host "
-            "-- re-run the aborted first-boot script, apply a multi-step fix. "
+            "as the SSH login -- re-run the aborted first-boot script, apply a "
+            "multi-step fix. For root, call linux.script.run_as_root. "
             "Approval-gated arbitrary code: it parks for a human. NEVER put bare "
             "secrets in arguments/env -- they are stored verbatim for the approval "
             "re-dispatch. When the script needs a credential, pass it via "
@@ -2096,7 +2563,6 @@ _SCRIPT_RUN_OP = LinuxOp(
                 "Optional; ENV_NAME -> '<vault-path>#<field>' resolved from Vault "
                 "at run time (never persisted). Use for credentials."
             ),
-            "use_sudo": "Optional; run as root.",
         },
         "output_shape": (
             "{stdout, total, stderr, exit_code, interpreter, used_sudo}. stdout "
@@ -2116,6 +2582,49 @@ _SCRIPT_RUN_OP = LinuxOp(
     interrupts_service=True,
     credential="write",
     caller_address=False,
+)
+
+
+# The same script run as root through sudo, as its own operation, so its
+# level, a grant and a run approval never depend on a parameter (#3551). It
+# has the same nine facts; "cannot be undone" makes it destructive, and its
+# card names the whole host as the object of the run.
+_SCRIPT_RUN_AS_ROOT_OP = replace(
+    _SCRIPT_RUN_OP,
+    op_id="linux.script.run_as_root",
+    handler_attr="script_run_as_root",
+    summary="Upload and run an operator-declared script as root through sudo.",
+    description=(
+        "Runs a script like linux.script.run, with the same parameters, but as "
+        "root through sudo; the sudo password comes from the target's Vault "
+        "secret. safety_level=destructive: a person approves each call, and no "
+        "standing grant or run approval covers it. Returns {stdout, stderr, "
+        "exit_code, ...}."
+    ),
+    safety_level="destructive",
+    llm_instructions={
+        **{
+            key: value
+            for key, value in (_SCRIPT_RUN_OP.llm_instructions or {}).items()
+            if key != "when_to_use"
+        },
+        "when_to_call": (
+            "Call only when the script must run as root (a package install, a "
+            "system file, a service unit). Otherwise call linux.script.run. A "
+            "person approves each call. NEVER put bare secrets in arguments/env; "
+            "pass credentials via secret_env. " + SSH_TRANSPORT_NOTE
+        ),
+        "preconditions": (
+            "The SSH login may run sudo, and the target's Vault secret holds its "
+            "password. First call preview_operation with the same params and pass "
+            "its preview_hash to call_operation; the approval card names the whole "
+            "host as what the script can change."
+        ),
+        "next_step": (
+            "Read exit_code and stderr. When stdout spilled to a result handle, "
+            "page it with result_query."
+        ),
+    },
 )
 
 
@@ -2294,6 +2803,7 @@ WRITE_OPS: tuple[LinuxOp, ...] = (
     _FILE_WRITE_OP,
     _SERVICE_CONTROL_OP,
     _SCRIPT_RUN_OP,
+    _SCRIPT_RUN_AS_ROOT_OP,
     _SYSCTL_WRITE_OP,
     _FIREWALL_LOAD_OP,
 )

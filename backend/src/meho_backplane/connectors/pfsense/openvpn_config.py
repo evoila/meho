@@ -101,8 +101,11 @@ class CscEntry:
 
     __slots__ = (
         "common_name",
+        "custom_options",
         "description",
         "disabled",
+        "dns_servers",
+        "push_reset",
         "routes",
         "server_list",
         "tunnel_interface",
@@ -118,8 +121,15 @@ class CscEntry:
         routes: list[str],
         description: str,
         disabled: bool,
+        dns_servers: list[str] | None = None,
+        push_reset: bool = False,
+        custom_options: str = "",
     ) -> None:
         self.common_name = common_name
+        self.dns_servers = dns_servers or []
+        self.push_reset = push_reset
+        #: As stored, not trimmed: the stale check hashes it the way PHP trims.
+        self.custom_options = custom_options
         self.server_list = server_list
         self.tunnel_raw = tunnel_raw
         self.routes = routes
@@ -174,6 +184,12 @@ def parse_openvpn_servers(xml_text: str) -> list[OpenVpnServer]:
     return servers
 
 
+def _php_truthy_tag(item: Any, tag: str) -> bool:
+    """True when *tag* holds a PHP-truthy string (non-empty and not exact ``'0'``)."""
+    raw = _xml_text(item, tag) or ""
+    return bool(raw) and raw != "0"
+
+
 def parse_csc_entries(xml_text: str) -> list[CscEntry]:
     """Return every ``<openvpn><openvpn-csc>`` of *xml_text*."""
     root = _parse_config_root(xml_text)
@@ -188,6 +204,13 @@ def parse_csc_entries(xml_text: str) -> list[CscEntry]:
             routes=_split_csv(_xml_text(item, "local_network")),
             description=(_xml_text(item, "description") or "").strip(),
             disabled=item.find("disable") is not None,
+            dns_servers=[
+                value
+                for n in range(1, 5)
+                if (value := (_xml_text(item, f"dns_server{n}") or "").strip(" \t\n\r\0\x0b"))
+            ],
+            push_reset=_php_truthy_tag(item, "push_reset"),
+            custom_options=_xml_text(item, "custom_options") or "",
         )
         for item in section.findall("openvpn-csc")
     ]

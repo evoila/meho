@@ -6,7 +6,10 @@
 ``tests/snapshots/approval_table.json`` lists, for every operation that the
 typed connectors of this repository register: the operation id, the
 connector id, the op class, the risk level (``safety_level``), whether the
-call needs approval, and why no grant can cover it (the kind, or ``null``).
+call needs approval, every reason why no grant can cover it
+(``never_covered``: a sorted list of kinds, empty when a grant can), and
+whether a run approval never covers it because it runs a command as root
+on the host (``root_shell``).
 Each row also shows ten facts the operation declares in its code:
 ``effect``, ``deletes``, ``credential``, ``changes_rights``,
 ``caller_address``, ``hard_to_undo``, ``cannot_be_undone``,
@@ -32,6 +35,9 @@ or ``refuse``. ``rule`` names the rule that gave each answer (``model:*``,
 or ``gate:*`` for a refusal in front of the model). Both come from the
 policy gate itself (``gate_decision`` in ``operations/_validate.py``), the
 function a real call asks.
+``agent_preview`` gives whether an agent gets a preview (``_is_previewable``
+in ``operations/_request_preview.py``) with ``PREVIEW_TYPED_WRITES`` off
+(``preview_typed_writes_off``) and on (``preview_typed_writes_on``).
 ``tests/cross/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
@@ -48,6 +54,7 @@ operation made from an API file at run time.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import asdict
 from typing import Any
@@ -59,19 +66,30 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.delete_names import STANDING_GRANT_DELETE_PATTERNS
+from meho_backplane.op_classes import is_root_shell
 from meho_backplane.operations._preview import has_blast_radius_preview
+from meho_backplane.operations._request_preview import _is_previewable
 from meho_backplane.operations._validate import gate_decision
 from meho_backplane.operations.attribute_rules import facts_of, lowest_level
+from meho_backplane.operations.card_reads import one_request
 from meho_backplane.operations.decide_call import CallFacts, PolicyDocuments
 from meho_backplane.operations.governed_subops import governed_subops_for
 from meho_backplane.operations.role_floors import has_requester_check, role_floor_for
-from meho_backplane.operations.service_grants import never_covered_reason
+from meho_backplane.operations.service_grants import (
+    always_wait_grant_reason,
+    caller_address_grant_reason,
+    delete_grant_reason,
+    descriptor_credential_reason,
+    per_call_approval_grant_reason,
+)
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.policy.level import LevelInForce, Step, level_in_force
 from meho_backplane.policy.model import CallerColumn
 from meho_backplane.policy.service import builtin_install_document
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.policy.store import connector_id_of
+from meho_backplane.settings import get_settings
 
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
@@ -95,9 +113,22 @@ async def register_all_descriptors() -> list[EndpointDescriptor]:
     return rows
 
 
-def _never_kind(descriptor: EndpointDescriptor) -> str | None:
-    never = never_covered_reason(descriptor)
-    return never[0] if never else None
+def never_kinds(descriptor: EndpointDescriptor) -> list[str]:
+    """Every kind of reason why no grant covers *descriptor*, sorted.
+
+    ``never_covered_reason`` (``operations/service_grants.py``) stops at the
+    first of its five checks. The table asks each check itself, with the same
+    arguments, so a second kind shows up too.
+    """
+    op_id = descriptor.op_id
+    checks = {
+        "credential": descriptor_credential_reason(descriptor),
+        "per_call_approval": per_call_approval_grant_reason(op_id, descriptor),
+        "caller_address": caller_address_grant_reason(descriptor),
+        "always_wait": always_wait_grant_reason(descriptor),
+        "delete_shaped": delete_grant_reason(op_id, STANDING_GRANT_DELETE_PATTERNS, descriptor),
+    }
+    return sorted(kind for kind, reason in checks.items() if reason is not None)
 
 
 type _ByKey = dict[tuple[str, str], EndpointDescriptor]
@@ -232,28 +263,67 @@ async def _answers(descriptor: EndpointDescriptor) -> dict[str, dict[str, str]]:
 
 
 async def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
-    """One row for each built-in descriptor, sorted by operation id, then connector id."""
+    """One row for each built-in descriptor, sorted by operation id, then connector id.
+
+    The table is one request: the gate works out each level once per kind of caller.
+    """
+    with one_request():
+        return await _build_rows(descriptors)
+
+
+def _agent_previews(
+    descriptors: list[EndpointDescriptor],
+) -> dict[tuple[str, str], dict[str, bool]]:
+    """Whether an agent gets a preview for each built-in op with ``PREVIEW_TYPED_WRITES`` off/on."""
+    previous = os.environ.get("PREVIEW_TYPED_WRITES")
+    result: dict[tuple[str, str], dict[str, bool]] = {}
+    try:
+        os.environ["PREVIEW_TYPED_WRITES"] = "false"
+        get_settings.cache_clear()
+        off_by_key = {(connector_id_of(d), d.op_id): bool(_is_previewable(d)) for d in descriptors}
+        os.environ["PREVIEW_TYPED_WRITES"] = "true"
+        get_settings.cache_clear()
+        on_by_key = {(connector_id_of(d), d.op_id): bool(_is_previewable(d)) for d in descriptors}
+        for key in off_by_key:
+            result[key] = {
+                "preview_typed_writes_off": off_by_key[key],
+                "preview_typed_writes_on": on_by_key[key],
+            }
+    finally:
+        if previous is None:
+            os.environ.pop("PREVIEW_TYPED_WRITES", None)
+        else:
+            os.environ["PREVIEW_TYPED_WRITES"] = previous
+        get_settings.cache_clear()
+    return result
+
+
+async def _build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
     rows: list[Row] = []
     built_in = [descriptor for descriptor in descriptors if descriptor.tenant_id is None]
     by_key = {(connector_id_of(row), row.op_id): row for row in built_in}
+    previews = _agent_previews(built_in)
     for descriptor in built_in:
         op_class = resolve_op_class(descriptor.op_id, descriptor.op_class)
         role = role_floor_for(descriptor.op_id)
         normal, high_risk = _levels(descriptor, by_key)
+        key = (connector_id_of(descriptor), descriptor.op_id)
         rows.append(
             {
                 "op_id": descriptor.op_id,
-                "connector_id": connector_id_of(descriptor),
+                "connector_id": key[0],
                 "class": op_class,
                 "risk_level": descriptor.safety_level,
                 "needs_approval": bool(descriptor.requires_approval),
-                "never_covered": _never_kind(descriptor),
+                "never_covered": never_kinds(descriptor),
+                "root_shell": is_root_shell(descriptor.op_id),
                 "role_floor": role.value if role is not None else None,
                 "requester_check": has_requester_check(descriptor.op_id),
                 "hard_to_undo": descriptor.hard_to_undo,
                 **asdict(facts_of(descriptor)),
                 "level_by_table": lowest_level(facts_of(descriptor)).level,
                 "level_in_force": _level_in_force(normal, high_risk),
+                "agent_preview": previews[key],
                 **await _answers(descriptor),
             }
         )

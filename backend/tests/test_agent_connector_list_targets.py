@@ -44,7 +44,6 @@ from meho_backplane.db.models import Tenant
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._target_connector_limit import connector_limit
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -326,14 +325,7 @@ _DISCOVERY_CALLS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-@pytest.fixture(params=["false", "true"], ids=["hand-written", "from-mcp"])
-def operation_tools_form(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", request.param)
-    get_settings.cache_clear()
-
-
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("operation_tools_form")
 @pytest.mark.parametrize(("tool", "arguments"), _DISCOVERY_CALLS)
 async def test_discovery_of_a_connector_outside_the_list_is_refused(
     tool: str, arguments: dict[str, Any]
@@ -347,7 +339,6 @@ async def test_discovery_of_a_connector_outside_the_list_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("operation_tools_form")
 @pytest.mark.parametrize(("tool", "arguments"), _DISCOVERY_CALLS)
 async def test_discovery_of_a_connector_in_the_list_or_without_a_list_runs(
     tool: str, arguments: dict[str, Any]

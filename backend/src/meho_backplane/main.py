@@ -75,6 +75,9 @@ from meho_backplane.api.v1.agent_principals import (
 )
 from meho_backplane.api.v1.agent_runs import router as api_v1_agent_runs_router
 from meho_backplane.api.v1.agents import router as api_v1_agents_router
+from meho_backplane.api.v1.approval_chatops_channels import (
+    router as api_v1_approval_chatops_channels_router,
+)
 from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
@@ -93,6 +96,9 @@ from meho_backplane.api.v1.checks_dashboard_files import (
 )
 from meho_backplane.api.v1.checks_dashboards import (
     router as api_v1_checks_dashboards_router,
+)
+from meho_backplane.api.v1.connector_detail import (
+    router as api_v1_connector_detail_router,
 )
 from meho_backplane.api.v1.connector_tenant_settings import (
     router as api_v1_connector_tenant_settings_router,
@@ -376,10 +382,10 @@ def _assert_mcp_resource_uri_configured() -> None:
     """Fail loudly at startup when the MCP audience can't be resolved.
 
     The ``/mcp`` router is mounted unconditionally (no enable flag), so
-    a deploy that sets neither ``MCP_RESOURCE_URI`` nor ``BACKPLANE_URL``
-    leaves the resolved audience empty and **every** ``/mcp`` request
-    fails closed with a 401 — the MCP surface is dark with no signal
-    pointing at the cause (consumer dogfood signal #633). Per-request
+    a deploy that does not set ``BACKPLANE_URL`` leaves the resolved
+    audience empty and **every** ``/mcp`` request fails closed
+    with a 401 — the MCP surface is dark with no signal pointing at the
+    cause (consumer dogfood signal #633). Per-request
     fail-closed is correct security posture but a context-free 401 is a
     terrible operability posture: an operator following the published
     runbooks cannot tell the surface is misconfigured rather than down.
@@ -492,6 +498,21 @@ async def _clear_stored_credential_values() -> None:
         structlog.get_logger().error(
             "stored_credential_values_clear_failed", error_type=type(exc).__name__
         )
+
+
+async def _catch_up_high_risk_marks() -> None:
+    """Store the high-risk mark a target did not get when it was saved.
+
+    Fail-open: a failure here is logged and the start goes on. Decisions
+    still count MEHO's own components as high risk by the settings read at
+    the call; the next start runs the step again.
+    """
+    from meho_backplane.targets.high_risk_catch_up import catch_up_high_risk_marks
+
+    try:
+        await catch_up_high_risk_marks()
+    except Exception as exc:
+        structlog.get_logger().error("high_risk_catch_up_failed", error_type=type(exc).__name__)
 
 
 async def _recover_interrupted_approvals() -> None:
@@ -672,7 +693,7 @@ async def _run_lifespan_startup() -> None:
     # Without PARAMS_HASH_KEY the first-start destination check does not
     # run, and the params hashes use a key made from DATABASE_URL. Warn,
     # but start.
-    warn_if_params_hash_key_missing(get_settings().params_hash_key)
+    warn_if_params_hash_key_missing(get_settings().params_hash_key.get_secret_value())
     # Without the Keycloak admin client, MEHO does not read the role of the
     # person who approved a run approval at the call. Warn, but start.
     warn_if_role_is_not_read(get_settings())
@@ -709,6 +730,9 @@ async def _run_lifespan_startup() -> None:
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
     await _recover_interrupted_approvals()
+    # A target saved while MEHO could not read its settings gets its stored
+    # high-risk mark now.
+    await _catch_up_high_risk_marks()
     # The typed-op registration (G0.6-T-Refactor-Vault #390) does not run
     # here. The lifespan runs it after this function, around the start of
     # the background loops, so the operation rows commit only when the
@@ -850,26 +874,12 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     # #6214 -- always on: once a day, delete passkey touch challenges that
     # were never used and are older than 14 days.
     approval_presence_cleanup = start(start_presence_challenge_cleanup)
-    # G11.3-T2 #823 — cron + one-off agent-trigger scheduler. Gated on
-    # SCHEDULER_ENABLED so operators using an external orchestrator
-    # (or running the test path without a scheduler) can opt out.
-    scheduler: asyncio.Task[None] | None = None
-    if settings.scheduler_enabled:
-        scheduler = start(start_scheduler)
-    # Initiative #2416 (#2505) — deterministic sensor check-runner. Gated on
-    # SENSOR_RUNNER_ENABLED so operators running an external evaluator (or the
-    # test path without a runner) can opt out.
-    sensor_runner: asyncio.Task[None] | None = None
-    if settings.sensor_runner_enabled:
-        sensor_runner = start(start_sensor_runner)
-    # #2763 — evaluation-loop watchdog. Same gate as the runner it
-    # watches, never its own: a watchdog with an independent kill switch
-    # is how the silent-stall class stays invisible. Started right after
-    # the runner so the staleness baseline is set before the first
-    # cadence sleep elapses.
-    sensor_watchdog: asyncio.Task[None] | None = None
-    if settings.sensor_runner_enabled:
-        sensor_watchdog = start(start_checks_watchdog)
+    # G11.3-T2 #823 — cron + one-off agent-trigger scheduler (always on).
+    scheduler = start(start_scheduler)
+    # Initiative #2416 (#2505) — deterministic sensor check-runner (always on).
+    sensor_runner = start(start_sensor_runner)
+    # #2763 — evaluation-loop watchdog (always on alongside the runner).
+    sensor_watchdog = start(start_checks_watchdog)
     # G11.3-T4 #825 — gated on AGENT_RUN_REAPER_ENABLED so operators
     # running an external lease-reclaim mechanism (DBOS Transact, a
     # workflow engine) can disable the in-tree reaper without
@@ -893,12 +903,8 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     flight_recorder_reaper: asyncio.Task[None] | None = None
     if settings.flight_recorder_reaper_enabled:
         flight_recorder_reaper = start(start_flight_recorder_reaper)
-    # G11.3-T3 #824 — event-outbox drain loop. Gated on
-    # EVENT_DRAIN_ENABLED so operators using an external orchestrator
-    # (or running the test path without the drain) can opt out.
-    event_drain: asyncio.Task[None] | None = None
-    if settings.event_drain_enabled:
-        event_drain = start(start_event_drain)
+    # G11.3-T3 #824 — event-outbox drain loop (always on).
+    event_drain = start(start_event_drain)
     # Initiative #2415 (#2501) — gateway runner dead-man switch. Gated on
     # GATEWAY_DEADMAN_ENABLED; default-on is what "mandatory" means (a
     # runner cannot opt out of heartbeating — the stamp is a request side
@@ -1081,9 +1087,8 @@ def api_docs_enabled() -> bool:
 
     They are off unless ``API_DOCS_ENABLED`` is set to a true value. They
     need no login, so a production instance serves them only when the
-    deployment asks for it. The env var is read directly, like
-    ``MEHO_ENABLE_RBAC_TEST_ROUTE`` below: the app is built at import time,
-    before the chassis settings may have been pinned. The CLI's committed
+    deployment asks for it. The env var is read directly: the app is built
+    at import time, before the chassis settings may have been pinned. The CLI's committed
     ``cli/api/openapi.json`` snapshot is written from ``app.openapi()`` and
     does not need the route.
     """
@@ -1247,8 +1252,7 @@ app.include_router(api_v1_retrieve_operation_picks_router)
 # G4.5-T3 (#1521) — federated vendor-document retrieval at
 # `POST /api/v1/search_docs` (the `meho-docs` add-on, Initiative #1518).
 # Operator role minimum; tenant-scoped via the forwarded operator JWT.
-# Enforces the mandatory binary product+version scope (422 fail-closed
-# under `corpus_require_filters`, default on), federates to the external
+# Enforces the mandatory collection scope (422 without one), federates to the external
 # corpus via the T2 client (`CorpusUnavailable` → 503, never an empty
 # 200), and binds the central audit row under the canonical op_id
 # `meho.docs.search` + `read` class via the `audit_op_id` /
@@ -1374,6 +1378,9 @@ app.include_router(api_v1_policy_classification_router)
 app.include_router(api_v1_connector_classification_router)
 # #5029 -- each tenant turns built-in operations on or off for itself.
 app.include_router(api_v1_connector_tenant_settings_router)
+# One connector by id. After every other /api/v1/connectors router, so its
+# path parameter never takes a fixed path such as /operation-overrides.
+app.include_router(api_v1_connector_detail_router)
 # G4.1-T2 (#416) -- knowledge-base REST surface at /api/v1/kb*.
 # Five routes (GET / GET /{slug} / POST / DELETE /{slug} / POST /ingest)
 # that expose the T1 :class:`KbService` to operators + agents. Tenant-
@@ -1580,6 +1587,10 @@ app.include_router(api_v1_sensor_acknowledgements_router)
 app.include_router(api_v1_checks_dashboards_router)
 # Export a Dashboard and its Sensors to a file, and import it at another site.
 app.include_router(api_v1_checks_dashboard_files_router)
+# Chat channels for approval notices: /approvals/chatops-channels, for a person
+# with the tenant_admin role. Before the approvals router, so the fixed path
+# is never read as an /approvals/{request_id}.
+app.include_router(api_v1_approval_chatops_channels_router)
 # G11.2-T4/T5 (#817/#818) -- approval queue + surfacing channel.
 # GET /approvals (list pending), GET /approvals/{id} (inspect — T5 #818),
 # POST /approvals/{id}/approve (approve + re-dispatch via the ``_approved``
@@ -1719,28 +1730,6 @@ app.mount(
 app.include_router(build_ui_auth_router())
 app.include_router(build_ui_router())
 
-# Opt-in stub routes for end-to-end verification of
-# :func:`~meho_backplane.auth.rbac.require_role`. Disabled by default
-# so production deploys never expose them; CI flips
-# ``MEHO_ENABLE_RBAC_TEST_ROUTE=1`` for the RBAC integration job. The
-# import is local to this branch so importing :mod:`meho_backplane.main`
-# never pulls the stub module into a production process.
-#
-# The env var is read directly via :func:`_parse_bool` rather than
-# through ``get_settings()`` because module import here happens before
-# the rest of the chassis settings (``KEYCLOAK_ISSUER_URL``,
-# ``VAULT_ADDR``, ``DATABASE_URL``) may have been pinned. The existing
-# test suite assumes ``from meho_backplane.main import app`` succeeds
-# without any env var set; routing instantiating ``Settings`` from this
-# import path would regress that contract. The same parser keeps the
-# truthy-spelling rule consistent with :class:`Settings`.
-if parse_bool_env(os.environ.get("MEHO_ENABLE_RBAC_TEST_ROUTE")):
-    from meho_backplane.api.v1.rbac_test import (
-        router as api_v1_rbac_test_router,
-    )
-
-    app.include_router(api_v1_rbac_test_router)
-
 
 def _inject_target_product_enum(schema: dict[str, object]) -> None:
     """Mutate ``TargetCreate.product`` in ``schema`` with the live product enum.
@@ -1870,10 +1859,11 @@ async def metrics() -> Response:
     the legacy ``text/plain; version=0.0.4`` format that every
     Prometheus scraper understands.
 
-    Guarded by :func:`~meho_backplane.metrics_access.verify_metrics_access`
-    (#3499): open by default, but when ``METRICS_AUTH_TOKEN`` is set the
-    caller must present a matching bearer token or the request is refused
-    401 before any registry content is rendered.
+    Guarded by :func:`~meho_backplane.metrics_access.verify_metrics_access`:
+    the caller must present the ``METRICS_AUTH_TOKEN`` bearer
+    token or the request is refused 401 before any registry content is
+    rendered. With no token set it is refused too, unless
+    ``METRICS_ALLOW_UNAUTHENTICATED`` is on.
     """
     body, content_type = render_metrics()
     return Response(content=body, media_type=content_type)

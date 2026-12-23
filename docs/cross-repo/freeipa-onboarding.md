@@ -29,7 +29,10 @@ The engineering page is
 Forty-three operations, stored when MEHO starts. Nothing to ingest.
 Seventeen read. Twenty-six change hosts and host groups, users, groups and
 roles, sudo rules, access rules and password policies, and each of them
-waits until a second person approves.
+waits until a person approves it. All are `dangerous`, so by default an
+Operator, an Admin or a Platform Admin may approve, also their own request.
+An agent never approves. See
+[who may approve](../../docs-site/guides/approvals-and-break-glass.md#who-may-approve).
 
 - `freeipa.about`: the server version, the API version, and the IPA user
   MEHO logs in as.
@@ -258,7 +261,7 @@ Ask an agent, or run through the CLI:
 3. `freeipa.hbac.test` for one user, host and service (for example `sshd`):
    the same answer as `ipa hbactest --user=<u> --host=<h> --service=sshd`.
 4. Only if MEHO should change things: `freeipa.hostgroup.create` for a test
-   group. The call waits until a second person approves it. After the
+   group. The call waits until a person approves it. After the
    approval, `ipa hostgroup-show <group>` shows the new group. Remove it with
    `freeipa.hostgroup.delete`.
 
@@ -267,7 +270,7 @@ Ask an agent, or run through the CLI:
 A new machine joins the IPA domain without a join account, and nobody sees
 its password. MEHO adds the host first, with a one-time password, and
 writes the password straight to Vault. The new machine reads it from Vault
-once, through one approved `linux.script.run`, and joins. After the join,
+once, through one approved `linux.script.run_as_root`, and joins. After the join,
 the password is useless.
 
 Before you start:
@@ -297,7 +300,7 @@ meho operation call freeipa-jsonrpc-4.x freeipa.host.create --target ipa01 \
 ```
 
 Add `"force": true` when the IPA domain has no DNS service of its own and
-the name is not in DNS yet. The call waits until a second person approves
+the name is not in DNS yet. The call waits until a person approves
 it. The answer after the approval:
 
 ```json
@@ -318,6 +321,19 @@ request keeps no copy of the answer of a call that makes a credential. Ask
 that person for `otp_ref` and `vault_version` (they are not secret). Use
 only these two values from that answer. Without them, the outcome is
 unknown: delete nothing, and ask the person who ran the call.
+
+**The host was added, but its password was not stored.** This happens when
+Vault refuses the write, or when the login that ran the call was blocked
+between the two steps. The host then exists, and nobody knows its password:
+MEHO keeps no copy and never shows it. Delete the host and create it again.
+The person who ran the call sees one of these:
+
+- `otp_ref: null` and `vault_error` in the answer: Vault refused the write.
+- The call ends with `principal_blocked` or
+  `principal_block_check_unavailable`, and says that a part of the operation
+  may have run. Read the host first, as in
+  [Before you delete a host](#before-you-delete-a-host). If your call made
+  it, a person whose login is not blocked deletes it and runs step 1 again.
 
 ### Step 2: make the new machine a Linux target
 
@@ -340,13 +356,19 @@ jq -n \
   '{
     "script": $script,
     "script_ref": "backend/src/meho_backplane/connectors/freeipa/scripts/join-client.sh",
-    "expected_sha256": "ecbc035e907d05f0263f6bd338c7fb2a313fd2c9c0c4d9dc57c1a797366b4d7e",
+    "expected_sha256": "12b4a618ab8c97661d47e927506739215dc17f8f3db39cc82aaad021f00b4490",
     "env": {"IPA_SERVER": "ipa01.example.test", "IPA_DOMAIN": "example.test", "IPA_REALM": "EXAMPLE.TEST", "IPA_HOSTNAME": "web01.example.test"},
-    "secret_env": {"IPA_OTP": $otp_ref},
-    "use_sudo": true
+    "secret_env": {"IPA_OTP": $otp_ref}
   }' > join-params.json
-meho operation call linux-ssh-1.x linux.script.run --target web01 --params @join-params.json
+hash=$(meho operation preview linux-ssh-1.x linux.script.run_as_root \
+  --target web01 --params @join-params.json --json | jq -r .preview_hash)
+meho operation call linux-ssh-1.x linux.script.run_as_root --target web01 \
+  --params @join-params.json --preview-hash "$hash"
 ```
+
+`linux.script.run_as_root` is `destructive`, so MEHO runs it only with the
+`preview_hash` of a preview of the same call. The preview shows the script
+card and never the script's secrets.
 
 - `env` holds the IPA server, the domain, the realm, and the new machine's
   host name. The approval card shows these values, so the person who
@@ -400,6 +422,7 @@ its process list and in its log.
 | `DNSNotARecordError` on `freeipa.host.create` | the name is not in DNS | add it to DNS, or set `force` when the IPA domain has no DNS service of its own |
 | `vault_credentials_read_error` on `freeipa.host.create`, and no host was added | this install's Vault settings (another `VAULT_KV_TENANT_SCOPE_PREFIX`, or `CREDENTIAL_BACKEND=gsm`) would make `secret_env` refuse the path, so MEHO stops before any change | the join flow needs the default tenant layout in Vault |
 | `otp_ref: null` and `vault_error` in the answer of `freeipa.host.create` | the host was added, but Vault refused to store its password | delete the host with `freeipa.host.delete`, give the Vault login that runs the approved call `create` and `update` on the path, and try again |
+| `principal_blocked` on `freeipa.host.create`, and "A part of the operation may have run" | the login was blocked while the call ran; the host may exist, and nobody knows its password | see "The host was added, but its password was not stored" in step 1 |
 | the join script ends with 2 | one of the four `env` values or the password is missing or empty | give all of them, as in step 3 |
 | the join script ends with 3 | the machine is joined already | nothing to do, or leave the domain first (`ipa-client-install --uninstall`) |
 | the join script ends with 1 | the installer failed; its output says why, for example that a one-time password was used already | read the output, then see "Before you delete a host" below |

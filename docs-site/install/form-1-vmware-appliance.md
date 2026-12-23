@@ -57,7 +57,7 @@ You also need:
 - **A computer on the management network with a browser:** Chrome 111,
   Safari 16.4 or Firefox 128, or newer.
 
-**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
+**Plan for a second platform admin.** One platform admin is enough: as a platform admin you approve your own changes of rights, also in MEHO's own login realm. A second platform admin is good practice, in case the first one loses access, and for the one change only another person approves: a new password for your own login. MEHO refuses some changes in its own login realm completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
 
 MEHO runs on your management network only, never on the internet. MEHO
 holds the logins for your systems, so an address on the internet is a
@@ -302,7 +302,8 @@ appliance's own certificate until they trust its CA. Use the same
 says how.
 
 **You now have a running MEHO and a logged-in admin.** Go on with
-[the setup page and the settings file](setup-page.md). The rest of this
+[the setup page and the settings file](setup-page.md).
+Then [add your first system in the web console](../guides/first-system-in-the-console.md). The rest of this
 chapter is for later.
 
 ## Without the wizard
@@ -470,6 +471,8 @@ All commands run as `admin` with `sudo`.
 | `sudo meho-host target-networks <list>` | Changes the networks of the systems that MEHO manages. See [Change the target networks](form-2-linux-server.md#change-the-target-networks). From v0.49.0. |
 | `sudo meho-host log-server <host>` | Sends the logs of the appliance to your log server. See below. |
 | `sudo meho-host reset-second-factor <user>` | For a person who lost the one-time code app and the recovery codes. See [A person lost the one-time code app](form-2-linux-server.md#a-person-lost-the-one-time-code-app). |
+| `sudo meho-host keycloak-console on` | Opens the Keycloak admin console, where you add people. See [Add more people](#add-more-people). From v0.52.0. |
+| `sudo meho-host keycloak-console off` | Closes the Keycloak admin console again. From v0.52.0. |
 | `sudo meho doctor` | Shows the same check list, after its own checks. |
 
 **The password of `admin`** expires after 365 days. When the VM starts in
@@ -478,6 +481,18 @@ appliance writes the warning only at a start, so set a new password in
 time with `passwd`. When
 it has expired for more than 45 days, the account is disabled. Then see
 [A lost password or a locked account](#a-lost-password-or-a-locked-account).
+
+### Add more people
+
+The first start made one MEHO login, the admin. You add more people in the
+Keycloak admin console. Keycloak is the login server of MEHO. The
+appliance keeps the console closed. Open it with
+`sudo meho-host keycloak-console on`, add the people, and close it with
+`sudo meho-host keycloak-console off`. The steps are the same as on a
+Linux server: see
+[Add more people](form-2-linux-server.md#add-more-people) in the form-2
+chapter. An appliance with a MEHO version before v0.52.0 has no
+`meho-host keycloak-console`: update it first.
 
 ### Send the logs to your log server
 

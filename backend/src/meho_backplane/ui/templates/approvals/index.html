@@ -39,9 +39,24 @@
         <span class="font-mono" data-tenant>{{ tenant_label(session_tenant) }}</span>{% else %}this tenant{% endif %}.
       </p>
     </div>
+    {% if show_channels_link %}
+    <a class="btn btn-sm btn-ghost" href="/ui/approvals/notifications" data-chat-channels-link>Chat channels</a>
+    {% endif %}
   </header>
 
   {# ---------- Status tabs + work_ref filter + history list ---------- #}
   {% include "approvals/_history.html" %}
 </section>
+{% endblock %}
+
+{% block approvals_modal %}
+{% if open_request %}
+<div
+  hx-get="/ui/approvals/{{ open_request }}"
+  hx-trigger="load"
+  hx-target="#meho-approvals-modal-container"
+  hx-swap="innerHTML"
+  data-testid="approvals-open-request"
+></div>
+{% endif %}
 {% endblock %}

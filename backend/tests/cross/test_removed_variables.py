@@ -78,16 +78,42 @@ _REMOVED_FIELDS = (
     "fresh_sign_in_max_age_seconds",
     "approval_sign_in_level",
     "agent_grant_required",
+    "jsonflux_answer_ready",
+    "connector_list_product_aliases",
+    "result_query_small_form",
+    "audit_wrapper_rows_retired",
+    "audit_session_links",
+    "operation_search_store_query_text",
+    "docs_debug_log_query_text",
+    "corpus_require_filters",
+    "jwt_approver_claim_name",
+    "jwt_self_approver_group",
+    "jwt_tenant_claim_name",
+    "jwt_tenants_claim_name",
+    "jwt_tenant_role_claim_name",
+    "jwt_principal_kind_claim_name",
+    "jwt_service_account_username_claim",
+    "jwt_service_account_username_prefix",
+    "jwt_capabilities_claim_name",
+    "jwt_scopes_claim_name",
+    "jwt_platform_admin_claim_name",
+    "jwt_runner_id_claim_name",
+    "mcp_resource_uri",
+    "keycloak_jwks_cache_ttl_seconds",
+    "keycloak_jwt_leeway_seconds",
+    "feed_stream_max_seconds",
+    "vault_timeout_seconds",
+    "corpus_timeout_seconds",
+    "corpus_answer_timeout_seconds",
+    "agent_approval_wait_timeout_seconds",
+    "agent_budget_degrade_threshold",
+    "agent_invoke_max_depth",
+    "agent_max_output_tokens",
+    "agent_sync_timeout_seconds",
 )
 
-#: The upgrade row that names every removed variable.
-_ROW = (
-    Path(__file__).resolve().parents[3]
-    / "docs"
-    / "upgrade-rows"
-    / "v0.50.0"
-    / "removed-variables-start-warning.md"
-)
+#: The upgrade rows: together they name every removed variable.
+_ROWS = Path(__file__).resolve().parents[3] / "docs" / "upgrade-rows"
 
 
 @pytest.fixture(autouse=True)
@@ -424,6 +450,6 @@ def test_the_agent_grant_variable_gets_its_warning() -> None:
     assert [log["variable"] for log in logs] == ["AGENT_GRANT_REQUIRED"]
 
 
-def test_the_upgrade_row_names_every_variable_of_the_list() -> None:
-    row = _ROW.read_text(encoding="utf-8")
-    assert [name for name in REMOVED_VARIABLES if f"`{name}`" not in row] == []
+def test_the_upgrade_rows_name_every_variable_of_the_list() -> None:
+    rows = "\n".join(path.read_text(encoding="utf-8") for path in _ROWS.glob("v*/*.md"))
+    assert [name for name in REMOVED_VARIABLES if f"`{name}`" not in rows] == []

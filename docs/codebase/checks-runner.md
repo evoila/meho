@@ -6,7 +6,7 @@ Two lifespan-owned background tasks drive the deterministic check layer's
 evaluation plane:
 
 - **The runner** (`checks/runner.py`, #2505) — a sleep-then-tick loop
-  (`SENSOR_RUNNER_TICK_INTERVAL_SECONDS`, default 10 s) that claims due
+  (fixed 10 s cadence) that claims due
   `Sensor` rows under a process-wide advisory lock, advances each row's
   `next_fire_at` before dispatch, and spawns bounded background
   evaluations (dispatch → assertion → latest-state projection). No LLM
@@ -17,14 +17,13 @@ evaluation plane:
   checks plane cannot alert on: no evaluations → no transitions → no
   notifications (the v0.26.0 37-minute fleet-wide silent stall).
 
-Both start and stop together behind `SENSOR_RUNNER_ENABLED`. The
+Both always start and stop together in the FastAPI lifespan. The
 watchdog deliberately has no enable flag of its own.
 
 The loop runs only Sensors without a `runner_name`. A Sensor with a
 runner name runs at its site: `claim_due_sensors` skips it, and its results
 reach `record_sensor_result` through `POST /api/v1/checks/results`
-(`gateway/runner_checks.py`, switch `RUNNER_CHECKS_ENABLED`). See
-`docs/codebase/satellite-runner.md`.
+(`gateway/runner_checks.py`). See `docs/codebase/satellite-runner.md`.
 
 ## Key types
 
@@ -156,14 +155,9 @@ non-`safe` operation for approval. See `sensor.md`, step 4 of
 
 ## Settings
 
-- `SENSOR_RUNNER_ENABLED` (default `true`) — gates runner **and**
-  watchdog.
-- `SENSOR_RUNNER_TICK_INTERVAL_SECONDS` (default 10) — both loops'
-  cadence.
 - `SENSOR_RUNNER_STALL_AFTER_TICKS` (default 6, min 2) — the stall
-  threshold is this × the tick interval (60 s by default). Scales with
-  the tick grid; the minimum of 2 keeps the threshold above the ordinary
-  sleep-then-tick gap.
+  threshold is this × the fixed 10 s tick interval (60 s by default). The
+  minimum of 2 keeps the threshold above the ordinary sleep-then-tick gap.
 - `SENSOR_AUTH_FAILURE_PARK_THRESHOLD` (default 3, 1 to 1000) — after
   this many evaluations in a row with a refused login, the runner pauses
   the sensor (`status_reason='auth_failed:ConnectorAuthError'`). Only an
@@ -177,14 +171,11 @@ non-`safe` operation for approval. See `sensor.md`, step 4 of
   read the runner makes also passes the tenant path check for the
   sensor's tenant (`docs/codebase/connectors-vault-tenant-scope.md`).
 
-- `RUNNER_CHECKS_ENABLED` (default `false`) — results of a runner count
-  as check results (`docs/codebase/satellite-runner.md`).
-- `RUNNER_CHECK_RESULTS_RETENTION_DAYS` (default 7, `0` keeps) — while
-  `RUNNER_CHECKS_ENABLED` is on, the evidence prune tick
-  (`checks/evidence_retention.py`) also deletes raw `runner_check_results`
-  rows older than this. It runs while `CHECKS_EVIDENCE_PRUNE_ENABLED` is on,
-  also when `CHECKS_EVIDENCE_RETENTION_DAYS` is `0`. With
-  `RUNNER_CHECKS_ENABLED` off it deletes none.
+- `RUNNER_CHECK_RESULTS_RETENTION_DAYS` (default 7, `0` keeps) — the
+  evidence prune tick (`checks/evidence_retention.py`) also deletes raw
+  `runner_check_results` rows older than this. It runs while
+  `CHECKS_EVIDENCE_PRUNE_ENABLED` is on, also when
+  `CHECKS_EVIDENCE_RETENTION_DAYS` is `0`.
 
 ## Log lines
 
@@ -205,9 +196,8 @@ signals. See `docs/codebase/checks-broadcast.md`.
 
 `GET /api/v1/health` and `GET /api/v1/health/live` both carry
 `sensor_runner` (`SensorRunnerStatus`): `seconds_since_last_tick`,
-`seconds_since_last_claim`, `stalled`, `stall_threshold_seconds`; the
-whole field is `null` exactly when `SENSOR_RUNNER_ENABLED=false` (a
-deliberately disabled runner must not read as stalled). The liveness
+`seconds_since_last_claim`, `stalled`, `stall_threshold_seconds` (always
+populated, since the runner always runs). The liveness
 route carries it because the external prober ("how we monitor the
 monitoring") is a `read_only` monitoring principal, and polling the
 deep check instead would federate a Vault credential and write an audit

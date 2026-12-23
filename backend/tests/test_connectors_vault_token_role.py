@@ -71,7 +71,7 @@ from meho_backplane.operations._preview import _PERMISSION_PREFLIGHTS
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.schemas import Target
 
-from ._vault_fakes import install_fake_client
+from ._vault_fakes import empty_list_404, install_fake_client
 
 _ROLE = "ci-runner"
 _ROLE_API_PATH = f"/v1/auth/token/roles/{_ROLE}"
@@ -99,7 +99,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.delenv("VAULT_CHECK_RUNNER_ROLE", raising=False)
     get_settings.cache_clear()
@@ -336,7 +335,7 @@ async def test_list_empty_store_normalises_to_empty_keys(
     monkeypatch: pytest.MonkeyPatch, _registered_vault_typed_ops: None
 ) -> None:
     fake = install_fake_client(monkeypatch)
-    fake.auth.token.raise_on_list_roles = hvac.exceptions.InvalidPath("none")
+    fake.auth.token.raise_on_list_roles = empty_list_404()
 
     result = await _dispatch_vault(TOKEN_ROLE_OP_LIST, {})
 

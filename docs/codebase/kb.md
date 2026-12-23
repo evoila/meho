@@ -75,7 +75,7 @@ attribution rides `metadata` as `created_by_sub` /
 below) rather than as dedicated columns — no schema migration, and the
 keys surface on every read surface that already returns `metadata`.
 
-### `KbRevision` (`db/models.py`) and `KbEntryRevision` (`kb/schemas.py`)
+### `KbRevision` (`db/models/knowledge.py`) and `KbEntryRevision` (`kb/schemas.py`)
 
 `KbRevision` is the ORM row in `kb_revision` (migration `0110`; migration
 `0146` adds `entry_metadata`):
@@ -354,9 +354,9 @@ How it decides:
    (`match: close_meaning`), best score first, at most five
    (`SIMILAR_LIMIT`).
 4. An entry counts only when its best passage has a cosine score of at
-   least `KB_SIMILAR_MIN_SCORE` (setting `kb_similar_min_score`,
-   default `0.85`). With the default embedding model a reworded copy
-   scores about 0.9 and a different note on the same product about 0.8.
+   least `0.85` (`SIMILAR_MIN_SCORE`, fixed in `kb/similar.py`). With the
+   default embedding model a reworded copy scores about 0.9 and a
+   different note on the same product about 0.8.
 
 When similar entries exist, **nothing is written**. The answer
 (`KbSimilarCheck`) lists each entry with its slug, entry id, current
@@ -434,8 +434,21 @@ the tool needs the `operator` role, and a Reader gets the error
 MEHO stores nothing: the entry keeps its revision, its text and its
 metadata. The same holds for the write tool of a hosted agent run.
 REST `POST /api/v1/kb` and the console editor stay `tenant_admin` only.
-Only a `tenant_admin` may set the curation keys
-(`may_set_curation_keys`). For every other caller the service:
+They, `DELETE /api/v1/kb/{slug}`, bulk ingest and the console upload
+also need a person login: an agent, service or runner login gets 403
+`human_principal_required`, even with `tenant_admin`.
+`may_confirm` is `False` for every machine login, so a machine login
+saves `status: confirmed` as `candidate`.
+`POST /api/v1/kb/import` admits a `kb_import_only` login, or a person
+who is `tenant_admin`; a machine `tenant_admin` gets the same 403.
+A header with a YAML anchor (`&`) or alias (`*`) is refused as a parse
+error, so a small header cannot stand for a huge value. A YAML header
+over 64 KiB, nested more than 32 levels, or with more than 2000 values
+is refused too, and so is a JSON header nested more than 32 levels.
+The JSON depth is counted before the json module reads the header, so
+the result does not depend on the Python version or the stack size.
+Only a person who is `tenant_admin` may set the curation keys
+(`may_set_curation_keys`), on REST and in `add_to_knowledge`. For every other caller the service:
 
 - refuses to overwrite an entry whose `created_by_sub` is missing or
   is another principal (`KbEntryNotOwnedError`; the tool answers with
@@ -493,6 +506,11 @@ hit's `doc_metadata` is the same JSONB column).
 1. Confine the directory to `KB_INGEST_ROOT` (#101). Both paths are
    resolved with `os.path.realpath` first. Whole folder names are
    compared, so `<root>-old` is not inside `<root>`.
+   The root is the tenant's own folder, `<KB_INGEST_ROOT>/<tenant_id>`
+   (`tenant_ingest_root`), so one tenant cannot ingest another tenant's
+   files or the shared root. Only `KB_INGEST_ROOT` is resolved; the
+   tenant folder itself must not be a link, or a link from tenant A's
+   folder to tenant B's would open B's files to A.
 2. Pre-walk: `list(walk_kb_directory(directory, errors=errors))` reads
    every valid `.md` file, in sorted relative-path order, before any
    write. Per-file walk failures land in `errors`.
@@ -555,22 +573,29 @@ one is skipped (`action: "skip"`), and `reason` says why:
 
 1. **Path.** A relative path that ends in `.md`, with no `..`, no
    leading `/` and no `\`.
-2. **Secret check** (`kb/secret_check.py::find_secret`). The generic
-   secret shapes of the redaction engine (`redaction.md`): login
-   headers, bearer tokens, JWTs, labelled passwords and keys
-   (`api_key`), vendor access tokens (`ghp_...`, `AKIA...`), private key blocks, password hashes, Ceph keys, BIND key
-   secrets and secrets in links. A placeholder such as `<password>` or
-   `${TOKEN}` is not a secret, but only when the whole value is one
-   placeholder, with at most quotes around it and punctuation after it:
-   `password: "<password>",` passes, `password=made-up-value:${TOKEN}`,
-   `password: made-up-value:${TOKEN}` and `password=Q7<k9Tz2LmN>p4` are
-   still secrets, and a private key block is never a placeholder. Only
-   the credential label or the header name in front of the value comes
-   off before the check, never a part of the value. The reason names the pattern and
-   the line, never the value. MEHO holds no list of customer names, host
-   names or addresses: the wiki's CI job checks its own
-   identifier list before it sends the pages, and refuses and reports a
-   page with a listed identifier there.
+2. **Secret check** (`kb/secret_check.py::check_entry_for_secrets`, `find_secret`).
+   **Every** knowledge write path — REST `POST /api/v1/kb`, MCP `add_to_knowledge`,
+   console `POST /ui/kb/new`, console `POST /ui/kb/upload` and `/ui/kb/upload/bulk`,
+   directory ingest `POST /api/v1/kb/ingest` (including `dry_run`), and page import
+   `POST /api/v1/kb/import` — runs this same check before any embedding or DB write
+   (and `kb/revisions.py::write_entry` enforces it as the single write sink for all
+   incoming writes, with `skip_secret_check=True` reserved for internal re-embedding
+   of already-stored rows in `retrieval/reembed.py`). It checks `slug`, `body`, and all keys/values in `metadata`
+   (including secret-named metadata keys) against the shared secret-shape list
+   (`redaction.md`): login headers, bearer tokens, JWTs, labelled passwords and keys
+   (`api_key`), vendor access tokens (`ghp_...`, `AKIA...`), private key blocks,
+   password hashes, Ceph keys, BIND key secrets, and secrets in links. Placeholders
+   such as `<password>`, `${TOKEN}`, `********`, or `[REDACTED:...]` are accepted
+   only when the whole value is one placeholder (with at most quotes and trailing
+   punctuation); private key blocks are never placeholders. A refused write stores
+   nothing, echoes no secret value, and commits one synchronous `policy_decision`
+   audit row (`policy_rule="secret_check:kb"`, `status_code=422`, `reason="secret_detected"`).
+   Console writes (`POST /ui/kb/new`, `/ui/kb/upload`, `/ui/kb/upload/bulk`) also
+   bind `audit_op_id`, `audit_op_class="write"`, `audit_slug`, and `audit_created`
+   so console audit rows match the REST contract. MEHO holds no list of customer
+   names, host names or addresses: the wiki's CI job checks its own identifier list
+   before it sends the pages, and refuses and reports a page with a listed identifier
+   there.
 3. **Lesson header.** The page starts with a YAML header that has
    `type`, `applies_to` and `status`. The header is read with
    `frontmatter.parse`, not `frontmatter.loads`, so a field named
@@ -914,9 +939,8 @@ changes which entries `search_knowledge` returns to agents, and a change
 to what the agent sees ships off until it is measured. An operator turns
 it on with `KNOWLEDGE_UPKEEP_ENABLED=true` (Helm:
 `config.knowledgeUpkeepEnabled: "true"`). `GET /version` lists the switch
-under `agent_switches`. When on, it runs once per
-`KNOWLEDGE_UPKEEP_INTERVAL_SECONDS` (one week by default, Helm:
-`config.knowledgeUpkeepIntervalSeconds`), counted from its last recorded
+under `agent_switches`. When on, it runs once per week (fixed 604800 s
+cadence), counted from its last recorded
 run. On PostgreSQL an advisory lock lets one replica at a time run it.
 
 While it is off, nothing below happens: no duplicate is merged, no

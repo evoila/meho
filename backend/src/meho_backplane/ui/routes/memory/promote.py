@@ -61,13 +61,16 @@ from meho_backplane.memory import (
     PermissionDeniedError,
 )
 from meho_backplane.memory.schemas import TARGET_SCOPED
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.memory._modal_shared import (
     TARGET_NAME_MAX_LENGTH,
     build_common_template_context,
     scope_label,
-    set_csrf_cookie,
 )
 from meho_backplane.ui.templating import get_templates
 
@@ -171,6 +174,7 @@ def _bind_audit_for_promote(
         tenant_id=str(session_ctx.tenant_id),
         audit_op_id="memory.promote",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_scope=source_scope.value,
         audit_slug=slug,
         audit_promotion_target_scope=target_scope.value,
@@ -254,6 +258,20 @@ async def promote_entry(
             move=False,
             target_name=target_name,
         )
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="memory.ui_promote",
+            policy_rule="secret_check:memory",
+            surface="console_promote",
+            error=exc,
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except (
         InvalidPromotionStepError,
         PermissionDeniedError,

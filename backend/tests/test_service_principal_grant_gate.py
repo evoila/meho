@@ -52,6 +52,7 @@ from meho_backplane.operations.service_grants import (
     ServicePrincipalGrantService,
 )
 from meho_backplane.settings import get_settings
+from tests._composite_wait_audit_helpers import store_step_rows
 
 _TENANT_ID = uuid.UUID("00000000-0000-0000-0000-0000000032a4")
 _CONNECTOR = "vmware-rest-9.0"
@@ -170,6 +171,9 @@ async def test_service_principal_parks_without_grant(
 @pytest.mark.asyncio
 async def test_service_principal_safe_read_auto_executes() -> None:
     """A ``safe`` read still auto-executes for a service principal (unchanged)."""
+    # The step's stored row, as an install has one: without it the step gate
+    # counts the step at least ``dangerous`` (#7998).
+    await store_step_rows(_CONNECTOR, ("GET:/vcenter/vm",), level="safe")
     result = await enforce_subop_policy(
         operator=_operator(principal_kind=PrincipalKind.SERVICE),
         connector_id=_CONNECTOR,
@@ -183,15 +187,13 @@ async def test_service_principal_safe_read_auto_executes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_client_credentials_shape_principal_parks_caution(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_client_credentials_shape_principal_parks_caution() -> None:
     """A client-credentials token classified via the S11 shape test parks a caution op.
 
     Ties the auth-layer classification (:func:`_extract_principal_kind`) to
-    the dispatch consequence: with the #3178 username-prefix marker disabled
-    (empty prefix), a client-credentials token — ``azp`` present, no
-    interactive-session claim — classifies ``service`` on the
+    the dispatch consequence: with no user name in the token, so without the
+    #3178 username-prefix marker, a client-credentials token — ``azp`` present, no
+    sign-in time (``auth_time``) — classifies ``service`` on the
     marker-independent shape test, so a mutating ``caution`` op it dispatches
     parks for a human decision instead of auto-executing (the S11 fail-open
     this Task closes). Before the fix the same token defaulted to ``user``
@@ -199,17 +201,11 @@ async def test_client_credentials_shape_principal_parks_caution(
     """
     from meho_backplane.auth.jwt import _extract_principal_kind
 
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "")
-    get_settings.cache_clear()
-    settings = get_settings()
     claims = {
         "azp": "deploy-bot",
         "client_id": "deploy-bot",
-        # Prefix disabled: the #3178 username marker cannot fire on this
-        # username, so only the shape test can classify it as a service token.
-        "preferred_username": "service-account-deploy-bot",
     }
-    kind = _extract_principal_kind(claims, settings)
+    kind = _extract_principal_kind(claims)
     assert kind is PrincipalKind.SERVICE
 
     result = await enforce_subop_policy(
@@ -345,6 +341,8 @@ async def test_grant_target_scope_is_exact() -> None:
 @pytest.mark.asyncio
 async def test_user_principal_caution_mutation_auto_executes_in_web_interface() -> None:
     """A person in the web interface runs a ``caution`` op at once (#3980)."""
+    # The step's stored row, as an install has one (#7998).
+    await store_step_rows(_CONNECTOR, (_OP,), level="caution")
     operator = _operator(principal_kind=PrincipalKind.USER, sub="human-op").model_copy(
         update={"web_session": True}
     )
@@ -540,14 +538,15 @@ async def test_null_target_grant_parks_target_scoped_dispatch_with_hint() -> Non
     )
     assert verdict is PermissionVerdict.NEEDS_APPROVAL
     assert reason is not None
-    assert "null-target" in reason
+    assert "standing grant with no target" in reason
     assert not await _grant_use_rows()
 
 
 @pytest.mark.asyncio
-async def test_selector_grant_auto_executes_for_runtime_created_target() -> None:
-    """A selector grant clears the gate for a target that did not exist at create time."""
-    grant_id = await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-host*")
+async def test_grant_use_row_names_the_target_that_matched() -> None:
+    """The audit row of a covered call names the one target the grant named."""
+    target_id = uuid.uuid4()
+    grant_id = await _seed_grant(target_id=target_id)
 
     result = await enforce_subop_policy(
         operator=_operator(principal_kind=PrincipalKind.SERVICE),
@@ -555,23 +554,22 @@ async def test_selector_grant_auto_executes_for_runtime_created_target() -> None
         op_id=_OP,
         safety_level="caution",
         requires_approval=False,
-        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-host19"),
+        target=SimpleNamespace(id=target_id, product="vmware", name="esx-host19"),
         params=_PARAMS,
     )
     assert result is None  # auto-executed
 
     rows = await _grant_use_rows(grant_id)
     assert len(rows) == 1
-    assert rows[0].payload.get("matched_by") == "selector"
-    assert rows[0].payload["target_selector"] == {
-        "target_product": "vmware",
-        "target_name_pattern": "esx-host*",
-    }
+    assert rows[0].target_id == target_id
+    assert rows[0].payload["matched_by"] == "target"
+    assert rows[0].payload["target_id"] == str(target_id)
+    assert "target_selector" not in rows[0].payload
 
 
 @pytest.mark.asyncio
-async def test_selector_grant_parks_on_fingerprint_mismatch() -> None:
-    """A selector grant does not clear the gate for a non-matching target fingerprint."""
+async def test_selector_grant_of_an_older_release_parks_on_a_fitting_target() -> None:
+    """A live row with a product and a name pattern covers no call, also on a target that fits."""
     await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-host*")
 
     result = await enforce_subop_policy(
@@ -580,7 +578,7 @@ async def test_selector_grant_parks_on_fingerprint_mismatch() -> None:
         op_id=_OP,
         safety_level="caution",
         requires_approval=False,
-        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="mgmt-dc01"),
+        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-host19"),
         params=_PARAMS,
     )
     assert result is not None

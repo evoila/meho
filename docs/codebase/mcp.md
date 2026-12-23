@@ -134,11 +134,10 @@ client identity should file a follow-up Task on
 [`evoila/meho`](https://github.com/evoila/meho) describing the
 mismatch pattern and what behaviour change would unblock them.
 
-## Session start row (`AUDIT_CLIENT_IDENTITY`, #6209)
+## Session start row (#6209)
 
-With `AUDIT_CLIENT_IDENTITY=true` (off by default), MEHO writes one
-audit row when an MCP session starts. The log can then name the tool,
-for example "claude-code 2.1", next to the person.
+MEHO always writes one audit row when an MCP session starts. The log can then
+name the tool, for example "claude-code 2.1", next to the person.
 
 - **When.** A successful `initialize` request that gets a new
   `Mcp-Session-Id` from MEHO. A failed `initialize`, a notification, or
@@ -150,9 +149,9 @@ for example "claude-code 2.1", next to the person.
   `path = /mcp/initialize`, `payload.op_id = mcp.session_open`. The
   payload also holds `client_name` and `client_version` (from
   `clientInfo`), `user_agent` (the HTTP header) and
-  `"self_declared": true`. Like every audit row with the switch on, it
-  also holds the `client` block: the login client (`azp`), the channel
-  and a short hash of the sign-in session.
+  `"self_declared": true`. Like every audit row, it also holds the
+  `client` block: the login client (`azp`), the channel and a short hash
+  of the sign-in session.
 - **Link.** The row's `agent_session_id` is the new session id. Every
   later row of the same session has the same `agent_session_id`.
 - **Clean text.** Control and format characters, line and paragraph
@@ -609,7 +608,7 @@ longer count a `call_operation` that failed or was refused. The
 retrieval usage numbers do not change: they filter on
 `status_code = 200` only for the search tools.
 
-With `AUDIT_WRAPPER_ROWS_RETIRED=true` the cut-over rules in
+With request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) the cut-over rules in
 `audit_cutover.py` decide what is written:
 
 - `500`: no tool-call row. The dispatcher already wrote its operation
@@ -739,6 +738,17 @@ dispatcher:
   While it runs: `status="pending"` or `"running"`, with
   `extras.started_at` and `duration_ms` counted from the start. When it is
   done: the stored `OperationResult` of the call, with `extras.run_id` added.
+  When the background call waited for approval (`status="awaiting_approval"`),
+  checking `run_id` reads the caller's own approval request on the same
+  ownership, tenant, profile, connector-list, `reveal_secret`, and audit-row
+  path as `approval_request_id` (#7673): while it still waits, `status` is
+  `awaiting_approval` and `extras.run_status` is `awaiting_approval` (never
+  `succeeded`); after a person approves and MEHO runs it, checking `run_id`
+  returns the approved run's redacted result or `result_query` handle with
+  `extras.result_state` and `extras.run_status` (`succeeded`, `failed`, or
+  `uncertain`); if the request was rejected, expired, or withdrawn, checking
+  `run_id` returns `status="denied"` with `extras.run_status="denied"` and
+  the plain-word reason.
   The answer is checked against the wire limit again after the run details
   are added, like a normal call: a result that no longer fits keeps
   `status="ok"` and its `audit_id` and gets `delivery="partial"` or
@@ -763,7 +773,11 @@ dispatcher:
 
 An unknown run, a run of another tenant, or a run of a different
 `connector_id` / `op_id` gives the same `-32602` error with
-`data.reason="unknown_run"`. Sending `async: true` and `run_id` together
+`data.reason="unknown_run"`. The caller's own approval request id sent as
+`run_id` gives `data.reason="run_id_is_approval_request"` and names the way
+to read that request (#7623, see
+[approvals.md](approvals.md#how-the-one-who-asked-reads-the-outcome-of-an-approved-run-7623)).
+Sending `async: true` and `run_id` together
 gives `data.reason="async_with_run_id"`. No tool is added: the working
 surface stays at 26 tools, and the `outputSchema` status enum gains
 `pending` and `running`. Code: `mcp/tools/_call_operation_async.py`. Tests:
@@ -853,15 +867,9 @@ Code: `connectors_for_target` in `mcp/tools/connector_admin.py`. Tests:
 
 ### The `product` filter and other product names (#6560)
 
-`meho_connector_list` takes an optional `product`. How it filters
-depends on the switch `CONNECTOR_LIST_PRODUCT_ALIASES` (an env setting,
-off by default).
+`meho_connector_list` takes an optional `product`.
 
-- **Switch off (default).** The filter keeps only the rows whose
-  `product` is exactly the given text. Case counts. A filter that matches
-  nothing returns an empty `connectors` list and nothing else. This is
-  the answer MEHO always gave.
-- **Switch on.** The filter ignores case, and it also matches other
+- **Other names.** The filter ignores case, and it also matches other
   names of a product. A connector class declares these names in
   `product_aliases` (for example `("vcenter", "vsphere")` on a VMware
   connector). The names of every class registered for a product count
@@ -873,8 +881,7 @@ off by default).
   alias that is the real product name of another connector is skipped
   too, with the same kind of warning, so it never adds rows to that
   product.
-- **The answer says what matched.** With the switch on, a call with a
-  `product` has a `product_filter` block next to `connectors`:
+- **The answer says what matched.** A call with a `product` has a `product_filter` block next to `connectors`:
   - `query`: the text that was passed;
   - `matches`: one `{product, matched_name}` per product that matched,
     for example `{"product": "vmware", "matched_name": "vcenter"}`;
@@ -899,9 +906,8 @@ off by default).
   `{connector_id: product}` of every listed row under
   `_listed_products` for this; `reduce_connector_list` drops it, so no
   answer shows it.
-- **Why a switch.** Small models filtered by "vcenter" and gave up when
-  the list came back empty. The switch goes on by default only after a
-  benchmark run with it off and on, on the same build and models.
+- **Why.** Small models filtered by "vcenter" and gave up when the list
+  came back empty.
 
 Code: `mcp/tools/_connector_product_filter.py`. Tests:
 `tests/test_connector_list_product_aliases.py`.
@@ -969,17 +975,16 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     rules (fix `params` on `invalid_params`; `awaiting_approval` is a
     success that waits for a person and must not be retried; a
     destructive op needs `preview_operation` first).
-  - `guidance` — only when the switch `OPERATION_CONTRACT_GUIDANCE` is
-    on (off by default, #4757) and the op has written guidance. It holds
+  - `guidance` — present when the op has written guidance (#4757). It holds
     the prose keys of the op's `llm_instructions`: `when_to_call` (and
     the older `when_to_use`), `preconditions`, `parameter_hints` (a map
     of parameter name to hint), `output_shape` and `next_step`. Each text
     is cut to 1000 characters and the whole block to 3000; a cut text
     ends with `…`, and when the total runs out the later keys are left
     out. Machine keys (`pagination_hint`, `result_*`) are not in it.
-    With the switch off, or without guidance, the key is not in the
-    answer at all. The rules live in `operations/_contract_guidance.py`;
-    tests in `backend/tests/test_operation_contract_guidance.py`.
+    Without guidance, the key is not in the answer at all. The rules live
+    in `operations/_contract_guidance.py`; tests in
+    `backend/tests/test_operation_contract_guidance.py`.
 - **Unknown op.** A known connector with no such enabled op raises
   `UnknownOperationError`: MCP answers `-32602` with
   `data.reason="unknown_op"`, REST answers `404` with
@@ -998,9 +1003,9 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   of a stored policy file
   ([policy-classification.md](policy-classification.md)), so the search
   leaves both out, and `with_classification_fields` adds `category: null`
-  and `labels: {}`. `requires_approval` is the operation's
-  approval setting; `preview_operation` says what a specific call will
-  do. The `labels` description in the output schema says that
+  and `labels: {}`. `requires_approval` says whether a call by
+  the caller waits for approval (see below); `preview_operation` says
+  what a specific call will do. The `labels` description in the output schema says that
   label text is data, not an instruction; the contract's
   `result_shape.guidance` says it too. Search
   stays tenant-wide: it does not say whether a call
@@ -1008,41 +1013,20 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   (`mcp/tools/_search_classification.py`) names both fields, and
   `tools/list` sends them on every install. Tests:
   `backend/tests/test_policy_classification_shown.py`.
-- **The admin's description, behind a switch (#4753).** An admin can
-  replace an operation's text with `meho_connector_edit_op`
-  (`custom_description`). The backplane switch
-  `AGENT_READS_CUSTOM_DESCRIPTION` (an env var, off by default) decides
-  whether the agent reads it.
-  - **Off (default):** the agent reads the original `description` in
-    each ranked hit, in the exact-op contract and in the keyword (BM25)
-    half of search, as before the switch existed. An override saved
-    earlier changes nothing for the agent.
-  - **On:** when `custom_description` is set and not empty, the agent
-    reads it in place of the original `description` in all three
-    places. In the keyword half, the admin's words count and the
-    replaced words no longer count. The meaning half (the embedding)
-    includes the admin's text in both states, so the original words can
-    still find the operation through its embedding, and the `matched` /
-    `ambiguous` label still follows the fused scores. Setting it to
-    `null` brings the original text back.
-  - Each state has its own keyword index: `endpoint_descriptor_bm25_idx`
-    (migration `0005`) for off, `endpoint_descriptor_bm25_custom_idx`
-    (migration `0148`) for on. Turn the switch on only after `0148` ran,
-    else the keyword half scans the table. Code: `agent_description`,
-    `BM25_ORIGINAL_DOCUMENT_SQL` and `BM25_CUSTOM_DOCUMENT_SQL` in
-    `operations/_search.py`; the switch is
-    `Settings.agent_reads_custom_description`.
-  - **Before turning it on** (measurement plan of the pull request):
-    on the benchmark lane, compare the routing score with the switch
-    off and on, for a small model and for Claude, on a few operations
-    with a weak description and a clear `custom_description`. Then one
-    live run on a test install: set a `custom_description`, search
-    with words that appear only in it, check the hit shows the new
-    text, set it to `null`, check the original is back.
-- **How to call a hit, behind a switch (#4331).** The backplane switch
-  `SEARCH_HIT_CALL_HINTS` (an env var, off by default) adds two small
-  fields to each ranked hit, so an agent can make a right first call
-  without a second lookup:
+- **The admin's description (#4753).** An admin can replace an
+  operation's text with `meho_connector_edit_op` (`custom_description`).
+  When `custom_description` is set and not empty, the agent reads it in
+  place of the original `description` in each ranked hit, in the
+  exact-op contract, and in the keyword (BM25) half of search. In the
+  keyword half, the admin's words count and the replaced words no longer
+  count. The meaning half (the embedding) includes the admin's text, and
+  the `matched` / `ambiguous` label follows the fused scores. Setting it
+  to `null` brings the original text back.
+  - The keyword query uses `endpoint_descriptor_bm25_custom_idx`
+    (migration `0148`). Code: `agent_description` and
+    `BM25_CUSTOM_DOCUMENT_SQL` in `operations/_search.py`.
+- **How to call a hit (#4331).** Each ranked hit carries two small
+  fields so an agent can make a right first call without a second lookup:
   - `required_params`: the names in the top-level `required` list of the
     operation's stored `parameter_schema`, in that order. `call_operation`
     checks `params` against that same schema. Names only, no schemas: the
@@ -1054,21 +1038,9 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     `target.required` also uses. So the two always agree. Every generic
     (ingested) operation needs a target; a typed or multi-step operation
     needs one when its handler reaches the connector through the target.
-  - **Off (default):** both keys are left out, and the handler of a hit is
-    not even imported, so every answer is the same as before. The
-    registered `outputSchema` names both fields; while the switch is off,
-    `call_hints_schema_for_settings`
-    (`mcp/tools/_search_call_hints_schema.py`) takes them out of the
-    schema that `tools/list` sends. The REST `GET /api/v1/operations/search`
-    answer follows the same switch; the CLI `meho operation search --json`
-    prints the fields when the backplane sends them.
-  - **Before turning it on** (measurement plan of the pull request): on
-    the benchmark lane, compare the job score with the switch off and on,
-    for a small model and for Claude, and the size of a search answer
-    (it must grow by less than 10%). Turn it on only if the small model's
-    score goes up and Claude's does not go down. Then one live run on a
-    test install through the agent surface. Code:
-    `operations/_search_call_hints.py`. Tests:
+  - Both fields are always present in the MCP `outputSchema`, REST
+    `GET /api/v1/operations/search`, and CLI `meho operation search --json`.
+    Code: `operations/_search_call_hints.py`. Tests:
     `backend/tests/test_search_hit_call_hints.py`.
 
 The `outputSchema` is a top-level `oneOf` of the ranked shape (hits plus
@@ -1114,12 +1086,12 @@ Every other result has an `outcome` field:
   second hit cannot hide. The returned list is then cut to `limit`.
 - The near-tie band is `SEARCH_NEAR_TIE_BAND`: one list position at the
   top of one ranking signal.
-- **Plain sentences, behind a switch (#5490).** The keyword half of the
+- **Plain sentences (#5490).** The keyword half of the
   search needs every word of the query in the operation's text. A
   sentence of several words almost never has that, so its top hit has no
-  keyword score and the answer is `ambiguous`, even when the top hit is
-  right. The backplane switch `SEARCH_PLAIN_SENTENCES` (an env var, off by
-  default) changes only the outcome, never the hits or their order:
+  keyword score and the answer would be `ambiguous`, even when the top hit
+  is right. Two outcome rules fix this without changing the hits or their
+  order:
   - A top hit without a keyword score counts as a word match when its
     `summary` or `description` (the text the agent reads) holds any word
     of the query, with the same word rules as the keyword index (stemmed,
@@ -1127,7 +1099,6 @@ Every other result has an `outcome` field:
   - A search with a `group` filter that leaves exactly one enabled
     operation answers `matched`. The count uses the same tenant, enabled
     and installed rules as the search.
-  - Off: the same answers as before the switch existed.
   - Why the ranking does not change: a local test that let any word count
     in the ranking put the right operation first less often (hit@1 0.757
     → 0.657 when the query is the words of the op id, over the 580
@@ -1136,43 +1107,34 @@ Every other result has an `outcome` field:
     `_run_search` in `operations/meta_tools.py`. Tests:
     `tests/test_search_plain_sentences.py` and
     `tests/integration/test_search_plain_sentences_pg.py`.
-  - **Before turning it on:** compare the benchmark lane with the switch
-    off and on, for a small model and for Claude, then one live run on a
-    test install (see the pull request of #5490).
-- **A stricter `matched`, behind a switch (#6014).** A search can answer
+- **A stricter `matched` (#6014).** A search can answer
   `matched` when the top hit won the score list by a little, while
   another hit is closer in meaning. A live search for "list virtual
   machines" did this: the top hit was about one VM, and the right
-  operation was fifth. The backplane switch `SEARCH_CLEAR_LEAD` (an env
-  var, off by default) changes only the outcome, never the hits or their
-  order:
+  operation was fifth. One outcome rule catches this without changing the
+  hits or their order:
   - When another hit has a better meaning score (`cosine_score`) than the
     top hit, the answer is `ambiguous`. A top hit with no meaning score
     counts as behind any hit that has one.
-  - With the switch on, the search also reads the candidate with the best
-    meaning score, even when it ranks below `limit` (for example eleventh,
-    below ten keyword hits). The top hit is compared against it. The
-    returned list is still cut to `limit`.
-  - Off: the same answers as before the switch existed.
+  - The search also reads the candidate with the best meaning score, even
+    when it ranks below `limit` (for example eleventh, below ten keyword
+    hits). The top hit is compared against it. The returned list is still
+    cut to `limit`.
   - Why not a wider near-tie band: a band of two list positions took
     `matched` away from six right top hits for each wrong one, over the
     operations MEHO registers from code. It also cannot work with
-    `SEARCH_PLAIN_SENTENCES`, because a search with no keyword hits has
+    plain-sentence outcomes, because a search with no keyword hits has
     its top two exactly one list position apart.
   - Code: `operations/_search_clear_lead.py` and `_run_search` in
     `operations/meta_tools.py`. Tests: `tests/test_search_clear_lead.py`
     and `tests/integration/test_search_clear_lead_pg.py`.
-  - **Before turning it on:** compare the benchmark lane with the switch
-    off and on, for a small model and for Claude, then one live run on a
-    test install (see the pull request of #6014).
-- **Typed and multi-step operations first, behind a switch (#4712).** A
+- **Typed and multi-step operations first (#4712).** A
   big connector holds many more raw operations (made from a vendor API
   description, `source_kind='ingested'`) than typed and multi-step ones,
   in the same groups. So a search often finds a raw call first, even
-  when a safer typed or multi-step operation exists. The backplane
-  switch `SEARCH_TYPED_FIRST` (an env var, off by default) changes what
-  `search_operations` and `list_operation_groups` show (MCP, REST and
-  CLI the same):
+  when a safer typed or multi-step operation exists. `search_operations`
+  and `list_operation_groups` therefore show typed and multi-step
+  operations by default (MCP, REST and CLI the same):
   - Ranked search returns only `source_kind` `typed` and `composite`
     rows. The filter is in the candidate queries, so raw rows cannot
     push typed ones out of the top hits.
@@ -1192,14 +1154,9 @@ Every other result has an `outcome` field:
   - Not changed: exact-op mode (`op_id`) finds any operation; calling,
     policy and approval are the same. The operator console search still
     shows every operation.
-  - Off: no `include_raw` input, no `raw_operations` field and no
-    description line in `tools/list`
-    (`mcp/tools/_include_raw.py`); the REST and CLI flag change nothing.
-    Hosted agent runs follow the switch the same way, with the setting
-    `agent_operation_tools_from_mcp` on or off. On: their tools are built
-    for each run (`agent/toolset_operations.py`). Off: the hand-written
-    tools get the `include_raw` input and the line while the switch is on
-    (`with_include_raw_input`), so a hosted run can follow the note.
+  - Hosted agent runs always carry the `include_raw` input and description
+    line too (`agent/toolset_operations.py`), so a hosted run can follow
+    the note.
   - Code: `operations/_search_typed_first.py`, `typed_only` in
     `operations/_search.py`, `search_operations` and
     `list_operation_groups` in `operations/meta_tools.py`. Tests:
@@ -1210,12 +1167,9 @@ Every other result has an `outcome` field:
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
     test install (see the pull request of #4712).
-- **Operations in the group listing, behind a switch (#4713).** A model
-  had to search to see any operation, and a search needs good words. The
-  backplane switch `GROUP_LISTING_OPERATIONS` (an env var, off by default)
+- **Operations in the group listing (#4713).** `list_operation_groups`
   lets a model walk down without a search query: connector, group,
-  operation, contract (`search_operations` with `op_id`), call. When on,
-  `list_operation_groups` changes like this (MCP, REST
+  operation, contract (`search_operations` with `op_id`), call (MCP, REST
   `GET /api/v1/operations/groups` and CLI `meho operation groups` the
   same):
   - Each group has `operations`: its typed and multi-step operations
@@ -1225,6 +1179,15 @@ Every other result has an `outcome` field:
     `requires_approval`. The risk level and the approval flag are the
     ones a call uses, operator overrides included. Only operations that
     are on for the tenant, in its scope, with their package installed.
+  - `requires_approval` on a group line, a ranked hit and the exact-op
+    contract is the answer for the caller who asks, by the default
+    policy (`operations/caller_waits.py`): an operation set to wait
+    always waits, `safe` runs, `caution` runs at once only for a person
+    in the web console, and `dangerous` / `destructive` always wait. A
+    call made with a token (CLI, REST, MCP, an agent, a service login)
+    so sees `true` for every `caution` operation. An agent rule, a
+    standing grant or a target can still change the answer of one call;
+    `preview_operation` asks the policy gate for it.
   - Raw operations are never listed one by one (a big connector has
     thousands). `operation_count` still counts them when the listing
     shows them; search finds them.
@@ -1241,11 +1204,9 @@ Every other result has an `outcome` field:
   - `group` (REST `group=`, CLI `--group`) lists one group. A `group`
     that matches no group gives an empty list and a `note`. The CLI also
     has `--cursor`.
-  - Not changed: the operator console list and the hosted agent tools
-    that have no `cursor` input (the hand-written `list_operation_groups`
-    and the agent's default tool) keep the old listing
+  - Not changed: the operator console list keeps the old listing
     (`list_operations=False`). The hosted tool built from the MCP tool
-    (`agent_operation_tools_from_mcp` on) follows the switch.
+    follows the switch.
   - Off: no `group` input, no `operations`, `operations_more` or `note`
     field and no description line in `tools/list`
     (`mcp/tools/_group_operations.py`); the REST and CLI `group` change
@@ -1313,7 +1274,7 @@ in `all_tools_for` (`mcp/registry.py`) and re-checked at `tools/call` in
    counts as an Admin in every tenant, whatever their role group there
    is. An agent login and a service login keep their own role, also with
    the platform admin claim. The resource lists and `resources/read`
-   check the same role, and so does the Reader answer of
+   check the same role, and so does the Reader change check of
    `call_operation` (`operations/reader_call.py`). The tools that ask
    "is the caller an Admin of the tenant" read it too: the runbook run
    tools (end or list the runs of other people), `meho_runbook_show_template`,
@@ -1446,8 +1407,8 @@ How it works:
 
 Why a URL parameter and not a header: every MCP client can set the
 server URL, and not every client can set a header. MEHO checks the
-token audience against its configured MCP resource URI
-(`mcp_resource_uri`), which has no query. So on the server side the
+token audience against its MCP resource URI
+(`mcp_resource_uri`: `BACKPLANE_URL` + `/mcp`), which has no query. So on the server side the
 same token works with and without a profile. Whether each client's
 login flow accepts a server URL with a query has not been tried in a
 lab yet.
@@ -1515,6 +1476,13 @@ What such a profile does (`mcp/profiles.py`):
 - `list_targets` shows only the targets whose connector is in the
   profile, with and without a `connector_id` argument. Such a page can
   hold fewer targets than `limit` and still have a `next_cursor`.
+- `query_topology` refuses every `kind` with `reason:
+  topology_outside_connector_limit`
+  (`_refuse_when_connectors_are_limited` in `mcp/tools/topology.py`): the
+  graph links objects of every connector, and its nodes, names and edges
+  cannot be kept to the profile. A hosted agent run with a `connectors`
+  list gets the same refusal, and `preview_operation` leaves out its
+  topology note for both.
 - A request that waits for approval records the profile of the session
   that asked. The run after the approval looks at its target with that
   profile, whoever runs it. A target that is outside the profile by then
@@ -1724,7 +1692,7 @@ add-on-family gate.
 | `add_to_knowledge` | operator | — | Write a distilled entry to the tenant knowledge base. With `KB_SIMILAR_CHECK` on (off by default), a new slug with similar entries is not written; the answer lists them (`create_anyway` writes anyway, `dry_run` writes nothing). With it off, the tool has no text about this and no `create_anyway` input. On a tenant that keeps its lessons in its own wiki, `wiki` says if the lesson also goes there. |
 | `add_to_memory` | operator | — | Save a scoped memory entry (user / tenant / target). |
 | `ask_docs` | operator | `meho-docs` | Synthesized, cited answer over a vendor-document collection. |
-| `call_operation` | operator | — | Invoke a resolved connector operation against a target. |
+| `call_operation` | read_only | — | Invoke a resolved connector operation against a target. A Reader's change is refused before the policy gate; a Reader's read goes on to the gate. |
 | `list_doc_collections` | operator | `meho-docs` | List the documentation collections this session may search. |
 | `list_operation_groups` | operator | — | List a connector's enabled operation groups. |
 | `list_targets` | operator | — | List the tenant's accessible infrastructure targets. |
@@ -1739,7 +1707,7 @@ add-on-family gate.
 | `meho_runbook_show_template` | operator | — | Read a runbook template's full body. |
 | `meho_runbook_start` | operator | — | Start a new runbook run (self-assigned). |
 | `meho_status` | read_only | — | Return caller identity + backplane dependency status, plus `granted_scopes` and `surface_summary` (#3666); since #4830 also the database migration revision (`db.revision` / `db.head`), the `/ready` checks (`readiness`), the approval settings in force (`approvals`) and the gated features (`features`). Since #5239 also the person's tenants with the role in each (`operator.tenants`); it is the one tool a session without a current tenant may call. Since #5504 also the server's time now in UTC (`server_time`, ISO 8601 to the second, for example `2026-10-31T14:34:28Z`), so an agent with no shell can write down a correct time. |
-| `preview_operation` | operator | — | Preview an operation without running it. |
+| `preview_operation` | read_only | — | Preview an operation without running it. The policy gate decides, also for a Reader. |
 | `query_topology` | operator | — | Query the topology graph (dependents, blast radius, timeline). With `MCP_TOPOLOGY_OFF_DEFAULT_LIST=true` it moves to the operator surface (#5980). |
 | `read_docs` | operator | `meho-docs` | Read the text around a docs hit, its whole page or its section, through the hit's `read_handle` (#3948). |
 | `result_query` | operator | — | Read rows back from a JSONFlux result handle: page a window, or run a bounded structured query (filter / project / group / aggregate) server-side. |
@@ -1809,7 +1777,7 @@ session (on top of the Role + Extra-gate columns).
 | `meho_runbook_publish_template` | tenant_admin | — | Publish a draft template. |
 | `meho_runbook_reassign` | tenant_admin | — | Reassign an in-progress run to another operator. |
 | `meho_scheduler_cancel` | tenant_admin | — | Cancel a scheduled trigger by id. |
-| `meho_scheduler_create` | tenant_admin | — | Create a scheduled trigger (cron / one-off / event). While `CHECKS_AGENT_EVENTS` is on, an event trigger can take `check_source` (a Sensor or a Dashboard, optionally only when it gets worse) instead of `event_filter`; while it is off, the tool shows and accepts no `check_source`. |
+| `meho_scheduler_create` | tenant_admin | — | Create a scheduled trigger (cron / one-off / event). An event trigger can take `check_source` (a Sensor or a Dashboard, optionally only when it gets worse) instead of `event_filter`. |
 | `meho_scheduler_list` | operator | — | List scheduled triggers. |
 | `meho_sensor_create` | tenant_admin | — | Create a sensor (op + assertion + cadence + severity). |
 | `meho_sensor_delete` | tenant_admin | — | Hard-delete a sensor by id. |
@@ -1871,7 +1839,7 @@ interface; they never open an MCP path.
 Elevation is a **per-session, explicit opt-in**, modelled as an OAuth 2.0
 scope rather than a tenant capability. `Operator.scopes` (a `frozenset`)
 is lifted from the standard `scope` claim (RFC 9068 §2.2.3, space-
-delimited; configurable via `JWT_SCOPES_CLAIM_NAME`, default `scope`) by
+delimited) by
 `_extract_scopes` in `auth/jwt.py`, fail-closed to the empty set. A
 session whose set carries `MCP_ADMIN_SCOPE` (`"mcp:admin"`, a
 `mcp/registry.py` constant) additionally lists the operator planes; every
@@ -2031,9 +1999,10 @@ These synthetic connectors follow this mould (natural key
 | `spaces-records-1.x` | `spaces.assign`, `spaces.unassign`, `spaces.reassign`, `spaces.member.disable`, `spaces.overview`, `spaces.drift` | (dispatch-only; `spaces.assign` is `caution` + `requires_approval`, the other three writes are `dangerous` + `requires_approval`, and all four need `tenant_admin`; the overview and the drift check are `safe` reads) | #4933 |
 | `inventory-1.x` | `inventory.export` | (dispatch-only; a `safe` read that turns stored or inline inventories into a file in a named format) | #5218 |
 | `tools-admin-1.x` | `tools.sign_out` | (dispatch-only; `dangerous` + `requires_approval`, every call waits for approval, needs `tenant_admin`; a tenant admin signs out one tool of another person, `meho admin tools sign-out`) | #6303 |
+| `addon-registry-1.x` | `addon.set_operations` | (dispatch-only; `dangerous` + `requires_approval`, a change of rights: every call waits and only an Admin approves it in the web console; only a person with the `tenant_admin` role asks; turns the operations access of a paired add-on on or off, `meho addon set-operations`) | — |
 
 **Per-op role floor.** `targets.register`, `targets.update`, the four `spaces.*` writes, the five `topology.*`
-writes and `tools.sign_out` (`tools-admin-1.x`) need the `tenant_admin` role from a person, the same as their
+writes, `tools.sign_out` (`tools-admin-1.x`) and `addon.set_operations` (`addon-registry-1.x`) need the `tenant_admin` role from a person, the same as their
 REST routes and `meho_*` tools (`tools.sign_out` has no front of its own:
 the floor is its only role check). Those fronts check the role at the door,
 but `call_operation` (and the REST dispatch route and the CLI) needs only
@@ -2124,6 +2093,12 @@ plus `<redacted>`, i.e. `meho://retrieve/<redacted>` — for both the
 audit `path` and `payload.uri`. The substitution runs only after the
 URI matches a registered template, so an unmatched URI (404) still
 records the attempted value.
+
+The answer wraps each hit's `body` in the untrusted-text envelope and
+carries `data_notice`. It stays under
+`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`: when the hits do not all fit, the
+lowest-ranked are left out, `delivery` is `partial` and `omitted_hits` says
+how many (`mcp/wire_trim.py`).
 
 Correlatability is preserved through the `audit_*` contextvar
 convention: the retrieve handler binds `audit_query_hash` (the
@@ -2395,8 +2370,20 @@ The read checks no agent grant.
   1. the switch;
   2. extra inputs (`-32602`);
   3. a bad id (`-32602`);
-  4. the request is the caller's own, in its tenant
-     (`approval_request_not_found`);
+  4. the request is the caller's own, in its tenant, and was asked under
+     the same MCP tool profile with a connector list as this session
+     (`approval_request_not_found`). This is the rule of an async `run_id`
+     and of a stored result (`result_profile_scope`): a session of such a
+     profile reads only requests asked under it, and a session without one
+     never reads them. The profile comes from the record of who asked on
+     the request. A request with no recorded profile counts as asked under
+     none. A `run_id` that is a request id of another profile gets the plain
+     `unknown_run` answer. The check fails closed: a request keeps the
+     profile it was asked under also after that profile is removed, a
+     recorded value that is not a profile name is read by no session, and a
+     session of an unknown profile reads nothing. `run_approved_request`
+     keeps to the same rule: a request of another profile is not found and
+     nothing runs;
   5. under an agent's connector list, the request's connector and stored
      target are inside the list (`connector_not_allowed`);
   6. `connector_id` and `op_id` are the ones of the request
@@ -2557,7 +2544,7 @@ them for everyone.
   sessions apart. Other rows do not have the key.
 - The request usage event of every request of such a session has
   `tool_texts = short` (column added by migration `0158`). With
-  `AUDIT_WRAPPER_ROWS_RETIRED=true`, a read or `call_operation` writes no
+  request counting on, a read or `call_operation` writes no
   audit row, so this event is then the record of the choice. See
   [request-usage.md](request-usage.md).
 - Like the profile, the parameter is read on each request. A client

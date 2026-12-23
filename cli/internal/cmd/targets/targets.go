@@ -288,7 +288,7 @@ func renderHTTPStatus(
 		// writes the required role into the detail string; pass it
 		// through verbatim so the operator sees what role they need.
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(decodeDetailString(bodyStr)),
+			output.InsufficientRole(decodeDetailString(bodyStr)).WithRefusal(http.StatusForbidden, bodyStr),
 			jsonOut,
 		)
 	case http.StatusNotFound:
@@ -437,10 +437,14 @@ func pathEscape(segment string) string {
 // cut. Same shape as the operation-package helper; kept here to
 // avoid the import-cycle the cmd → cmd/operation → cmd path would
 // create.
+// It first escapes characters a terminal does not print as text
+// (output.SafeText), so a server value in a table cell cannot move the
+// cursor or change the reading order.
 func truncate(s string, maxLen int) string {
 	if maxLen < 1 {
 		return ""
 	}
+	s = output.SafeText(s)
 	runes := []rune(s)
 	if len(runes) <= maxLen {
 		return s

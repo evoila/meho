@@ -84,7 +84,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     # A configured profile is read-only unless it says otherwise.
     profiles = {"watch": {"tools": "operate", "connectors": ["offstep"]}}
@@ -129,7 +128,7 @@ def _facts(effect: str) -> dict[str, Any]:
 def _embedding() -> AsyncMock:
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
-    embedding.encode.return_value = [[0.1] * 384]
+    embedding.encode.side_effect = lambda texts: [[0.1] * 384 for _ in texts]
     embedding.dimension = 384
     return embedding
 

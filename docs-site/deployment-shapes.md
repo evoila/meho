@@ -106,8 +106,8 @@ rather than repeated below. Broadcast is a **Beta** feature — see the
 
 Chart values are validated by the chart's JSON schema, so a
 schema-invalid install fails during `helm template` / `helm install`
-before anything runs. The clearest example: if none of `ingress.host`,
-`config.backplaneUrl`, or `config.mcpResourceUri` resolves, the chart
+before anything runs. The clearest example: if neither `ingress.host`
+nor `config.backplaneUrl` is set, the chart
 refuses to render rather than deploying a silently unusable MCP
 endpoint. What the schema cannot check is everything outside the
 chart — the pgvector extension, database reachability, DNS, CA trust,

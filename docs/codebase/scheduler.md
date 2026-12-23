@@ -32,7 +32,7 @@ DBOS rebase swaps only the loop module.
 
 ## Key types
 
-- `ScheduledTrigger` ([db/models.py](../../backend/src/meho_backplane/db/models.py))
+- `ScheduledTrigger` ([db/models/scheduler.py](../../backend/src/meho_backplane/db/models/scheduler.py))
   — the durable row. One per trigger. Columns:
   - `id`, `tenant_id` (real FK), `agent_definition_id` (real FK to
     `agent_definition` with `ON DELETE CASCADE` — migration `0035`,
@@ -166,9 +166,8 @@ pod env var only when Vault yields nothing (#1478). The lookup chain:
      resolves to a different key and does not resolve here — the
      tenant-isolation invariant.
    - **Env var (fallback / break-glass).** When Vault yields nothing,
-     the secret is read from the env var derived from
-     `SCHEDULER_AGENT_SECRET_ENV_PATTERN` (default
-     `MEHO_AGENT_SECRET_{tenant_id}_{client_id}`), threaded with the same
+     the secret is read from the fixed env-var pattern
+     `MEHO_AGENT_SECRET_{tenant_id}_{client_id}`, threaded with the same
      tenant + reversible client segment and upper-cased whole. Operators
      wire it the same way `ANTHROPIC_API_KEY` is wired when Vault is
      unavailable.
@@ -449,7 +448,7 @@ agent) is what guarantees single-fire: `next_fire_at` is already
 persisted at the next scheduled instant by the time the agent run
 starts, so a missed/duplicated claim cannot replay it. The wait on
 the agent loop itself is separately bounded inside `run_scheduled`
-(`AGENT_SYNC_TIMEOUT_SECONDS`, default 30 s) so a hung or
+(`SYNC_TIMEOUT_SECONDS` in `agent/limits.py`, 30 s) so a hung or
 approval-gated run cannot stall later ticks or strand the advisory
 lock — see "Known issues / limitations" (#1502).
 
@@ -471,20 +470,19 @@ lock — see "Known issues / limitations" (#1502).
 - **`SELECT ... FOR UPDATE SKIP LOCKED`** — SQLAlchemy 2.0
   `with_for_update(skip_locked=True)`; emitted only on PG.
 
-## Settings
+## Cadence
 
-| Setting (env var) | Default | Notes |
-|---|---|---|
-| `SCHEDULER_ENABLED` | `true` | Lifespan skips starting the loop when `false`. Operators with an external orchestrator can opt out. |
-| `SCHEDULER_TICK_INTERVAL_SECONDS` | `30` | Cadence of the scan-for-due loop. Floor 1 s, ceiling 3600 s. 30 s is the consumer-doc-accepted granularity (cron's finest field is a minute). |
+The scheduler loop always runs in the FastAPI lifespan on a fixed 30 s tick
+(`TICK_INTERVAL_SECONDS` in `scheduler/loop.py`), matching cron's one-minute
+finest granularity.
 
 ## Fire-time latency contract (#2245)
 
 `fire_at` / `next_fire_at` are a **floor, not an exact dispatch time**. The
-loop scans on a fixed grid every `SCHEDULER_TICK_INTERVAL_SECONDS` (default
-30 s) and claims rows whose `next_fire_at <=` the tick instant, so a trigger
-fires on the **first tick at or after** its requested time and dispatch can
-trail that time by **up to one whole tick interval** (worst case).
+loop scans on a fixed 30 s grid and claims rows whose `next_fire_at <=` the
+tick instant, so a trigger fires on the **first tick at or after** its
+requested time and dispatch can trail that time by **up to one whole 30 s
+tick interval** (worst case).
 `last_fired_at` is stamped with the *claiming tick instant*, not with
 `fire_at`/`next_fire_at`, so two consecutive fires read back exactly
 tick-aligned. That quantization — not failure fallout — is what produced the
@@ -499,11 +497,6 @@ The window is now part of the **API contract**, not just this internal doc:
 `ScheduledTriggerRead.{fire_at,next_fire_at,last_fired_at}` carry it in their
 OpenAPI field `description` (`scheduler/schemas.py`), so consumers can plan
 SLAs against it directly from the generated client/spec.
-
-**Tuning knob.** An SLA-sensitive deployment that needs tighter fire
-resolution lowers `SCHEDULER_TICK_INTERVAL_SECONDS` per deployment (floor
-1 s, e.g. via the chart's `extraEnv`); worst-case latency drops to the chosen
-interval at the cost of one extra scan query per elapsed tick.
 
 ## A scheduled run's requests and the people behind them
 
@@ -535,13 +528,13 @@ your own change. See [The people behind a request](approvals.md#the-people-behin
   `AgentInvoker.run_scheduled` when it creates the run row. Audit queries that filter by
   trigger see scheduled runs distinctly from direct invocations.
 - **A blocking run is abandoned, not reclaimed, by this loop** (#1502) —
-  `run_scheduled` bounds its wait by `AGENT_SYNC_TIMEOUT_SECONDS`
-  (default 30 s) and, on timeout, returns the still-running handle
+  `run_scheduled` bounds its wait by `SYNC_TIMEOUT_SECONDS`
+  (30 s) and, on timeout, returns the still-running handle
   (`converted_to_async`) while the agent loop keeps running in the
   background. This is what keeps the serial tick non-blocking and frees
   the advisory lock each tick even when a run hangs or blocks on a
-  `requires_approval` wait (up to `AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS`,
-  default 30 min). The lock is therefore held at most one bounded wait
+  `requires_approval` wait (up to `APPROVAL_WAIT_TIMEOUT_SECONDS`,
+  30 min). The lock is therefore held at most one bounded wait
   per blocking run per tick, not for the run's whole lifetime. Driving
   the abandoned background run to a terminal state (lease/heartbeat
   reaper) is a separate concern (T1 #1501), not this loop's job.
@@ -601,6 +594,12 @@ each translate transport-shaped arguments into service calls.
 | Detail | `GET /api/v1/scheduler/triggers` (filtered) | — | — | `GET /ui/scheduler/{id}` | `operator` |
 | Cancel | `DELETE /api/v1/scheduler/triggers/{id}` | `meho_scheduler_cancel` | `meho scheduler cancel <id>` | `POST /ui/scheduler/{id}/cancel` | `tenant_admin` |
 
+Create and cancel over REST, MCP and the console are for a person only: an agent,
+service or runner login gets 403 `human_principal_required`, even with
+`tenant_admin`. A trigger starts agent runs, so a machine login could
+otherwise schedule runs of a sibling agent
+([agent-definition.md](agent-definition.md#rbac)).
+
 The discriminated-union validator on `ScheduledTriggerCreate` enforces
 exactly one of `cron_expr` / `fire_at` / `event_filter` per kind. An
 invalid cron expression surfaces as `invalid_arguments` at the
@@ -659,11 +658,8 @@ scheduler create` (`--on-sensor`, `--on-dashboard`, `--on-any-sensor`,
 `--on-any-dashboard`, `--only-worse`; not with `--event-filter`) and
 `meho_scheduler_create` all send `check_source` and store the same filter. The
 trigger detail page shows "Starts on: Sensor <name>" for a filter of this
-shape. Such a trigger fires only when `CHECKS_AGENT_EVENTS` is on. While it is
-off, the console form warns, and the create answer carries a `notice` that the
-CLI prints. The MCP tool `meho_scheduler_create` shows the `check_source` input
-and its sentence only while the switch is on. While it is off, the tool has the
-same text and input as before, and its input check refuses `check_source`.
+shape. The MCP tool `meho_scheduler_create` always exposes the `check_source`
+input and its description.
 
 Until #2878 this create was refused with `event_triggers_not_implemented`
 (#2325) and pre-existing `active` event rows were parked by a startup

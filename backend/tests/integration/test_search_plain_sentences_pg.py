@@ -172,7 +172,7 @@ async def _search(query: str, group: str | None = None) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_long_sentence_is_matched_only_with_the_switch(
+async def test_long_sentence_is_always_matched(
     pg_engine: None,  # noqa: F811 -- fixture
     fixed_vectors: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -181,17 +181,11 @@ async def test_long_sentence_is_matched_only_with_the_switch(
     assert len(_SENTENCE.split()) >= 8
 
     _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=False)
-    off = await _search(_SENTENCE)
-    assert off["outcome"] == "ambiguous", off
-    assert off["hits"][0]["op_id"] == "acme.object.collect"
-    assert all(hit["bm25_score"] is None for hit in off["hits"])
-
-    _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=True)
     on = await _search(_SENTENCE)
     assert on["outcome"] == "matched", on
     assert on["advisory"] is None
-    # Same hits, same order, same scores: only the outcome changes.
-    assert on["hits"] == off["hits"]
+    assert on["hits"][0]["op_id"] == "acme.object.collect"
+    assert all(hit["bm25_score"] is None for hit in on["hits"])
 
 
 @pytest.mark.parametrize("operations_switch", [False, True])
@@ -260,20 +254,11 @@ async def test_stop_words_only_stay_ambiguous(
     assert all(hit["bm25_score"] is None for hit in result["hits"])
 
 
-@pytest.mark.parametrize(
-    ("reads_custom", "expected"),
-    [
-        pytest.param(False, "ambiguous", id="custom-switch-off"),
-        pytest.param(True, "matched", id="custom-switch-on"),
-    ],
-)
 @pytest.mark.asyncio
 async def test_check_reads_the_description_the_agent_reads(
     pg_engine: None,  # noqa: F811 -- fixture
     fixed_vectors: None,
     monkeypatch: pytest.MonkeyPatch,
-    reads_custom: bool,
-    expected: str,
 ) -> None:
     """The word "inventory" is only in the admin's text of the top hit."""
     await _seed()
@@ -288,11 +273,10 @@ async def test_check_reads_the_description_the_agent_reads(
         )
         await session.commit()
     _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=True)
-    _set_switch(monkeypatch, "AGENT_READS_CUSTOM_DESCRIPTION", on=reads_custom)
 
     result = await _search("zebra inventory quartz")
     assert result["hits"][0]["op_id"] == "acme.object.collect"
-    assert result["outcome"] == expected, result
+    assert result["outcome"] == "matched", result
 
 
 @pytest.mark.asyncio
@@ -303,10 +287,6 @@ async def test_one_operation_group(
 ) -> None:
     await _seed()
     _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=False)
-    off = await _search("zebra quartz", group="object-collect")
-    assert off["outcome"] == "ambiguous", off
-
-    _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=True)
     on = await _search("zebra quartz", group="object-collect")
     two = await _search("zebra quartz", group="tags")
     assert on["outcome"] == "matched", on

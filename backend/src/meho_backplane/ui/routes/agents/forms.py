@@ -95,7 +95,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 
 from meho_backplane.agents.grant_sets import (
-    PERSON_ONLY_REMEDIATION,
+    AGENT_SETUP_PERSON_ONLY,
     audit_fields,
     writes_rows,
 )
@@ -110,7 +110,7 @@ from meho_backplane.agents.service import (
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.rbac import ensure_human_principal
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.agents import starting_grants
 from meho_backplane.ui.routes.agents.form_saves import save_create, save_edit
 from meho_backplane.ui.routes.agents.views import _fetch_agent_or_404
@@ -136,18 +136,6 @@ NAME_MAX: int = 128
 IDENTITY_REF_MAX: int = 256
 SYSTEM_PROMPT_MAX: int = 64 * 1024
 TURN_BUDGET_MAX_LEN: int = 8
-
-
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Mirror the chassis CSRF cookie posture for the modal renders."""
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
 
 
 def _validation_errors_by_field(exc: ValidationError) -> dict[str, str]:
@@ -201,7 +189,7 @@ async def render_create_modal(
         "agents/_create_modal.html",
         context,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -230,7 +218,7 @@ async def render_edit_modal(
         "enabled": agent.enabled,
     }
     response = get_templates().TemplateResponse(request, "agents/_edit_modal.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -250,7 +238,7 @@ async def render_delete_modal(
         "agent": {"name": agent.name},
     }
     response = get_templates().TemplateResponse(request, "agents/_delete_modal.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -299,7 +287,10 @@ async def submit_create(
     """
     # Bound first, so the audit row of an early refusal names the operation.
     structlog.contextvars.bind_contextvars(
-        audit_op_id="agent.create", audit_op_class="write", audit_agent_name=name
+        audit_op_id="agent.create",
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_agent_name=name,
     )
     targets = grant_targets or []
     raw_values = {
@@ -331,8 +322,7 @@ async def submit_create(
     except (ValidationError, ValueError) as exc:
         return await _render_errors(request, session_ctx, "create", raw_values, exc=exc)
     structlog.contextvars.bind_contextvars(**audit_fields(pick, agent=body.identity_ref))
-    if writes_rows(pick):
-        ensure_human_principal(operator, remediation=PERSON_ONLY_REMEDIATION)
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
 
     field_errors = await save_create(session_ctx, operator, body)
     if field_errors:
@@ -400,7 +390,10 @@ async def submit_edit(
     """
     # Bound first, so the audit row of an early refusal names the operation.
     structlog.contextvars.bind_contextvars(
-        audit_op_id="agent.edit", audit_op_class="write", audit_agent_name=name
+        audit_op_id="agent.edit",
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_agent_name=name,
     )
     targets = grant_targets or []
     raw_values = {
@@ -431,8 +424,7 @@ async def submit_edit(
     except (ValidationError, ValueError) as exc:
         return await _render_errors(request, session_ctx, "edit", raw_values, exc=exc)
     structlog.contextvars.bind_contextvars(**audit_fields(pick, agent=identity_ref))
-    if writes_rows(pick):
-        ensure_human_principal(operator, remediation=PERSON_ONLY_REMEDIATION)
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
 
     field_errors = await save_edit(session_ctx, operator, name, body)
     if field_errors:
@@ -563,5 +555,5 @@ def _render_form_with_errors(
         context,
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response

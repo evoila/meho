@@ -21,9 +21,7 @@ contract of ``search_operations`` can carry them.
 * A value of the wrong type or an empty text is skipped. When nothing is
   left, the result is ``None`` and the contract has no block.
 
-The switch ``OPERATION_CONTRACT_GUIDANCE`` (off by default) decides
-whether the contract carries the block at all; see
-:func:`~meho_backplane.operations._contract.build_operation_contract`.
+See :func:`~meho_backplane.operations._contract.build_operation_contract`.
 """
 
 from __future__ import annotations

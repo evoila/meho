@@ -9,10 +9,12 @@ inside the runner route cage
 ``principal_kind=runner`` token may reach them (and only them + the
 long-poll gateway plane):
 
-* ``PUT /api/v1/checks/assignment/{runner}`` — **tenant-admin**-authenticated
-  (:func:`~meho_backplane.auth.rbac.require_role` at ``TENANT_ADMIN``: a
-  person decides what a runner checks, the same tier as sensor and dashboard
-  authoring). Full-document replace of a runner's assignment. Each item is
+* ``PUT /api/v1/checks/assignment/{runner}`` — a **person** with
+  ``tenant_admin``
+  (:func:`~meho_backplane.api.v1._person_writes.require_admin_person`: a
+  person decides what a runner checks, the same gate as sensor and dashboard
+  authoring; a machine login, also a runner, gets
+  ``human_principal_required``). Full-document replace of a runner's assignment. Each item is
   validated at create time (target resolves, op resolves to an enabled
   ``safety_level == 'safe'`` descriptor); a failing item is a structured
   422 and nothing is stored.
@@ -48,8 +50,11 @@ from fastapi import status as http_status
 from fastapi.responses import Response
 
 from meho_backplane.api.v1._errors import http_for, register_error
-from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_role
+from meho_backplane.api.v1._person_writes import (
+    MACHINE_ASSIGNMENT_WRITE_REMEDIATION,
+    require_admin_person,
+)
+from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.runner_guard import (
     assert_runner_scope,
     require_runner,
@@ -65,7 +70,7 @@ from meho_backplane.gateway.errors import (
     AssignmentTargetUnknownError,
     AssignmentValidationError,
 )
-from meho_backplane.gateway.repository import ingest_results, lock_assignment_row
+from meho_backplane.gateway.repository import lock_assignment_row
 from meho_backplane.gateway.runner_checks import (
     SetAsideNotSavedError,
     error_class_only,
@@ -80,7 +85,6 @@ from meho_backplane.gateway.schemas import (
     ResultIngestResponse,
 )
 from meho_backplane.runner import wire
-from meho_backplane.settings import get_settings
 
 __all__ = ["router"]
 
@@ -91,7 +95,7 @@ router = APIRouter(prefix="/api/v1/checks", tags=["checks"])
 #: Module-level Depends closures — required to satisfy ruff B008 (calls in
 #: default argument positions are disallowed). Same shape as
 #: :mod:`meho_backplane.api.v1.scheduler`.
-_require_tenant_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+_require_admin_person = require_admin_person(MACHINE_ASSIGNMENT_WRITE_REMEDIATION)
 _require_runner = Depends(require_runner())
 _runner_wire_version = Depends(runner_wire_version)
 _runner_package_set = Depends(runner_package_set)
@@ -132,9 +136,9 @@ register_error(
 async def put_assignment(
     runner: Annotated[str, Path(min_length=1)],
     body: AssignmentDocument,
-    operator: Annotated[Operator, _require_tenant_admin],
+    operator: Annotated[Operator, _require_admin_person],
 ) -> AssignmentDocumentResponse:
-    """Replace runner *runner*'s assignment document (tenant-admin-authenticated).
+    """Replace runner *runner*'s assignment document (a person with ``tenant_admin``).
 
     Validates every authored item before storing; a failing item is a
     structured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``
@@ -143,6 +147,7 @@ async def put_assignment(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_CHECKS_OP_IDS["put_assignment"],
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -183,6 +188,7 @@ async def get_assignment(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_CHECKS_OP_IDS["get_assignment"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -251,6 +257,7 @@ async def post_results(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_CHECKS_OP_IDS["post_results"],
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -262,57 +269,41 @@ async def post_results(
             package_set=package_set,
         )
         results = [error_class_only(item) for item in batch.results]
-        if get_settings().runner_checks_enabled:
-            # Clear the stale mark first, under the runner's row lock, then
-            # store and count each result in its own transaction.
-            await lock_assignment_row(
-                session, tenant_id=operator.tenant_id, runner_name=batch.runner_id
-            )
-            await clear_runner_stale(
-                session, tenant_id=operator.tenant_id, runner_name=batch.runner_id
-            )
-            await session.commit()
-            received_at = datetime.now(UTC)
-            screened = screen_batch(results, received_at, runner_name=batch.runner_id)
-            accepted, duplicates = await ingest_and_count(
-                tenant_id=operator.tenant_id,
-                runner_name=batch.runner_id,
-                screened=screened,
-                received_at=received_at,
-            )
-            if (
-                batch.set_aside
-                or batch.set_aside_skipped
-                or batch.set_aside_total is not None
-                or batch.set_aside_last_at is not None
-            ):
-                # Also a post that only carries the runner's count: the
-                # runner sends its count once after each start.
-                await _record_set_aside(operator.tenant_id, batch)
-            if screened.refused and len(screened.refused) == len(results):
-                raise HTTPException(
-                    status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail={
-                        "code": "results_refused",
-                        "refused": [entry.model_dump() for entry in screened.refused],
-                    },
-                )
-            return ResultIngestResponse(
-                accepted=accepted, duplicates=duplicates, refused=screened.refused or None
-            )
-        accepted, duplicates = await ingest_results(
-            session,
-            tenant_id=operator.tenant_id,
-            runner_name=batch.runner_id,
-            results=results,
+        # Clear the stale mark first, under the runner's row lock, then
+        # store and count each result in its own transaction.
+        await lock_assignment_row(
+            session, tenant_id=operator.tenant_id, runner_name=batch.runner_id
         )
-        # Recovery clear seam (#2501): an accepted result batch proves the
-        # runner is alive and reporting, so reset any dead-man flip marker
-        # the central sweeper set. The sweeper only ever flips; this is the
-        # only clear path. Idempotent when the runner was never flipped.
         await clear_runner_stale(session, tenant_id=operator.tenant_id, runner_name=batch.runner_id)
         await session.commit()
-    return ResultIngestResponse(accepted=accepted, duplicates=duplicates)
+        received_at = datetime.now(UTC)
+        screened = screen_batch(results, received_at, runner_name=batch.runner_id)
+        accepted, duplicates = await ingest_and_count(
+            tenant_id=operator.tenant_id,
+            runner_name=batch.runner_id,
+            screened=screened,
+            received_at=received_at,
+        )
+        if (
+            batch.set_aside
+            or batch.set_aside_skipped
+            or batch.set_aside_total is not None
+            or batch.set_aside_last_at is not None
+        ):
+            # Also a post that only carries the runner's count: the
+            # runner sends its count once after each start.
+            await _record_set_aside(operator.tenant_id, batch)
+        if screened.refused and len(screened.refused) == len(results):
+            raise HTTPException(
+                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={
+                    "code": "results_refused",
+                    "refused": [entry.model_dump() for entry in screened.refused],
+                },
+            )
+        return ResultIngestResponse(
+            accepted=accepted, duplicates=duplicates, refused=screened.refused or None
+        )
 
 
 def _principal_from_operator(operator: Operator) -> wire.RunnerPrincipal:

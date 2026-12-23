@@ -86,6 +86,7 @@ from meho_backplane.auth.operator import Operator, TenantRole, is_human_principa
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_exclusive
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
+from meho_backplane.operations.caller_waits import token_call_waits
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.ingest._internals import (
     _UNSET,
@@ -178,8 +179,10 @@ from meho_backplane.operations.ingest.payload import (
     ConnectorReviewGroup,
     ConnectorReviewOp,
     ConnectorReviewPayload,
+    ConnectorReviewProposal,
     ConnectorReviewProvenance,
 )
+from meho_backplane.operations.ingest.setup_proposals import load_proposals
 from meho_backplane.operations.ingest.shown_rows import require_row_as_shown
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 from meho_backplane.operations.ingest.ungrouped_confirm import (
@@ -232,6 +235,14 @@ def _scope_name(tenant_id: UUID | None) -> Literal["tenant", "install"]:
     return "install" if tenant_id is None else "tenant"
 
 
+def _is_enabled_fields(is_enabled: bool | None, row: EndpointDescriptor) -> dict[str, Any]:
+    """The ``edit_op`` audit fields of an ``is_enabled`` edit: the value and whose row changed."""
+    if is_enabled is None:
+        return {}
+    row_tenant_id = None if row.tenant_id is None else str(row.tenant_id)
+    return {"is_enabled_set_to": is_enabled, "row_tenant_id": row_tenant_id}
+
+
 def _several_copies_error(
     connector_id: str, scope: ConnectorScope, copies: list[ConnectorCopy]
 ) -> AmbiguousConnectorScopeError:
@@ -254,6 +265,7 @@ def _review_op(
     op: EndpointDescriptor,
     policies: dict[OpKey, EffectivePolicy] | None = None,
     tenant_settings: Mapping[str, bool] | None = None,
+    proposals: Mapping[UUID, ConnectorReviewProposal] | None = None,
 ) -> ConnectorReviewOp:
     """Project one descriptor row into its review-payload shape.
 
@@ -264,21 +276,25 @@ def _review_op(
     settings for a built-in connector (#5029); empty otherwise.
     """
     policy = (policies or {}).get(OpKey.of(op))
+    safety_level = policy.safety_level if policy else op.safety_level
+    requires_approval = policy.requires_approval if policy else op.requires_approval
     return ConnectorReviewOp(
         op_id=op.op_id,
         summary=op.summary,
         description=op.description,
         custom_description=op.custom_description,
-        safety_level=policy.safety_level if policy else op.safety_level,
-        requires_approval=policy.requires_approval if policy else op.requires_approval,
+        safety_level=safety_level,
+        requires_approval=requires_approval,
         classified_safety_level=op.safety_level,
         classified_requires_approval=op.requires_approval,
+        token_call_waits=token_call_waits(safety_level, requires_approval),
         is_enabled=op.is_enabled,
         tags=list(op.tags),
         needs_reingest=op.needs_reingest,
         tenant_enabled=(tenant_settings or {}).get(op.op_id),
         category=policy.category if policy else None,
         labels=dict(policy.labels) if policy else {},
+        proposal=(proposals or {}).get(op.id),
     )
 
 
@@ -314,6 +330,7 @@ def _render_groups(
     ops: list[Any],
     policies: dict[OpKey, EffectivePolicy],
     tenant_settings: Mapping[str, bool] | None = None,
+    proposals: Mapping[UUID, ConnectorReviewProposal] | None = None,
 ) -> list[ConnectorReviewGroup]:
     """Pack *ops* under their group rows for the review payload.
 
@@ -326,7 +343,9 @@ def _render_groups(
             ops_by_group[op.group_id].append(op)
     rendered: list[ConnectorReviewGroup] = []
     for group in groups:
-        group_ops = [_review_op(op, policies, tenant_settings) for op in ops_by_group[group.id]]
+        group_ops = [
+            _review_op(op, policies, tenant_settings, proposals) for op in ops_by_group[group.id]
+        ]
         rendered.append(
             ConnectorReviewGroup(
                 group_key=group.group_key,
@@ -1107,6 +1126,51 @@ class ReviewService:
                 connector_id, scope, session, reading_tenant_id=tenant_id
             )
 
+    async def get_setup_file(
+        self,
+        connector_id: str,
+        tenant_id: UUID | None,
+        *,
+        prefer: Literal["tenant", "builtin", "legacy"] | None = None,
+        with_agent_instructions: bool,
+    ) -> bytes:
+        """Return the setup file of the imported operations of *connector_id*.
+
+        The connector is found as in :meth:`get_review_payload`, with the
+        same errors. Every read runs in one database snapshot. With
+        *with_agent_instructions* ``False`` the agent instructions are left
+        out. Raises
+        :class:`~meho_backplane.operations.ingest.setup_file.NoImportedOperationsError`
+        when it has no imported operation, and
+        :class:`~meho_backplane.operations.ingest.setup_file.InstallValueInTextError`
+        when a text holds a value of the install or a credential. See
+        ``docs/codebase/connector-setup-file.md``.
+        """
+        from meho_backplane.operations.ingest.setup_file import (
+            begin_one_snapshot,
+            build_setup_file,
+            render_setup_file,
+        )
+
+        async with self._sessionmaker()() as session:
+            await begin_one_snapshot(session)
+            scope = await self._resolve_existing_scope(
+                connector_id,
+                tenant_id,
+                session,
+                prefer=prefer,
+                allow_legacy_tenant_copy=True,
+            )
+            content = await build_setup_file(
+                session,
+                connector_id=connector_id,
+                scope=scope,
+                reading_tenant_id=self._operator.tenant_id,
+                reading_sub=self._operator.sub,
+                with_agent_instructions=with_agent_instructions,
+            )
+        return render_setup_file(content)
+
     async def _render_payload(
         self,
         connector_id: str,
@@ -1145,7 +1209,12 @@ class ReviewService:
         policies = await effective_policy_map(
             session, tenant_id=self._operator.tenant_id, rows=[*ops, *ungrouped_ops]
         )
-        rendered_groups = _render_groups(groups, ops, policies, tenant_settings)
+        proposals = await load_proposals(
+            session,
+            scope,
+            with_agent_instructions=self._operator.effective_tenant_role is TenantRole.TENANT_ADMIN,
+        )
+        rendered_groups = _render_groups(groups, ops, policies, tenant_settings, proposals)
         has_code_shipped_op = any(op.source_kind in ("typed", "composite") for op in ops)
         kind, dispatchable = _authoring_kind_for_payload(
             scope, rendered_groups, has_code_shipped_op=has_code_shipped_op
@@ -1188,7 +1257,9 @@ class ReviewService:
             groups=rendered_groups,
             total_op_count=grouped_op_count,
             ungrouped_op_count=max(all_op_count - grouped_op_count, 0),
-            ungrouped_ops=[_review_op(op, policies, tenant_settings) for op in ungrouped_ops],
+            ungrouped_ops=[
+                _review_op(op, policies, tenant_settings, proposals) for op in ungrouped_ops
+            ],
             needs_reingest_op_count=needs_reingest_op_count,
             delete_ops_below_destructive=delete_review,
             delete_ops_needing_correction_count=sum(
@@ -1304,8 +1375,7 @@ class ReviewService:
         :mod:`meho_backplane.connectors.vault.ops` and
         :mod:`meho_backplane.connectors.bind9.ops_zone`); for ingested connectors the
         operator-review pass writes the same shape via this method. An agent sees
-        the prose keys only in the exact-op contract of :func:`search_operations`,
-        and only while the ``OPERATION_CONTRACT_GUIDANCE`` switch is on (#4757).
+        the prose keys only in the exact-op contract of :func:`search_operations` (#4757).
         Ranked hits never carry it, and ``call_operation`` reads only the machine
         keys (``pagination_hint``, ``result_*``). The argument is a plain ``dict`` (the model's
         ``llm_instructions`` column is ``JSON``); the helper persists it as-is. Passing
@@ -1321,7 +1391,8 @@ class ReviewService:
         approval requirement through an install-wide change.
         The ``is_enabled_set_to`` key is included verbatim only
         when ``is_enabled`` was edited — that's the key the cascade
-        query reads. The ``llm_instructions`` value itself is NOT
+        query reads — with ``row_tenant_id``, the tenant of the edited
+        row (``None`` for a built-in row). The ``llm_instructions`` value itself is NOT
         echoed into the payload (operator-authored blobs are big
         enough to bloat the audit table without value, same
         rationale ``edit_group`` uses for ``when_to_use``).
@@ -1437,8 +1508,7 @@ class ReviewService:
                 "approval_ended_for_tenants": [str(t) for t in policy.approval_ended_for_tenants],
                 "reason": reason,
             }
-            if is_enabled is not None:
-                payload["is_enabled_set_to"] = is_enabled
+            payload.update(_is_enabled_fields(is_enabled, op_row))
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,
@@ -1884,7 +1954,10 @@ class ReviewService:
         MEHO no longer decides by the HTTP verb: a person confirms the
         attributes of each group (:meth:`confirm_group_attributes`) and
         switches on a group or an operation by hand. Always raises
-        :class:`ReadsByVerbRetiredError`; nothing is switched on.
+        :class:`ReadsByVerbRetiredError`; nothing is switched on. The audit
+        row keeps the tool, the caller, the outcome and the reason, and no
+        text the caller typed: *connector_id* is not checked here, so it can
+        hold anything.
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
@@ -1893,11 +1966,7 @@ class ReviewService:
                 operator_sub=self._operator.sub,
                 operator_tenant_id=self._operator.tenant_id,
                 op_id=OP_ENABLE_READS,
-                payload={
-                    "connector_id": connector_id,
-                    "outcome": "refused",
-                    "reason": READS_BY_VERB_REFUSAL,
-                },
+                payload={"outcome": "refused", "reason": READS_BY_VERB_REFUSAL},
                 status_code=410,
             )
             await session.commit()
@@ -1912,6 +1981,7 @@ class ReviewService:
         answers: Mapping[str, DeclaredAttributes] | None,
         prefer: CopyName | None = None,
         one_copy_only: bool = False,
+        check: str | None = None,
     ) -> GroupConfirmation:
         """Store the nine attributes of every imported operation of one group.
 
@@ -1924,7 +1994,12 @@ class ReviewService:
         commit together; a refusal
         (:class:`~meho_backplane.operations.ingest.group_attributes.AttributesNotConfirmableError`)
         writes nothing. *prefer* and *one_copy_only* name the copy
-        (:meth:`_resolve_writable_scope`).
+        (:meth:`_resolve_writable_scope`). *check* is the check value of the
+        group the console page showed
+        (:func:`~meho_backplane.operations.ingest.bulk_confirm.group_check`),
+        with *answers* ``None``: under the lock of the group and its
+        operations the value is built again, and a group that changed since
+        is refused, so the person stores exactly what the page showed.
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
@@ -1937,9 +2012,19 @@ class ReviewService:
                 raise ConfirmNeedsTenantAdminError()
             group = await load_group(session, scope, connector_id, group_key)
             now = datetime.now(UTC)
-            count = await confirm_group(
-                session, group, confirmed_by=self._operator.sub, now=now, answers=answers
-            )
+            if check is not None and answers is None:
+                confirmed = await confirm_groups_as_suggested(
+                    session,
+                    scope,
+                    checks={group_key: check},
+                    confirmed_by=self._operator.sub,
+                    now=now,
+                )
+                count = confirmed[group_key]
+            else:
+                count = await confirm_group(
+                    session, group, confirmed_by=self._operator.sub, now=now, answers=answers
+                )
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,

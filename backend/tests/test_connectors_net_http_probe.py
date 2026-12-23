@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -51,13 +52,13 @@ from cryptography.x509.oid import NameOID
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors.adapters import http as http_adapter
 from meho_backplane.connectors.net import http_probe as net_http_probe_mod
 from meho_backplane.connectors.net.allowlist import PROBE_ALLOWLIST_ENV
 from meho_backplane.connectors.net.http_probe import (
     net_http_probe,
     register_net_http_probe_operations,
 )
-from meho_backplane.connectors.net.ops import TIMEOUT_HINT_ENV
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
@@ -197,7 +198,8 @@ async def _start_http_server(
             state.request_hosts.append(request_host)
             route = routes.get(path, _Route(status=404, body=b"not found"))
             headers = dict(route.headers)
-            headers.setdefault("Content-Length", str(len(route.body)))
+            if "Transfer-Encoding" not in headers:
+                headers.setdefault("Content-Length", str(len(route.body)))
             headers["Connection"] = "close"
             head = f"HTTP/1.1 {route.status} X\r\n"
             head += "".join(f"{k}: {v}\r\n" for k, v in headers.items())
@@ -311,6 +313,103 @@ async def test_head_probe_reports_no_body_bytes(
     assert "body" not in body
     assert body["status"] == 204
     assert body["headers"]["x-kind"] == "head"
+    assert body["body_size"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Body cap: the probe stops reading past the response-body cap
+# ---------------------------------------------------------------------------
+
+
+async def _probe_one_route(route: _Route, method: str = "GET") -> dict[str, Any]:
+    srv = await _start_http_server({"/big": route})
+    try:
+        result = await _dispatch_probe({"url": f"{srv.origin}/big", "method": method})
+    finally:
+        srv.server.close()
+        await srv.server.wait_closed()
+    assert result.status == "ok", result.error
+    return result.result
+
+
+def _assert_body_refused(body: dict[str, Any], words: str) -> None:
+    assert body["reachable"] is True
+    assert body["reason"] == "body_too_large"
+    assert body["status"] == 200
+    # No size or hash of a part of the body is ever reported.
+    assert body["body_size"] is None
+    assert body["body_sha256"] is None
+    assert words in body["error_detail"][-1]["message"]
+
+
+@pytest.mark.parametrize(
+    ("route", "words"),
+    [
+        (_Route(status=200, body=b"x" * 4096), "Content-Length"),
+        (
+            _Route(
+                status=200,
+                headers={"Content-Encoding": "gzip"},
+                body=gzip.compress(b"0" * 200_000),
+            ),
+            "decoded bytes",
+        ),
+        (
+            _Route(
+                status=200,
+                headers={"Content-Encoding": "gzip, gzip"},
+                body=gzip.compress(gzip.compress(b"small")),
+            ),
+            "content codings",
+        ),
+        (
+            # No Content-Length: only the count of bytes on the wire stops it.
+            _Route(
+                status=200,
+                headers={"Transfer-Encoding": "chunked"},
+                body=b"".join(b"400\r\n" + b"x" * 1024 + b"\r\n" for _ in range(4)) + b"0\r\n\r\n",
+            ),
+            "bytes on the wire",
+        ),
+    ],
+    ids=["plain-over-cap", "gzip-bomb", "stacked-codings", "chunked-no-length"],
+)
+async def test_probe_refuses_a_body_over_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    _registered_http_probe_op: None,
+    route: _Route,
+    words: str,
+) -> None:
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "127.0.0.1")
+    monkeypatch.setattr(http_adapter, "_MAX_RESPONSE_BYTES", 1024)
+    body = await _probe_one_route(route)
+    _assert_body_refused(body, words)
+
+
+async def test_probe_under_the_cap_reports_the_decoded_size_and_hash(
+    monkeypatch: pytest.MonkeyPatch,
+    _registered_http_probe_op: None,
+) -> None:
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "127.0.0.1")
+    monkeypatch.setattr(http_adapter, "_MAX_RESPONSE_BYTES", 1024)
+    plain = b"ok-" * 100
+    body = await _probe_one_route(
+        _Route(status=200, headers={"Content-Encoding": "gzip"}, body=gzip.compress(plain))
+    )
+    assert body["reason"] is None
+    assert body["body_size"] == len(plain)
+    assert body["body_sha256"] == hashlib.sha256(plain).hexdigest()
+
+
+async def test_head_probe_ignores_a_large_content_length(
+    monkeypatch: pytest.MonkeyPatch,
+    _registered_http_probe_op: None,
+) -> None:
+    """A HEAD answer's Content-Length is the size of the resource, not a body."""
+    monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "127.0.0.1")
+    monkeypatch.setattr(http_adapter, "_MAX_RESPONSE_BYTES", 16)
+    body = await _probe_one_route(_Route(status=200, body=b"x" * 4096), method="HEAD")
+    assert body["reason"] is None
     assert body["body_size"] == 0
 
 
@@ -657,9 +756,8 @@ async def test_invalid_url_is_ok_status_with_reason(
 async def test_timeout_maps_to_reason_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slow probe past the deadline → reachable=false, reason='timeout'."""
+    """A slow probe past the deadline → reachable=false, reason='timeout' with hint."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
-    monkeypatch.setenv(TIMEOUT_HINT_ENV, "true")
 
     async def _hang(*_a: object, **_kw: object) -> object:
         await asyncio.sleep(10)
@@ -676,12 +774,12 @@ async def test_timeout_maps_to_reason_timeout(
     assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
-async def test_timeout_has_no_hint_when_switch_is_off(
+async def test_timeout_keeps_hint_even_when_removed_env_is_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the switch unset, a timeout keeps its old answer."""
+    """With removed MEHO_NETDIAG_TIMEOUT_HINT=false, a timeout still carries the hint."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
-    monkeypatch.delenv(TIMEOUT_HINT_ENV, raising=False)
+    monkeypatch.setenv("MEHO_NETDIAG_TIMEOUT_HINT", "false")
 
     async def _hang(*_a: object, **_kw: object) -> object:
         await asyncio.sleep(10)
@@ -694,7 +792,7 @@ async def test_timeout_has_no_hint_when_switch_is_off(
         {"url": "http://203.0.113.9/x", "timeout_seconds": 0.05},
     )
     assert result["reason"] == "timeout"
-    assert "hint" not in result
+    assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
 async def test_refused_probe_has_no_timeout_hint(
@@ -702,7 +800,6 @@ async def test_refused_probe_has_no_timeout_hint(
 ) -> None:
     """Only a timeout carries the hint: a refusal proves there is a route."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
-    monkeypatch.setenv(TIMEOUT_HINT_ENV, "true")
 
     async def _refuse(*_a: object, **_kw: object) -> object:
         raise httpx.ConnectError("refused")

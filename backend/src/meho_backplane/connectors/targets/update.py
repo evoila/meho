@@ -64,6 +64,10 @@ from pydantic import ValidationError
 from meho_backplane.api.v1.targets import apply_target_update, screen_destination_change
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors.schemas import AuthModel
+from meho_backplane.connectors.targets.card_view import (
+    reads_whole_target_preview,
+    strip_restricted_secret_ref_keys,
+)
 from meho_backplane.connectors.targets.ops import (
     _GROUP_KEY,
     _GROUP_WHEN_TO_USE,
@@ -196,6 +200,16 @@ TARGETS_UPDATE_PARAMETER_SCHEMA: dict[str, Any] = {
                 "whole map clears it."
             ),
         },
+        "background_secret_ref": {
+            "type": _NULLABLE_STRING,
+            "description": (
+                "New Vault path of a second, read-only login that only the "
+                "hourly topology refresh uses. Must lie within the tenant's "
+                "secret path and must not be the secret of `secret_ref`. The account "
+                "must be read-only in the vendor system; MEHO cannot check that. "
+                "`null` removes the background login."
+            ),
+        },
         "extras": {
             "type": "object",
             "description": "New connector-specific metadata. Replaces the stored map.",
@@ -236,7 +250,7 @@ TARGETS_UPDATE_PARAMETER_SCHEMA: dict[str, Any] = {
     },
     "required": ["target_id"],
     "additionalProperties": False,
-    "examples": [{"target_id": "<target-uuid>", "secret_ref": "<vault-path>"}],
+    "examples": [{"target_id": "<target-uuid>", "secret_ref": "tenants/acme/targets/demo"}],
 }
 
 TARGETS_UPDATE_RESPONSE_SCHEMA: dict[str, Any] = {
@@ -435,11 +449,20 @@ def _preview_changes(row: Any, params: dict[str, Any], ctx: PreviewContext) -> d
     """Map each sent field to ``{"from": <stored value>, "to": <new value>}``.
 
     Secret-shaped values are hidden the same way the generic parameter echo
-    hides them. ``secret_ref`` is a Vault path, not a secret, so it shows.
+    hides them. On restricted direct previews (``ctx.agent_preview`` for a
+    non-human/agent caller), secret-ref fields are omitted before reading the
+    stored target row so stored ``from`` and proposed ``to`` paths are never
+    exposed. On approval cards (``ctx.agent_preview=False``) and human REST
+    previews, Vault paths show.
     """
+    visible_params = (
+        strip_restricted_secret_ref_keys(params)
+        if ctx.agent_preview and not reads_whole_target_preview(ctx.operator)
+        else params
+    )
     changes = {
         field: {"from": _stored_value(getattr(row, field, None)), "to": value}
-        for field, value in params.items()
+        for field, value in visible_params.items()
         if field not in ("target_id", "extras_changes")
     }
     shown = _redact_echoed_params(

@@ -131,6 +131,7 @@ from meho_backplane.jsonflux.query.contract import QueryContractError
 from meho_backplane.settings import Settings, get_settings
 
 __all__ = [
+    "SOURCE_KEY_METADATA",
     "ResultHandleStore",
     "ResultRecordKindError",
     "SpillResult",
@@ -184,6 +185,10 @@ _KEY_PREFIX = "meho:reshandle"
 #: that has no single collection (read with a JSON Pointer ``path``).
 _ROWS_RECORD = "rows"
 _DOCUMENT_RECORD = "document"
+
+#: ``metadata`` key of a rows record: the name of the payload's list the rows
+#: came from. Kept only for an operation that declares free-text fields.
+SOURCE_KEY_METADATA = "source_key"
 
 #: Namespace for handles written to the dedicated result-cache store.
 _V2_KEY_PREFIX = f"{_KEY_PREFIX}:v2"
@@ -257,6 +262,8 @@ class SpilledWindow(msgspec.Struct, frozen=True):
     total_rows: int
     stored_rows: int
     truncated: bool
+    op_id: str | None = None
+    source_key: str | None = None
 
 
 class SpilledRowSet(msgspec.Struct, frozen=True):
@@ -273,6 +280,8 @@ class SpilledRowSet(msgspec.Struct, frozen=True):
     rows: list[dict[str, Any]]
     total_rows: int
     stored_rows: int
+    op_id: str | None = None
+    source_key: str | None = None
 
 
 class SpilledDocument(msgspec.Struct, frozen=True):
@@ -286,6 +295,7 @@ class SpilledDocument(msgspec.Struct, frozen=True):
     """
 
     document: Any
+    op_id: str | None = None
 
 
 class SpillResult(msgspec.Struct, frozen=True):
@@ -787,6 +797,8 @@ class ResultHandleStore:
             total_rows=payload.total_rows,
             stored_rows=payload.stored_rows,
             truncated=payload.stored_rows < payload.total_rows,
+            op_id=payload.op_id,
+            source_key=payload.metadata.get(SOURCE_KEY_METADATA),
         )
 
     def decode_rows(
@@ -810,6 +822,8 @@ class ResultHandleStore:
             rows=payload.rows,
             total_rows=payload.total_rows,
             stored_rows=payload.stored_rows,
+            op_id=payload.op_id,
+            source_key=payload.metadata.get(SOURCE_KEY_METADATA),
         )
 
     def decode_document(
@@ -830,7 +844,7 @@ class ResultHandleStore:
             return None
         if payload.record_kind != _DOCUMENT_RECORD and payload.document is None:
             raise ResultRecordKindError(handle_id, _ROWS_RECORD)
-        return SpilledDocument(document=payload.document)
+        return SpilledDocument(document=payload.document, op_id=payload.op_id)
 
     async def fetch_window(
         self,
@@ -923,7 +937,7 @@ def get_result_handle_store() -> ResultHandleStore:
     if _STORE is None:
         # Imported lazily so importing this module doesn't pull the
         # broadcast client (and its settings read) at import time.
-        from meho_backplane.broadcast.client import get_broadcast_client
+        from meho_backplane.broadcast.client import get_broadcast_client, redis_password
 
         settings = get_settings()
         shared = get_broadcast_client()
@@ -936,7 +950,7 @@ def get_result_handle_store() -> ResultHandleStore:
             if same_store
             else redis.from_url(
                 settings.result_cache_redis_url,
-                password=settings.result_cache_redis_password,
+                password=redis_password(settings.result_cache_redis_password),
                 decode_responses=True,
                 socket_timeout=_SOCKET_TIMEOUT_SECONDS,
                 socket_connect_timeout=_CONNECT_TIMEOUT_SECONDS,

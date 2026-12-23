@@ -112,7 +112,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def embedding() -> AsyncMock:
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
 
@@ -216,7 +216,7 @@ def code_marks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[RowKey, Marks]]
     here, so each register call runs and passes the values of its
     definition in code.
     """
-    monkeypatch.delenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", raising=False)
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", False)
     get_settings.cache_clear()
     clear_typed_op_snapshot()
     noted: dict[RowKey, Marks] = {}
@@ -267,13 +267,18 @@ async def test_an_import_never_changes_a_built_in_row(
     connector = dict(zip(("product", "version", "impl_id"), triple, strict=True))
     text = _spec(*ids)
 
-    for tenant_id in (None, _TENANT):
-        await _import(text, embedding, tenant_id=tenant_id, connector=connector)
-        await _import(text, embedding, tenant_id=tenant_id, connector=_CONNECTOR)
-        await _import(text, embedding, tenant_id=tenant_id, connector=connector)
+    from meho_backplane.operations.ingest.import_guard import TenantImportOfBuiltinConnectorError
+
+    await _import(text, embedding, tenant_id=None, connector=connector)
+    await _import(text, embedding, tenant_id=None, connector=_CONNECTOR)
+    await _import(text, embedding, tenant_id=None, connector=connector)
+
+    with pytest.raises(TenantImportOfBuiltinConnectorError):
+        await _import(text, embedding, tenant_id=_TENANT, connector=connector)
+    await _import(text, embedding, tenant_id=_TENANT, connector=_CONNECTOR)
 
     imported = await _rows(source_kind="ingested")
-    assert len(imported) == 12
+    assert len(imported) == 9
     assert set(_marks(imported).values()) == {_NONE}
 
     after = [row for row in await _rows() if row.source_kind != "ingested"]

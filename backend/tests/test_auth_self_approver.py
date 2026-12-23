@@ -51,8 +51,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("JWT_SELF_APPROVER_GROUP", raising=False)
-    monkeypatch.delenv("JWT_TENANTS_CLAIM_NAME", raising=False)
     monkeypatch.delenv("JWT_ROLE_GROUPS", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -150,15 +148,6 @@ def test_groups_list_with_a_bad_entry_gives_no_flag(groups: list[Any]) -> None:
     assert logs == []
 
 
-def test_custom_group_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_SELF_APPROVER_GROUP`` gives no self-approval: no group counts."""
-    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Ops-Self-Approve")
-    get_settings.cache_clear()
-    assert _operator(_claims(groups=["Ops-Self-Approve"])).self_approver is False
-    assert _operator(_claims(groups=["ops-self-approve"])).self_approver is False
-    assert _operator(_claims(groups=["MEHO-SA-Operators"])).self_approver is False
-
-
 def test_one_role_group_in_lower_case_keeps_the_token_role() -> None:
     """A person in one lower-case role group gets the role of ``tenant_role``."""
     operator = _operator(_claims(groups=["meho-admins"], tenant_role="tenant_admin"))
@@ -171,12 +160,6 @@ def test_two_role_groups_in_lower_case_refuse_the_login() -> None:
         _operator(_claims(groups=["meho-admins", "meho-operators"]))
     assert exc.value.status_code == 401
     assert str(exc.value.detail).startswith("multiple_role_groups")
-
-
-def test_blank_group_name_keeps_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "  ")
-    get_settings.cache_clear()
-    assert get_settings().jwt_self_approver_group == "MEHO-SA-Operators"
 
 
 # ---------------------------------------------------------------------------
@@ -236,8 +219,8 @@ _GOOD_SA_ENTRY = f"{_TENANT_A}:lab-a:SA-Operators"
     "raw",
     [
         pytest.param([_GOOD_SA_ENTRY, "not-a-uuid:lab-a:SA-Operators"], id="bad-uuid-after"),
-        pytest.param([f"{_TENANT_A}:lab-a", _GOOD_SA_ENTRY], id="two-parts-before"),
-        pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_A}:Lab_A:Readers"], id="bad-tenant-name"),
+        pytest.param([f"{_TENANT_B}:lab-b", _GOOD_SA_ENTRY], id="two-parts-before"),
+        pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_B}:Lab_B:Readers"], id="bad-tenant-name"),
         pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_B}:lab-b:Bosses"], id="unknown-group"),
         pytest.param([_GOOD_SA_ENTRY, 42], id="number"),
         pytest.param([None, _GOOD_SA_ENTRY], id="none"),

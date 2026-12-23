@@ -48,8 +48,10 @@ works in another tenant is listed (with its tenant) and can be revoked.
 
 The page also lists the person's tenants with the role in each (#5240);
 switching happens on the tenant picker (:mod:`meho_backplane.ui.routes.tenant`).
-With ``MCP_CLIENT_PER_TOOL_KIND`` on, it has a "Your tools" section with a
-sign-out per tool kind (:mod:`meho_backplane.ui.routes.account_tools`).
+It has an "Approval passkeys" section
+(:mod:`meho_backplane.ui.routes.account_passkeys`) and a "Your tools"
+section with a sign-out per tool kind
+(:mod:`meho_backplane.ui.routes.account_tools`).
 
 Out of scope (Keycloak-owned / future): role editing, password / MFA /
 token rotation.
@@ -71,6 +73,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_session
 from meho_backplane.db.models import Tenant
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.auth.routes import LOGIN_PATH
 from meho_backplane.ui.auth.session_ref import session_ref
@@ -81,11 +84,13 @@ from meho_backplane.ui.auth.session_store import (
     revoke_other_sessions,
     revoke_session,
 )
-from meho_backplane.ui.auth.tenant import TenantChangedError, TenantRemovedError
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.routes.account_passkeys import (
+    build_account_passkeys_router,
+    passkeys_ready,
+)
 from meho_backplane.ui.routes.account_push import build_account_push_router
 from meho_backplane.ui.routes.account_tools import build_account_tools_router, tools_section
-from meho_backplane.ui.routes.connectors.operator import _lift_operator
 from meho_backplane.ui.routes.tenant import TenantChoice, tenant_choices
 from meho_backplane.ui.templating import get_templates
 from meho_backplane.web_push.keys import push_public_key
@@ -128,18 +133,11 @@ async def _lift_identity(session_ctx: UISessionContext) -> tuple[str, list[Tenan
     """Return the live role and the person's tenants from the freshly-verified token.
 
     The tenants carry the role in each (#5240). Fails soft like the role:
-    an empty list when the token cannot be lifted.
+    an empty list when a transient token-check error happens; terminal
+    session or identity errors propagate via :func:`resolve_ui_operator`.
     """
-    try:
-        operator = await _lift_operator(session_ctx)
-    except (TenantChangedError, TenantRemovedError):
-        raise
-    except Exception as exc:
-        _log.info(
-            "ui_account_role_lift_unavailable",
-            session_ref=session_ref(session_ctx.session_id),
-            reason=type(exc).__name__,
-        )
+    operator = await ui_roles.resolve_ui_operator(session_ctx)
+    if operator is None:
         return _ROLE_UNKNOWN, []
     role = operator.effective_tenant_role
     role_value = role.value if isinstance(role, TenantRole) else str(role)
@@ -223,12 +221,13 @@ async def _render_page(
         "csrf_token": csrf_token,
         # None while the admin setting is off: no notification switch.
         "push_public_key": push_public_key(),
-        # None while MCP_CLIENT_PER_TOOL_KIND is off: no "Your tools" section.
+        # False while BACKPLANE_URL cannot carry passkeys: a note, no button.
+        "passkeys_ready": passkeys_ready(),
         "tools": await tools_section(db_session, session_ctx),
         "tools_result": None,
     }
     response = get_templates().TemplateResponse(request, "account/index.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -247,20 +246,8 @@ async def _render_sessions_fragment(
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(request, "account/_sessions.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
-
-
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the double-submit ``meho_csrf`` cookie -- mirrors the feed surface."""
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
 
 
 def _logout_redirect() -> HTMLResponse:
@@ -410,6 +397,8 @@ def build_account_router() -> APIRouter:
     )
     # "Notify me about approvals" (account_push.py); 404 while the setting is off.
     router.include_router(build_account_push_router())
-    # "Your tools" (account_tools.py); 404 while MCP_CLIENT_PER_TOOL_KIND is off.
+    # "Approval passkeys" (account_passkeys.py).
+    router.include_router(build_account_passkeys_router())
+    # "Your tools" (account_tools.py).
     router.include_router(build_account_tools_router())
     return router

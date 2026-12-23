@@ -60,7 +60,6 @@ from typing import Annotated, Final, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from meho_backplane.settings import get_settings
 from scripts.retrieval_eval.corpus import CorpusValidationError
 from scripts.retrieval_eval.operation_search import (
     SearchOperationsCallable,
@@ -308,11 +307,7 @@ def _summarise_modes(results: list[TaskResult]) -> dict[Mode, ModeSummary]:
 
 def _search_switches() -> dict[str, bool]:
     """The switches that change which operations search finds, and their order."""
-    settings = get_settings()
-    return {
-        "AGENT_READS_CUSTOM_DESCRIPTION": settings.agent_reads_custom_description,
-        "SEARCH_PLAIN_SENTENCES": settings.search_plain_sentences,
-    }
+    return {}
 
 
 async def _run_and_close(tasks: TypedFirstTasks, tenant_id: uuid.UUID) -> SearchOnlyReport:

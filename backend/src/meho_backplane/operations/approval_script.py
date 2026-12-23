@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The approver reads the script of a waiting ``linux.script.run``, page by page.
+"""The approver reads the script of a waiting script run, page by page.
+
+A script run is ``linux.script.run`` or ``linux.script.run_as_root``
+(:data:`~meho_backplane.connectors.linux.script_preview.SCRIPT_OP_IDS`).
 
 The approval row keeps no params. The full script is in the encrypted hand-off
 store (:mod:`~meho_backplane.operations.approval_handoff`) until the approved
@@ -28,6 +31,7 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.connectors.linux.script_preview import (
+    SCRIPT_OP_IDS,
     ShownScript,
     shown_script,
     shown_script_page_fields,
@@ -41,15 +45,12 @@ from meho_backplane.operations.approval_handoff import read as read_handoff
 
 __all__ = [
     "SCRIPT_GONE_MESSAGE",
-    "SCRIPT_OP_ID",
     "SCRIPT_UNREADABLE_MESSAGE",
     "ApprovalScriptGoneError",
     "ApprovalScriptMissingError",
     "ApprovalScriptUnreadableError",
     "read_script_page",
 ]
-
-SCRIPT_OP_ID = "linux.script.run"
 
 SCRIPT_GONE_MESSAGE = (
     "MEHO no longer keeps this script. It keeps the script only while the request "
@@ -90,7 +91,7 @@ async def read_script_page(
         ApprovalScriptUnreadableError: The stored script cannot be read back.
         ScriptPageOutOfRangeError: *page* is not a page of the script.
     """
-    if request.op_id != SCRIPT_OP_ID:
+    if request.op_id not in SCRIPT_OP_IDS:
         raise ApprovalScriptMissingError("This request has no script.")
     if request.status != ApprovalRequestStatus.PENDING.value:
         raise ApprovalScriptGoneError(SCRIPT_GONE_MESSAGE)

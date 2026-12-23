@@ -77,7 +77,7 @@ Route inventory
 * ``POST /ui/operations/call`` (Task #1881, T3) -- the **dispatch** action,
   the highest-blast-radius surface the console gains: it executes a real
   connector op against a live target. CSRF-gated (a ``POST`` under ``/ui/``)
-  and ``require_ui_operator_for_call``-gated; calls
+  and ``require_ui_call_role``-gated; calls
   :func:`~meho_backplane.operations.meta_tools.call_operation` IN-PROCESS --
   the same BFF pattern the approvals decision POSTs use, because the
   Bearer-gated ``POST /api/v1/operations/call`` cannot be authenticated by a
@@ -98,7 +98,7 @@ awaiting_approval (load-bearing -- the silent-success trap)
 errors land inside it (``status="error"``), not as HTTP 4xx. A
 ``requires_approval`` op routed through the policy gate returns
 ``status="awaiting_approval"`` with ``extras["approval_request_id"]`` (the
-durable pending-row UUID, ``operations/_errors.py`` ``result_awaiting_approval``).
+durable pending-row UUID, ``operations/_errors/`` ``result_awaiting_approval``).
 Since G11.7-T1 (#1401) a human OPERATOR running a ``requires_approval`` op
 is routed to the approval queue (not hard-denied), so this status is the
 common case for the console's governed writes. The result fragment surfaces
@@ -214,19 +214,15 @@ from meho_backplane.operations.operation_run_service import (
     get_operation_run_service,
     run_result_visible_to,
 )
-from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
+    require_ui_any_role,
+    require_ui_call_role,
     require_ui_operator,
-    require_ui_operator_for_call,
-    require_ui_operator_read,
 )
-from meho_backplane.ui.auth.refresh import (
-    load_fresh_session,
-    verify_access_token_with_refresh,
-)
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import parked_request_chain, set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.routes.approvals.render import parked_request_chain
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
@@ -300,48 +296,12 @@ _MAX_PREVIEW_HASH_LENGTH: Final[int] = 128
 
 #: Module-level ``Depends`` closures -- built once (rather than inline) to
 #: satisfy ruff B008, matching the approvals / kb / connectors routers.
-#: The ``operator`` role floor of the preview + call POSTs (the same floor
-#: as REST ``/api/v1/operations/call`` and the MCP ``call_operation`` tool).
+#: The preview + call POSTs take every role, as REST ``/api/v1/operations/call``
+#: and the MCP ``call_operation`` tool do; the policy gate decides.
 _require_operator = Depends(require_ui_operator)
-_require_operator_for_call = Depends(require_ui_operator_for_call)
-_require_operator_read = Depends(require_ui_operator_read)
+_require_call_role = Depends(require_ui_call_role)
+_require_any_role = Depends(require_ui_any_role)
 _role_probe_dep = Depends(resolve_role_probe)
-
-
-async def _resolve_operator(session: UISessionContext) -> Operator:
-    """Reconstruct the full :class:`Operator` from the BFF session.
-
-    The meta-tools need a real :class:`Operator` (they read
-    ``operator.tenant_id`` for the tenant-scoped queries). Mirrors the
-    connectors role-probe lift (these are read-only routes, like the
-    connectors detail page): load the decrypted session row and re-verify
-    its access token through the chassis JWT chain via
-    :func:`~meho_backplane.ui.auth.refresh.verify_access_token_with_refresh`,
-    which silently refreshes once on the ``token_expired`` 401 before
-    re-verifying -- so an expired-but-refreshable token serves the surface
-    instead of 401-ing mid-session. The JWT round-trip catches a
-    same-session role demotion the next time the operator browses; caching
-    a role on the session row would extend the demotion's effective window
-    to the session's absolute TTL.
-
-    Raises :class:`fastapi.HTTPException` 401 when the session was revoked
-    / expired between the middleware check and here, or when the refresh
-    attempt itself fails (``session_expired`` -- the BFF error handler maps
-    it to a login redirect for HTML requests).
-    """
-    decrypted = await load_fresh_session(session.session_id)
-    if decrypted is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="ui_session_required",
-        )
-    settings = get_settings()
-    _refreshed, operator = await verify_access_token_with_refresh(
-        decrypted,
-        expected_audience=settings.keycloak_audience,
-        request_tenant=session.tenant_id,
-    )
-    return operator
 
 
 def _is_htmx(request: Request) -> bool:
@@ -479,7 +439,7 @@ def build_operations_router() -> APIRouter:
     @router.post("/ui/operations/preview", response_class=HTMLResponse)
     async def operations_preview(
         request: Request,
-        session: UISessionContext = _require_operator_read,
+        session: UISessionContext = _require_any_role,
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
@@ -489,8 +449,8 @@ def build_operations_router() -> APIRouter:
         """Render the read-only request **preview** fragment (no dispatch).
 
         CSRF-gated by the ``ui/csrf.py`` middleware (a ``POST`` under
-        ``/ui/``) and ``require_ui_operator``-gated (``read_only`` gets 403,
-        like on REST). Resolves the same op +
+        ``/ui/``). Every role may ask, like on REST; the policy gate
+        decides. Resolves the same op +
         target + params a real dispatch would and renders the literal
         would-be HTTP request -- ``method`` / ``resolved_path`` / ``query``
         / ``redacted_body`` -- WITHOUT sending it and WITHOUT writing an
@@ -527,15 +487,17 @@ def build_operations_router() -> APIRouter:
     async def operations_run_state(
         request: Request,
         run_id: uuid.UUID,
-        session: UISessionContext = _require_operator,
+        session: UISessionContext = _require_any_role,
     ) -> HTMLResponse:
         """Where a Run from this page is now (#5111): the dialog asks this until it ends.
 
         Reads the stored run, so it works on every MEHO server process. Only
         the person who started a run reads it, and only a run started from
-        this page. Any other id is 404, so no id is confirmed.
+        this page. Any other id is 404, so no id is confirmed. Every role
+        may ask: a Reader's read that takes longer than a second is polled
+        here too.
         """
-        operator = await _resolve_operator(session)
+        operator = await ui_roles.lift_ui_operator(session)
         try:
             row = await get_operation_run_service().poll(operator, run_id)
         except OperationRunNotFoundError as exc:
@@ -553,7 +515,7 @@ def build_operations_router() -> APIRouter:
     @router.post("/ui/operations/call", response_class=HTMLResponse)
     async def operations_call(
         request: Request,
-        session: UISessionContext = _require_operator_for_call,
+        session: UISessionContext = _require_call_role,
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
@@ -565,9 +527,9 @@ def build_operations_router() -> APIRouter:
 
         The highest-blast-radius action the console gains -- it executes a
         real connector op against a live target. CSRF-gated (a ``POST`` under
-        ``/ui/``) and ``require_ui_operator_for_call``-gated (``read_only``
-        gets 403 before anything is dispatched or queued, like on REST; the
-        answer depends on the operation, see that check); calls
+        ``/ui/``) and ``require_ui_call_role``-gated (a Reader's change gets
+        403 before anything is dispatched or queued, like on REST; a Reader's
+        read goes on, and the policy gate decides); calls
         :func:`~meho_backplane.operations.meta_tools.call_operation`
         in-process (the same BFF pattern the approvals decision POSTs use).
         The structured envelope is surfaced verbatim
@@ -647,9 +609,8 @@ async def _build_results_context(
     product, version, impl_id = parse_connector_id(connector_id)
     try:
         # The console shows every operation, raw ones too, and every group
-        # on one page: the ``SEARCH_TYPED_FIRST`` and
-        # ``GROUP_LISTING_OPERATIONS`` switches are about what an agent sees
-        # (#4712, #4713).
+        # on one page: typed-first discovery and group-listing operations
+        # are about what an agent sees (#4712, #4713).
         groups_result = await list_operation_groups(
             operator,
             {"connector_id": connector_id, "limit": _GROUPS_LIMIT, "include_raw": True},
@@ -695,7 +656,7 @@ async def _render_results(
     q: str,
 ) -> HTMLResponse:
     """Render the ``operations/_results.html`` group-browse / search partial."""
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     context = await _build_results_context(operator, connector_id, q)
     return get_templates().TemplateResponse(request, "operations/_results.html", context)
 
@@ -747,7 +708,7 @@ async def _render_index(
     target: str = "",
 ) -> HTMLResponse:
     """Render the full-page launcher: picker + group list + search region."""
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     context = await _build_results_context(operator, connector_id, q)
     context["connectors"] = await _list_connectors(operator)
     context["open_run"] = await _open_run(operator, connector_id, op, target)
@@ -782,7 +743,7 @@ async def _render_drawer(
     envelope would be ``status="unavailable"`` -- the template hides the form
     for those. A destructive typed op gets a synthetic preview (#3198).
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     descriptor = await describe_descriptor(operator, descriptor_id)
     if descriptor is None:
         raise HTTPException(
@@ -838,7 +799,7 @@ async def _render_preview(
 
     No dispatch, no audit row -- the meta-tool guarantees both.
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
 
     try:
         parsed_params = _parse_params_field(params)
@@ -1014,7 +975,7 @@ async def _render_run_modal(
     OPERATOR-tier (no tenant_admin step), and the policy gate -- not RBAC --
     is what escalates a ``requires_approval`` op to ``awaiting_approval``.
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     descriptor = await describe_descriptor(operator, descriptor_id)
     if descriptor is None:
         raise HTTPException(
@@ -1102,7 +1063,7 @@ async def _render_call_result(
     A ``reveal_secret: true`` in ``params`` is one try to show secret values
     (:func:`_render_reveal_call`). Other calls start a background run.
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
 
     try:
         parsed_params = _parse_params_field(params)

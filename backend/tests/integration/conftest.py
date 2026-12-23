@@ -44,10 +44,9 @@ pieces:
 * ``integration_app`` — function-scoped fixture that builds a fresh
   :class:`fastapi.FastAPI` mirroring the production wiring in
   :mod:`meho_backplane.main` plus the ``/api/v1/rbac-test`` stub
-  routes mounted unconditionally (so Test 4 in
+  routes of :mod:`tests._rbac_test_routes` (so Test 4 in
   :mod:`tests.integration.test_tenant_isolation` can drive the RBAC
-  primitive end-to-end without the production app's
-  ``MEHO_ENABLE_RBAC_TEST_ROUTE`` env-var gate). Truncates
+  primitive end-to-end; the shipped app has no such route). Truncates
   ``audit_log`` between tests so per-tenant row counts are exact.
 
 Why fresh apps rather than reusing :data:`meho_backplane.main.app`:
@@ -72,7 +71,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from meho_backplane.api.v1.health import router as api_v1_health_router
-from meho_backplane.api.v1.rbac_test import router as api_v1_rbac_test_router
 from meho_backplane.api.v1.retrieve import router as api_v1_retrieve_router
 from meho_backplane.api.well_known import router as well_known_router
 from meho_backplane.audit import AuditMiddleware
@@ -88,9 +86,11 @@ from meho_backplane.mcp import router as mcp_router
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from tests._container_ready import start_test_container
+from tests._kb_ingest_root import use_shared_ingest_root
 from tests._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _ISSUER
 from tests._pgvector_image import pgvector_test_image
+from tests._rbac_test_routes import router as api_v1_rbac_test_router
 
 # ---------------------------------------------------------------------------
 # Docker-availability skip — same shape as test_migration_rollback /
@@ -231,12 +231,9 @@ def async_pg_url() -> Iterator[str]:
 _CHASSIS_ENV: dict[str, str] = {
     "KEYCLOAK_ISSUER_URL": _ISSUER,
     "KEYCLOAK_AUDIENCE": _AUDIENCE,
-    "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": "300",
-    "KEYCLOAK_JWT_LEEWAY_SECONDS": "30",
     "VAULT_ADDR": "https://vault.test",
     "VAULT_OIDC_ROLE": "meho-mcp",
     "VAULT_OIDC_MOUNT_PATH": "jwt",
-    "VAULT_TIMEOUT_SECONDS": "5.0",
 }
 
 
@@ -306,6 +303,7 @@ def kb_ingest_root(
     clears it again on teardown.
     """
     monkeypatch.setenv("KB_INGEST_ROOT", str(tmp_path))
+    use_shared_ingest_root(monkeypatch)
     get_settings.cache_clear()
     return tmp_path
 
@@ -473,7 +471,7 @@ async def pg_engine(integration_env: None, async_pg_url: str) -> AsyncIterator[N
         await conn.execute(
             text(
                 "TRUNCATE TABLE agent_announcement, agent_announcement_sequence, "
-                "approval_execution_payload, "
+                "approval_chatops_channel, approval_execution_payload, "
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_enroll_refusal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "
@@ -550,7 +548,7 @@ async def pg_engine_empty_tenant(
         await conn.execute(
             text(
                 "TRUNCATE TABLE agent_announcement, agent_announcement_sequence, "
-                "approval_execution_payload, "
+                "approval_chatops_channel, approval_execution_payload, "
                 "approval_request, agent_permission, "
                 "agent_principal, runner_principal, runner_enroll_refusal, runner_write_allowlist, "
                 "runner_assignments, runner_check_results, "

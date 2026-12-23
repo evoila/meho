@@ -28,7 +28,9 @@ from meho_backplane.own_message import ConnectorOwnMessage
 
 __all__ = [
     "Connector",
+    "ConnectorInvalidParamsError",
     "ConnectorOwnMessage",
+    "ConnectorPathNotAllowedError",
     "ConnectorResourceNotFoundError",
     "ConnectorUpstreamError",
     "ShimKind",
@@ -52,6 +54,40 @@ class ConnectorResourceNotFoundError(Exception):
     def __init__(self, resource_ids: list[str], message: str) -> None:
         super().__init__(message)
         self.resource_ids = resource_ids
+
+
+class ConnectorInvalidParamsError(Exception):
+    """The handler refuses the call because its input does not fit.
+
+    Raise it only before the call changed anything: nothing was done. A
+    read the handler made to find this out (for example of a config) is fine.
+    ``str(exc)`` is the sentence for the caller: what does not fit and what
+    to send instead. Write it yourself; never put a secret or the vendor's
+    text in it. *param* names the parameter at fault, when there is one.
+    The dispatcher answers ``invalid_params`` with this sentence, the same
+    error code as a call that the params check refuses.
+    """
+
+    param: str | None = None
+
+    def __init__(self, message: str, *, param: str | None = None) -> None:
+        super().__init__(message)
+        self.param = param
+
+
+class ConnectorPathNotAllowedError(ValueError, ConnectorOwnMessage):
+    """A path of the call is outside the folders the operation may use.
+
+    The connector raises it before it sends anything to the target. The
+    dispatcher answers ``status="error"`` with
+    ``extras.error_code="path_not_allowed"`` and the list of folders in
+    ``extras.allowed_folders``, and the audit row records status 400. The
+    message is MEHO's own sentence and holds no value of the call.
+    """
+
+    def __init__(self, message: str, *, allowed_folders: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.allowed_folders = allowed_folders
 
 
 class ConnectorUpstreamError(Exception):
@@ -166,9 +202,8 @@ class Connector(ABC):
     summary: str | None = None
 
     #: Other names people and models use for :attr:`product`, for example
-    #: ``("vcenter", "vsphere")`` for a VMware connector. With the switch
-    #: ``CONNECTOR_LIST_PRODUCT_ALIASES`` on, a ``product`` filter of
-    #: ``meho_connector_list`` also matches these names (case is ignored).
+    #: ``("vcenter", "vsphere")`` for a VMware connector. A ``product`` filter
+    #: of ``meho_connector_list`` also matches these names (case is ignored).
     #: The connector declares them; the core only reads them.
     product_aliases: tuple[str, ...] = ()
 
@@ -206,8 +241,9 @@ class Connector(ABC):
     #: default keeps existing connectors and descriptor kinds unchanged.
     enforces_catalog_target_compatibility: bool = False
 
-    #: Opt-in flag for newer topology populators gated behind the
-    #: ``TOPOLOGY_ESTATE_GRAPH`` switch (off by default). When ``True`` and
+    #: Flag for newer topology populators gated behind the
+    #: ``TOPOLOGY_ESTATE_GRAPH`` switch (on by default; set
+    #: ``TOPOLOGY_ESTATE_GRAPH=false`` to turn off). When ``True`` and
     #: the switch is off, ``refresh_target_topology`` treats the connector
     #: as having no populator so no new nodes are written while off.
     topology_requires_estate_graph_switch: bool = False

@@ -91,10 +91,12 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.argocd import trace_mask
+from meho_backplane.connectors.argocd.answer import checked_diff, checked_list
 from meho_backplane.connectors.argocd.redaction import redact_argocd_credentials
 from meho_backplane.connectors.argocd.routes import (
     APP_GET_ROUTE,
@@ -195,7 +197,7 @@ def _augment_app_health(payload: dict[str, Any]) -> dict[str, Any]:
     A missing or non-string vendor field derives to ``"unknown"``, so a group
     has no NULL gap. Mutates *payload* in place -- it is the freshly parsed
     body ``_get_json`` owns per call -- and returns it. A body without an
-    ``items`` list (``items: null`` for no apps, errors) is untouched.
+    ``items`` list (``items: null`` for no apps) is untouched.
     """
     items = payload.get("items")
     if isinstance(items, list):
@@ -484,41 +486,11 @@ class ArgoCdConnector(HttpConnector):
         op_id: str,
         params: dict[str, Any],
     ) -> OperationResult:
-        """Legacy shim — delegates to the G0.6 dispatcher.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        Mirrors :meth:`HarborConnector.execute`'s shape. Post-G0.6 callers
-        (``/api/v1/operations/call``, MCP ``call_operation``, the CLI verbs
-        once G3.12-T3 lands) construct a real :class:`Operator` and call
-        :func:`meho_backplane.operations.dispatch` directly — they don't
-        reach this method.
-
-        The connector's natural key is encoded as the dispatcher's
-        ``connector_id`` per ``parse_connector_id``'s contract:
-        ``"argocd-api-3.x"`` → (product=``"argocd"``, version=``"3.x"``,
-        impl_id=``"argocd-api"``).
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = Operator(
-            sub="system:argocd-api-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        connector_id = f"{self.impl_id}-{self.version}"
-        return await dispatch(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        return await dispatch_as_shim(self, target, op_id, params)
 
     # ------------------------------------------------------------------
     # Curated read ops (G3.12-T2 #1391)
@@ -557,11 +529,10 @@ class ArgoCdConnector(HttpConnector):
         selector = params.get("selector")
         if selector:
             query["selector"] = selector
-        return _augment_app_health(
-            await self._get_json(
-                target, route_path(APP_LIST_ROUTE), operator=operator, params=query or None
-            )
+        payload = await self._get_json(
+            target, route_path(APP_LIST_ROUTE), operator=operator, params=query or None
         )
+        return _augment_app_health(trace_mask.mask_answer(checked_list(payload, "argocd.app.list")))
 
     async def app_get(
         self,
@@ -571,16 +542,20 @@ class ArgoCdConnector(HttpConnector):
     ) -> dict[str, Any]:
         """``argocd.app.get`` — ``GET /api/v1/applications/{name}``.
 
-        Returns the full ``Application`` object (spec + status). The
-        optional ``project`` query param scopes the lookup (ArgoCD returns
-        404 rather than the app if it is not in that project).
+        Returns the full ``Application`` object (spec + status) with free-form
+        source values masked via :func:`trace_mask.mask_answer` so daily reads
+        stay ``safe`` without returning passwords stored under plain parameter
+        names. The optional ``project`` query param scopes the lookup (ArgoCD
+        returns 404 rather than the app if it is not in that project).
         """
         path = route_path(APP_GET_ROUTE, name=params["name"])
         query: dict[str, Any] = {}
         project = params.get("project")
         if project:
             query["project"] = project
-        return await self._get_json(target, path, operator=operator, params=query or None)
+        payload = await self._get_json(target, path, operator=operator, params=query or None)
+        masked: dict[str, Any] = trace_mask.mask_answer(payload)
+        return masked
 
     async def app_diff(
         self,
@@ -591,16 +566,20 @@ class ArgoCdConnector(HttpConnector):
         """``argocd.app.diff`` — ``GET /api/v1/applications/{name}/managed-resources``.
 
         Returns the managed-resources delta — the same desired-vs-live drift
-        ``argocd app diff <app>`` renders. Each ``items`` entry carries
-        ``liveState`` / ``targetState`` (and the normalized / predicted pair
-        the controller compares) for one managed resource.
+        ``argocd app diff <app>`` renders — with free-form source values in
+        ``liveState`` / ``targetState`` (and normalized/predicted pairs) masked
+        via :func:`trace_mask.mask_answer` so daily reads stay ``safe``.
         """
         path = route_path(APP_MANAGED_RESOURCES_ROUTE, name=params["name"])
         query: dict[str, Any] = {}
         project = params.get("project")
         if project:
             query["project"] = project
-        return await self._get_json(target, path, operator=operator, params=query or None)
+        payload = await self._get_json(target, path, operator=operator, params=query or None)
+        masked_diff: dict[str, Any] = trace_mask.mask_answer(
+            checked_diff(payload, "argocd.app.diff")
+        )
+        return masked_diff
 
     async def app_resource_tree(
         self,
@@ -634,7 +613,8 @@ class ArgoCdConnector(HttpConnector):
         ``destinations`` / resource allow- and deny-lists).
         """
         del params  # schema declares the param object empty
-        return await self._get_json(target, route_path(PROJECT_LIST_ROUTE), operator=operator)
+        payload = await self._get_json(target, route_path(PROJECT_LIST_ROUTE), operator=operator)
+        return checked_list(payload, "argocd.appproject.list")
 
     async def repo_list(
         self,
@@ -658,7 +638,9 @@ class ArgoCdConnector(HttpConnector):
         """
         del params  # schema declares the param object empty
         payload = await self._get_json(target, route_path(REPO_LIST_ROUTE), operator=operator)
-        redacted: dict[str, Any] = redact_argocd_credentials(payload)
+        redacted: dict[str, Any] = redact_argocd_credentials(
+            checked_list(payload, "argocd.repo.list")
+        )
         return redacted
 
     async def cluster_list(
@@ -683,12 +665,12 @@ class ArgoCdConnector(HttpConnector):
         broad-RBAC token makes ``argocd-server`` include it.
         """
         del params  # schema declares the param object empty
-        payload = await self._get_json(target, route_path(CLUSTER_LIST_ROUTE), operator=operator)
-        items = payload.get("items")
-        if isinstance(items, list):
-            for item in items:
-                if isinstance(item, dict):
-                    item.pop("config", None)
+        payload = checked_list(
+            await self._get_json(target, route_path(CLUSTER_LIST_ROUTE), operator=operator),
+            "argocd.cluster.list",
+        )
+        for item in payload["items"] or []:
+            item.pop("config", None)
         return payload
 
     # ------------------------------------------------------------------

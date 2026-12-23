@@ -45,8 +45,12 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.operations._lookup import _render_connector_id
 from meho_backplane.operations._request_preview import _resolve_descriptor, governance_and_gate
-from meho_backplane.operations.dispatcher import _params_error
+from meho_backplane.operations.delivery_budget import refuse_undeliverable_receipt
+from meho_backplane.operations.dispatcher import _params_error, needs_preview_first
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
+from meho_backplane.policy.explain_checks import refusal_after_gate
+from meho_backplane.policy.explain_models import Answer
+from meho_backplane.settings import get_settings
 
 __all__ = [
     "AMBIGUOUS_TARGET",
@@ -63,6 +67,8 @@ __all__ = [
     "VERSION_NOT_SERVED",
     "WAITS_FOR_APPROVAL",
     "RunNow",
+    "TargetLookup",
+    "lookup_target",
     "run_now",
 ]
 
@@ -148,6 +154,36 @@ class RunNow:
         return None if self.code is None else RUN_NOW_SENTENCES[self.code]
 
 
+@dataclass(frozen=True)
+class TargetLookup:
+    """The result of one target lookup for :func:`run_now`.
+
+    ``error_code`` is ``None`` when the lookup found ``target`` (or when no
+    target name was given). Otherwise ``target`` is ``None`` and ``error_code``
+    is the fixed code of the refusal.
+    """
+
+    target: Any = None
+    error_code: str | None = None
+
+
+async def lookup_target(operator: Operator, target: str | None) -> TargetLookup:
+    """Look up *target* once in *operator*'s tenant using the call's own lookup.
+
+    Returns an empty :class:`TargetLookup` when *target* is ``None``. Callers
+    that check several connector classes for one request call this once and
+    pass the result to :func:`run_now` as ``resolved_target``.
+    """
+    if target is None:
+        return TargetLookup()
+    resolved, target_error = await _resolve_target_or_error(
+        operator, "", target, bind_audit_target=False
+    )
+    if target_error is not None:
+        return TargetLookup(error_code=_code_of(_TARGET_ERRORS, target_error))
+    return TargetLookup(target=resolved)
+
+
 async def run_now(
     operator: Operator,
     *,
@@ -156,19 +192,21 @@ async def run_now(
     impl_id: str,
     op_id: str,
     target: str | None = None,
+    resolved_target: TargetLookup | None = None,
 ) -> RunNow:
     """Ask the call's own steps whether *operator* can run *op_id* now, on *target*.
 
     *target* is a target name, looked up in the caller's tenant as a real
-    call looks it up. ``None`` asks for a call with no target.
+    call looks it up. ``None`` asks for a call with no target. Pass
+    *resolved_target* from :func:`lookup_target` to reuse one lookup across
+    several classes in the same request.
     """
-    resolved: Any = None
-    if target is not None:
-        resolved, target_error = await _resolve_target_or_error(
-            operator, op_id, target, bind_audit_target=False
-        )
-        if target_error is not None:
-            return RunNow(False, _code_of(_TARGET_ERRORS, target_error))
+    lookup = (
+        resolved_target if resolved_target is not None else await lookup_target(operator, target)
+    )
+    if lookup.error_code is not None:
+        return RunNow(False, lookup.error_code)
+    resolved = lookup.target
     connector_id = _render_connector_id(product, version, impl_id)
     if connector_id is None:
         return RunNow(False, NOT_ENABLED)
@@ -180,6 +218,11 @@ async def run_now(
     descriptor, connector_id = found
     if _params_error(descriptor, op_id, {}, 0.0) is not None:
         return RunNow(False, FAILS_INPUT_CHECK)
+    if (
+        refuse_undeliverable_receipt(op_id, get_settings().result_complete_response_wire_max_bytes)
+        is not None
+    ):
+        return RunNow(False, CANNOT_RUN)
     fields, _gate = await governance_and_gate(
         operator=operator,
         descriptor=descriptor,
@@ -189,10 +232,21 @@ async def run_now(
     )
     # ``policy_verdict`` is the final answer: the gate, then the step checks.
     verdict = PermissionVerdict(fields["policy_verdict"])
+    if verdict is PermissionVerdict.DENY:
+        return RunNow(False, NOT_ALLOWED)
+    answer: Answer = "run" if verdict is PermissionVerdict.AUTO_EXECUTE else "wait"
+    if (
+        await refusal_after_gate(
+            operator=operator,
+            descriptor=descriptor,
+            target=resolved,
+            answer=answer,
+        )
+        is not None
+    ):
+        return RunNow(False, CANNOT_RUN)
+    if needs_preview_first(descriptor):
+        return RunNow(False, NEEDS_PREVIEW)
     if verdict is PermissionVerdict.AUTO_EXECUTE:
         return RunNow(True)
-    if verdict is PermissionVerdict.NEEDS_APPROVAL:
-        if descriptor.safety_level == "destructive":
-            return RunNow(False, NEEDS_PREVIEW)
-        return RunNow(False, WAITS_FOR_APPROVAL)
-    return RunNow(False, NOT_ALLOWED)
+    return RunNow(False, WAITS_FOR_APPROVAL)

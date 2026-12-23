@@ -31,7 +31,7 @@ needs no cluster and no DNS name.
 | **A DNS name** | A hostname for MEHO, for example `meho.example.com`, that points to your ingress controller. It must resolve through real DNS, for every person who uses MEHO and inside the cluster. A name that is only in the `/etc/hosts` file of your workstation is not enough: the logins of other people and MEHO's own checks of its address then fail. |
 | **Cluster capacity** | With the default values, all parts together (MEHO, PostgreSQL, Keycloak, OpenBao and Valkey) ask for 0.77 CPU and 2.2 GiB of memory (requests). They may use up to 4.2 CPU and 5.1 GiB of memory (limits). They need 20 GiB of disk: 10 GiB for PostgreSQL and 10 GiB for OpenBao. Short setup jobs and the migration step run at install and upgrade. Each asks for 0.05 CPU and 256 MiB, so leave a little room. Bigger estates need more. See `values.yaml` to change each part. |
 | **A browser** | The web console is built with Tailwind CSS 4, which is made for Chrome 111, Safari 16.4 and Firefox 128 or newer. Use a browser at least that new. |
-| **A second platform admin** | Plan for a second platform admin. An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). |
+| **A second platform admin** | Plan for a second platform admin. One platform admin is enough: as a platform admin you approve your own changes of rights, also in MEHO's own login realm. A second platform admin is good practice, in case the first one loses access, and for the one change only another person approves: a new password for your own login. MEHO refuses some changes in its own login realm completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). |
 
 Everything else ships inside the Helm release: the activity-feed store
 (Valkey), the database migrations and the operations catalog.
@@ -185,6 +185,8 @@ That is all. Leave `postgres.credentialsSecret`, `vault.address`,
 `config.vaultAddr`, `config.keycloakIssuerUrl` and `keycloak.issuer`
 empty. The chart sets them, and Helm stops with an error that names the
 key if you set one. You never type a database password.
+[What you give at install](what-you-give.md) lists what the install fills
+by itself and what each add-on needs.
 
 ### Tell the chart where your ingress controller runs
 
@@ -329,12 +331,18 @@ does not show what you type:
 
 ```bash
 kubectl get namespace meho >/dev/null 2>&1 || kubectl create namespace meho
-printf 'Temporary password of admin (16 or more characters): '; IFS= read -rs ADMIN_PASSWORD; echo
-printf '%s' "$ADMIN_PASSWORD" \
-  | kubectl -n meho create secret generic meho-core-first-login \
-      --from-literal=admin_username=admin --from-file=admin_password=/dev/stdin
-unset ADMIN_PASSWORD
-kubectl -n meho label secret meho-core-first-login meho.evoila.com/managed-by=core-bootstrap
+{
+  printf 'Temporary password of admin (16 or more characters): '; IFS= read -rs ADMIN_PASSWORD; echo
+  if [ -n "$ADMIN_PASSWORD" ]; then
+    printf '%s' "$ADMIN_PASSWORD" \
+      | kubectl -n meho create secret generic meho-core-first-login \
+          --from-literal=admin_username=admin --from-file=admin_password=/dev/stdin \
+      && kubectl -n meho label secret meho-core-first-login meho.evoila.com/managed-by=core-bootstrap
+  else
+    echo 'No password was typed. Nothing was made.'
+  fi
+  unset ADMIN_PASSWORD
+}
 ```
 
 The install keeps this Secret. At the first sign-in, the login system
@@ -380,9 +388,13 @@ first registers the full operations catalog and builds the search data,
 before it starts listening. A Pod that is `Running` but not `Ready` for
 some minutes is normal. Later starts take about 20 seconds.
 
-The install notes (`helm status meho -n meho`) print the Secret with
-OpenBao's unseal key, `meho-core-vault-unseal`. Copy the key to your own
-key store now. See [OpenBao unseal key](openbao-unseal-key.md).
+OpenBao keeps its unseal key in the Secret `meho-core-vault-unseal` and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy).
 
 ## Step 5: Check that it works
 
@@ -525,9 +537,10 @@ to the system trust store instead; see
     login to see which backplane you talk to.
 
 The CLI prints an address and a short code. Open the address on any
-device with a browser and enter the code. No browser opens on the
-machine where the CLI runs, and nothing comes back to it. Sign in with
-the admin's user name, the new password and a code from the app. The
+device with a browser, enter the code, and sign in with the admin's user
+name, the new password and a code from the app.
+If the page asks you to grant access, click Yes. No browser opens on the
+machine where the CLI runs, and nothing comes back to it. The
 code of the CLI is valid for 10 minutes. If it runs out, run the whole
 command again, with the address:
 
@@ -562,12 +575,14 @@ Do not turn on the emergency switch for this.
   admin, when another person asks for it.
 - Some operations need the Admin role from the person who runs them and
   from the person who approves them, for example registering or changing a
-  target, the topology writes, the space writes, the policy changes and
-  signing out a tool. A person with a lower role is refused when they run
-  one and when they approve one, also with break-glass on.
+  target, the topology writes, the space writes, the policy changes,
+  signing out a tool and changing an add-on's access to operations. A person
+  with a lower role is refused when they run one and when they approve one,
+  also with break-glass on.
 - In MEHO's own login realm, a change that can change the sign-in MEHO asks
   for before an approval never runs alone, also not for a platform admin
-  with a fresh sign-in. It waits, and a second platform admin approves it.
+  with a fresh sign-in. It waits, and a platform admin approves it; that
+  may be the platform admin who asked.
   This holds for a change that MEHO lets wait. MEHO refuses some of these
   changes at once, for example a change of the login flow of an approval
   client.
@@ -589,10 +604,9 @@ To add a second admin:
 2. Log in to the console as the console admin. Its steps are in
    [The console admin](keycloak-realm.md#the-console-admin).
 3. Create the person and join them to the group **MEHO-Admins**. The
-   steps are in [Local users](login/local-users.md). An admin alone
-   cannot approve a change of rights that someone sent with a token in MEHO's own login realm. Only a second
-   person who is a platform admin approves it. If this person should do
-   that, also join them to the group **MEHO-Platform-Admins**. The rule
+   steps are in [Local users](login/local-users.md). In MEHO's own login
+   realm only a platform admin approves a change of rights. If this person
+   should do that, also join them to the group **MEHO-Platform-Admins**. The rule
    is in
    [More rules for a change of one login or one group](../guides/approvals-and-break-glass.md#more-rules-for-a-change-of-one-login-or-one-group).
 4. Set the route back when you are done:
@@ -623,6 +637,7 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 
 **You now have a running MEHO and a logged-in operator.** Go on with
 [the setup page and the settings file](setup-page.md).
+Then [add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Notes for your platform
 
@@ -688,21 +703,14 @@ It sets:
   `traefik.ingress.kubernetes.io/router.entrypoints: websecure`. MEHO
   then answers on HTTPS only.
 - `networkPolicy.ingressControllerNamespace: kube-system`. Only pods in
-  `kube-system`, where Traefik runs, may reach MEHO. This rule names the
-  namespace, not the Traefik pods, so every pod in `kube-system` can reach
-  MEHO.
+  `kube-system`, where Traefik runs, may reach MEHO and the Keycloak login
+  page. This rule names the namespace, not the Traefik pods, so every pod
+  in `kube-system` can reach them.
 - `networkPolicy.ingressControllerEgress.podLabels` with the label
   `app.kubernetes.io/name: traefik`. MEHO can then reach its own address
   through Traefik, on the pod port 8443.
 - `uiConsole.enabled: true` and `config.uiKeycloakClientId: meho-web`:
   the web console.
-- `coreKeycloak.networkPolicy` and `coreVault.networkPolicy`, on. Only
-  MEHO and the setup Jobs reach them. Keycloak also lets in every pod in
-  `kube-system`, where Traefik runs, for browser and CLI logins. If you
-  copy this file for a Traefik in another namespace, put the namespace
-  of your Traefik in `coreKeycloak.networkPolicy.extraFrom` (and in
-  `networkPolicy.ingressControllerNamespace`). Otherwise the login page
-  answers 504, while the health page of MEHO stays green.
 - `corePostgres.persistence.storageClass` and
   `coreVault.persistence.storageClass`, empty. The disks use the default
   class of k3s, `local-path`.
@@ -823,19 +831,54 @@ for about 20 seconds. It goes away when vSphere has made the disks.
 
 ## Remove the install fully
 
-This part says only what the install test ran: a k3s cluster that was
-made only for MEHO, with the default storage of k3s.
+These steps remove MEHO and leave the cluster and every other program in
+it alone. What was run:
+
+- **On a k3s cluster with MEHO running**, with the default storage of
+  k3s: the removal commands, without the line for the Jobs.
+- **On a Kubernetes 1.34 control plane with the objects of the MEHO chart
+  and simulated Pods:** every command of this part except the k3s script.
+  It covered a storage class that keeps disks (reclaim policy `Retain`),
+  another program in the same namespace, a new install after the removal,
+  and a setup Job that failed. MEHO itself did not run there, and no real
+  storage system was used.
 
 `helm uninstall` leaves three kinds of objects behind: the two disks,
 the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
-old data, and old passwords do not match a new database.
+old data, and old passwords do not match a new database. A new install
+over disks that you kept on purpose was not tested.
 
-The third command below deletes every Secret of the setup Job in the
-namespace. So run it only in a namespace that holds this one release.
+### Write down the disks
+
+Do this first. Later, the names are the only sure way to find the disks of
+this install. You need the rights of a cluster admin.
+
+```bash
+kubectl -n meho get pvc -l app.kubernetes.io/instance=meho \
+  -o jsonpath='{range .items[*]}{.spec.volumeName}{"\n"}{end}' > meho-disks.txt
+kubectl get pv $(cat meho-disks.txt) \
+  -o custom-columns='DISK:.metadata.name,POLICY:.spec.persistentVolumeReclaimPolicy,CLAIM:.spec.claimRef.name'
+kubectl get pv $(cat meho-disks.txt) -o yaml > meho-disks.yaml
+```
+
+You should see two disks, with the claims `data-meho-postgres-0` and
+`data-meho-vault-0`. If `meho-disks.txt` is empty, stop: the namespace or
+the release name is wrong, and the second command then lists every disk
+of the cluster. Keep both files. `meho-disks.yaml` says where the storage
+system keeps each disk.
+
+`POLICY` says what happens to a disk when its claim is deleted: with
+`Delete` the cluster deletes it, with `Retain` it stays.
+
+### Delete MEHO
+
+The fourth command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds no second MEHO.
 
 ```bash
 helm uninstall meho -n meho --wait
+kubectl -n meho delete job -l app.kubernetes.io/instance=meho
 kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
 kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
@@ -843,8 +886,69 @@ kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernet
 
 You should see `release "meho" uninstalled`, then the two disks, the
 Secrets and four other objects deleted. Each command lists what it
-deletes. In the install test, both disks had the reclaim policy
-`Delete`, the policy of the default storage of k3s.
+deletes.
+
+The second command is for a setup Job that failed. Such a Job stays
+after `helm uninstall`. The Job `meho-core-bootstrap` also stays however
+long you wait. When no Job is left, the command says
+`No resources found`. To see a failed Job before you start, run
+`kubectl -n meho get jobs`: its status is `Failed`. Its log says why. See
+[The bootstrap Job needs `manage-realm`](upgrades.md#the-bootstrap-job-needs-manage-realm)
+for the command that prints the log.
+
+Check by name that nothing of MEHO is left:
+
+```bash
+kubectl -n meho get all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ingress -o name | grep meho
+```
+
+It prints only what you made yourself, for example your own TLS Secret
+when its name has `meho` in it. It prints nothing when there is no such
+object. A Pod can still show for some seconds: run the command again.
+
+### Check the disks
+
+```bash
+kubectl get pv $(cat meho-disks.txt) --ignore-not-found
+```
+
+- **It prints nothing:** the disks are deleted. This is the normal end
+  with the policy `Delete`. It can take some seconds.
+- **It shows the disks as `Released`, with the policy `Retain`:** the
+  disks and MEHO's data on them are still there. When you no longer need
+  the data, delete the cluster's records:
+
+    ```bash
+    kubectl delete pv $(cat meho-disks.txt)
+    ```
+
+    **This does not delete the data.** Delete the disks in your storage
+    system too. `meho-disks.yaml` names them.
+
+Go by the names in `meho-disks.txt`, not by the claim. A new install
+gets new disks, and then an old disk and a disk in use show the same
+claim, for example `meho/data-meho-postgres-0`. So before you write down
+the disks of the new install, give the old files another name.
+
+### The namespace
+
+Delete the namespace only when no other program is in it. This lists all
+that is in it now:
+
+```bash
+kubectl api-resources --verbs=list --namespaced -o name \
+  | xargs -n 1 kubectl -n meho get --ignore-not-found -o name | sort -u | grep -v '^event'
+```
+
+The account `default` and the ConfigMap `kube-root-ca.crt` are in every
+namespace. If you see an error, or anything else that you do not know,
+keep the namespace. If all the rest is yours and you no longer need it:
+
+```bash
+kubectl delete namespace meho
+```
+
+### k3s that you made only for MEHO
 
 To remove k3s too, run its uninstall script:
 
@@ -854,10 +958,7 @@ sudo /usr/local/bin/k3s-uninstall.sh
 
 The script removes all k3s data, also the data of `local-path`.
 
-This part does not cover these cases: a cluster that you keep and share
-with other workloads, a storage class that keeps disks (reclaim policy
-`Retain`), a reinstall over old disks, and a setup Job that failed. In
-those cases, ask your cluster admin before you delete anything.
+### On VKS
 
 On VKS, follow
 [Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

@@ -253,6 +253,17 @@ _MARKED_TYPES = {
     "VaultRedirectError",
     # wsfc.witness.set: a fixed sentence with a reason code; no cluster text.
     "WitnessChangeRefusedError",
+    # URL path check: a fixed sentence with a reason code; never the refused value.
+    "UnsafePathSegmentError",
+    # connector kit TLS check: fixed sentences; no host, CA pin or other target value.
+    "InsecureTransportError",
+    # winsrv storage reads: fixed sentence naming cmdlet and error category; no host text.
+    "WinsrvReadError",
+    # path allow-list check: fixed sentence naming allowed folders; no caller path value.
+    "ConnectorPathNotAllowedError",
+    "PathOutsideFoldersError",
+    # DNS zone-name check: fixed sentence naming zone boundary; no secret value.
+    "NameOutsideZoneError",
 }
 
 

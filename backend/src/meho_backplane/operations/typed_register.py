@@ -158,7 +158,7 @@ from meho_backplane.operations._left_out import (
     publish_left_out_ops,
     without_written_keys,
 )
-from meho_backplane.operations._lookup import connector_key
+from meho_backplane.operations.approval_detail import validate_approval_detail_inputs
 from meho_backplane.operations.attribute_rules import LEVELS, OperationFacts
 from meho_backplane.operations.built_in_check_upgrade import restore_built_in_check_defaults
 from meho_backplane.operations.caller_address import (
@@ -175,7 +175,6 @@ from meho_backplane.operations.connector_declaration_check import (
     note_code_safety_level,
 )
 from meho_backplane.operations.dead_handler_sweep import retire_dead_handler_rows
-from meho_backplane.operations.declared_effects import record_declared_effect
 from meho_backplane.operations.embed import (
     build_embedding_text,
     compute_embedding_text_hash,
@@ -191,7 +190,9 @@ from meho_backplane.operations.level_fit import (
     registration_facts,
     validate_level_reason,
 )
+from meho_backplane.operations.secret_ref import declare_secret_ref_inputs
 from meho_backplane.operations.switch_registration import check_switch_names
+from meho_backplane.operations.targets_probe_upgrade import restore_targets_probe_defaults
 from meho_backplane.retrieval.embedding import EmbeddingService
 from meho_backplane.settings import get_settings
 from meho_backplane.version import build_git_sha
@@ -278,9 +279,9 @@ def clear_typed_op_registrars() -> None:
 #: Per-process snapshot of the built-in descriptor + operation-group
 #: rows the registrars produce, plus the registrar-set fingerprint it
 #: was captured under. Populated on the first
-#: :func:`run_typed_op_registrars` call **only when the
-#: ``test_amortize_typed_op_registrars`` settings seam is on** (the test
-#: conftest sets it; production never does). The row entries are plain
+#: :func:`run_typed_op_registrars` call **only when
+#: :data:`AMORTIZE_REGISTRARS` is on** (the test conftest sets it;
+#: production never does). The row entries are plain
 #: dicts of column-name -> value, captured by reading the rows back
 #: after a real registrar pass, so the snapshot is generic over any
 #: connector/registrar without coupling to a registrar's internals. The
@@ -296,6 +297,12 @@ _TypedOpSnapshot = tuple[
     frozenset[tuple[str, str, str, str]],  # keys the pass wrote
 ]
 _TYPED_OP_SNAPSHOT: _TypedOpSnapshot | None = None
+
+#: A test hook, not a setting: no variable turns it on. When ``True``,
+#: :func:`run_typed_op_registrars` replays :data:`_TYPED_OP_SNAPSHOT`
+#: instead of running every registrar again (#901). Only
+#: ``tests/conftest.py`` sets it, with ``monkeypatch`` (#8056).
+AMORTIZE_REGISTRARS: bool = False
 
 
 def _registrar_fingerprint() -> tuple[str, ...]:
@@ -371,20 +378,18 @@ async def _capture_typed_op_snapshot(
 
     Called once, immediately after the first real registrar pass under
     the amortization seam. Captures only the built-in
-    (``tenant_id IS NULL``) typed/composite surface the registrars
-    produce — never tenant-curated rows a test might have added — so the
-    replay reconstructs exactly what a fresh boot's registrars would. The
-    *fingerprint* (the registrar dotted-paths this pass ran) is stored
-    alongside so a later boot with a different registrar set re-captures.
+    (``tenant_id IS NULL``) typed/composite rows that *this* registrar pass
+    wrote (``written``) and the :class:`OperationGroup` rows they point to
+    — never tenant-curated rows or pre-existing test stub rows a test
+    inserted before booting the app — so the replay reconstructs exactly
+    what a fresh boot's registrars would. The *fingerprint* (the registrar
+    dotted-paths this pass ran) is stored alongside so a later boot with a
+    different registrar set re-captures.
     """
     global _TYPED_OP_SNAPSHOT
-    groups = (
-        (await session.execute(select(OperationGroup).where(OperationGroup.tenant_id.is_(None))))
-        .scalars()
-        .all()
-    )
-    descriptors = (
-        (
+    descriptors = [
+        d
+        for d in (
             await session.execute(
                 select(EndpointDescriptor).where(
                     EndpointDescriptor.tenant_id.is_(None),
@@ -394,6 +399,22 @@ async def _capture_typed_op_snapshot(
         )
         .scalars()
         .all()
+        if (d.product, d.version, d.impl_id, d.op_id) in written
+    ]
+    group_ids = {d.group_id for d in descriptors if d.group_id is not None}
+    groups = (
+        (
+            await session.execute(
+                select(OperationGroup).where(
+                    OperationGroup.tenant_id.is_(None),
+                    OperationGroup.id.in_(group_ids),
+                )
+            )
+        )
+        .scalars()
+        .all()
+        if group_ids
+        else []
     )
     _TYPED_OP_SNAPSHOT = (
         fingerprint,
@@ -488,7 +509,7 @@ async def run_typed_op_registrars(
     natural-key lookup + INSERT + flush). The work is identical every
     boot (deterministic op set, embeddings stubbed to a zero vector by
     the #771 seam), so it amortizes cleanly. When
-    :attr:`Settings.test_amortize_typed_op_registrars` is set (only the
+    :data:`AMORTIZE_REGISTRARS` is set (only the
     conftest sets it), the **first** call runs the registrars for real
     then snapshots the built-in rows into :data:`_TYPED_OP_SNAPSHOT`;
     every **subsequent** call replays that snapshot as two bulk
@@ -593,7 +614,7 @@ async def operation_catalog_write(
                     session,
                     code_levels=code_levels,
                     left_out=left_out_now,
-                    allow_missing_rows=get_settings().test_amortize_typed_op_registrars,
+                    allow_missing_rows=AMORTIZE_REGISTRARS,
                 )
                 # A class a package declared for one connector's generic
                 # operation goes on that connector's stored rows, in this
@@ -747,7 +768,7 @@ async def _populate_catalog(
     from :func:`run_typed_op_registrars` so the sweeps run on every path
     regardless of which branch produced the rows.
     """
-    if get_settings().test_amortize_typed_op_registrars:
+    if AMORTIZE_REGISTRARS:
         fingerprint = _registrar_fingerprint()
         snapshot = _TYPED_OP_SNAPSHOT
         if snapshot is not None and snapshot[0] == fingerprint:
@@ -1415,6 +1436,12 @@ def _check_registration(
     # A parameter switch name that MEHO does not know stops the op from
     # registering, so a typo never shows a parameter.
     check_switch_names(parameter_schema, op_id=op_id)
+    # An input that names a secret in Vault makes a call that sets it wait
+    # for a person, and its approval card reads nothing.
+    declare_secret_ref_inputs(op_id, parameter_schema)
+    # Opt-in approval card details for credential-class ops (#7878): fail fast
+    # on marks outside properties, non-bools, secret-named inputs, or objects.
+    validate_approval_detail_inputs(op_id, parameter_schema)
     return level, approval
 
 
@@ -1974,14 +2001,6 @@ async def register_typed_operation(
         marks=marks,
     ):
         return
-    record_declared_effect(
-        connector_key(product, version, impl_id),
-        op_id,
-        effect,
-        changes_rights=changes_rights,
-        credential=credential,
-    )
-
     if session is None:
         session = _CATALOG_SESSION.get()
     if session is not None:
@@ -2273,14 +2292,6 @@ async def register_composite_operation(
         marks=marks,
     ):
         return
-    record_declared_effect(
-        connector_key(product, version, impl_id),
-        op_id,
-        effect,
-        changes_rights=changes_rights,
-        credential=credential,
-    )
-
     if session is None:
         session = _CATALOG_SESSION.get()
     if session is not None:
@@ -2404,6 +2415,12 @@ async def _register_in_session(
     so ORM-side defaults (``id``, ``created_at``, ``updated_at``) are
     populated even when the caller defers the commit.
     """
+    from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
+
+    # Serialize built-in registration with concurrent tenant imports of the same
+    # connector (re-entrant when ``operation_catalog_write`` already locked it).
+    await lock_connector_op_classes(session, product=product, impl_id=impl_id)
+
     # The checks that read no stored row ran before (:func:`_check_registration`);
     # *safety_level* and *requires_approval* are their result.
     note_code_safety_level(
@@ -2512,6 +2529,10 @@ async def _register_in_session(
             parameter_schema=parameter_schema,
             safety_level=safety_level,
             requires_approval=requires_approval,
+        )
+        # The same for targets.probe, stored by release 0.50 as a change that waits.
+        restore_targets_probe_defaults(
+            existing, safety_level=safety_level, requires_approval=requires_approval
         )
         # The facts of what a call does follow the code on every start, also
         # when a later release takes one away: hard_to_undo, changes_rights,

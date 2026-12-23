@@ -57,7 +57,10 @@ from meho_backplane.operations.ingest.bulk_confirm import (
     confirm_groups_as_suggested,
     waiting_groups,
 )
-from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
+from meho_backplane.operations.ingest.declared_attributes import (
+    AttributesOverlayEntry,
+    DeclaredAttributes,
+)
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
     ImportNeedsOperatorError,
@@ -128,7 +131,7 @@ def _operations(*, list_filter: bool) -> list[EndpointDescriptorProto]:
 def _embedding() -> AsyncMock:
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
 
@@ -415,7 +418,12 @@ async def test_grouping_step_writes_the_audit_row_of_a_confirmation_it_waited_fo
             version=_VERSION,
             impl_id=_IMPL_ID,
             tenant_id=None,
-            overlay_keys=[("GET", "/items"), ("POST", "/items")],
+            overlay={
+                (method, "/items"): AttributesOverlayEntry(
+                    method=method, path="/items", **_answers(deletes=True)[op_id].model_dump()
+                )
+                for method, op_id in (("GET", _LIST), ("POST", _ADD))
+            },
             joined_op_ids=(),
             connector_id=f"{_IMPL_ID}-{_VERSION}",
             operator_sub="importer",

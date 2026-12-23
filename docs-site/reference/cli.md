@@ -34,7 +34,7 @@ One login can be in several tenants. MEHO then works in one current tenant, and 
 
 ## `meho addon`
 
-Manage add-on pairings (pair / list / show / unpair)
+Manage add-on pairings (pair / list / show / set-operations / unpair)
 
 ```
 meho addon
@@ -65,6 +65,19 @@ meho addon pair <name> [flags]
 - `--min-backplane-version` — oldest MEHO contract version the add-on accepts (required)
 - `--operations` — let the add-on use operations (its login gets the operator role)
 - `--owner-sub` — OIDC sub of the pairing's owner (defaults to the caller)
+
+### `meho addon set-operations`
+
+Ask to turn a paired add-on's access to operations on or off (waits for an Admin)
+
+```
+meho addon set-operations <name> (--on | --off) [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the answer as JSON, with the approval request id, instead of the human summary
+- `--off` — take the add-on's access to operations away
+- `--on` — let the add-on use operations
 
 ### `meho addon show`
 
@@ -122,6 +135,7 @@ meho admin keycloak bootstrap-clients [flags]
 - `--cli-client-id` — public client_id for the device-code flow (matches chart's `config.keycloakCliClientId`)
 - `--cli-offline-access` — how many seconds an unused CLI login stays valid: assigns `offline_access` as an optional client scope on the device-code CLI client and sets its `client.offline.session.idle.timeout` attribute, so `meho login` gets a login that renews itself. Default 172800 seconds (48h). Use the equals form for another value, e.g. `--cli-offline-access=86400`. `--cli-offline-access=0` turns the long CLI login off and removes it from a client an earlier run set up. The refresh token is a long-lived secret on the operator's disk (OS keyring first)
 - `--dry-run` — read the realm and print each change a real run would make, without changing anything (needs the admin login, for the reads)
+- `--insecure-allow-http` — allow a plain http:// --keycloak-base-url when its host is this machine (localhost, <ip> or ::1), e.g. a port-forward. Any other http:// URL is refused
 - `--insecure-skip-tls-verify` — escape hatch: skip TLS certificate AND hostname verification for every Keycloak request (sends the admin password + token over an unverified connection; prints a loud warning). Prefer --keycloak-ca-bundle
 - `--keycloak-base-url` — Keycloak base URL, e.g. https://keycloak.example.com
 - `--keycloak-ca-bundle` — path to a PEM CA bundle to verify the Keycloak server certificate against (keeps chain + hostname verification ON while trusting an internal realm CA). Preferred over --insecure-skip-tls-verify; the two are mutually exclusive
@@ -499,6 +513,7 @@ meho approvals approve <id> [<id>...] | --filter-work-ref REF --in-order [flags]
 - `--filter-work-ref` — with --in-order: the change ticket whose pending requests to approve, oldest first
 - `--in-order` — approve every pending request of --filter-work-ref oldest first; stop at the first failure
 - `--json` — emit raw JSON response instead of summary
+- `--no-wait` — for a request that needs a passkey touch: print the touch link and exit, do not wait (one id only)
 - `--reason` — optional rationale for the approval; the command help explains the Instructed-by: layout
 - `--wait` — wait until the approved operation has ended, then print how it ended (asks again every few seconds)
 
@@ -513,7 +528,7 @@ meho approvals list [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored)
 - `--json` — emit raw JSON array instead of the human table
-- `--limit` — max requests to return (1..500; no limit when omitted)
+- `--limit` — max requests to return (1..500; 500 when omitted)
 - `--offset` — skip this many requests first (default 0)
 - `--order` — sort order: oldest or newest (default: newest; oldest when --filter-work-ref is set)
 - `--outcome-unknown` — list approved changes whose outcome MEHO does not know, for you to check
@@ -531,6 +546,89 @@ meho approvals mark-checked <id> [flags]
 - `--json` — emit raw JSON response instead of summary
 - `--note` — what you checked (required)
 - `--outcome` — what you found: happened or did-not-happen (required)
+
+### `meho approvals notifications`
+
+Manage the chat channels for approval notices (list / show / add / update / delete / test)
+
+```
+meho approvals notifications
+```
+
+#### `meho approvals notifications add`
+
+Add a chat channel
+
+```
+meho approvals notifications add [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--disabled` — save the channel turned off
+- `--json` — print JSON
+- `--label` — the name people see, unique in the tenant (required)
+- `--min-risk-level` — lowest risk level that causes a notice: safe, caution, dangerous or destructive (default: every level)
+- `--provider` — slack, teams_workflows or mattermost (required)
+
+#### `meho approvals notifications delete`
+
+Delete a chat channel and its saved webhook address
+
+```
+meho approvals notifications delete <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--confirm` — delete without asking
+- `--json` — print JSON
+
+#### `meho approvals notifications list`
+
+List every chat channel of the tenant
+
+```
+meho approvals notifications list [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications show`
+
+Show one chat channel
+
+```
+meho approvals notifications show <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications test`
+
+Send a fixed test message to a saved chat channel
+
+```
+meho approvals notifications test <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications update`
+
+Change a chat channel
+
+```
+meho approvals notifications update <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--enabled` — turn the channel on, or off with --enabled=false
+- `--json` — print JSON
+- `--label` — the new name
+- `--min-risk-level` — safe, caution, dangerous, destructive, or all for every level
+- `--new-webhook-url` — replace the webhook address: from MEHO_CHAT_WEBHOOK_URL, or MEHO asks for it
 
 ### `meho approvals reject`
 
@@ -574,6 +672,7 @@ meho approvals runs approve <run-approval-id> [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--confirm` — approve without showing the list and asking
 - `--json` — emit raw RunApprovalRead JSON
+- `--no-wait` — with a passkey touch: print the touch link and exit
 
 #### `meho approvals runs list`
 
@@ -622,7 +721,7 @@ meho approvals show <id> [flags]
 
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--json` — emit raw JSON instead of the human-readable view
-- `--script-page` — print this page (from 1) of the script of a linux.script.run request
+- `--script-page` — print this page (from 1) of the script of a script-run request
 
 ### `meho approvals withdraw`
 
@@ -964,7 +1063,7 @@ meho audit replay <session-id> [flags]
 
 Fetch a single audit row by id
 
-The summary prints `secret_read_as` when the row has it. It is the id of the login that the secret store accepted when the secret this call used was read. That read can be in this call, or in an earlier call when the call used a login MEHO kept in memory. So a value does not prove that this call read the store again. It can also be one of three fixed texts: `meho` (the store saw MEHO's own identity), `check-runner` (the check runner read it, and its login has no id), or `kept-login:reader-unknown` (the call used a login MEHO kept in memory, and it is not known whose login read it). The line is missing when no login read a secret for this call. The backplane sends the field only while the switch `AUDIT_SECRET_READ_AS` is on (on by default).
+The summary prints `secret_read_as` when the row has it. It is the id of the login that the secret store accepted when the secret this call used was read. That read can be in this call, or in an earlier call when the call used a login MEHO kept in memory. So a value does not prove that this call read the store again. It can also be one of three fixed texts: `meho` (the store saw MEHO's own identity), `check-runner` (the check runner read it, and its login has no id), or `kept-login:reader-unknown` (the call used a login MEHO kept in memory, and it is not known whose login read it). The line is missing when no login read a secret for this call.
 
 ```
 meho audit show <audit-id> [flags]
@@ -1089,6 +1188,7 @@ Apply a views fragment + zonefile tree (atomic; rollback on failure)
 meho bind9 config apply-views <local-views.conf> <zones-dir> [flags]
 ```
 
+- `--allow-removal` — let the call remove a view or an ACL that the server has now
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--primary-path` — which staged file's content the audit row captures (defaults to first key sorted)
@@ -1466,6 +1566,18 @@ meho connector enable-reads <connector_id> [flags]
 - `--confirm` — accepted and not used
 - `--json` — emit machine-readable JSON to stderr instead of the human text
 
+### `meho connector export`
+
+Write the setup file of an imported connector
+
+```
+meho connector export <connector_id> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--output`, `-o` — write the setup file to this file instead of stdout
+- `--prefer` — which connector to use when the id matches both a built-in connector and one in your tenant: tenant, builtin, or legacy (your tenant's old copy stored under a former product name; the copy delete removes first) (default: stop with an error that asks you to pick one)
+
 ### `meho connector groups`
 
 List the groups with imported operations and which ones still wait
@@ -1497,6 +1609,7 @@ meho connector ingest [flags]
 - `--product` — product name (e.g. vmware, kubernetes); manual mode (required with --version/--impl/--spec)
 - `--replaces` — manual mode, one --spec: the address of an earlier source of this connector that the spec replaces (the refusal of a clash names it); the import then updates that source's operations and stores the new address
 - `--save-converted` — manual mode: when a --spec is a Swagger 2.0 file the CLI converts to OpenAPI 3, also write the converted file here so you can check it and keep it next to the original
+- `--setup-file` — path of a setup file from `meho connector export` on another MEHO, for a new connector made from the same API files (SHA-256); its answers arrive as proposals and every operation stays off
 - `--spec` — spec URI; repeat for multi-spec merge under one connector_id; manual mode
 - `--spec-info-versions-compatible` — manual mode: declare that the spec's info.version is compatible with --version even when they differ (e.g. a vendor /api/v2 surface self-versioning as info.version=v2 ingested under --version 9.0). Each entry is a glob (2.x, 9.0.x) or a PEP 440 specifier set (>=2,<3); repeatable or comma-separated. Without it, a spec/label major mismatch is rejected; mutually exclusive with --catalog (the catalog row carries its own band)
 - `--tenant-id` — write scope for the ingested rows (works with both modes): omit for the built-in / global scope (tenant_id left unset — visible to every tenant; needs a person who is a platform_admin); pass your own tenant UUID for a tenant-curated ingest (another tenant's UUID is rejected with HTTP 403 unless you are a person who holds platform_admin)
@@ -2453,7 +2566,7 @@ meho harbor robot delete [flags]
 
 #### `meho harbor robot list`
 
-List Harbor system-level robot accounts
+List Harbor robot accounts: system-level, or of one project with --project
 
 ```
 meho harbor robot list [flags]
@@ -2461,6 +2574,7 @@ meho harbor robot list [flags]
 
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
+- `--project` — list the robots of this Harbor project (default: the system-level robots)
 - `--target` — Harbor target slug
 
 ## `meho hetzner-robot`
@@ -3130,7 +3244,8 @@ meho kb add <slug> [flags]
 - `--dry-run` — write nothing; list the similar entries and say whether the write would go through
 - `--expected-revision` — revision_id of the entry as you read it (required to update an existing slug)
 - `--json` — emit raw KbEntry JSON instead of the human summary
-- `--metadata` — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook)
+- `--metadata` — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook; tags=... splits on spaces or semicolons into a list)
+- `--tag` — tag to attach under metadata.tags; repeat for multiple tags
 
 ### `meho kb delete`
 
@@ -3974,8 +4089,8 @@ meho operation groups <connector_id> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--cursor` — the next_cursor of the previous page, to list the next page
-- `--group` — list only this group (matters only while the backplane switch GROUP_LISTING_OPERATIONS is on)
-- `--include-raw` — also count raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
+- `--group` — list only this group
+- `--include-raw` — also count raw operations made from the vendor API description
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 
 ### `meho operation preview`
@@ -4033,7 +4148,7 @@ meho operation search <connector_id> [query] [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--group` — narrow the search to one group_key within the connector
-- `--include-raw` — also show raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
+- `--include-raw` — also show raw operations made from the vendor API description
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max hits to return (1..50, clamped by the API at 50)
 - `--op-id` — show this one operation's call contract instead of ranked hits
@@ -5022,7 +5137,7 @@ meho sensor create [flags]
 - `--params` — optional op-params JSON object (inline JSON, @<path>, or @-)
 - `--retry-backoff-seconds` — accelerated re-check spacing in seconds while a state change is pending, 5..300 (omitted when unset; the server then applies its default of 15)
 - `--retry-times` — consecutive confirming re-checks required before a state change commits, 0..5 (default 0 = off)
-- `--runner` — name of a runner that runs the check at its site (needs RUNNER_CHECKS_ENABLED)
+- `--runner` — name of a runner that runs the check at its site
 - `--severity` — worst rollup state a failing assertion drives: degraded | critical (default critical)
 - `--target` — optional dispatch-target JSON object (inline JSON, @<path>, or @-)
 - `--tenant` — target tenant UUID (platform_admin cross-tenant create)
@@ -5157,13 +5272,11 @@ meho service-principals grants create [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--connector-id` — exact connector id; globs are refused (required)
 - `--expires` — optional ISO 8601 UTC expiry
-- `--json` — emit raw ServiceGrantRead JSON
+- `--json` — emit raw ServiceGrantListResponse JSON
 - `--op-id` — exact operation id; globs are refused. MEHO makes no grant for a delete operation; the server decides (required)
 - `--principal` — JWT sub of the service principal (required)
 - `--reason` — operator justification for this standing grant (required)
-- `--target` — target UUID (optional; targetless is not a wildcard)
-- `--target-name-pattern` — explicit fnmatch target-name selector (optional)
-- `--target-product` — exact target-product selector (optional)
+- `--target` — target UUID; repeat the flag or separate with commas to name more targets. MEHO makes one grant per target. Leave it out for an op that has no target (optional; no wildcard)
 
 #### `meho service-principals grants list`
 
@@ -5495,6 +5608,7 @@ meho targets list [flags]
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max targets per page (1..500, server default 100 when omitted)
 - `--product`, `-p` — filter by product slug (exact match)
+- `--unsafe-names` — list only targets whose name, aliases, or secret_ref hold characters outside the safe set
 
 ### `meho targets mark-high-risk`
 

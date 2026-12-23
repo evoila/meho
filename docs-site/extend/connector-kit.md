@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.17**.
+The kit version this page describes: **1.23**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -97,6 +97,7 @@ part that starts with an underscore is private by its name too.
 | Errors | `ConnectorUpstreamError` | The vendor answered with an error status. |
 | Errors | `ConnectorAuthError` | The vendor refused the credential. |
 | Errors | `AUTH_REASON_MISSING_RIGHT` | The `reason` of a `ConnectorAuthError` at sign-in when the vendor accepted the credential, but the account lacks a right. Needs kit 1.11 or higher. |
+| Errors | `ConnectorInvalidParamsError` | Refuse a call because its input does not fit, before anything changed. The caller gets `invalid_params` with your sentence. Give the input at fault as `param`. Needs kit 1.21 or higher. |
 | Errors | `ConnectorOwnMessage` | Mark an error type whose message the connector wrote itself, so MEHO shows it also for an operation that sends a secret. |
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
@@ -110,20 +111,39 @@ part that starts with an underscore is private by its name too.
 | Secrets | `strip_credential_value` | Clean a secret value, for example remove a new line at the end. |
 | Secrets | `is_acceptable_auth_model` | Check that the target uses the shared service account login. |
 | Secrets | `target_cache_key` | A cache key for one target that keeps tenants apart. |
+| Secrets | `BaseTokenCache` | Keep one login token per target. Each caller reads the secret as themselves before they get it, again after 15 minutes. A check that runs without a person always logs in on its own. Needs kit 1.21 or higher. |
 | Approvals | `PreviewContext` | What a preview gets: the target, the caller, the inputs and the connector. |
 | Approvals | `PreviewBuilder` | The type of a preview: it shows a person what a change will do, while the change waits for approval. |
+| Approvals | `project_approval_params` | Project every non-secret input on the approval card (redacting secrets and URL logins, summarizing PEM certs, CRLs, public keys and CSRs, and returning a canonical SHA-256 `params_digest`). Needs kit 1.22 or higher. |
 | Approvals | `register_preview_builder` | Register a preview for one operation. |
 | Approvals | `PermissionPreflight` | The type of a check that runs while a change waits: may the caller make it? |
 | Approvals | `register_permission_preflight` | Register such a check for one operation. |
+| Approvals | `ParkCheck` | The type of a check that runs before a call waits for approval: it answers the reason it refuses the call, or `None`. Needs kit 1.21 or higher. |
+| Approvals | `register_park_check` | Register such a check for one operation. Call it at import. Needs kit 1.21 or higher. |
+| Approvals | `refresh_rejected_session` | Inside such a check: drop the target's login that the vendor rejected. When it answers `True`, read once more. Needs kit 1.21 or higher. |
+| Approvals | `declare_op_classes` | Declare the exact class of an operation whose op id does not tell it: a read whose answer holds a secret (`credential_read`), a change that makes a new credential (`credential_mint`), a change that sets a password, key, token or certificate (`credential_write`), a call that carries or sends a secret but writes none (`credential_use`), or a change whose op id ends in no write word (`write`). Call it at import. Needs kit 1.18 or higher. |
+| Approvals | `declare_per_call_approval` | Mark the operations that a person approves call by call, for example one that adds a member to a directory group. No standing grant and no run approval covers them. Call it at import. Needs kit 1.18 or higher. |
 | Approvals | `declare_root_shell` | Mark the operations that change a host by running a command or script as root, for example over SSH with `sudo`. A run approval of an automation run never covers them: a person approves each call. |
 | Requests | `build_http_client` | Build an `httpx.AsyncClient` that checks the caller's block before each request. The one way your package builds an `httpx` client. See "A client your package builds" below. Needs kit 1.12 or higher. |
 | Requests | `check_before_send` | The check of a caller's block right before a request goes out. Call it right before each call of a client that is not `httpx`. See "A client your package builds" below. Needs kit 1.8 or higher. |
 | Requests | `PrincipalBlockedStepError` | The refusal that `check_before_send` raises when the caller is blocked. Let it pass: do not retry it and do not turn it into a vendor error. Needs kit 1.8 or higher. |
+| Requests | `require_authenticated_tls` | Check that a target is reached over HTTPS with a checked certificate, before you read its secret. It returns an `AuthenticatedTls`. See "HTTPS before the credential" below. Needs kit 1.19 or higher. |
+| Requests | `AuthenticatedTls` | The answer of `require_authenticated_tls`: an SSL context that checks the certificate, and the name the certificate must match. Needs kit 1.19 or higher. |
+| Requests | `InsecureTransportError` | The refusal of `require_authenticated_tls`: the target would send its secret in plain text or without a certificate check. Let it pass. Needs kit 1.19 or higher. |
 | Requests | `login_request` | Name the requests sent inside it as a login, so they follow a redirect on the same address. See "Logins and redirects" below. Needs kit 1.13 or higher. |
 | Requests | `send_login_request` | Send one login request for a target through the client of `HttpConnector`, named as a login. See "Logins and redirects" below. Needs kit 1.13 or higher. |
+| Requests | `follow_no_redirect` | Give back a redirect answer to the requests sent inside, unfollowed. See "Logins and redirects" below. Needs kit 1.20 or higher. |
+| Input | `safe_yaml_load` | Read YAML text from a caller or a vendor, like `yaml.safe_load`. It refuses text over 1 MiB, any anchor or alias (`&name`, `*name`), nesting deeper than 64 levels and more than 100 000 values. Needs kit 1.22 or higher. |
+| Input | `YamlTextError` | The refusal of `safe_yaml_load`. Its message names at most a line, never a value. Needs kit 1.22 or higher. |
+| Input | `read_zip_member_bounded` | Read one file of a ZIP archive held in memory. It refuses an archive over 50 MiB or with more than 1000 entries, a file that unpacks to more than 10 MiB or to more than 100 times its packed size, and any file that is not a plain file packed with stored or deflate. Needs kit 1.22 or higher. |
+| Input | `ZipReadError` | The refusal of `read_zip_member_bounded`. Its message never quotes a file name or the data. Needs kit 1.22 or higher. |
+| Input | `vendor_path` | Build a URL path from parts, for example `vendor_path("api", "vms", vm_id)`. It refuses a part with `/`, `%`, `?`, `#`, a space or a control character, and a part that is `..`, `.` or empty. So an input cannot move the request to another path. Pass raw values, not encoded ones. Needs kit 1.23 or higher. |
+| Input | `vendor_segment` | The same check for one part. It gives the part back URL-encoded. Needs kit 1.23 or higher. |
+| Input | `UnsafePathSegmentError` | The refusal of `vendor_path` and `vendor_segment`. Its message never holds the value. Needs kit 1.23 or higher. |
+| Answers | `register_untrusted_text_fields` | Name the answer fields of an operation that hold free text somebody else wrote, for example the notes of a virtual machine, a log message or an alert text. An agent gets each of these values between two markers, so it can tell the text from MEHO's own words. Filters and stored results keep the plain value. A value that is only a number stays plain. Do not name an id that a later call needs. Call it at import. Needs kit 1.23 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
-Inside six classes, the kit also promises some parts:
+Inside seven classes, the kit also promises some parts:
 
 - `HttpConnector`: `__init__`, `auth_headers`, `aclose`,
   `trace_response_body`, `_get_json` and `_post_json`. The last two
@@ -138,6 +158,7 @@ Inside six classes, the kit also promises some parts:
 - `CredentialWay`: `key`, `label` and `fields`.
 - `CredentialField`: `name`, `label`, `help`, `required`, `hidden` and
   `multiline`.
+- `AuthenticatedTls`: `ssl_context` and `server_name`.
 
 For every other class, the kit promises only the name.
 
@@ -206,8 +227,8 @@ operations you register, not `execute`.
   neither.
 - **Other product names.** When people know the product by other names,
   list them in `product_aliases`, for example `("vcenter", "vsphere")`.
-  With the switch `CONNECTOR_LIST_PRODUCT_ALIASES` on, a `product` filter
-  of `meho_connector_list` also finds your connector by these names.
+  A `product` filter of `meho_connector_list` also finds your connector by
+  these names.
 - **What a target needs.** A connector can declare four optional
   attributes: `default_port`, `target_fields` (the extra settings of a
   target), `credential_ways` (the ways to log in and the fields of the
@@ -222,8 +243,10 @@ operations you register, not `execute`.
   entries with
   `kit.TargetField`, `kit.CredentialWay` and `kit.CredentialField`
   (kit 1.6 or higher).
-- **Caches.** Key a cache you keep across calls, for example a login
-  token, with `kit.target_cache_key(target)`.
+- **Caches.** Keep a login token in a `kit.BaseTokenCache` (kit 1.21 or
+  higher): `await cache.get(target, operator, read_secret=..., login=...)`.
+  Key any other cache you keep across calls with
+  `kit.target_cache_key(target)`.
 - **Clients your package builds.** Every client your package builds itself
   checks the caller's block before each request. See
   [A client your package builds](#a-client-your-package-builds).
@@ -280,6 +303,19 @@ same address. With it, such a login gets the change rule and can end on a
 redirect. A package that uses `kit.login_request` needs kit 1.13 or
 higher: `meho-connector-kit>=1.13,<2`.
 
+A read that sends a query to keep secret fields out of the answer (for
+example a field list) must not follow a redirect: a device that redirects
+to the same path without the query would then send those fields. Send such
+a read inside `with kit.follow_no_redirect():`, or pass
+`follow_redirects=False` on that call of the client of `HttpConnector`.
+Both run the same rule: MEHO sends exactly one request and gives back the
+redirect answer unfollowed, without its body. Check the answer before you
+read it. A login inside the block still follows a redirect on the same
+address. `follow_redirects=True` on a call changes nothing. Add a test that
+fails when such a read follows a redirect. A package that uses
+`kit.follow_no_redirect` needs kit 1.20 or higher:
+`meho-connector-kit>=1.20,<2`.
+
 The steps, with code, are in
 [connector-packages.md, "Writing the connector"](https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector).
 More to read:
@@ -330,6 +366,46 @@ For a client your package builds itself:
   test that runs them.
 
 Outside a running call the check does nothing.
+
+### HTTPS before the credential
+
+A client your package builds sends the target's secret. Call
+`kit.require_authenticated_tls(target)` first, before
+`kit.load_vault_secret_data`. It reads no secret and opens no connection.
+It raises `kit.InsecureTransportError` when:
+
+- the target is set to plain HTTP (`extras.scheme` is not `https`);
+- the target turns the certificate check off (`verify_tls` is not `true`);
+- the host or the TLS server name is not a bare host name or IP address
+  (it holds a scheme, a port, a path, a user name, a query, a space or a
+  sign that is not ASCII);
+- the port is set but is not a whole number from 1 to 65535;
+- the CA pin is not text or not a PEM certificate bundle.
+
+There is no switch to turn the check off. Otherwise you get an
+`AuthenticatedTls`. Its `ssl_context` checks the certificate chain and
+the host name. A CA pin on the target (`tls_ca_pin`) adds the pinned CA to
+the system trust store; it turns no check off. `server_name` is the name
+the certificate must match: the target's TLS server name
+(`tls_server_name`) when it is set, else its host. So a target reached by
+IP address keeps its host name check:
+
+```python
+async def auth_headers(self, target: kit.Target, operator: kit.Operator) -> dict[str, str]:
+    tls = kit.require_authenticated_tls(target)
+    data = await kit.load_vault_secret_data(target, operator)
+    async with kit.build_http_client(
+        base_url=f"https://{target.host}", verify=tls.ssl_context
+    ) as client:
+        resp = await client.post(
+            "/api/login",
+            json={"user": data["username"], "password": data["password"]},
+            extensions={"sni_hostname": tls.server_name},
+        )
+    ...
+```
+
+Needs kit 1.19 or higher: `meho-connector-kit>=1.19,<2`.
 
 ## 5. Add operations
 

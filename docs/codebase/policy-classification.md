@@ -392,6 +392,20 @@ answer is left out at registration.
 and `cannot_be_undone=True`; `overwrites` means `cannot_be_undone=True`;
 `stops` gives no first answer. The coder checks each.
 
+The policy reads `cannot_be_undone`, never `hard_to_undo`. Registration
+still accepts `hard_to_undo` and stores it, so a connector package that
+passes it keeps working, but it does not turn the old mark into a fact:
+
+- `cannot_be_undone=True` gives the same level in force with
+  `hard_to_undo` and without it.
+- `hard_to_undo` alone (with `cannot_be_undone` not declared or `False`)
+  gives the level of the same operation with no mark. A connector package
+  operation with a missing fact keeps its registered level. To make such a
+  call `destructive`, the package declares `cannot_be_undone=True`.
+- `backend/tests/test_cannot_be_undone_not_hard_to_undo.py` checks this,
+  also through a standing grant in the caller's tenant and in a second
+  tenant.
+
 All nine facts are optional for a connector package. A built-in operation
 must declare all nine; registration leaves it out otherwise (see
 "Registration checks the level" below). What a missing fact gives depends
@@ -556,15 +570,17 @@ so no level changes because of it.
 - `facts_of` reads the seven stored attributes of an imported row like
   those of a typed row; its credential kind and "address from the caller"
   come from its op class and its parameter schema (below). An imported row
-  whose group nobody confirmed has empty attributes, so the table gives
-  `destructive` for it.
+  that nobody confirmed and no pack declared has empty attributes, so the
+  table gives `destructive` for it. In a group that a pack declares only
+  in part, the declared rows get the level of their attributes; only the
+  rest give `destructive`.
 
 | Rule | When it fits | Level |
 |---|---|---|
 | `read` | `effect` is `read` | `safe` |
 | `change` | `effect` is `change` | `caution` |
 | `credential` | any credential: `read`, `mint`, `write`, `use` | `dangerous` |
-| `changes_rights` | changes rights | `dangerous` |
+| `changes_rights` | changes rights | `dangerous` (an imported operation is `destructive`, see [policy.md](policy.md), "The level in force") |
 | `caller_address` | address from the caller | `dangerous` |
 | `runs_caller_code` | runs code the caller gives | `dangerous` |
 | `turns_off_safeguard` | turns off a safeguard | `dangerous` |
@@ -757,8 +773,8 @@ that fails for one call does not change it.
 
 Who sets it:
 
-- **Built-in operations.** The 18 built-in builders that give the block set
-  `blast_radius=True`. They are the builders of the 18 built-in
+- **Built-in operations.** The 21 built-in builders that give the block set
+  `blast_radius=True`. They are the builders of the 21 built-in
   `destructive` operations. `tests/cross/test_blast_radius_preview_marks.py`
   runs each marked builder with the examples of its operation and checks
   the preview with `blast_radius_missing_reason`. It also runs every other

@@ -143,7 +143,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def embedding() -> AsyncMock:
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
 
@@ -224,7 +224,10 @@ async def _audit_rows() -> list[AuditLog]:
 async def _drawer() -> tuple[Any, str]:
     """The drawer's view of the group, and the group body the drawer renders from it."""
     payload = await ReviewService(_operator()).get_review_payload(_CONNECTOR_ID, _TENANT)
-    attributes = await load_group_attributes(payload, "items")
+    group = next(group for group in payload.groups if group.group_key == "items")
+    attributes = await load_group_attributes(
+        payload, "items", shown={op.op_id: op.is_enabled for op in group.ops}
+    )
     html = (
         get_templates()
         .env.get_template("connectors/_review_group_body.html")

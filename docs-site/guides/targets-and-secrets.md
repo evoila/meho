@@ -29,7 +29,7 @@ which is why this is the first guide.
 | Path | What it is | When to use it |
 |---|---|---|
 | **CLI — `meho targets import`** | Bulk-import from a `targets.yaml` file you keep in version control. | The canonical path. Your target registry becomes a reviewable, re-runnable file. |
-| **Operator console — "Targets" in the menu (`/ui/connectors`)** | Create/edit forms plus a paste-or-upload `targets.yaml` import with a preview table. | Console-first operators. Produces byte-identical writes to the CLI import. |
+| **Operator console — "Get started" or "Targets" in the menu** | Create/edit forms plus a paste-or-upload `targets.yaml` import with a preview table. Step by step: [Add your first system in the web console](first-system-in-the-console.md). | Console-first operators. Produces byte-identical writes to the CLI import. |
 | **REST — `POST /api/v1/targets`** | The API the other two paths call. | Scripts that a person runs with their own login. |
 
 Create, edit and delete on REST are for people only. A service login
@@ -98,7 +98,7 @@ Mapping rules the importer applies:
   `aliases`, `product`, `host`, `port`, `fqdn`, `secret_ref`,
   `auth_model`, `vpn_required`, `notes`, `preferred_impl_id`,
   `verify_tls`, `tls_ca_pin`, `tls_server_name`, `secret_field_map`,
-  `version` (a quoted string, for example `version: "9.0"`),
+  `background_secret_ref`, `version` (a quoted string, for example `version: "9.0"`),
   `flight_recorder_capture`, `extras`.
 - **`name`, `product`, and `host` are required** and validated
   locally before any HTTP request.
@@ -390,10 +390,14 @@ built-in OpenBao. It is not for Google Secret Manager (see below).
     anyway. Fix the cause the person gave, make the file again (step 2)
     and send it again (step 3).
 
-**The same in the web console.** Open the page **Vault** (`/ui/vault`),
-press **Write secret**, and fill in the mount `secret`, the path from
-step 1, and the JSON body. The form shows that the write waits for
-approval. Approve it on the page **Approvals**.
+**The same in the web console.** Open the page of the target and use its
+**Credential** card. It asks for the fields the connector needs, so you
+type no path and no JSON:
+[Add your first system in the web console, Step 4](first-system-in-the-console.md#step-4-store-its-credential).
+When the card has no form, use the page **Vault** (`/ui/vault`): press
+**Write secret**, and fill in the mount `secret`, the path from step 1, and
+the JSON body. This write waits for approval too. Approve it on the page
+**Approvals**.
 
 !!! warning "An agent must not send a password"
     Never send a password through `call_operation` or any other agent
@@ -785,7 +789,7 @@ Real failure modes, with the errors they actually produce:
 | Probe exits with 501 — *"no connector registered for product=…"* | The target row is fine; no connector serves that product on this backplane version. Any cached fingerprint is left untouched. | Check the [connector catalog](https://github.com/evoila/meho/blob/main/docs/cross-repo/connector-catalog.md) for your version; for spec-ingested (generic) connectors, ingest one first. |
 | Dispatch fails, `connector_error: VaultCredentialsReadError` — *"…has a KV-v2 API-path-shaped secret_ref…"* | Your ref embeds the mount or a `data/` segment (`secret/data/…`). | Store the logical path only: `tenants/<tenant-id>/<name>`. |
 | Dispatch fails, `connector_error: VaultCredentialsReadError` — *"…is missing required field '…'"* | The secret exists but doesn't carry the field the connector needs (`username`/`password`, or `kubeconfig` for Kubernetes). | Re-stage the secret with the connector's field names. |
-| Dispatch fails, `connector_vault_forbidden` — Vault answered *permission denied* | Nine times out of ten the secret is staged at the wrong path, **not** a missing grant: the error reads like a policy problem but the ref simply doesn't match where you wrote the secret. The error names the expected path. | Store the credential at the expected path with `meho vault kv put secret <path> --data @creds.json` ([recipe](#store-the-credential-through-meho)). If the error says the ref is the default path MEHO builds from the target name, this install does not let MEHO read that path: store the credential at a path MEHO may read, then run `meho targets update <name> --secret-ref <path>`. If the error says it is not the target's own `secret_ref`, check the path the operation names. Do **not** widen the backplane's Vault policy — it is deploy-owned and re-applied on upgrade. A probe answers the same error with a 422. |
+| Dispatch fails, `connector_vault_forbidden` — Vault answered *permission denied* | Nine times out of ten the secret is staged at the wrong path, **not** a missing grant: the error reads like a policy problem but the ref simply doesn't match where you wrote the secret. People see the expected path in the error; agent callers see `secret_ref_derived` without store paths in target responses or secret/auth errors. | Store the credential at the expected path with `meho vault kv put secret <path> --data @creds.json` ([recipe](#store-the-credential-through-meho)). If the error says the ref is the default path MEHO builds from the target name, this install does not let MEHO read that path: store the credential at a path MEHO may read, then run `meho targets update <name> --secret-ref <path>`. If the error says it is not the target's own `secret_ref`, check the path the operation names. Do **not** widen the backplane's Vault policy — it is deploy-owned and re-applied on upgrade. A probe answers the same error with a 422. |
 | Dispatch fails, `connector_auth_failed` (HTTP 401 at session establish) | The credential resolved but the vendor rejected it — usually a password rotated upstream while the store copy lagged. | Re-stage the current credential at the same path, then retry. |
 | Dispatch fails TLS: `extras.error_code` is `connector_tls_verify_failed` and `extras.exception_message` contains *"IP address mismatch"* (CPython `ssl` text relayed verbatim, not a MEHO string — MEHO's own summary says the chain "is not trusted") | You reach the appliance by IP but its certificate only names the FQDN. | Set `tls_server_name: <cert-fqdn>` on the target and re-import with `--update`. |
 | Probe shows `reachable: false` / `auth_failed` on a GSM deploy with per-operator Workload Identity Federation | Probes run under a system placeholder identity that cannot complete the per-operator token exchange, so credentialed-target probes cannot read the secret on that configuration. Reachability of *uncredentialed* endpoints still probes fine. | Known limitation — documented in [`docs/deploying.md`](https://github.com/evoila/meho/blob/main/docs/deploying.md); verify credentialed dispatch with a real operation call instead. |

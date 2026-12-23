@@ -77,7 +77,7 @@ _REVIEWED: dict[str, str] = {
         "The spaces connector: an admin's view of the targets of a space. Not changed here."
     ),
     "connectors/spaces/overview.py::_targets_and_sensors": (
-        "The spaces connector: an admin's view of the targets of a space. Not changed here."
+        "The rows go through rows_in_view first."
     ),
     "connectors/targets/ops.py::_name_taken": (
         "targets.register: only whether the name is taken. A name is unique in the "
@@ -108,6 +108,11 @@ _REVIEWED: dict[str, str] = {
         "Hashes the connection settings of the target the call already found. "
         "No field reaches an answer."
     ),
+    "operations/ingest/setup_file.py::_install_values": (
+        "Reads only the tenant's target ids, names, aliases, and secret paths to "
+        "refuse exporting any of them in a setup file. The refusal names only the "
+        "place and kind, never a target field."
+    ),
     "operations/meta_tools.py::_service_may_read_targets": (
         "Checks the read scope of a service login on targets it already found. "
         "The answer is yes or no."
@@ -115,6 +120,10 @@ _REVIEWED: dict[str, str] = {
     "operations/service_grants.py::classify_orphaned_grants": (
         "Finds the grants whose target is gone, for the reader of the grant list. "
         "The grants name those targets already."
+    ),
+    "targets/high_risk_catch_up.py::mark_unmarked": (
+        "MEHO's own start-up step, with no caller. It only adds the stored "
+        "high-risk mark and answers no one with target data."
     ),
     "targets/high_risk.py::_marked_peer_at_same_address": (
         "Whether a high-risk target has the same address as the target of the "

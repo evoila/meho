@@ -31,7 +31,8 @@
   ``hx-headers`` carries the CSRF token so the chassis middleware
   accepts the refresh on tenants that require it.
 -#}
-{% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
+{% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unmonitored": 0, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
+{% set _ds = drift_summary | default({"added": 0, "modified": 0, "removed": 0, "edges_added": 0, "edges_removed": 0, "total": 0}) %}
 <div
   data-meho-error-bar="off"
   id="topology-graph-data-wrapper"
@@ -47,6 +48,17 @@
   data-overlay-total-hops="{{ overlay_total_hops | default('') }}"
   data-overlay-path-found="{{ 'true' if overlay_path_found else 'false' }}"
   data-truncated="{{ 'true' if truncated else 'false' }}"
+  data-graph-node-cap="{{ graph_node_cap | default(500) }}"
+  data-drift-window="{{ drift_window | default('') }}"
+  data-drift-added="{{ _ds.added }}"
+  data-drift-modified="{{ _ds.modified }}"
+  data-drift-removed="{{ _ds.removed }}"
+  data-drift-edges-added="{{ _ds.edges_added }}"
+  data-drift-edges-removed="{{ _ds.edges_removed }}"
+  data-drift-truncated="{{ 'true' if (drift_truncated | default(false)) else 'false' }}"
+  data-drift-scope-capped="{{ 'true' if (drift_scope_capped | default(false)) else 'false' }}"
+  data-drift-older-than-history="{{ 'true' if (drift_older_than_history | default(false)) else 'false' }}"
+  data-drift-ghosts-cut="{{ 'true' if (drift_ghosts_cut | default(false)) else 'false' }}"
   data-node-count="{{ node_count }}"
   data-edge-count="{{ edge_count }}"
   data-health-total="{{ _hs.total }}"
@@ -55,6 +67,7 @@
   data-health-warning="{{ _hs.warning }}"
   data-health-critical="{{ _hs.critical }}"
   data-health-unknown="{{ _hs.unknown }}"
+  data-health-unmonitored="{{ _hs.unmonitored }}"
   data-health-unhealthy="{{ _hs.unhealthy }}"
   data-health-monitored="{{ _hs.monitored }}"
   data-health-stitched="{{ _hs.stitched }}"

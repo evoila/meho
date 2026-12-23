@@ -48,7 +48,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("BACKPLANE_URL", _BACKPLANE_URL)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES))
@@ -74,12 +73,28 @@ def _token(key: Any, **claims: Any) -> str:
     return mint_token(key, extra_claims={"aud": [AUDIENCE, _MCP_URI], **claims})
 
 
+_INIT: dict[str, Any] = {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "t", "version": "1"},
+    },
+}
+
+
 def _send(client: TestClient, key: Any, method: str, url: str, **claims: Any) -> Any:
-    with respx.mock as router:
+    with respx.mock(assert_all_called=False) as router:
         _mock_discovery_and_jwks(router, _public_jwks(key))
         token = _token(key, **claims)
         headers = {"Authorization": f"Bearer {token}"}
         if method == "POST":
+            init_resp = client.post(url, json=_INIT, headers=headers)
+            if init_resp.status_code != 200 or "Mcp-Session-Id" not in init_resp.headers:
+                return init_resp
+            headers["Mcp-Session-Id"] = init_resp.headers["Mcp-Session-Id"]
             return client.post(url, json=_PING, headers=headers)
         return client.get(url, headers=headers)
 

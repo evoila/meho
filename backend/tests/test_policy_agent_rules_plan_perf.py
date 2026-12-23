@@ -10,7 +10,8 @@ connector. With 10,000 operations a check of a 20-line file took minutes.
 
 * A preview of a file reads the database the same number of times for 500
   operations and for twice as many, also under a change ticket
-  (``Meho-Work-Ref``). The tests count reads, not seconds.
+  (``Meho-Work-Ref``). The tests count reads, not seconds. The stored
+  policy files are read at most twice, for any number of operations.
 * The answers are the same as with one read per question, for two tenants
   with their own overrides, their own copy of a connector and a read scope.
 * ``POST /api/v1/policy/validate`` and ``POST /api/v1/policy/explain`` with
@@ -18,7 +19,10 @@ connector. With 10,000 operations a check of a 20-line file took minutes.
 * The gate's info lines are left out of the log while the card runs; a
   single call still logs its line.
 * The card gives the event loop a turn every 250 operations.
+* The card loads no large column that it does not need.
 * A file with a mistake works out no card.
+* Only one plan runs at a time in a process. The others wait and then finish,
+  also when the plan before them failed or was cancelled.
 
 DB is the autouse per-test SQLite + ``alembic upgrade head``.
 """
@@ -67,6 +71,7 @@ from meho_backplane.operations.decide_call import CallFacts, PolicyDocuments
 from meho_backplane.operations.governed_subops import _REGISTRY, register_governed_subops
 from meho_backplane.operations.op_policy import OpKey, load_overrides
 from meho_backplane.policy import agent_rules_plan
+from meho_backplane.policy import service as policy_service
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.service import build_plan, builtin_install_document
 
@@ -256,7 +261,6 @@ async def _preview(tenant_id: uuid.UUID, content: str = FILE, **kwargs: Any) -> 
             scope="tenant",
             tenant_id=tenant_id,
             content=content.encode(),
-            custom_policy=True,
             **kwargs,
         )
 
@@ -287,6 +291,40 @@ async def test_a_preview_reads_the_same_number_of_times_for_twice_the_operations
         bigger = await _preview(TENANT)
     assert len(bigger.diff["runs_at_once"]["Admin"]) > 500
     assert len(more) == len(with_step)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("catalog")
+async def test_a_preview_does_not_load_the_large_columns(embedding: AsyncMock) -> None:
+    """Whole rows of 9,000 operations took 300 MB for each plan, also for an open window."""
+    await _seed(embedding)
+    with _count_reads() as statements:
+        plan = await _preview(TENANT)
+    # A step the tenant may not use is looked up by its id: one whole row.
+    reads = [r for r in statements if "endpoint_descriptor.op_id = " not in r]
+    assert len(plan.diff["runs_at_once"]["Admin"]) > 250
+    assert any("endpoint_descriptor.parameter_schema" in r for r in reads)
+    for column in ("response_schema", "llm_instructions", "description", "embedding"):
+        found = [r[:150] for r in reads if f"endpoint_descriptor.{column}" in r]
+        assert not found, f"{column}: {found}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("catalog")
+async def test_a_preview_reads_each_policy_file_once(embedding: AsyncMock) -> None:
+    await _seed(embedding)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(TenantPolicy(tenant_id=TENANT, document={}, set_by_sub="fixture"))
+    with _count_reads() as reads:
+        plan = await _preview(TENANT)
+    await _ops(250, 250)
+    with _count_reads() as more:
+        bigger = await _preview(TENANT)
+    assert plan.mistakes == [] and bigger.mistakes == []
+    policy_reads = [r for r in reads if "FROM tenant_policy" in r]
+    # The card's own read of the two files, and the read of the gate's approve rule.
+    assert len(policy_reads) <= 2, "\n".join(r[:150] for r in policy_reads)
+    assert len([r for r in more if "FROM tenant_policy" in r]) == len(policy_reads)
 
 
 @pytest.mark.asyncio
@@ -434,7 +472,6 @@ async def test_a_plan_without_the_run_lists_keeps_the_install_warnings(
                     scope="install",
                     tenant_id=None,
                     content=lowered.encode(),
-                    custom_policy=True,
                     runs_at_once=runs,
                 )
             )
@@ -742,3 +779,59 @@ async def test_explain_with_a_file_works_out_no_run_lists(
     assert answer.status_code == 200, answer.text
     assert bad.status_code == 422, bad.text
     assert bad.json()["detail"]["mistakes"]
+
+
+@pytest.mark.asyncio
+async def test_no_more_plans_run_at_once_than_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    running = most = 0
+    real = policy_service._build_plan_now
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        try:
+            await asyncio.sleep(0.01)  # every other plan gets a turn to start
+            return await real(*args, **kwargs)
+        finally:
+            running -= 1
+
+    monkeypatch.setattr(policy_service, "_build_plan_now", counted)
+    async with asyncio.timeout(30):
+        plans = await asyncio.gather(*(_preview(TENANT) for _ in range(5)))
+    assert most == policy_service._MAX_PLANS_AT_ONCE == 1
+    assert [plan.mistakes for plan in plans] == [plans[0].mistakes] * 5
+
+
+@pytest.mark.asyncio
+async def test_a_plan_that_fails_or_is_cancelled_gives_its_place_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    calls: list[int] = []
+
+    async def fake(*_args: Any, **_kwargs: Any) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the database went away")
+        if len(calls) == 2:
+            started.set()
+            await asyncio.Event().wait()
+        return "planned"
+
+    monkeypatch.setattr(policy_service, "_build_plan_now", fake)
+    async with asyncio.timeout(30):
+        with pytest.raises(RuntimeError, match="went away"):
+            await _preview(TENANT)
+        hangs = asyncio.create_task(_preview(TENANT))
+        await started.wait()
+        gives_up = asyncio.create_task(_preview(TENANT))
+        waits = asyncio.create_task(_preview(TENANT))
+        await asyncio.sleep(0)
+        gives_up.cancel()
+        hangs.cancel()
+        assert await waits == "planned"
+        for task in (hangs, gives_up):
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert len(calls) == 3  # the plan that was cancelled while it waited never started

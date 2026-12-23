@@ -100,6 +100,12 @@ on:
       - 'docs-site-overrides/**'
       - 'docs/upgrade-rows/**'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (vMAJOR.MINOR or vMAJOR.MINOR.PATCH) to publish from main using main's publish script"
+        required: false
+        default: ""
+        type: string
 
 # Read-only by default; the deploy job elevates to the minimum it
 # needs (contents: write, to push the gh-pages branch).
@@ -120,7 +126,7 @@ concurrency:
 jobs:
   build:
     name: mkdocs build --strict
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && !(github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -193,7 +199,7 @@ jobs:
       # overlap: then the second push is refused, and both
       # docs_deploy.sh and docs_publish_dev.sh fetch gh-pages again,
       # build again and push again (scripts/ci/docs_pages.sh).
-      group: ${{ github.ref_type == 'tag' && 'docs-site-gh-pages' || 'docs-site-gh-pages-main' }}
+      group: ${{ (github.ref_type == 'tag' || inputs.release_tag != '') && 'docs-site-gh-pages' || 'docs-site-gh-pages-main' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -217,20 +223,44 @@ jobs:
 
       - name: Deploy versioned docs
         id: deploy
-        # One docs version per minor: v0.26.3 publishes as "0.26" and
-        # re-points `latest`; the site root redirects to `latest`.
+        # One docs version per minor: the newest final tag publishes as
+        # "MAJOR.MINOR" and re-points `latest`; an older tag publishes its
+        # own minor folder and leaves `latest` and the site default alone.
         # A pre-release tag (it has a `-`, like v1.0.0-rc.1) never moves
         # `latest` or the site root. It publishes under its minor while
         # that minor has no final tag yet, else under its own name
-        # (1.0.1-rc.1), because `latest` serves the minor's folder
-        # (#3860). The script header lists the cases; it fails on a ref
-        # that is not a vMAJOR.MINOR tag, and hands the published
-        # version to the reachability check below.
-        # On main, scripts/ci/docs_publish_dev.sh publishes the docs of
-        # main as the version `dev`. It never moves `latest` or the site
-        # root, and pushes nothing when the site is unchanged.
+        # (1.0.1-rc.1), because `latest` serves the minor's folder (#3860).
+        #
+        # A manual workflow_dispatch on main with `release_tag` checks out
+        # that tag's docs and publishes them using main's publish script
+        # (so older tags never run an outdated script that overwrites
+        # `latest`).
+        #
+        # On main without `release_tag`, scripts/ci/docs_publish_dev.sh
+        # publishes the docs of main as the version `dev`. It never moves
+        # `latest` or the site root, and pushes nothing when unchanged.
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          set -euo pipefail
+          if [ -n "${RELEASE_TAG}" ]; then
+            if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+              echo "::error::release_tag input is only supported when running docs-site.yml on main." >&2
+              exit 1
+            fi
+            if ! [[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::Input release_tag '${RELEASE_TAG}' must match vMAJOR.MINOR or vMAJOR.MINOR.PATCH." >&2
+              exit 1
+            fi
+            MAIN_SCRIPTS=$(mktemp -d)
+            trap 'rm -rf "${MAIN_SCRIPTS}"' EXIT
+            cp -R scripts/ci/. "${MAIN_SCRIPTS}/"
+            MIKE_BIN="${GITHUB_WORKSPACE}/backend/.venv/bin/mike"
+            git fetch --no-tags origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+            git checkout --detach "refs/tags/${RELEASE_TAG}"
+            PATH="${GITHUB_WORKSPACE}/backend/.venv/bin:${PATH}" MIKE="${MIKE_BIN}" \
+              bash "${MAIN_SCRIPTS}/docs_deploy.sh" --manual-release-tag "${RELEASE_TAG}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             bash scripts/ci/docs_deploy.sh "${GITHUB_REF_NAME}"
           else
             bash scripts/ci/docs_publish_dev.sh
@@ -248,9 +278,10 @@ jobs:
         # until Pages serves it.
         env:
           VERSION: ${{ steps.deploy.outputs.version }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          if [ -z "${VERSION}" ] && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+          if [ -z "${VERSION}" ] && [ "${GITHUB_REF_TYPE}" != "tag" ] && [ -z "${RELEASE_TAG}" ]; then
             echo "Nothing was published from main (the site was already the same)."
             exit 0
           fi

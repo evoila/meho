@@ -301,21 +301,24 @@ import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 import hvac.exceptions
 import structlog
+from kubernetes_asyncio.client.exceptions import ApiException
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.auth.principal_block import (
     PrincipalBlockedStepError,
     PrincipalBlockUnavailableError,
     raise_if_send_refused,
 )
-from meho_backplane.auth.principal_block_agents import agent_name_of_token
+from meho_backplane.auth.principal_block_agents import acting_agent_name
 from meho_backplane.auth.principal_block_run import (
     mark_request_sent,
     mark_step_refused,
@@ -335,14 +338,22 @@ from meho_backplane.connectors import (
     resolve_connector_or_label,
     resolve_target_version,
 )
+from meho_backplane.connectors._shared.login_mark import track_operation_send
 from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
-from meho_backplane.connectors.base import Connector, ConnectorResourceNotFoundError, shim_kind
+from meho_backplane.connectors.base import (
+    Connector,
+    ConnectorInvalidParamsError,
+    ConnectorPathNotAllowedError,
+    ConnectorResourceNotFoundError,
+    shim_kind,
+)
 from meho_backplane.connectors.resolver import stale_openbao_probe_hint
 from meho_backplane.db.models import (
     ApprovalRequestStatus,
@@ -377,7 +388,23 @@ from meho_backplane.operations._composite_steps import (
     recording_steps,
     track_composite_steps,
 )
+from meho_backplane.operations._dispatch.descriptor_hints import (
+    _pagination_hint_from_descriptor,
+    _result_digest_from_descriptor,
+    _result_document_from_descriptor,
+    _result_handle_from_descriptor,
+    _result_objects_from_descriptor,
+    _result_ordering_from_descriptor,
+    _result_scalars_from_descriptor,
+)
+from meho_backplane.operations._dispatch.terminal_error import (
+    _composite_error_guidance,
+    _composite_error_summary,
+    _composite_terminal_error_code,
+    _terminal_error_inline_fields,
+)
 from meho_backplane.operations._errors import (
+    K8S_CLASSIFIED_HTTP_STATUSES,
     MESSAGE_SOURCE_KEY,
     is_auth_failed_status,
     is_probe_pool_busy,
@@ -397,7 +424,9 @@ from meho_backplane.operations._errors import (
     result_connector_http_403,
     result_connector_http_410,
     result_connector_http_422,
+    result_connector_k8s_http_error,
     result_connector_not_found,
+    result_connector_path_not_allowed,
     result_connector_probe_refused,
     result_connector_redirect_on_change,
     result_connector_timeout,
@@ -406,6 +435,7 @@ from meho_backplane.operations._errors import (
     result_connector_vault_forbidden,
     result_connector_vault_write_forbidden,
     result_denied,
+    result_handler_invalid_params,
     result_handler_unreachable,
     result_idempotency_key_conflict,
     result_invalid_op_schema,
@@ -418,11 +448,16 @@ from meho_backplane.operations._errors import (
     result_probe_pool_busy,
     result_rate_limited,
     result_target_required,
+    result_unknown_connector,
+    result_unknown_op,
     result_vault_credentials_read_error,
     result_write_capability_denied,
     wrap_ok_result,
 )
-from meho_backplane.operations._errors_target_secret import result_target_secret_not_found
+from meho_backplane.operations._errors_target_secret import (
+    result_target_no_login,
+    result_target_secret_not_found,
+)
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -447,6 +482,11 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations._op_miss import op_miss_result
 from meho_backplane.operations._park_check import park_check_refusal
+from meho_backplane.operations._pre_policy_audit import (
+    audit_pre_policy_refusal,
+    bound_refusal_text,
+    is_db_safe_identifier,
+)
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
     PreviewContext,
@@ -456,6 +496,7 @@ from meho_backplane.operations._preview import (
     build_proposed_effect,
     describe_preview_provenance,
     has_blast_radius_preview,
+    preview_failure_reason,
 )
 from meho_backplane.operations._preview_steps import agent_acts as _agent_acts
 from meho_backplane.operations._preview_steps import agent_step_refusal
@@ -468,6 +509,7 @@ from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._secret_values import (
     fingerprint_hidden_values,
     fingerprint_value,
+    has_caller_only_fields,
     hide_secret_values,
     hides_secret_values,
     reveal_hidden_values,
@@ -487,12 +529,19 @@ from meho_backplane.operations._target_connector_limit import (
     refuse_target_connector_not_allowed,
 )
 from meho_backplane.operations._target_connector_match import refuse_target_connector_mismatch
+from meho_backplane.operations._target_freshness import (
+    TARGET_CHANGED_CODE,
+    TARGET_CHANGED_MESSAGE,
+    TargetChangedDuringCallError,
+    check_target_unchanged_before_handler,
+)
 from meho_backplane.operations._target_version_range import refuse_version_outside_range
 from meho_backplane.operations._tls_other_host import (
     other_host_of_failure,
     result_other_host_tls_verify_failed,
 )
 from meho_backplane.operations._tls_presented import probe_presented_leaf
+from meho_backplane.operations._upstream_error_handle import attach_upstream_error_handle
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
     InvalidOpSchemaError,
@@ -532,6 +581,8 @@ from meho_backplane.operations.composite_steps import (
     note_child_op_class,
 )
 from meho_backplane.operations.deny_reasons import (
+    AGENT_HANDOFF_REFUSED,
+    INGESTED_CREDENTIAL_MINT_REFUSED,
     INSUFFICIENT_ROLE,
     POLICY_DENIED,
     ROLE_INSUFFICIENT,
@@ -548,6 +599,7 @@ from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import (
     descriptor_op_class,
+    is_audit_query_op,
     note_ran_op_class,
     write_note_op_class,
 )
@@ -562,7 +614,6 @@ from meho_backplane.operations.required_fields import (
     REQUIRED_FIELDS_CONTEXT_KEY,
     required_fields,
 )
-from meho_backplane.operations.result_document import json_text_bytes
 from meho_backplane.operations.reveal_console_only import (
     may_return_secret_values,
     reveal_refusal,
@@ -571,8 +622,10 @@ from meho_backplane.operations.role_floors import reader_change_denial, role_flo
 from meho_backplane.operations.run_step_rules import run_step_wait_reason
 from meho_backplane.operations.secondary_target_policy import (
     act_binding,
+    approved_agent_requester,
     approved_requester_sub,
     run_step_caller,
+    target_viewer,
 )
 from meho_backplane.operations.service_grants import (
     credential_call_waits,
@@ -585,6 +638,12 @@ from meho_backplane.operations.shutdown_drain import (
     track_operation,
 )
 from meho_backplane.operations.switch_params import schema_for_checks
+from meho_backplane.operations.target_param import (
+    DeclaredTargetGoneError,
+    declared_target,
+    declared_target_param,
+    gone_answer,
+)
 from meho_backplane.operations.uncertain_outcome import (
     UNCERTAIN_OUTCOME,
     changes_target,
@@ -597,7 +656,10 @@ from meho_backplane.redaction import (
     RedactionMiddlewareResult,
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
+    normalize_for_audit,
 )
+from meho_backplane.redaction.call_secrets import call_secrets_scope
+from meho_backplane.redaction.target_secrets import scrub_login_secrets, use_kept_login_secrets
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
@@ -836,6 +898,9 @@ async def _resolve_connector_instance(
         if refusal is not None:
             return None, *refusal
         return get_or_create_connector_instance(cls), None, None
+    if declared_target_param(descriptor.op_id) is not None:
+        # The op changes the target in MEHO's registry; no connector runs it.
+        return None, None, None
     if descriptor.source_kind in ("typed", "composite") and target is not None:
         cls, label, exc_message = resolve_connector_or_label(target)
         if label is not None:
@@ -869,7 +934,9 @@ def _ingested_refusal_of(
     return ingested_class_refusal(
         cls,
         product=descriptor.product,
+        version=descriptor.version,
         impl_id=descriptor.impl_id,
+        rules_version=descriptor.rules_version,
         tenant_id=tenant_id if isinstance(tenant_id, uuid.UUID) else None,
     )
 
@@ -884,7 +951,8 @@ async def _ingested_ops_refusal(
 
     Refuses an ingested op whose target resolves to a class that does not
     accept ingested operations, or that does not run an operation imported
-    under this name (:mod:`~meho_backplane.operations._ingested_owner`).
+    under this name, and a row that may lack the catalog rules of its label
+    (:mod:`~meho_backplane.operations._ingested_owner`).
     Runs before a call waits for approval, so no approval is spent on a call
     that cannot run. Any other resolution outcome is left to Step 5.
     """
@@ -918,6 +986,36 @@ def _maybe_bind_method(
     return bound
 
 
+@dataclass(frozen=True, slots=True)
+class _ScrubbedBranchPayload:
+    """Scrubbed handler payload paired with any composite error code detected before scrubbing."""
+
+    payload: Any
+    terminal_error_code: str | None = None
+
+
+def _scrub_branch_output(descriptor: EndpointDescriptor, raw: Any) -> Any:
+    """Detect composite terminal errors before scrubbing target login secrets."""
+    if isinstance(raw, OperationResult):
+        return scrub_login_secrets(raw)
+    normalized = normalize_for_audit(raw)
+    terminal_error_code = _composite_terminal_error_code(descriptor, normalized)
+    scrubbed = scrub_login_secrets(normalized)
+    if terminal_error_code is None:
+        return scrubbed
+    scrubbed_code = scrub_login_secrets(terminal_error_code)
+    if scrubbed_code != terminal_error_code:
+        terminal_error_code = (
+            "composite_error"
+            if scrub_login_secrets("composite_error") == "composite_error"
+            else scrubbed_code
+        )
+    return _ScrubbedBranchPayload(
+        payload=scrubbed,
+        terminal_error_code=terminal_error_code,
+    )
+
+
 async def _run_source_kind_branch(
     *,
     descriptor: EndpointDescriptor,
@@ -931,6 +1029,8 @@ async def _run_source_kind_branch(
 
     Raises that refusal (:exc:`PrincipalBlockedStepError`) also when the
     handler caught the error of the step and went on or failed another way.
+    The login secrets of the call are removed from the answer
+    (:func:`~meho_backplane.redaction.target_secrets.scrub_login_secrets`).
     """
     try:
         raw = await _run_source_kind_handler(
@@ -945,7 +1045,8 @@ async def _run_source_kind_branch(
         raise_if_step_was_refused()
         raise
     raise_if_step_was_refused()
-    return raw
+    # In a worker thread: a large answer takes time to read.
+    return await asyncio.to_thread(_scrub_branch_output, descriptor, raw)
 
 
 #: The handlers of the Vault connector note each request they send: every
@@ -1058,6 +1159,16 @@ async def _run_source_kind_handler(
     raise RuntimeError(f"unknown source_kind: {descriptor.source_kind!r}")
 
 
+def _hide_secret_ref(operator: Operator) -> bool:
+    """True when target secret_ref paths must be hidden from caller or approved requester."""
+    if is_agent_caller(operator):
+        return True
+    if approved_agent_requester() is not None:
+        return True
+    viewer = target_viewer(operator)
+    return viewer is None or is_agent_caller(viewer)
+
+
 def _elapsed_ms(started: float) -> float:
     """Wall-clock-since-*started* in milliseconds."""
     return (time.monotonic() - started) * 1000
@@ -1146,15 +1257,17 @@ async def _execute_and_audit(
         # A multi-step run keeps a log of its steps, so its error result is
         # stored as uncertain when a step ended uncertain (_composite_steps).
         with (
+            call_secrets_scope(params),
             track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"),
             # What this operation sent, and the step the block list refused.
             tracking_run(
                 is_step=composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL,
                 login=(operator.sub, operator.tenant_id),
                 op_id=op_id,
-                agent_name=agent_name_of_token(operator),
+                agent_name=acting_agent_name(operator),
             ),
         ):
+            use_kept_login_secrets(target)
             result = await _execute_and_audit_inner(
                 op_id=op_id,
                 connector_id=connector_id,
@@ -1222,7 +1335,12 @@ async def _execute_and_audit_inner(
     )
     if isinstance(branch_result, OperationResult):
         return branch_result
-    raw = branch_result
+    pre_scrub_terminal_error_code: str | None = None
+    if isinstance(branch_result, _ScrubbedBranchPayload):
+        raw = branch_result.payload
+        pre_scrub_terminal_error_code = branch_result.terminal_error_code
+    else:
+        raw = branch_result
 
     # Step 7a -- connector-boundary redaction (G11.4-T2 #1071). The raw
     # payload is captured for the audit row before the engine runs;
@@ -1262,7 +1380,9 @@ async def _execute_and_audit_inner(
     # per-item list (``vm.power.bulk`` over hundreds of VMs) comes back as a
     # result handle, not inline (postulate 6). ``status`` / ``summary`` /
     # ``issues`` always stay inline so the caller can see why it failed.
-    terminal_error_code = _composite_terminal_error_code(descriptor, redaction.redacted)
+    terminal_error_code = pre_scrub_terminal_error_code or _composite_terminal_error_code(
+        descriptor, redaction.redacted
+    )
     if terminal_error_code is not None:
         return await _reduce_and_audit_composite_error(
             op_id=op_id,
@@ -1495,149 +1615,6 @@ async def _refuse_reveal(
     return with_audit_receipt(result, receipt)
 
 
-def _composite_terminal_error_code(descriptor: EndpointDescriptor, envelope: Any) -> str | None:
-    """The ``error_code`` when *envelope* is a composite terminal-error envelope, else ``None``.
-
-    #3809: a ``source_kind='composite'`` handler that hits a load-bearing sub-op
-    failure **returns** a plain-dict envelope carrying an ``issues[]`` entry with
-    ``severity == "error"`` (e.g. ``content_library.subscribed.create``'s
-    ``create_error`` / ``datastore_not_found`` / ``ambiguous_datastore``) instead
-    of raising. The dispatcher otherwise records that dict on the success path as
-    ``result_status='ok'`` / 200, so the failed mutation reads as success. This
-    predicate detects the marker so :func:`_execute_and_audit_inner` can re-route
-    the envelope through the error-audit path.
-
-    Rule: the signal
-    is an ``error``-severity issue, NOT the ``status`` sentinel. The sentinel
-    space is unbounded and mixes hard failures with legitimate soft refusals /
-    idempotency guards (``rule_exists``, ``not_powered_off``,
-    ``no_change_requested``) that must stay ``ok``, so a name-based partition
-    would misfire; the ``error``-severity issue is the disciplined,
-    author-controlled failure marker, and success / warning envelopes carry only
-    ``warning`` / ``info`` issues (a power-on that fails after a successful deploy
-    is a ``warning`` on the ``deployed`` envelope, not an ``error``). Scoped to
-    ``source_kind='composite'`` so an ingested / typed vendor payload that merely
-    contains an ``issues`` key is never reinterpreted. Returns the envelope's
-    ``status`` sentinel as the code, or ``"composite_error"`` when it carries none.
-    """
-    if descriptor.source_kind != "composite":
-        return None
-    if not isinstance(envelope, dict):
-        return None
-    issues = envelope.get("issues")
-    if not isinstance(issues, list):
-        return None
-    if not any(_is_error_issue(item) for item in issues):
-        return None
-    status = envelope.get("status")
-    return status if isinstance(status, str) and status else "composite_error"
-
-
-#: Envelope keys a composite terminal-error result keeps inline, verbatim, when
-#: the reducer moved the rest of the envelope behind a result handle.
-_TERMINAL_ERROR_INLINE_KEYS: tuple[str, ...] = ("status", "summary")
-
-#: How many ``issues[]`` entries a reduced terminal-error result keeps inline.
-#: Matches the reducer's default preview size.
-_TERMINAL_ERROR_INLINE_ISSUES = 5
-
-#: Budget for the inline ``issues`` list, in bytes of JSON text measured with
-#: :func:`json_text_bytes` (escaped, the way the MCP transport sends it). Half
-#: of the reducer's 4 KB inline threshold; the other half is left for the
-#: reducer's own summary fields, ``status`` and ``summary``.
-_TERMINAL_ERROR_ISSUES_BYTE_BUDGET = 2048
-
-#: Longest string value an inline issue entry may carry, in bytes of JSON text
-#: (a non-ASCII character costs six bytes, ``\u00fc``, not one). The same cap
-#: as the result's ``error`` line
-#: (:data:`~meho_backplane.operations._errors._EXC_MESSAGE_CAP`).
-_TERMINAL_ERROR_ISSUE_TEXT_CAP = 256
-
-_TERMINAL_ERROR_TEXT_CUT_MARK = "...<truncated>"
-
-
-def _is_error_issue(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("severity") == "error"
-
-
-def _cut_text_to_bytes(text: str, cap: int) -> str:
-    """Cut *text* so its JSON text, cut mark included, is at most *cap* bytes."""
-    if json_text_bytes(text) - 2 <= cap:  # minus the enclosing quotes
-        return text
-    budget = cap - len(_TERMINAL_ERROR_TEXT_CUT_MARK)
-    used = 0
-    kept = 0
-    for char in text[:cap]:  # every character costs at least one byte
-        cost = json_text_bytes(char) - 2
-        if used + cost > budget:
-            break
-        used += cost
-        kept += 1
-    return text[:kept] + _TERMINAL_ERROR_TEXT_CUT_MARK
-
-
-def _cap_issue_text(item: Any) -> Any:
-    """Return *item* with every string value cut to the inline text cap."""
-    if not isinstance(item, dict):
-        return item
-    return {
-        key: _cut_text_to_bytes(value, _TERMINAL_ERROR_ISSUE_TEXT_CAP)
-        if isinstance(value, str)
-        else value
-        for key, value in item.items()
-    }
-
-
-def _bounded_issues(issues: list[Any]) -> dict[str, Any]:
-    """A bounded inline view of a terminal-error envelope's ``issues[]``.
-
-    Keeps at most :data:`_TERMINAL_ERROR_INLINE_ISSUES` entries, in their
-    original order, choosing the ``error``-severity entries first so the
-    reason for the failure is never pushed out by warnings. Every string value
-    is cut to :data:`_TERMINAL_ERROR_ISSUE_TEXT_CAP` bytes of JSON text, and
-    the list as a whole stays within :data:`_TERMINAL_ERROR_ISSUES_BYTE_BUDGET`
-    bytes: entries are added in rank order until the next one would not fit.
-    The first ranked entry (the error, when there is one) is always kept so
-    the reason for the failure stays visible. ``issues_total`` carries the
-    full count so the caller can tell the view from the whole list.
-    """
-    ranked = [i for i, item in enumerate(issues) if _is_error_issue(item)]
-    ranked += [i for i, item in enumerate(issues) if not _is_error_issue(item)]
-    kept: dict[int, Any] = {}
-    used = 2  # the enclosing brackets
-    for index in ranked[:_TERMINAL_ERROR_INLINE_ISSUES]:
-        capped = _cap_issue_text(issues[index])
-        cost = json_text_bytes(capped) + 1  # plus the separating comma
-        if kept and used + cost > _TERMINAL_ERROR_ISSUES_BYTE_BUDGET:
-            break
-        kept[index] = capped
-        used += cost
-    return {
-        "issues": [kept[index] for index in sorted(kept)],
-        "issues_total": len(issues),
-    }
-
-
-def _terminal_error_inline_fields(envelope: dict[str, Any]) -> dict[str, Any]:
-    """The failure fields a reduced terminal-error result keeps inline."""
-    inline = {key: envelope[key] for key in _TERMINAL_ERROR_INLINE_KEYS if key in envelope}
-    issues = envelope.get("issues")
-    if isinstance(issues, list):
-        inline.update(_bounded_issues(issues))
-    return inline
-
-
-def _composite_error_summary(error_code: str, envelope: dict[str, Any]) -> str:
-    """``"<sentinel>: <first error message>"`` for the error result's ``error`` line."""
-    issues = envelope.get("issues")
-    for item in issues if isinstance(issues, list) else []:
-        if isinstance(item, dict) and item.get("severity") == "error":
-            message = item.get("message")
-            if isinstance(message, str) and message:
-                return f"{error_code}: {message}"
-    return error_code
-
-
 async def _reduce_composite_error_envelope(
     full_envelope: dict[str, Any],
     *,
@@ -1709,8 +1686,10 @@ async def _reduce_and_audit_composite_error(
 
     When the reducer hands out a handle, the failure fields are copied over its
     summary (#3813): ``status`` and ``summary`` verbatim, and a bounded view of
-    ``issues`` (:func:`_bounded_issues`) with ``issues_total``. So the caller
-    always sees why the call failed without a drill-in, and the inline result
+    ``issues``
+    (:func:`~meho_backplane.operations._dispatch.terminal_error._bounded_issues`)
+    with ``issues_total``. So the caller always sees why the call failed
+    without a drill-in, and the inline result
     stays small however many issues the handler returned. The full list is in
     the stored result (as the handle's rows when ``issues`` is the envelope's
     one list, or as the whole document otherwise) and in the audit row's raw
@@ -1752,11 +1731,13 @@ async def _reduce_and_audit_composite_error(
             reason="error_redaction_failed",
         )
         error_summary = error_code
+        remediation = None
         envelope, delivery = None, "unavailable"
         redaction = redaction.model_copy(update={"raw": fingerprint_value(redaction.raw)})
     else:
         full_envelope: dict[str, Any] = redaction.redacted
         error_summary = _composite_error_summary(error_code, full_envelope)
+        remediation = _composite_error_guidance(descriptor, full_envelope)
         envelope, handle, delivery = await _reduce_composite_error_envelope(
             full_envelope,
             op_id=op_id,
@@ -1775,6 +1756,7 @@ async def _reduce_and_audit_composite_error(
             duration_ms=duration_ms,
             handle=handle,
             delivery=delivery,
+            remediation=remediation,
         ),
         audit_id=audit_id,
         operator=operator,
@@ -2073,6 +2055,25 @@ async def _run_branch_with_error_handling(
             audit_id=audit_id,
             started=started,
         )
+    except ApiException as k8s_exc:
+        duration_ms = _elapsed_ms(started)
+        note_failed_call(k8s_exc)
+        k8s_status = k8s_exc.status if isinstance(k8s_exc.status, int) else 0
+        k8s_result = (
+            result_connector_k8s_http_error(op_id, k8s_exc, duration_ms)
+            if k8s_status in K8S_CLASSIFIED_HTTP_STATUSES
+            else result_connector_error(op_id, k8s_exc, duration_ms)
+        )
+        return await _audit_error_and_return(
+            k8s_result,
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
     except httpx.ConnectError as conn_exc:
         # #1782: a TLS-verify failure gets ``connector_tls_verify_failed``
         # (see :func:`_connect_error_result`); this arm sits ahead of the
@@ -2172,6 +2173,7 @@ async def _run_branch_with_error_handling(
                 # point at a retarget before a policy edit.
                 target_name=getattr(target, "name", None),
                 vault_role=resolve_vault_target_auth(target).role,
+                hide_secret_ref=_hide_secret_ref(operator),
             )
         else:
             expected_secret_ref: str | None = None
@@ -2200,6 +2202,9 @@ async def _run_branch_with_error_handling(
                 target,
                 duration_ms,
                 expected_secret_ref=expected_secret_ref,
+                check_runner=bool(operator.check_runner_dispatch),
+                tenant_id=operator.tenant_id,
+                hide_secret_ref=_hide_secret_ref(operator),
             )
         return await _audit_error_and_return(
             vault_result,
@@ -2238,6 +2243,7 @@ async def _run_branch_with_error_handling(
                 target,
                 duration_ms,
                 changes_target=changes_target(descriptor.safety_level),
+                hide_secret_ref=_hide_secret_ref(operator),
             ),
             audit_id=audit_id,
             operator=operator,
@@ -2252,7 +2258,30 @@ async def _run_branch_with_error_handling(
         # read. The write did not run; say so with its own code.
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
-            result_vault_credentials_read_error(op_id, ref_exc, duration_ms),
+            result_vault_credentials_read_error(
+                op_id,
+                ref_exc,
+                duration_ms,
+                hide_secret_ref=_hide_secret_ref(operator),
+            ),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except TargetSecretUnconfiguredError as no_login_exc:
+        # Target has no secret_ref configured; MEHO did not call the secret store.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_target_no_login(
+                op_id,
+                no_login_exc,
+                duration_ms=duration_ms,
+                hide_secret_ref=_hide_secret_ref(operator),
+            ),
             audit_id=audit_id,
             operator=operator,
             descriptor=descriptor,
@@ -2267,8 +2296,58 @@ async def _run_branch_with_error_handling(
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_target_secret_not_found(
-                op_id, missing_exc, tenant_id=operator.tenant_id, duration_ms=duration_ms
+                op_id,
+                missing_exc,
+                tenant_id=operator.tenant_id,
+                duration_ms=duration_ms,
+                hide_secret_ref=_hide_secret_ref(operator),
             ),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except TargetChangedDuringCallError:
+        policy_decision_var.set(PermissionVerdict.DENY.value)
+        duration_ms = _elapsed_ms(started)
+        return await _audit_denied_and_return(
+            result_denied(
+                op_id,
+                TARGET_CHANGED_MESSAGE,
+                duration_ms,
+                reason_code=TARGET_CHANGED_CODE,
+            ),
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except DeclaredTargetGoneError as gone:
+        # #8039: the target the params name went away, or out of the view,
+        # while the handler ran. The answer is the one of a new call, and
+        # the row names no target, as for a call whose target is not there.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            gone.answer.model_copy(update={"duration_ms": duration_ms}),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=None,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except ConnectorInvalidParamsError as input_exc:
+        # The handler found that the input does not fit before it sent
+        # anything: the same error code as a call the params check refuses.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_handler_invalid_params(op_id, input_exc, duration_ms),
             audit_id=audit_id,
             operator=operator,
             descriptor=descriptor,
@@ -2307,7 +2386,9 @@ async def _run_branch_with_error_handling(
         # Kubernetes client, a database driver) may have reached the target.
         # It is stored as uncertain, like the httpx arms above do.
         duration_ms = _elapsed_ms(started)
-        if is_probe_refused(exc):
+        if isinstance(exc, ConnectorPathNotAllowedError):
+            exc_result = result_connector_path_not_allowed(op_id, exc, duration_ms)
+        elif is_probe_refused(exc):
             exc_result = result_connector_probe_refused(op_id, exc, duration_ms)
         elif is_probe_pool_busy(exc):
             exc_result = result_probe_pool_busy(op_id, exc, duration_ms)
@@ -2344,7 +2425,7 @@ def _error_extras_for_audit(result: OperationResult) -> dict[str, Any] | None:
     A plain-dict copy of the built error result's ``extras`` -- the same
     envelope the caller receives (``error_code``, plus ``http_status`` +
     ``upstream_message`` on an upstream HTTP error, and every per-builder
-    diagnostic field). ``operations/_errors.py`` already Tier-1-redacts +
+    diagnostic field). ``operations/_errors/`` already Tier-1-redacts +
     caps every free-text leaf, so the copy is durable-ledger-safe as is.
     ``None`` when the result carries no extras (nothing to persist), which
     keeps ``payload["error"]`` absent rather than writing an empty dict.
@@ -2549,6 +2630,8 @@ async def _audit_error_and_return(
         op_class=descriptor_op_class(descriptor),
     )
     result = redact_error_result(result)
+    if result.handle is None:
+        handle_metadata = None
     error_extras = _error_extras_for_audit(result)
     if change_may_have_run:
         # The target may have run the change: the audit row says so, with the
@@ -2637,6 +2720,7 @@ def _classify_http_status_error(
     relogin: Literal["not_available", "reestablished"] = "not_available",
     changes_target: bool = False,
     op_sends_secret: bool = False,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """Map an upstream ``HTTPStatusError`` to its structured ``OperationResult``.
 
@@ -2690,7 +2774,13 @@ def _classify_http_status_error(
         return result_connector_http_422(op_id, http_exc, duration_ms)
     if is_auth_failed_status(status_code, _profile_expiry_statuses(connector_instance)):
         return result_connector_auth_failed(
-            op_id, http_exc, target, duration_ms, relogin=relogin, changes_target=changes_target
+            op_id,
+            http_exc,
+            target,
+            duration_ms,
+            relogin=relogin,
+            changes_target=changes_target,
+            hide_secret_ref=hide_secret_ref,
         )
     return result_connector_error(op_id, http_exc, duration_ms)
 
@@ -2810,10 +2900,10 @@ async def _handle_http_status_error(
                 started=started,
             )
         if is_auth_failure:
-            mark_session_relogin(status_code, resent=True)
             return await _retry_after_session_invalidation(
                 invalidate_session=invalidate_session,
                 rejected=http_exc.request,
+                rejected_status=status_code,
                 descriptor=descriptor,
                 connector_instance=connector_instance,
                 operator=operator,
@@ -2839,16 +2929,81 @@ async def _handle_http_status_error(
         )
 
     duration_ms = _elapsed_ms(started)
+    if redirect_on_change and status_code in (301, 302, 303):
+        from meho_backplane.operations._redirect_outcome import resolve_redirect_on_change
+
+        try:
+            resolution = await resolve_redirect_on_change(
+                http_exc=http_exc,
+                op_id=op_id,
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+                duration_ms=duration_ms,
+                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
+            )
+        except Exception as exc:
+            _log.warning(
+                "redirect_resolution_failed",
+                op_id=op_id,
+                status_code=status_code,
+                error_type=type(exc).__name__,
+            )
+            resolution = None
+        if resolution is not None:
+            audit_keys = tuple(resolution.audit_extras.keys())
+            if audit_keys:
+                structlog.contextvars.bind_contextvars(**resolution.audit_extras)
+            try:
+                if resolution.result.status == "ok":
+                    try:
+                        receipt = await audit_safe(
+                            audit_id=audit_id,
+                            event_class=AuditEventClass.OPERATION_EXECUTION,
+                            operator=operator,
+                            descriptor=descriptor,
+                            target=target,
+                            params_hash=params_hash,
+                            result_status="ok",
+                            duration_ms=duration_ms,
+                            raw_payload=resolution.raw_payload,
+                            require_audit=True,
+                        )
+                    except AuditCommitError:
+                        return result_audit_commit_failed(op_id, duration_ms)
+                    return resolution.result.model_copy(update={"audit_id": receipt})
+                return await _audit_error_and_return(
+                    resolution.result,
+                    audit_id=audit_id,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                    change_may_have_run=(
+                        resolution.result.extras.get("execution_outcome") == UNCERTAIN_OUTCOME
+                    ),
+                )
+            finally:
+                if audit_keys:
+                    structlog.contextvars.unbind_contextvars(*audit_keys)
+
+    error_result, error_handle = await _classify_and_attach_http_error(
+        http_exc=http_exc,
+        op_id=op_id,
+        descriptor=descriptor,
+        connector_instance=connector_instance,
+        operator=operator,
+        target=target,
+        audit_id=audit_id,
+        duration_ms=duration_ms,
+    )
     return await _audit_error_and_return(
-        _classify_http_status_error(
-            http_exc=http_exc,
-            op_id=op_id,
-            connector_instance=connector_instance,
-            target=target,
-            duration_ms=duration_ms,
-            changes_target=changes_target(descriptor.safety_level),
-            op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-        ),
+        error_result,
         audit_id=audit_id,
         operator=operator,
         descriptor=descriptor,
@@ -2856,7 +3011,48 @@ async def _handle_http_status_error(
         params=params,
         params_hash=params_hash,
         duration_ms=duration_ms,
+        handle_metadata=_handle_metadata_for_audit(error_handle),
         change_may_have_run=_change_may_have_run(http_exc, descriptor),
+    )
+
+
+async def _classify_and_attach_http_error(
+    *,
+    http_exc: httpx.HTTPStatusError,
+    op_id: str,
+    descriptor: EndpointDescriptor,
+    connector_instance: Any,
+    operator: Operator,
+    target: Any,
+    audit_id: uuid.UUID,
+    duration_ms: float,
+    relogin: Literal["not_available", "reestablished"] = "not_available",
+) -> tuple[OperationResult, ResultHandle | None]:
+    """Classify *http_exc* and spill oversized/multi-message 4xx/5xx bodies to a handle (#3830)."""
+    classified = _classify_http_status_error(
+        http_exc=http_exc,
+        op_id=op_id,
+        connector_instance=connector_instance,
+        target=target,
+        duration_ms=duration_ms,
+        relogin=relogin,
+        changes_target=changes_target(descriptor.safety_level),
+        op_sends_secret=sends_secret(
+            descriptor.op_id, descriptor.tags, descriptor_op_class(descriptor)
+        ),
+        hide_secret_ref=_hide_secret_ref(operator),
+    )
+    return await attach_upstream_error_handle(
+        classified,
+        http_exc.response,
+        op_id=op_id,
+        descriptor=descriptor,
+        operator=operator,
+        target=target,
+        audit_id=audit_id,
+        reducer=_DEFAULT_REDUCER,
+        build_reducer_context=_build_reducer_context,
+        hide_secret_ref=_hide_secret_ref(operator),
     )
 
 
@@ -2892,6 +3088,7 @@ async def _session_ended_not_resent(
             target,
             duration_ms,
             changes_target=changes_target(descriptor.safety_level),
+            hide_secret_ref=_hide_secret_ref(operator),
         ),
         audit_id=audit_id,
         operator=operator,
@@ -2987,12 +3184,13 @@ async def _retry_after_expired_session_answer(
     Any other answer to the repeated call is classified as it would be on
     its own, so a real 403 still reads as "insufficient permission".
     """
+    rejected_status = rejected_exc.response.status_code
     await invalidate_session(target, rejected=rejected_exc.request)
-    mark_session_relogin(rejected_exc.response.status_code, resent=True)
     may_have_run = False
+    retry_handle: ResultHandle | None = None
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -3002,6 +3200,7 @@ async def _retry_after_expired_session_answer(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -3016,6 +3215,11 @@ async def _retry_after_expired_session_answer(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(
+            rejected_status,
+            resent=op_sent[0],
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
             note_failed_call(retry_exc)
@@ -3025,22 +3229,25 @@ async def _retry_after_expired_session_answer(
                 target,
                 duration_ms,
                 relogin="reestablished",
+                hide_secret_ref=_hide_secret_ref(operator),
             )
         else:
             may_have_run = _change_may_have_run(retry_exc, descriptor)
-            result = _classify_http_status_error(
+            result, retry_handle = await _classify_and_attach_http_error(
                 http_exc=retry_exc,
                 op_id=op_id,
+                descriptor=descriptor,
                 connector_instance=connector_instance,
+                operator=operator,
                 target=target,
+                audit_id=audit_id,
                 duration_ms=duration_ms,
                 relogin="reestablished",
-                changes_target=changes_target(descriptor.safety_level),
-                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
             )
     except ConnectorAuthError as retry_exc:
-        # The fresh sign-in was refused. Drop the kept credential too, so a
-        # restage is read on the next call.
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
+        # The fresh sign-in was refused, so the read was never sent again. Drop
+        # the kept credential too, so a restage is read on the next call.
         await _evict_connector_credentials(connector_instance, target)
         result = result_connector_auth_failed(
             op_id,
@@ -3048,14 +3255,18 @@ async def _retry_after_expired_session_answer(
             target,
             _elapsed_ms(started),
             relogin="attempted_failed",
+            hide_secret_ref=_hide_secret_ref(operator),
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = await _connect_error_result(
             op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -3076,6 +3287,7 @@ async def _retry_after_expired_session_answer(
         params_hash=params_hash,
         duration_ms=_elapsed_ms(started),
         change_may_have_run=may_have_run,
+        handle_metadata=_handle_metadata_for_audit(retry_handle),
     )
 
 
@@ -3083,6 +3295,7 @@ async def _retry_after_session_invalidation(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
     rejected: httpx.Request,
+    rejected_status: int,
     descriptor: EndpointDescriptor,
     connector_instance: Connector | None,
     operator: Operator,
@@ -3122,7 +3335,7 @@ async def _retry_after_session_invalidation(
     await invalidate_session(target, rejected=rejected)
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -3132,6 +3345,7 @@ async def _retry_after_session_invalidation(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -3146,21 +3360,28 @@ async def _retry_after_session_invalidation(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(
+            rejected_status,
+            resent=op_sent[0],
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         # #2400: the re-login SUCCEEDED (invalidate_session ran, the re-dispatch
         # re-established a fresh session) yet the fresh session was still
         # rejected -- ``reestablished`` stamps ``session_dispatch_<s>_after_relogin``.
+        error_result, error_handle = await _classify_and_attach_http_error(
+            http_exc=retry_exc,
+            op_id=op_id,
+            descriptor=descriptor,
+            connector_instance=connector_instance,
+            operator=operator,
+            target=target,
+            audit_id=audit_id,
+            duration_ms=duration_ms,
+            relogin="reestablished",
+        )
         return await _audit_error_and_return(
-            _classify_http_status_error(
-                http_exc=retry_exc,
-                op_id=op_id,
-                connector_instance=connector_instance,
-                target=target,
-                duration_ms=duration_ms,
-                relogin="reestablished",
-                changes_target=changes_target(descriptor.safety_level),
-                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-            ),
+            error_result,
             audit_id=audit_id,
             operator=operator,
             descriptor=descriptor,
@@ -3168,9 +3389,11 @@ async def _retry_after_session_invalidation(
             params=params,
             params_hash=params_hash,
             duration_ms=duration_ms,
+            handle_metadata=_handle_metadata_for_audit(error_handle),
             change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # #2329 convergence with #2067: the one-shot re-dispatch forces a
         # cold-cache re-establish; if that re-login is itself rejected with a
         # 401/403, the establish site raises ``ConnectorAuthError``. Classify
@@ -3190,7 +3413,12 @@ async def _retry_after_session_invalidation(
         # to the "re-login after a mid-session expiry" sub-case in the summary.
         return await _audit_error_and_return(
             result_connector_auth_failed(
-                op_id, retry_exc, target, duration_ms, relogin="attempted_failed"
+                op_id,
+                retry_exc,
+                target,
+                duration_ms,
+                relogin="attempted_failed",
+                hide_secret_ref=_hide_secret_ref(operator),
             ),
             audit_id=audit_id,
             operator=operator,
@@ -3201,6 +3429,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
@@ -3213,6 +3442,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_connector_error(op_id, retry_exc, duration_ms),
@@ -3225,6 +3455,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     else:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -3314,167 +3545,6 @@ def _handle_metadata_for_audit(handle: ResultHandle | None) -> dict[str, Any] | 
         "total_rows": handle.total_rows,
         "sample_rows_returned": sample_count,
     }
-
-
-def _pagination_hint_from_descriptor(descriptor: EndpointDescriptor) -> dict[str, Any] | None:
-    """Extract ``pagination_hint`` from a descriptor's ``llm_instructions``.
-
-    G0.15-T8 (#1219). Connectors that ship pagination-aware ops attach
-    a :class:`~meho_backplane.connectors.schemas.PaginationHint`-shaped
-    dict under ``llm_instructions.pagination_hint``; the reducer reads
-    it via the dispatcher-supplied context to build the
-    ``fetch_more.native_pagination`` envelope. Returning a plain dict
-    (rather than the validated :class:`PaginationHint`) keeps this
-    layer free of a Pydantic-import dependency on the connectors
-    schema; the reducer validates at consumption time.
-
-    ``None`` outcomes (op didn't register a hint, ``llm_instructions``
-    itself is ``None``, or the slot's value is not a dict) all flow
-    to the reducer as "no hint" -- the reducer emits the unavailable
-    branch with a curated rationale.
-    """
-    instructions = descriptor.llm_instructions
-    if not isinstance(instructions, dict):
-        return None
-    raw = instructions.get("pagination_hint")
-    if isinstance(raw, dict):
-        return raw
-    return None
-
-
-def _result_ordering_from_descriptor(descriptor: EndpointDescriptor) -> dict[str, Any] | None:
-    """Extract ``result_ordering`` from a descriptor's ``llm_instructions``.
-
-    G0.19-T1 (#1479). Connectors whose op returns a chronologically-ordered
-    collection (``k8s.logs`` emits oldest-first log lines) attach
-    ``{"sample": "tail"}`` under ``llm_instructions.result_ordering``; the
-    reducer reads it via the dispatcher-supplied context and samples the
-    *most-recent* rows for the inline preview instead of the oldest. Mirrors
-    :func:`_pagination_hint_from_descriptor` exactly -- a plain dict is
-    returned (not a validated model) so this layer stays free of a
-    connectors-schema import; the reducer interprets it.
-
-    ``None`` outcomes (op didn't register the hint, ``llm_instructions`` is
-    ``None``, or the slot's value is not a dict) all flow to the reducer as
-    "no ordering hint" -- it keeps the head-first default.
-    """
-    instructions = descriptor.llm_instructions
-    if not isinstance(instructions, dict):
-        return None
-    raw = instructions.get("result_ordering")
-    if isinstance(raw, dict):
-        return raw
-    return None
-
-
-def _result_scalars_from_descriptor(descriptor: EndpointDescriptor) -> dict[str, Any] | None:
-    """Extract ``result_scalars`` from a descriptor's ``llm_instructions``.
-
-    #3084. Connectors whose op returns a dict carrying poll-relevant scalars
-    next to the collection that reduces (the VCF Installer's ``Validation``:
-    ``id`` / ``executionStatus`` / ``resultStatus`` beside
-    ``validationChecks[]``) attach ``{"keys": [...]}`` under
-    ``llm_instructions.result_scalars``; the reducer reads it via the
-    dispatcher-supplied context and copies the listed scalar values into the
-    inline summary so the reduction never swallows the id the caller must
-    feed to the next call. Mirrors :func:`_result_ordering_from_descriptor`
-    exactly -- a plain dict is returned (not a validated model) so this
-    layer stays free of a connectors-schema import; the reducer interprets
-    it.
-
-    ``None`` outcomes (op didn't register the hint, ``llm_instructions`` is
-    ``None``, or the slot's value is not a dict) all flow to the reducer as
-    "no hint" -- the summary keeps its reduction-bookkeeping-only shape.
-    """
-    instructions = descriptor.llm_instructions
-    if not isinstance(instructions, dict):
-        return None
-    raw = instructions.get("result_scalars")
-    if isinstance(raw, dict):
-        return raw
-    return None
-
-
-def _result_objects_from_descriptor(descriptor: EndpointDescriptor) -> dict[str, Any] | None:
-    """Extract a bounded ``result_objects`` projection from an operation.
-
-    Connectors use ``{"objects": {"leaf": ["subject", "san"]}}`` when a
-    collection reduction needs to keep selected fields from a top-level object
-    inline. The reducer validates and bounds the projection; this layer only
-    keeps descriptor access out of the reducer, mirroring ``result_scalars``.
-    """
-    instructions = descriptor.llm_instructions
-    if not isinstance(instructions, dict):
-        return None
-    raw = instructions.get("result_objects")
-    if isinstance(raw, dict):
-        return raw
-    return None
-
-
-def _result_digest_from_descriptor(descriptor: EndpointDescriptor) -> dict[str, Any] | None:
-    """Extract ``result_digest`` from a descriptor's ``llm_instructions``.
-
-    #3122. Connectors whose op returns a dict-of-arrays with one dominant
-    collection that must reduce even though a sibling array is present (the VCF
-    Installer's ``SddcTask``: ``sddcSubTasks[]`` beside a populated
-    ``milestones[]``) attach ``{"collection": ..., "status_field": ...,
-    "active_states": [...], "failed_states": [...]}`` under
-    ``llm_instructions.result_digest``; the reducer reads it via the
-    dispatcher-supplied context to (1) reduce the named array instead of hitting
-    the multi-list detail-object exemption and (2) write a per-state count /
-    active-names / failed-rows digest inline. Mirrors
-    :func:`_result_scalars_from_descriptor` exactly — a plain dict is returned
-    (not a validated model) so this layer stays free of a connectors-schema
-    import; the reducer validates it.
-
-    ``None`` outcomes (op didn't register the hint, ``llm_instructions`` is
-    ``None``, or the slot's value is not a dict) all flow to the reducer as
-    "no hint" — it detects the collection heuristically and writes no digest.
-    """
-    instructions = descriptor.llm_instructions
-    if not isinstance(instructions, dict):
-        return None
-    raw = instructions.get("result_digest")
-    if isinstance(raw, dict):
-        return raw
-    return None
-
-
-def _result_document_from_descriptor(descriptor: EndpointDescriptor) -> dict[str, Any] | None:
-    """Extract ``result_document`` from a descriptor's ``llm_instructions``.
-
-    An op whose whole result other operations load by its handle (the
-    migration inventory reads) attaches ``{"always": true}`` under
-    ``llm_instructions.result_document``; the reducer then keeps the payload
-    as a document record whatever its size. A plain dict is returned, as for
-    the other hints; the reducer validates it. ``None`` when the op did not
-    register the hint.
-    """
-    instructions = descriptor.llm_instructions
-    if not isinstance(instructions, dict):
-        return None
-    raw = instructions.get("result_document")
-    if isinstance(raw, dict):
-        return raw
-    return None
-
-
-def _result_handle_from_descriptor(descriptor: EndpointDescriptor) -> dict[str, Any] | None:
-    """Extract ``result_handle`` from a descriptor's ``llm_instructions`` (#5143).
-
-    An op whose result other operations take by its handle registers
-    ``{"always": true}``; the reducer then stores even a small result and
-    returns a handle next to it. A plain dict is returned, as for the other
-    hints; the reducer checks it. ``None`` when the op did not register it.
-    """
-    instructions = descriptor.llm_instructions
-    if not isinstance(instructions, dict):
-        return None
-    raw = instructions.get("result_handle")
-    if isinstance(raw, dict):
-        return raw
-    return None
 
 
 async def _unavailable_delivery_result(
@@ -3788,12 +3858,14 @@ async def _build_proposed_effect(
     is unchanged; the identity fields and ``safety_level`` are layered on
     here (``setdefault``, so a value the hook already supplied always wins).
 
-    Returns ``None`` only when connector resolution / hook execution
-    raises: those faults degrade to "no preview" (the caller stores its
-    own identifier-only default) so the park always proceeds.
+    When connector resolution fails for a blast-radius op, or when hook
+    execution raises an unexpected error, returns a fail-soft envelope with
+    ``preview_unavailable=True`` and a sanitized ``preview_error`` reason so
+    non-destructive parks still proceed while blast-radius refusals surface
+    the real cause instead of a generic missing-block message.
     """
     try:
-        connector_instance, resolution_error, _ = await _resolve_connector_instance(
+        connector_instance, resolution_error, resolution_msg = await _resolve_connector_instance(
             descriptor, target
         )
         if resolution_error is not None:
@@ -3815,6 +3887,18 @@ async def _build_proposed_effect(
         # declined / is a suppressed credential-class write. The uniform
         # op-identity + metadata fields are stamped on below.
         base = dict(preview) if preview is not None else {}
+        if (
+            resolution_error is not None
+            and has_blast_radius_preview(op_id)
+            and not base.get("preview_error")
+            and BLAST_RADIUS_KEY not in base
+            and not (isinstance(base.get("preview"), dict) and BLAST_RADIUS_KEY in base["preview"])
+        ):
+            detail = f"connector resolution failed ({resolution_error})"
+            if resolution_msg:
+                detail = f"{detail}: {resolution_msg}"
+            base["preview_unavailable"] = True
+            base["preview_error"] = detail
         if preflight is not None:
             base["permission_preflight"] = preflight
             # #2331: promote a will-be-denied preflight to a named,
@@ -3906,16 +3990,28 @@ async def _build_proposed_effect(
         if isinstance(preview_body, dict) and preview_body.get(BLAST_RADIUS_KEY) is not None:
             base.setdefault(BLAST_RADIUS_KEY, preview_body[BLAST_RADIUS_KEY])
         return base
-    except Exception:
+    except Exception as exc:
         import structlog as _structlog
 
+        reason = preview_failure_reason(exc)
         _structlog.get_logger(__name__).warning(
             "proposed_effect_resolution_failed",
             op_id=op_id,
             operator_sub=operator.sub,
+            preview_error=reason,
             exc_info=True,
         )
-        return None
+        if not has_blast_radius_preview(op_id):
+            return None
+        failed = _preview_failed_effect(
+            op_id=op_id,
+            connector_id=connector_id,
+            descriptor=descriptor,
+            target=target,
+        )
+        failed["preview_unavailable"] = True
+        failed["preview_error"] = reason
+        return failed
 
 
 def _preview_failed_effect(
@@ -4007,6 +4103,11 @@ def _log_unmarked_blast_radius(op_id: str, effect: dict[str, Any]) -> None:
     """
     if effect.get(BLAST_RADIUS_KEY) is not None and not has_blast_radius_preview(op_id):
         _log.warning("preview_blast_radius_without_mark", op_id=op_id)
+
+
+def needs_preview_first(descriptor: EndpointDescriptor) -> bool:
+    """True when a call of *descriptor* needs a preview before it can wait or run."""
+    return descriptor.safety_level == "destructive"
 
 
 async def _destructive_binding_refusal(
@@ -4260,6 +4361,7 @@ async def _handle_needs_approval(
         record_approval_step_event,
         resume_requester_var,
         rights_change_note,
+        with_policy_wait_reason,
     )
 
     run_id = current_agent_run_id_var.get()
@@ -4274,7 +4376,7 @@ async def _handle_needs_approval(
         is_step=composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL,
         login=(operator.sub, operator.tenant_id),
         op_id=op_id,
-        agent_name=agent_name_of_token(operator),
+        agent_name=acting_agent_name(operator),
     ):
         # An op can turn on a check that runs before its call waits for
         # approval (``_park_check.register_park_check``). It refuses a param
@@ -4325,7 +4427,7 @@ async def _handle_needs_approval(
             )
             stamp_card_levels(proposed_effect, descriptor.safety_level, level_in_force)
             blocked = await _block_refusal_while_preparing(op_id, duration_ms)
-        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+        if blocked is None and refusal is None and needs_preview_first(descriptor):
             # #3197: the destructive tier refuses to park (fail-closed, no
             # approval row) unless the caller presented a matching
             # preview_hash and the blast-radius statement is present.
@@ -4484,10 +4586,21 @@ async def _handle_needs_approval(
         )
         # Fall back to denied so the caller gets a structured result
         # and the dispatcher's "never raises" contract is preserved.
-        return result_denied(
-            op_id,
-            "requires_approval is True; approval queue unavailable",
-            duration_ms,
+        return await audit_pre_policy_refusal(
+            result_denied(
+                op_id,
+                "requires_approval is True; approval queue unavailable",
+                duration_ms,
+                reason_code="approval_queue_unavailable",
+            ),
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            target=target,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            refusal_code="approval_queue_unavailable",
+            rate_limit_checked=True,
         )
     # The request is saved. The note is read last, outside the ``try`` above,
     # so it can never turn a stored request into a "denied" answer.
@@ -4500,7 +4613,7 @@ async def _handle_needs_approval(
         # waiting request of the same call (APPROVAL_SAME_CALL_REUSE) and by a
         # retry with the same key (APPROVAL_RETRY_OWN_AUDIT_ROW).
         audit_id=getattr(request, "_reuse_audit_id", None) or request.request_audit_id,
-        note=await rights_change_note(request),
+        note=with_policy_wait_reason(await rights_change_note(request)),
         already_approved=reused and request.status == ApprovalRequestStatus.APPROVED,
         reveal=bool(request.reveal_secret),
     )
@@ -4511,13 +4624,8 @@ def _params_error(
     op_id: str,
     params: dict[str, Any],
     started: float,
-    *,
-    stored: bool = False,
 ) -> OperationResult | None:
     """Validate *params* against the descriptor's schema; ``None`` when they pass.
-
-    With *stored* (a run after an approval: its refusal is stored), a map key
-    the caller sent is named by its place in the error entries.
 
     #293 (security review S05): for an ingested (generic-connector) op,
     validate against a schema that forbids undeclared params. Freshly
@@ -4531,7 +4639,7 @@ def _params_error(
     if descriptor.source_kind == "ingested":
         schema_to_validate = ingested_schema_for_validation(schema_to_validate)
     try:
-        validation_errors = validate_params(schema_to_validate, params, stored=stored)
+        validation_errors = validate_params(schema_to_validate, params)
     except InvalidOpSchemaError as exc:
         # #3095: the stored schema itself is broken (dangling $ref) --
         # the descriptor is at fault, not the caller. Structured error
@@ -4559,7 +4667,7 @@ async def new_call_refusal(
         operator.tenant_id,
         # After an approval: what the run that waited had sent.
         earlier_sent=earlier_run_sent_a_request(op_id),
-        agent_name=agent_name_of_token(operator),
+        agent_name=acting_agent_name(operator),
     )
     if blocked_result is not None:
         _log.info("dispatch_refused_principal_blocked", op_id=op_id, operator_sub=operator.sub)
@@ -4605,7 +4713,7 @@ async def stop_before_gate(
     is counted as one request by the per-minute limit, as the call is. It
     takes no slot: it only reads the count of calls at the same time.
     """
-    params_error = _params_error(descriptor, op_id, params, started, stored=approved)
+    params_error = _params_error(descriptor, op_id, params, started)
     if params_error is not None:
         return GateStop("params", params_error), None
     # Every path (direct, a step, a run after approval, runbook, scheduler,
@@ -4674,7 +4782,23 @@ async def _audited_stop(
             duration_ms=result.duration_ms,
         )
         return with_audit_receipt(result, receipt)
-    if stop.kind != "params" or not approved:
+    if stop.kind == "audit_row" or (stop.kind == "params" and not approved):
+        conn_id = (
+            f"{descriptor.impl_id}-{descriptor.version}"
+            if descriptor.version
+            else descriptor.impl_id
+        )
+        return await audit_pre_policy_refusal(
+            result,
+            operator=operator,
+            connector_id=conn_id,
+            op_id=descriptor.op_id,
+            target=target,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            approved=approved,
+        )
+    if stop.kind != "params":
         return result
     decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
     try:
@@ -4780,7 +4904,14 @@ async def dispatch(
                         op_id=op_id,
                         operator_sub=operator.sub,
                     )
-                    return blocked_step
+                    return await audit_pre_policy_refusal(
+                        blocked_step,
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        approved=_approved,
+                    )
                 return await _dispatch_now(
                     operator=operator,
                     connector_id=connector_id,
@@ -4793,9 +4924,17 @@ async def dispatch(
                 )
             not_started = await new_call_refusal(op_id, operator, approved=_approved)
             if not_started is not None:
-                return not_started
+                return await audit_pre_policy_refusal(
+                    not_started,
+                    operator=operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target=target,
+                    approved=_approved,
+                )
             caller_payload: dict[str, Any] = {}
-            apply_caller_block(caller_payload, operator)
+            audit_query = is_audit_query_op(op_id)
+            apply_caller_block(caller_payload, operator, audit_query=audit_query)
             async with track_operation(
                 op_id=op_id,
                 connector_id=connector_id,
@@ -4804,6 +4943,7 @@ async def dispatch(
                 approved_run=_approved,
                 caller=caller_columns(operator),
                 caller_payload=caller_payload,
+                audit_query=audit_query,
             ):
                 return await _dispatch_now(
                     operator=operator,
@@ -4851,6 +4991,32 @@ async def _dispatch_now(
     # secret-named values left out. A parked approval stores the full
     # approval hash instead (``_handle_needs_approval``).
     params_hash = compute_audit_params_hash(params)
+    # Reject NUL-containing or non-UTF-8 identifiers before querying PostgreSQL
+    # so malformed caller text never crashes descriptor lookup before refusal auditing.
+    if not is_db_safe_identifier(connector_id) or not is_db_safe_identifier(op_id):
+        safe_conn = bound_refusal_text(connector_id) or "unknown"
+        safe_op = bound_refusal_text(op_id) or "unknown"
+        if not is_db_safe_identifier(connector_id):
+            miss = result_unknown_connector(safe_conn, safe_op, _elapsed_ms(started))
+            code = "unknown_connector"
+        else:
+            miss = result_unknown_op(
+                safe_op,
+                0,
+                _elapsed_ms(started),
+                connector_id=safe_conn,
+            )
+            code = "unknown_op"
+        return await audit_pre_policy_refusal(
+            miss,
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            target=target,
+            params_hash=params_hash,
+            approved=_approved,
+            refusal_code=code,
+        )
     product, version, impl_id = parse_connector_id(connector_id)
 
     # --- Step 2: descriptor lookup ----------------------------------------
@@ -4871,7 +5037,15 @@ async def _dispatch_now(
             target=target,
         )
         if miss.extras.get("error_code") != LICENSE_READ_OFF:
-            return miss
+            return await audit_pre_policy_refusal(
+                miss,
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                target=target,
+                params_hash=params_hash,
+                approved=_approved,
+            )
         # #5791: the refused licence read gets its own audit row.
         return await audit_license_read_off(
             miss,
@@ -4895,11 +5069,25 @@ async def _dispatch_now(
             target=target,
             params_hash=params_hash,
         )
+    # #8039: an op that names its target in a param finds it below, before
+    # the policy gate. The target checks of a connector-bound op here do not
+    # apply to it; a target the call carries is only compared with that one.
+    carried_target = target
+    if declared_target_param(op_id) is not None:
+        target = None
     # #4139: an op that needs a target (every ingested op, or a typed op
     # bound to a connector) and got none fails here with one clear line,
     # before the catalog guard, the policy gate or a wait for approval.
     if target is None and descriptor_requires_target(descriptor):
-        return result_target_required(op_id, _elapsed_ms(started))
+        return await audit_pre_policy_refusal(
+            result_target_required(op_id, _elapsed_ms(started)),
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            approved=_approved,
+        )
     # A hosted agent with a connector list may use only targets whose
     # connector is in the list. Refused here, before the policy gate. This
     # check comes first, so its answer (which names only the listed
@@ -4980,6 +5168,19 @@ async def _dispatch_now(
     # journal entry: it decides whether the entry may keep the result.
     note_child_op_class(op_id, op_class)
     secret_read = op_class == "credential_read" or hides_secret_values(op_id)
+    if declared_target_param(op_id) is not None:
+        target, no_target = await declared_target(operator, op_id, carried_target, params)
+        if no_target is not None:
+            return await audit_pre_policy_refusal(
+                no_target.model_copy(update={"duration_ms": _elapsed_ms(started)}),
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                descriptor=descriptor,
+                target_raw=carried_target,
+                params_hash=params_hash,
+                approved=_approved,
+            )
     # --- Steps 3, 3.4, 3.5 and the reveal refusal: the checks before the gate.
     # One function, shared with the preview of a ``reveal_secret`` call. The
     # refusal of a reveal gets its row below, with the reveal choice bound.
@@ -5038,6 +5239,24 @@ async def _dispatch_now(
         if stop is not None:
             return await _refuse_reveal(
                 stop.result,
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params_hash=params_hash,
+            )
+        if has_caller_only_fields(op_id) and (
+            not is_human_principal(operator)
+            or is_agent_caller(operator)
+            or approved_agent_requester() is not None
+        ):
+            denied = result_denied(
+                op_id,
+                "Only a person can export a secret handoff token. Nothing was sent to the target.",
+                _elapsed_ms(started),
+                reason_code=AGENT_HANDOFF_REFUSED,
+            )
+            return await _refuse_reveal(
+                denied,
                 operator=operator,
                 descriptor=descriptor,
                 target=target,
@@ -5158,6 +5377,24 @@ async def _dispatch_now(
                     error_extras=_error_extras_for_audit(denied),
                 )
                 return with_audit_receipt(denied, receipt)
+            if descriptor.source_kind == "ingested" and op_class == "credential_mint":
+                denied = result_denied(
+                    op_id,
+                    (
+                        "Imported operations that create credentials cannot run until a typed "
+                        "connector or Vault sink stores the new credential. Nothing was sent to "
+                        "the target."
+                    ),
+                    _elapsed_ms(started),
+                    reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
+                )
+                return await _refuse_reveal(
+                    denied,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params_hash=params_hash,
+                )
             if verdict == PermissionVerdict.NEEDS_APPROVAL:
                 # G11.2-T4 (#817): write a durable ApprovalRequest row (+ its
                 # synchronous "request" audit row) and return an
@@ -5259,7 +5496,7 @@ async def _dispatch_now(
             # change again: its own run is refused with the Reader sentence.
             requester_runs = _requester_runs_approved_call(operator)
             role_denial, role_code = (
-                (reader_change_denial(operator, descriptor, params), INSUFFICIENT_ROLE)
+                (await reader_change_denial(operator, descriptor, params), INSUFFICIENT_ROLE)
                 if requester_runs
                 else (role_floor_denial(op_id, operator.effective_tenant_role), ROLE_INSUFFICIENT)
             )
@@ -5333,6 +5570,24 @@ async def _dispatch_now(
                     params=params,
                     params_hash=params_hash,
                     duration_ms=duration_ms,
+                )
+            if descriptor.source_kind == "ingested" and op_class == "credential_mint":
+                denied = result_denied(
+                    op_id,
+                    (
+                        "Imported operations that create credentials cannot run until a typed "
+                        "connector or Vault sink stores the new credential. Nothing was sent to "
+                        "the target."
+                    ),
+                    _elapsed_ms(started),
+                    reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
+                )
+                return await _refuse_reveal(
+                    denied,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params_hash=params_hash,
                 )
 
         # --- Step 5: connector resolution ---------------------------------
@@ -5432,6 +5687,68 @@ async def _dispatch_now(
         # with ``_approved``, so the login is dropped once for the whole run.
         if _approved and target is not None:
             await drop_login_before_approved_change(descriptor, connector_instance, target)
+
+        # Re-verify the live target row right before handing off to the handler
+        # so an edit or deletion between Step 4 (decision) and Step 6 cannot
+        # run the handler against a target the caller may no longer use.
+        if target is not None:
+            gone_res: OperationResult | None = None
+            try:
+                freshness = await check_target_unchanged_before_handler(operator, target)
+                if freshness == "gone" and declared_target_param(op_id) is not None:
+                    gone_res = await gone_answer(operator, op_id, params)
+            except Exception:
+                _log.exception(
+                    "target_freshness_check_failed",
+                    op_id=op_id,
+                    target_id=str(getattr(target, "id", "")),
+                )
+                duration_ms = _elapsed_ms(started)
+                check_failed = OperationResult(
+                    status="error",
+                    op_id=op_id,
+                    error="Could not verify the target before running the call. Run it again.",
+                    duration_ms=duration_ms,
+                    extras={"error_code": "target_freshness_check_failed"},
+                )
+                return await _audit_error_and_return(
+                    check_failed,
+                    audit_id=uuid.uuid4(),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
+            if freshness is not None:
+                duration_ms = _elapsed_ms(started)
+                if gone_res is not None:
+                    return await _audit_error_and_return(
+                        gone_res.model_copy(update={"duration_ms": duration_ms}),
+                        audit_id=uuid.uuid4(),
+                        operator=operator,
+                        descriptor=descriptor,
+                        target=None,
+                        params=params,
+                        params_hash=params_hash,
+                        duration_ms=duration_ms,
+                    )
+                policy_decision_var.set(PermissionVerdict.DENY.value)
+                return await _audit_denied_and_return(
+                    result_denied(
+                        op_id,
+                        TARGET_CHANGED_MESSAGE,
+                        duration_ms,
+                        reason_code=TARGET_CHANGED_CODE,
+                    ),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
 
         # --- Steps 6/7/8/9: branch + reduce + audit + broadcast -----------
         return await _execute_and_audit(

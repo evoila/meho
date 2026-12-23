@@ -45,6 +45,7 @@ import sys
 import time
 import warnings
 from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -404,6 +405,54 @@ def approval_step_counter(monkeypatch: pytest.MonkeyPatch) -> Any:
     return fake
 
 
+@pytest.fixture(autouse=True)
+def chat_notices_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No chat notice starts when a test makes an approval request.
+
+    The notice reads the database in a background task. A test that ends
+    first closes the event loop under that read, and a later test of the
+    same worker hangs on the dead SQLite connection.
+    ``test_chatops_notify.py`` has its own fixture with this name.
+    """
+    monkeypatch.setattr(
+        "meho_backplane.chatops_notify.dispatcher.notify_approval_waits", lambda **_: None
+    )
+
+
+@pytest.fixture
+def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace ``_start_background_tasks`` so lifespan starts no background loop."""
+    from meho_backplane import main as main_module
+
+    def _start_none(_started: list[Any]) -> main_module._BackgroundTasks:
+        return main_module._BackgroundTasks(
+            topology_scheduler=None,
+            memory_expiry=None,
+            knowledge_upkeep=None,
+            topology_history=None,
+            announcement_retention=None,
+            evidence_retention=None,
+            request_usage_retention=None,
+            session_store_cleanup=None,
+            audit_raw_payload_retention=None,
+            stored_answer_retention=None,
+            grant_expiry=None,
+            approval_expiry=None,
+            approval_presence_cleanup=None,
+            scheduler=None,
+            sensor_runner=None,
+            sensor_watchdog=None,
+            agent_run_reaper=None,
+            operation_run_reaper=None,
+            flight_recorder_reaper=None,
+            event_drain=None,
+            gateway_deadman=None,
+            gateway_unreported_mint=None,
+        )
+
+    monkeypatch.setattr(main_module, "_start_background_tasks", _start_none)
+
+
 @pytest.fixture(scope="session")
 def _shared_model_cache_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
     """A single fastembed cache dir reused by every test in the worker.
@@ -547,6 +596,20 @@ def _reset_checks_watchdog_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _forget_login_secrets() -> Iterator[None]:
+    """Start and end every test with no kept login secret of a target.
+
+    :mod:`meho_backplane.redaction.target_secrets` keeps them for the rest of
+    the process, so a made-up secret of one test could scrub the next one.
+    """
+    from meho_backplane.redaction.target_secrets import forget_all_login_secrets
+
+    forget_all_login_secrets()
+    yield
+    forget_all_login_secrets()
+
+
+@pytest.fixture(autouse=True)
 def _reset_jwks_module_state() -> Iterator[None]:
     """Reset the JWKS decoder's per-process state around every test.
 
@@ -617,7 +680,7 @@ def _stub_descriptor_embedding(
     descriptor through the real fastembed model. That encode is the
     dominant unit-job cost — ~5.5 s locally and 35-47 s on CI per
     app-booting test (#771; confirmed via CI-side ``--durations`` +
-    cold-boot profiling). Setting ``MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING``
+    cold-boot profiling). Setting the hook ``embed.STUB_DEFAULT_EMBEDDING``
     makes :func:`encode_endpoint_text` return a zero vector on the
     default (no explicit service) path, so registration is near-instant.
     Descriptor rows still INSERT with a valid-shaped embedding column;
@@ -631,13 +694,11 @@ def _stub_descriptor_embedding(
     requests :func:`real_descriptor_embeddings` to opt out.
     """
     if "real_descriptor_embeddings" in request.fixturenames:
-        # The opt-out fixture owns the env var for this test.
+        # The opt-out fixture owns the hook for this test.
         yield
         return
-    monkeypatch.setenv("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.embed.STUB_DEFAULT_EMBEDDING", True)
     yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -646,14 +707,12 @@ def real_descriptor_embeddings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None
 
     For the rare test that asserts operation semantic-search ranking
     over *lifespan-registered* descriptors (rather than its own
-    explicit-service-seeded corpus). Clears
-    ``MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING`` so registration computes the
+    explicit-service-seeded corpus). Turns the hook
+    ``embed.STUB_DEFAULT_EMBEDDING`` off so registration computes the
     real fastembed embedding for this test.
     """
-    monkeypatch.delenv("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING", raising=False)
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.embed.STUB_DEFAULT_EMBEDDING", False)
     yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -670,7 +729,7 @@ def _amortize_typed_op_registrars(
     + INSERT + flush). The work is identical on every boot (deterministic
     op set; embeddings already stubbed to a zero vector by
     :func:`_stub_descriptor_embedding`), so it amortizes cleanly. Setting
-    ``MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS`` makes
+    the hook ``typed_register.AMORTIZE_REGISTRARS`` makes
     :func:`~meho_backplane.operations.typed_register.run_typed_op_registrars`
     snapshot the built-in descriptor + group rows on the **first** boot in
     the worker, then replay that snapshot as two bulk inserts on every
@@ -692,10 +751,8 @@ def _amortize_typed_op_registrars(
     if "real_descriptor_embeddings" in request.fixturenames:
         yield
         return
-    monkeypatch.setenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", True)
     yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -704,8 +761,8 @@ def _default_backplane_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     G0.8-T4 (#633) added :func:`meho_backplane.main._assert_mcp_resource_uri_configured`
     to the FastAPI lifespan: the ``/mcp`` router is mounted
-    unconditionally, so a deploy with neither ``MCP_RESOURCE_URI`` nor
-    ``BACKPLANE_URL`` set now fails loudly at startup instead of
+    unconditionally, so a deploy without
+    ``BACKPLANE_URL`` fails loudly at startup instead of
     serving a dark, silent ``/mcp``. The whole ``test_mcp_*`` /
     ``test_auth_config`` / ``test_middleware`` family boots the app via
     ``with TestClient(app)`` (which runs the lifespan); without a
@@ -945,6 +1002,7 @@ class MehoLogs:
         self.caplog = caplog
         self._printed = printed
         self._reads: list[str] = []
+        self._records = _KeptLogLines(caplog.handler.formatter)
 
     def output(self) -> str:
         """Return what this test wrote to stdout and stderr so far, as one text.
@@ -958,8 +1016,52 @@ class MehoLogs:
         return "\n".join([*self._reads, *self._printed])
 
     def text(self) -> str:
-        """Return all log output of this test so far: :meth:`output` and ``caplog``."""
-        return "\n".join([self.output(), self.caplog.text])
+        """Return all log output of this test so far: :meth:`output` and every ``logging`` line.
+
+        The ``logging`` lines come from the helper's own copy, so a
+        ``caplog.clear()`` in the test does not remove them.
+        """
+        return "\n".join([self.output(), self.caplog.text, *self._records.lines])
+
+
+class _KeptLogLines(logging.Handler):
+    """Keep a copy of each standard ``logging`` line, next to ``caplog``'s own."""
+
+    def __init__(self, formatter: logging.Formatter | None) -> None:
+        super().__init__(level=logging.NOTSET)
+        self.setFormatter(formatter)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
+
+
+@contextmanager
+def keep_log_events() -> Iterator[list[dict[str, Any]]]:
+    """Keep each structlog event while MEHO's own log processors still run.
+
+    Use this, not ``structlog.testing.capture_logs()``, around a call whose
+    log lines a "not in the logs" check reads. ``capture_logs()`` turns
+    every processor off, so a value bound in the request's log context
+    reaches no line and the check passes for the wrong reason. Here a copy
+    of each event (in the shape ``capture_logs()`` gives) is kept first, and
+    then the event goes through the configured processors as usual. The
+    processor list is changed in place, as ``capture_logs()`` does, so a
+    module logger that cached its processors also reports here.
+    """
+    events: list[dict[str, Any]] = []
+
+    def _keep(_logger: Any, method_name: str, event_dict: Any) -> Any:
+        level = {"warn": "warning", "exception": "error"}.get(method_name, method_name)
+        events.append({**event_dict, "log_level": level})
+        return event_dict
+
+    processors = structlog.get_config()["processors"]
+    processors.insert(0, _keep)
+    try:
+        yield events
+    finally:
+        processors.remove(_keep)
 
 
 @pytest.fixture
@@ -968,12 +1070,18 @@ def meho_logs(
     capfd: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
-) -> MehoLogs:
+) -> Iterator[MehoLogs]:
     """Give the test everything MEHO logged in it (see :class:`MehoLogs`).
 
     Asks for the leak sweep first, so a read here is also seen by the sweep.
     """
-    return MehoLogs(capfd, caplog, _record_structlog_prints(monkeypatch))
+    logs = MehoLogs(capfd, caplog, _record_structlog_prints(monkeypatch))
+    root = logging.getLogger()
+    root.addHandler(logs._records)
+    try:
+        yield logs
+    finally:
+        root.removeHandler(logs._records)
 
 
 # ---------------------------------------------------------------------------
@@ -1347,8 +1455,6 @@ def mint_token(
     omit_exp: bool = False,
     tenant_id: str | None = DEFAULT_TENANT_ID,
     tenant_role: str | None = DEFAULT_TENANT_ROLE,
-    tenant_claim_name: str = "tenant_id",
-    tenant_role_claim_name: str = "tenant_role",
 ) -> str:
     """Mint a JWT signed by *private_key*, returning the compact form.
 
@@ -1374,11 +1480,6 @@ def mint_token(
       claim (drives ``missing_tenant_claim`` / ``missing_tenant_role_claim``);
       pass a malformed string to drive ``malformed_tenant_claim`` /
       ``unknown_tenant_role``.
-    * ``tenant_claim_name`` / ``tenant_role_claim_name`` — control the
-      *name* of the claim that carries the tenancy values, so tests
-      can exercise the configurable ``JWT_TENANT_CLAIM_NAME`` /
-      ``JWT_TENANT_ROLE_CLAIM_NAME`` settings without rebuilding
-      this helper.
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1399,9 +1500,9 @@ def mint_token(
         if email is not None:
             payload["email"] = email
         if tenant_id is not None:
-            payload[tenant_claim_name] = tenant_id
+            payload["tenant_id"] = tenant_id
         if tenant_role is not None:
-            payload[tenant_role_claim_name] = tenant_role
+            payload["tenant_role"] = tenant_role
         if extra_claims:
             payload.update(extra_claims)
         # ``kid`` resolution: explicit override wins; otherwise pull
@@ -1786,3 +1887,50 @@ def _target_view_of_listed_test_files(request: pytest.FixtureRequest) -> Iterato
         return
     with bound_target_view(WHOLE_TENANT):
         yield
+
+
+_DEFAULT_TEST_WEB_CLIENT_BLOCK: Final[dict[str, Any]] = {
+    "azp": "meho-web",
+    "channel": "web",
+    "principal_kind": "user",
+    "sid_hash": None,
+}
+_CLIENT_BLOCK_REVALIDATION_TEST_FILES: Final[frozenset[str]] = frozenset(
+    {
+        "tests/test_audit_client_identity.py",
+        "tests/test_ui_read_revalidation_map.py",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _seed_test_session_client_block(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Provide a default web ``client_block`` for test sessions that bypass OAuth.
+
+    Production callers always pass ``client_block=build_client_block(operator)``
+    from the OAuth callback (``ui/auth/routes.py``). Unit tests that seed a
+    session directly with :func:`create_session` and a placeholder access token
+    rely on ``mark_session_validated`` avoiding an OIDC round-trip on the first
+    read, while tests specifically covering missing-``client_block`` revalidation
+    opt out via :data:`_CLIENT_BLOCK_REVALIDATION_TEST_FILES`.
+    """
+    test_file = Path(str(request.node.path)).resolve()
+    if (
+        test_file.is_relative_to(_BACKEND_DIR)
+        and test_file.relative_to(_BACKEND_DIR).as_posix() in _CLIENT_BLOCK_REVALIDATION_TEST_FILES
+    ):
+        return
+
+    from meho_backplane.ui.auth import revalidation
+
+    original = revalidation.mark_session_validated
+
+    def _wrapped(*args: Any, **kwargs: Any) -> None:
+        if kwargs.get("client_block") is None:
+            kwargs["client_block"] = dict(_DEFAULT_TEST_WEB_CLIENT_BLOCK)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(revalidation, "mark_session_validated", _wrapped)

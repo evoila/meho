@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 import uuid
 import warnings
@@ -111,6 +112,7 @@ _BACKPLANE_URL = "https://meho.test"
 _GROUP_TRIGGER = 'hx-trigger="toggle[this.open], meho:review-groups-confirmed[this.open] from:body"'
 
 _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+_TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 
 _OP_OPERATOR = "op-operator"
 _OP_ADMIN = "op-admin"
@@ -559,13 +561,11 @@ def test_op_id_with_slash_round_trips() -> None:
     # The re-rendered row is for the exact op_id (round-tripped intact).
     assert f'data-op-id="{_OP_ID}"' in body
     assert f'id="review-op-row-{_OP_ID}"' in body
-    # The new state is reflected: caution selected + enabled.
-    assert 'value="caution"\n              selected' in body or "caution" in body
+    # The new state is reflected: the read-only risk badge reads caution.
+    assert 'data-current-safety="caution"' in body
     # The is_enabled control now reads "enabled" (the edit applied).
     assert 'data-control="is_enabled"' in body
-    assert "enabled" in body
-    # The new safety_level option is marked selected in the re-rendered select.
-    assert "selected" in body
+    assert 'data-current="true"' in body
 
 
 def test_op_edit_persists_and_reread_reflects_it() -> None:
@@ -593,8 +593,8 @@ def test_op_edit_persists_and_reread_reflects_it() -> None:
 
     assert edit.status_code == 200, edit.text
     assert reread.status_code == 200, reread.text
-    # The re-read group body shows ``dangerous`` selected on the op's select.
-    assert "dangerous" in reread.text
+    # The re-read group body shows ``dangerous`` on the op's read-only badge.
+    assert 'data-current-safety="dangerous"' in reread.text
 
 
 # ---------------------------------------------------------------------------
@@ -904,6 +904,7 @@ def test_op_edit_rbac_softhide() -> None:
     # read-only badges render instead.
     assert "data-op-edit-controls" not in group_body.text
     assert "data-op-readonly" in group_body.text
+    assert "data-op-policy-link" in group_body.text
     # The PATCH is the security authority: 403 for a non-admin.
     assert patch_403.status_code == 403, patch_403.text
 
@@ -923,10 +924,17 @@ def test_op_edit_rbac_softhide() -> None:
     assert admin_body.status_code == 200, admin_body.text
     body = admin_body.text
     assert "data-op-edit-controls" in body
-    assert 'data-control="safety_level"' in body
     assert 'data-control="is_enabled"' in body
-    assert 'data-control="requires_approval"' in body
     assert 'data-control="custom_description"' in body
+    # The Policy sets the risk level and approval: the row shows them
+    # read-only with a link there, and has no form for them.
+    assert 'data-control="safety_level"' not in body
+    assert 'data-control="requires_approval"' not in body
+    assert 'name="safety_level"' not in body
+    assert 'name="requires_approval"' not in body
+    assert 'name="reason"' not in body
+    assert 'data-current-safety="safe"' in body
+    assert 'href="/ui/policy" data-op-policy-link' in body
 
 
 def test_op_edit_requires_csrf() -> None:
@@ -1093,8 +1101,7 @@ def test_loosening_edit_confirm_gated() -> None:
     assert "Enable" in disabled_body.text
     # The enabled op's is_enabled control (disable = tightening) carries NO
     # hx-confirm on its form. Isolate the is_enabled form block and assert
-    # the confirm is absent there (the safety select still confirms, which
-    # is fine -- the per-direction guard is on the is_enabled toggle).
+    # the confirm is absent there.
     enabled_html = enabled_body.text
     marker = 'data-control-form="is_enabled"'
     assert marker in enabled_html
@@ -1177,7 +1184,7 @@ def test_review_routes_registered_before_detail() -> None:
     op_index = paths.index("/ui/connectors/registry/{connector_id}/review/operation")
     assert review_index < detail_index, (
         "the review drawer route must register before the parametrised "
-        "/ui/connectors/{name} detail route (first-match-wins)"
+        "/ui/connectors/{name} old address (first-match-wins)"
     )
     assert group_index < detail_index
     assert op_index < detail_index
@@ -1496,7 +1503,12 @@ def _confirm_click(
     group_key: str = "resources",
     platform_admin: bool | None = None,
     connector_id: str = _CONNECTOR_ID,
+    check: str | None = None,
 ) -> Any:
+    """Click "Confirm as suggested" with the check value the group body shows.
+
+    *check* replaces that value, for a click from an older page.
+    """
     import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
 
     async def _sign_in(_operator: Any) -> object | None:
@@ -1509,13 +1521,197 @@ def _confirm_click(
         role=role,
         platform_admin=platform_admin,
     )
+    group_url = f"/ui/connectors/registry/{connector_id}/review/groups/{group_key}"
     try:
+        if check is None:
+            body = client.get(group_url, headers={"HX-Request": "true"}).text
+            shown = _SHOWN_CHECK.search(body)
+            check = shown.group(1) if shown else ""
         return client.post(
-            f"/ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes",
-            headers=_edit_headers(csrf),
+            f"{group_url}/confirm-attributes", headers=_edit_headers(csrf), data={"check": check}
         )
     finally:
         mock.stop()
+
+
+#: The check value on the "Confirm as suggested" button of a group body.
+_SHOWN_CHECK = re.compile(r"hx-vals='\{\"check\": \"([0-9a-f]*)\"\}'")
+
+
+def _group_check_shown() -> str:
+    """The check value the group body of ``resources`` shows to an Admin now."""
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        body = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        ).text
+    finally:
+        mock.stop()
+    shown = _SHOWN_CHECK.search(body)
+    assert shown is not None, body
+    return shown.group(1)
+
+
+def _add_delete_to_the_group() -> None:
+    """An import adds a delete operation to ``resources`` after the page was shown."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP_ID)
+                )
+            ).scalar_one()
+            session.add(
+                EndpointDescriptor(
+                    tenant_id=row.tenant_id,
+                    product=row.product,
+                    version=row.version,
+                    impl_id=row.impl_id,
+                    op_id="DELETE:/added/{id}",
+                    source_kind=row.source_kind,
+                    method="DELETE",
+                    path="/added/{id}",
+                    summary="Delete one",
+                    group_id=row.group_id,
+                    tags=[],
+                    parameter_schema={"type": "object"},
+                    safety_level="destructive",
+                    requires_approval=True,
+                    is_enabled=False,
+                    deletes_at_import=True,
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def test_confirm_click_from_a_page_before_a_new_operation_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page was shown before an import added a delete: "load it again", nothing stored."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    shown = _group_check_shown()
+    _add_delete_to_the_group()
+
+    response = _confirm_click(monkeypatch, fresh=True, check=shown)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Not confirmed" in response.text
+    assert "load it again" in response.text
+    assert _read_attributes() == (None, None)
+
+    again = _confirm_click(monkeypatch, fresh=True)
+
+    assert "data-attributes-confirmed" in again.text
+    assert _read_attributes() == ("read", _OP_ADMIN)
+
+
+def test_an_operation_added_while_the_page_is_built_is_not_in_the_shown_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An import adds a delete while the group body is built: the page and its check skip it."""
+    import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    real_suggestion_for = attrs_mod.suggestion_for
+    added: list[bool] = []
+
+    def _suggestion_then_import(row: EndpointDescriptor) -> Any:
+        if not added:
+            added.append(True)
+            # The page's event loop runs this call; the import runs in its own.
+            worker = threading.Thread(target=_add_delete_to_the_group)
+            worker.start()
+            worker.join()
+        return real_suggestion_for(row)
+
+    monkeypatch.setattr(attrs_mod, "suggestion_for", _suggestion_then_import)
+    shown = _group_check_shown()
+    monkeypatch.setattr(attrs_mod, "suggestion_for", real_suggestion_for)
+    assert added == [True]
+
+    response = _confirm_click(monkeypatch, fresh=True, check=shown)
+
+    assert "Not confirmed" in response.text
+    assert "load it again" in response.text
+    assert _read_attributes() == (None, None)
+
+
+def _turn_the_operation_around() -> None:
+    """An import turns the shown operation on or off."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP_ID)
+                )
+            ).scalar_one()
+            row.is_enabled = not row.is_enabled
+
+    asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_add_delete_to_the_group, _turn_the_operation_around],
+    ids=["added-delete", "turned-around"],
+)
+def test_a_change_between_the_two_reads_of_the_page_gives_no_check(
+    monkeypatch: pytest.MonkeyPatch, change: Any
+) -> None:
+    """An import runs after the page read its operations: no check value, "load it again"."""
+    import meho_backplane.ui.routes.connectors.review_drawer as drawer_mod
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    real_load = drawer_mod.load_group_attributes
+
+    async def _import_then_load(*args: Any, **kwargs: Any) -> Any:
+        # The page's event loop runs this call; the import runs in its own.
+        worker = threading.Thread(target=change)
+        worker.start()
+        worker.join()
+        return await real_load(*args, **kwargs)
+
+    monkeypatch.setattr(drawer_mod, "load_group_attributes", _import_then_load)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        body = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        ).text
+    finally:
+        mock.stop()
+    monkeypatch.setattr(drawer_mod, "load_group_attributes", real_load)
+
+    assert "Load it again to confirm" in body
+    assert _SHOWN_CHECK.search(body) is None
+    response = _confirm_click(monkeypatch, fresh=True, check="")
+    assert "Not confirmed" in response.text
+    assert _read_attributes() == (None, None)
+
+
+@pytest.mark.parametrize("check", ["", "0" * 64], ids=["none", "made-up"])
+def test_confirm_click_without_the_shown_check_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=True, check=check)
+
+    assert "Not confirmed" in response.text
+    assert _read_attributes() == (None, None)
 
 
 def test_group_body_shows_not_confirmed_and_the_suggestion() -> None:
@@ -1769,7 +1965,6 @@ def test_edit_forms_find_their_row_for_an_op_id_with_dots() -> None:
             "summary": "Read a secret",
             "custom_description": None,
             "safety_level": "caution",
-            "classified_safety_level": "safe",
             "requires_approval": True,
             "is_enabled": True,
             "tenant_enabled": None,
@@ -1780,14 +1975,123 @@ def test_edit_forms_find_their_row_for_an_op_id_with_dots() -> None:
     )
 
     targets = re.findall(r'hx-target="([^"]*)"', body)
-    assert len(targets) == 4
+    assert len(targets) == 2
     assert all(target == "closest [data-review-op-row]" for target in targets)
     assert all(op_id not in target for target in targets)
     forms = _start_tags(body, "form")
-    assert len(forms) == 4
+    assert len(forms) == 2
     assert all("data-review-op-edit" in form for form in forms)
     assert "data-review-op-row" in body
     assert "data-review-op-error" in body
+
+
+def _render_row(op: dict[str, Any], *, is_tenant_admin: bool) -> str:
+    """Render one op row straight from the template, as the group body includes it."""
+    template = get_templates().env.get_template("connectors/_review_op_row.html")
+    return template.render(
+        connector_id="vault-1.x",
+        op={
+            "summary": None,
+            "custom_description": None,
+            "is_enabled": True,
+            "tenant_enabled": None,
+            "category": None,
+            **op,
+        },
+        is_tenant_admin=is_tenant_admin,
+        csrf_token="token",
+    )
+
+
+@pytest.mark.parametrize("is_tenant_admin", [True, False])
+@pytest.mark.parametrize(
+    ("level", "approval", "colour", "approval_text"),
+    [
+        ("safe", False, "badge-ghost", "approval: by policy"),
+        ("caution", False, "badge-warning", "approval: by policy"),
+        ("dangerous", True, "badge-error", "every call waits for approval"),
+        ("destructive", True, "badge-error", "every call waits for approval"),
+    ],
+)
+def test_row_shows_risk_and_approval_read_only_with_a_link_to_the_policy(
+    is_tenant_admin: bool, level: str, approval: bool, colour: str, approval_text: str
+) -> None:
+    """Every row shows the risk level and approval as badges, never as a form.
+
+    The Policy is the one place that sets them, so the row links there. An
+    Admin keeps only the catalog controls: the enabled switch and the
+    custom description.
+    """
+    body = _render_row(
+        {"op_id": "vault.kv.read", "safety_level": level, "requires_approval": approval},
+        is_tenant_admin=is_tenant_admin,
+    )
+
+    policy = body[body.index("data-op-policy>") :]
+    policy = policy[: policy.index("</div>")]
+    assert f'data-current-safety="{level}"' in policy
+    assert f'data-current-approval="{str(approval).lower()}"' in policy
+    assert colour in policy
+    assert approval_text in policy
+    assert 'href="/ui/policy" data-op-policy-link' in policy
+    for gone in ('name="safety_level"', 'name="requires_approval"', 'name="reason"', "<select"):
+        assert gone not in body
+    controls = re.findall(r'data-control-form="([a-z_]+)"', body)
+    assert controls == (["is_enabled", "custom_description"] if is_tenant_admin else [])
+
+
+def test_row_with_an_unknown_risk_level_shows_it_plainly() -> None:
+    """A level the row has no colour for still shows, as a plain badge, not a crash."""
+    body = _render_row(
+        {"op_id": "GET:/x", "safety_level": "unknown", "requires_approval": False},
+        is_tenant_admin=True,
+    )
+
+    assert 'data-current-safety="unknown"' in body
+    assert "badge-ghost" in body
+
+
+def test_row_escapes_an_op_id_and_a_level_with_html_in_them() -> None:
+    """The badges and the row escape what an imported API file can put in an op id."""
+    op_id = 'GET:/a"><script>alert(1)</script>'
+    body = _render_row(
+        {"op_id": op_id, "safety_level": '"><b>x', "requires_approval": False},
+        is_tenant_admin=True,
+    )
+
+    assert "<script>" not in body
+    assert "<b>x" not in body
+    assert "&lt;script&gt;" in body
+
+
+def test_row_shows_the_risk_level_of_the_own_tenant_not_of_a_second_tenant() -> None:
+    """Tenant B's own copy of the connector never colours tenant A's row.
+
+    Both tenants hold a copy under the same connector id. Tenant B's copy
+    is ``destructive`` and every call waits; tenant A's is ``safe``.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="safe", requires_approval=False)
+    _seed_connector(tenant_id=_TENANT_B, safety_level="destructive", requires_approval=True)
+
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        body = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+    assert body.status_code == 200, body.text
+    assert 'data-current-safety="safe"' in body.text
+    assert 'data-current-approval="false"' in body.text
+    assert "destructive" not in body.text
 
 
 def test_refused_edit_panel_is_marked_for_the_row_swap() -> None:

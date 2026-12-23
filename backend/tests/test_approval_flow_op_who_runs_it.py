@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Who runs ``keycloak.authflow.ensure_approval_flow`` in MEHO's own login realm.
+"""Who runs the two approval sign-in set-up operations in MEHO's own login realm.
 
-The ``meho doctor`` fix of the approval sign-in line names this operation.
-Its text says: a platform admin runs it in the web console; asked with a
-token, a second platform admin approves it. The call goes through the full
+The operations are ``keycloak.authflow.ensure_approval_flow`` (the ``meho
+doctor`` fix of the approval sign-in line names it) and
+``keycloak.authflow.ensure_approval_touch``. The calls go through the full
 call path (``dispatch``) against a fake Keycloak:
 
-* a platform admin in the web console with a fresh sign-in runs it at once;
-* a platform admin with a token waits. The login that asked never approves
-  it, also in the web console. Another platform admin approves it in the
-  web console. A tenant Admin who is not a platform admin never approves it.
+* every call waits, also the one of a platform admin in the web console with
+  a fresh sign-in, for the first set-up and for a later run;
+* one platform admin is enough: the one who asked approves it (#7651). A
+  tenant Admin who is not a platform admin never approves it, and a
+  platform admin who works in another tenant does not find it.
 
 Fixture values are made up.
 """
@@ -19,6 +20,7 @@ Fixture values are made up.
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
@@ -31,13 +33,17 @@ from meho_backplane.db.models import ApprovalRequestStatus
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE, _HANDLER_CACHE
 from meho_backplane.operations.approval_queue import (
+    ApprovalNotFoundError,
     ApprovalRoleFloorError,
     ApprovePolicy,
     approve_request,
 )
 from meho_backplane.operations.approval_rights import approve_right
+from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
+from meho_backplane.operations.grant_approval import may_make_alone
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
+from tests._fresh_sign_in_proof import fresh_proof
 from tests.test_keycloak_login_realm_every_write import _FakeKeycloak
 from tests.test_rights_change_console_run import (
     _CONNECTOR_ID,
@@ -48,23 +54,17 @@ from tests.test_rights_change_console_run import (
     keycloak,  # noqa: F401 -- fixture: registers the Keycloak operations
 )
 
-_OP = "keycloak.authflow.ensure_approval_flow"
-_PARAMS: dict[str, Any] = {"client_id": "meho-cli-approve"}
-_RESULT: dict[str, Any] = {
-    "realm": "meho",
-    "flow_alias": "meho approval sign-in level",
-    "flow_id": "flow-1",
-    "flow_created": False,
-    "flow_steps": [],
-    "level_setting_added": False,
-    "level_name": "meho-approve",
-    "level_changed": False,
-    "client_id": "meho-cli-approve",
-    "client_uuid": "client-1",
-    "browser_flow_id": "flow-1",
-    "previous_browser_flow_id": "flow-1",
-    "binding_changed": False,
-}
+_FLOW_OP = "keycloak.authflow.ensure_approval_flow"
+_TOUCH_OP = "keycloak.authflow.ensure_approval_touch"
+#: (operation, params): the CLI approval client, the console client.
+_OPS: list[tuple[str, dict[str, Any]]] = [
+    (_FLOW_OP, {"client_id": "meho-cli-approve"}),
+    (_TOUCH_OP, {"client_id": "meho-web"}),
+    (_FLOW_OP, {}),
+    (_TOUCH_OP, {}),
+]
+_IDS = ["flow", "touch", "flow-no-params", "touch-no-params"]
+_OTHER_TENANT = uuid.UUID("00000000-0000-0000-0000-00000000b324")
 
 
 def _admin(sub: str, *, platform_admin: bool = True, web: bool = True) -> Operator:
@@ -102,68 +102,83 @@ def runs(
         self: Any, operator: Any, target: Any, params: dict[str, Any]
     ) -> dict[str, Any]:
         calls.append(params)
-        return _RESULT
+        return {}
 
-    monkeypatch.setattr(
-        KeycloakConnector, "authflow_ensure_approval_flow", authflow_ensure_approval_flow
-    )
+    async def authflow_ensure_approval_touch(
+        self: Any, operator: Any, target: Any, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        calls.append(params)
+        return {}
+
+    # MEHO finds a handler by its name, so each stand-in keeps the real name.
+    for handler in (authflow_ensure_approval_flow, authflow_ensure_approval_touch):
+        monkeypatch.setattr(KeycloakConnector, handler.__name__, handler)
     _HANDLER_CACHE.clear()
     assert _CONNECTOR_INSTANCE_CACHE[KeycloakConnector] is keycloak
     yield calls
     _HANDLER_CACHE.clear()
 
 
-async def _call(operator: Operator) -> dict[str, Any]:
+async def _call(operator: Operator, op_id: str, params: dict[str, Any]) -> dict[str, Any]:
     async with get_sessionmaker()() as session:
         with bound_target_view(WHOLE_TENANT):
             target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
     result = await dispatch(
-        operator=operator, connector_id=_CONNECTOR_ID, op_id=_OP, target=target, params=_PARAMS
+        operator=operator, connector_id=_CONNECTOR_ID, op_id=op_id, target=target, params=params
     )
     dumped: dict[str, Any] = result.model_dump(mode="json")
     return dumped
 
 
-async def _approve(request_id: Any, approver: Operator) -> None:
+async def _approve(request_id: Any, approver: Operator, params: dict[str, Any]) -> None:
     async with get_sessionmaker()() as session:
-        await approve_request(session, request_id, operator=approver, params=_PARAMS)
+        await approve_request(
+            session, request_id, operator=approver, params=params, approval_auth=fresh_proof()
+        )
         await session.commit()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("op_id", "params"), _OPS, ids=_IDS)
 async def test_a_platform_admin_s_own_call_in_the_web_console_waits(
-    runs: list[dict[str, Any]],
+    runs: list[dict[str, Any]], op_id: str, params: dict[str, Any]
 ) -> None:
-    result = await _call(_admin("platform-admin-a"))
+    result = await _call(_admin("platform-admin-a"), op_id, params)
 
     assert result["status"] == "awaiting_approval", result
     assert runs == []
     (request,) = await _requests()
     assert request.status == ApprovalRequestStatus.PENDING.value
+    assert approval_sign_in_check(request) is True
+    assert may_make_alone(_admin("platform-admin-a"), request) is False
 
 
 @pytest.mark.asyncio
-async def test_asked_with_a_token_a_second_platform_admin_approves_it(
-    runs: list[dict[str, Any]],
+@pytest.mark.parametrize(("op_id", "params"), _OPS, ids=_IDS)
+async def test_asked_with_a_token_the_platform_admin_who_asked_approves_it(
+    runs: list[dict[str, Any]], op_id: str, params: dict[str, Any]
 ) -> None:
+    """One platform admin is enough (#7651); a tenant admin is still refused."""
     asker = _admin("platform-admin-a", web=False)
 
-    result = await _call(asker)
+    result = await _call(asker, op_id, params)
 
     assert result["status"] == "awaiting_approval", result
     assert runs == []
     (request,) = await _requests()
-    asker_in_console = _admin("platform-admin-a")
     tenant_admin = _admin("tenant-admin-b", platform_admin=False)
-    for refused in (asker_in_console, tenant_admin):
-        assert approve_right(refused, request, policy=ApprovePolicy()).may_approve is False
-        with pytest.raises(ApprovalRoleFloorError):
-            await _approve(request.id, refused)
+    assert approve_right(tenant_admin, request, policy=ApprovePolicy()).may_approve is False
+    with pytest.raises(ApprovalRoleFloorError):
+        await _approve(request.id, tenant_admin, params)
     (request,) = await _requests()
     assert request.status == ApprovalRequestStatus.PENDING.value
 
-    second = _admin("platform-admin-c")
-    assert approve_right(second, request, policy=ApprovePolicy()).may_approve is True
-    await _approve(request.id, second)
+    elsewhere = _admin("platform-admin-c").model_copy(update={"tenant_id": _OTHER_TENANT})
+    with pytest.raises(ApprovalNotFoundError):
+        await _approve(request.id, elsewhere, params)
+
+    asker_in_console = _admin("platform-admin-a")
+    assert approve_right(asker_in_console, request, policy=ApprovePolicy()).may_approve is True
+    await _approve(request.id, asker_in_console, params)
     (request,) = await _requests()
     assert request.status == ApprovalRequestStatus.APPROVED.value

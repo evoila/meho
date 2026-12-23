@@ -6,7 +6,7 @@ A **Sensor** is the first persisted entity of the deterministic check
 layer (Initiative #2416, Task #2503). One `sensor` row pins an
 `(op + args + assertion + cadence + severity)` tuple that a runner (#2505)
 evaluates on a schedule and a Dashboard (#2506) rolls up. The entity is
-modelled on `ScheduledTrigger` (`db/models.py`) — the durable-row mould —
+modelled on `ScheduledTrigger` (`db/models/scheduler.py`) — the durable-row mould —
 but is a deliberately separate table: `ScheduledTrigger.agent_definition_id`
 is `NOT NULL` with a real FK, so a trigger row structurally cannot carry an
 op-based check.
@@ -222,23 +222,19 @@ flapping reading that never commits still lands in history.
 
 `sensor.runner_name` (nullable) names a runner of the same tenant. A Sensor
 with a `runner_name` runs on that runner, never in the central check loop
-while `RUNNER_CHECKS_ENABLED` is on (`claim_due_sensors` then leaves it out;
-with the switch off the central loop runs it). Create accepts `runner_name` only when
-`RUNNER_CHECKS_ENABLED` is on and the runner exists, is not revoked and
-belongs to the tenant, and the op is one the runner can run unattended
-(`checks/runner_binding.py`, 422 `sensor_runner_checks_disabled`,
+(`claim_due_sensors` leaves it out). Create accepts `runner_name` only when
+the runner exists, is not revoked and belongs to the tenant, and the op is
+one the runner can run unattended (`checks/runner_binding.py`, 422
 `sensor_runner_unknown` or `sensor_runner_op_unsupported`). An edit, and a
 Dashboard file import, of a bound Sensor refuse such an op too. The REST
 body field is not nullable in the schema, so a typed client leaves it out
-when unset. `meho sensor create --runner` and the MCP tool (input shown only
-while the switch is on) set it. The runner's
-results set the state through `record_sensor_result`, the same write path as
-the central loop: see `docs/codebase/satellite-runner.md`, "Checks that run
-at a site". The dashboard member view carries `runner_name`, and the console
-row says "runs at: runner <name>". Every answer (REST, MCP, CLI JSON, the
-dashboard member view) leaves `runner_name` out unless it is set and the
-switch is on, so with the switch off the answers keep their old shape and
-the console names no runner.
+when unset. `meho sensor create --runner` and the MCP tool (`meho_sensor_create`)
+set it. The runner's results set the state through `record_sensor_result`,
+the same write path as the central loop: see
+`docs/codebase/satellite-runner.md`, "Checks that run at a site". The
+dashboard member view carries `runner_name`, and the console row says
+"runs at: runner <name>". Every answer (REST, MCP, CLI JSON, the dashboard
+member view) leaves `runner_name` out when unset.
 
 ### Topology node binding (`graph_node_id`)
 
@@ -368,6 +364,18 @@ evidence dict every surface already renders — the latest-result projection, th
 per-tick `sensor_results` rows, the sensor detail view, notification mails
 (clipped), and the investigator briefing — so no consumer needed a change.
 
+### An empty selection (`any` / `all`)
+
+When the path selects no rows, `any` and `all` give `unknown` with a reason
+that starts with `empty_selection`. Python's own answer (`all` of nothing is
+true, `any` of nothing is false) would read as a pass on a rule like "all
+hosts are connected" or "no host is down", although the rule checked nothing:
+the list can be empty because of a wrong name in the params, a filter that
+matches nothing, or an empty inventory. We chose this over an optional
+`min_count` field because it needs no new field and closes the false pass for
+every existing rule. `count` and `sum` of nothing stay `0`, so a "zero failed
+hosts" rule keeps working; `max` and `min` of nothing stay `unknown`.
+
 ### Count only the matching rows (`where`)
 
 `select.where` (`checks.assertions.WhereSpec`) filters the selected rows
@@ -430,10 +438,9 @@ Tests: `tests/test_sensor_runner.py` (the real dispatcher),
 
 ### Changes as events (#6180)
 
-With `CHECKS_AGENT_EVENTS` on, `_persist_outcome` writes one
-`check.sensor.changed` event in the same transaction as `last_state` when the
-confirmed state changed. A reading held by the re-check window writes none.
-With the switch off nothing is written. Payload: `docs/codebase/events.md`,
+`_persist_outcome` writes one `check.sensor.changed` event in the same
+transaction as `last_state` when the confirmed state changed. A reading held by
+the re-check window writes none. Payload: `docs/codebase/events.md`,
 "Check events".
 
 ### Per-tick evidence history (#2756)
@@ -482,14 +489,34 @@ a total order the trend query's keyset cursor rides with no tiebreaker.
   trend surface is own-tenant-only on all three transports (no platform-admin
   `tenant_filter`).
 
-**Delete** is a hard `DELETE` (no tombstone) — a sensor carries no
-fire-history the audit trail needs post-delete.
+**Delete** (`checks/sensor_delete.py`, REST and MCP) runs at once, for a
+person with `tenant_admin` only. It removes the row, its result history and
+its Dashboard memberships. In the same transaction MEHO writes one audit
+row, `op_id` `sensor.delete`, with the sensor's id and its settings under
+`deleted_sensor` (name, connector, operation, target, params, check,
+cadence, severity and the like). So a person can read later what was
+deleted and create it again; when the audit row cannot be written, the
+sensor stays. The copy holds no last value, no evidence and no result, and
+secrets in it (secret-named values including numbers, and inline secret
+patterns such as credential URLs or bearer tokens) are hidden. It lies in
+the tenant of the sensor,
+also when a platform admin of another tenant deletes it, and stays as long
+as the audit log. The audit row of the request itself comes on top.
 
 Surfaces: REST (`api/v1/sensors.py`, registered in `main.py`), MCP
 (`mcp/tools/sensors.py`, auto-loaded), Go CLI (`cli/internal/cmd/sensor/`).
 Each surface carries the four verbs — `list` / `create` / `delete` plus the
 `results` trend query (#2756): `GET /api/v1/sensors/{id}/results`, the
-`meho_sensor_results` MCP tool, and `meho sensor results <id>`. REST and
+`meho_sensor_results` MCP tool, and `meho sensor results <id>`. On MCP,
+`meho_sensor_list` and `meho_sensor_results` wrap every string the target
+sent back (`last_value` / `last_evidence`; `value` / `evidence` / `reason`)
+in the untrusted-text envelope and carry `data_notice`. Both stay under
+`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`: a page that does not fit loses
+its last rows, says `delivery: partial`, and gives `next_offset` (list) or
+`next_cursor` (results) to read on. A list page full at `limit` while more
+sensors remain is also `partial` with `next_offset`, and a results page
+with more rows after it is `partial` with `next_cursor`. One row too large on its own is refused
+with `output_too_large`; the CLI and REST still read it. REST and
 the CLI also carry **edit** (`PATCH /api/v1/sensors/{id}`,
 `meho sensor edit <id>`; see **Edit** below). **Pause and resume** are on
 all three surfaces (see **Pause and resume** below). A client cannot supply
@@ -541,8 +568,7 @@ runner mails a warning (reason `target_credential_stale`,
 `checks/park_notify.py`) to the `notify_email` of every Dashboard that holds
 the Sensor. The mail uses the checks mail path: the recipient allowlist, the
 `last_mail_*` columns of the Dashboard and the alert-mail audit row (see
-`checks-notifications.md`). It does not depend on `CHECKS_AGENT_EVENTS`.
-With `CHECKS_AGENT_EVENTS` on, the pause also writes a `check.sensor.parked`
+`checks-notifications.md`). The pause also writes a `check.sensor.parked`
 event (same reason, `checks/events.py`) that an event trigger can match. A
 resume re-arms the Sensor: if the credential is still stale, it is paused
 again after the same number of refused logins.
@@ -699,6 +725,25 @@ A Dashboard and its Sensors can move to another site as one JSON file
   Sensor whose identity the import set to `__sensor__`. It carries no
   params.
 
+### Writes are for people
+
+Sensor create / edit / delete / pause / resume / run now, Dashboard create /
+edit / delete, the Dashboard import and a runner's check assignment
+(`PUT /api/v1/checks/assignment/{runner}`) need a person with the
+`tenant_admin` role, on REST and on MCP. The person check runs first: a
+service, agent or runner login gets 403 `human_principal_required` whatever
+its role, also with an empty body, and a person below `tenant_admin` then
+gets `insufficient_role`. A body that is not JSON at all is a 422 from
+FastAPI before any check, and writes nothing. The REST gate is
+`require_admin_person` in `api/v1/_person_writes.py`. The MCP tools
+(`meho_sensor_create` / `_delete` / `_pause` / `_resume`) declare
+`person_only_check` and call `ensure_human_mcp_caller` in the handler. The
+runbook template writes and the run reassign follow the same rule on REST,
+MCP and the console (`require_ui_admin_person`). Reads are unchanged. The
+tests are `tests/test_api_v1_authoring_person_only_writes.py`,
+`tests/test_mcp_authoring_tools_need_a_person.py` and
+`tests/test_ui_runbook_authoring_needs_a_person.py`.
+
 ## Dependencies
 
 - **#2504** `meho_backplane.checks.assertions` — `AssertionSpec` (embedded
@@ -836,5 +881,5 @@ A Dashboard and its Sensors can move to another site as one JSON file
   goal #221. Runner #2505 (see `docs/codebase/checks-runner.md`, which
   also covers the #2763 evaluation-loop watchdog), dashboard/rollup
   #2506, investigator #2507 build on this storage shape.
-- Mould: `ScheduledTrigger` (`db/models.py`), `scheduler/` service/repo/
+- Mould: `ScheduledTrigger` (`db/models/scheduler.py`), `scheduler/` service/repo/
   schemas, `docs/codebase/scheduler.md`.

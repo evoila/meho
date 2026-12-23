@@ -3,7 +3,8 @@
 This page takes you from an empty namespace on a VKS cluster to a
 working `meho login`, one command at a time. VKS is vSphere Kubernetes
 Service, the Kubernetes that VMware Cloud Foundation (VCF) runs. Each
-step says what you should see when it worked.
+step says what you should see when it worked. Every block works in zsh
+and in bash.
 
 - **Tested with:** MEHO v0.45.0 (chart 0.45.0), Kubernetes v1.35.5 on
   VCF 9.1, on 10 November 2026. The install itself took 2 minutes and
@@ -24,7 +25,7 @@ Two people take part. They can be the same person.
 | **The cluster admin** | Admin of the whole VKS cluster. `kubectl vsphere login` gives this. | [Step 1](#step-1-what-the-cluster-admin-does-first) and part of [Step 2](#step-2-with-no-internet-your-own-registry) |
 | **You, the installer** | Admin of one namespace only | Steps 2 to 8 |
 
-**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
+**Plan for a second platform admin.** One platform admin is enough: as a platform admin you approve your own changes of rights, also in MEHO's own login realm. A second platform admin is good practice, in case the first one loses access, and for the one change only another person approves: a new password for your own login. MEHO refuses some changes in its own login realm completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
 
 The page uses these example values. They do not work on a real cluster.
 Collect your own values before you start, and use them in their place.
@@ -237,12 +238,13 @@ kubectl -n traefik describe service traefik | tail -5
 `VirtualMachineService IP not found` means the Supervisor cannot give
 the address. Most often, `loadBalancerIP` is not in the Supervisor's
 range, or another service already uses it. Fix the address in
-`traefik-values.yaml`, then delete the Service and install it again, so
-that the Supervisor gets a new request:
+`traefik-values.yaml`, then delete the Service, wait 60 seconds so the
+load balancer frees the old address, and install it again so that the
+Supervisor gets a new request:
 
 ```bash
 kubectl -n traefik delete service traefik
-sleep 60   # the load balancer can need up to 60 seconds to free the old address
+sleep 60
 helm upgrade traefik traefik/traefik --version 42.3.1 -n traefik -f traefik-values.yaml --wait
 ```
 
@@ -431,8 +433,8 @@ the upload.
 Then copy the images:
 
 ```bash
-while read -r source path; do
-  crane copy "$source" "registry.example.com/meho/$path"
+while read -r src dst; do
+  crane copy "$src" "registry.example.com/meho/$dst"
 done < meho-chart/images.txt
 crane copy ghcr.io/evoila/meho:v0.45.0 registry.example.com/meho/evoila/meho:v0.45.0
 crane digest ghcr.io/evoila/meho:v0.45.0
@@ -500,9 +502,9 @@ This file:
 
 - sets Traefik as the way in, on HTTPS only (port 80 answers 404);
 - turns on the web console;
-- turns on the network rules of the built-in OpenBao and Keycloak. They
-  are off by default. Without them, every pod in the cluster can reach
-  OpenBao and Keycloak.
+- lets Traefik, in the namespace `traefik`, reach MEHO and the Keycloak
+  login page. The built-in OpenBao and Keycloak have their own network
+  rules, on by default: no other pod in the cluster reaches them.
 
 It expects Traefik in the namespace `traefik`. If yours is in another
 namespace, change `traefik` in the file.
@@ -592,7 +594,10 @@ example, when a second MEHO runs in the same cluster. Then:
   unseal key of the other release.
 - Use your release name in place of `meho` in `helm install` and in the
   names of Steps 5 to 8. For example, for the release `meho-two`, the
-  Secret `meho-core-first-login` is `meho-two-core-first-login`.
+  Secret `meho-core-first-login` is `meho-two-core-first-login`. Two
+  places are easy to miss: `--namespace meho --release meho` in Step 5.3
+  (your namespace and your release name), and the label
+  `app.kubernetes.io/instance=meho` in Step 8 (your release name).
 - In your own file of Step 3.2, set the Secret of the web console to
   `<release>-core-ui-auth`. The install makes this Secret.
   `values-vks.yaml` names `meho-core-ui-auth`, and your file wins. For
@@ -721,9 +726,12 @@ install-verify.sh: 6 passed, 0 failed, 0 warned
 
 ## Step 6: The first user, `meho login`, `meho status`
 
-The install made one Admin login with a temporary password (`admin`, in
-`MEHO-Admins` and `MEHO-Platform-Admins`).
-Write the login into a file that only you can read:
+This step says what chart 0.45.0 does, the version this page installs.
+[From v0.49.0 on](#from-v0490-on), three things are different.
+
+The install made two logins with temporary passwords: `admin`, in
+`MEHO-Admins` and `MEHO-Platform-Admins`, and `approver`, a second
+person who may approve. Write them into a file that only you can read:
 
 ```bash
 umask 077
@@ -731,7 +739,8 @@ kubectl -n meho get secret meho-core-first-login \
   -o go-template='{{range $k,$v := .data}}{{$k}}: {{$v | base64decode}}{{"\n"}}{{end}}' > first-login.txt
 ```
 
-`first-login.txt` has two lines: `admin_password` and `admin_username`.
+`first-login.txt` has four lines: `admin_password`, `admin_username`,
+`approver_password` and `approver_username`.
 
 Log in with the command line:
 
@@ -742,7 +751,8 @@ meho login https://meho.example.com
 The command prints an address and a short code. Open the address on
 any device with a browser, enter the code and sign in as `admin` with
 its temporary password. Keycloak asks for a new password, a name and an
-email. No browser opens on the machine where the CLI runs, and nothing
+email.
+If the page asks you to grant access, click Yes. No browser opens on the machine where the CLI runs, and nothing
 comes back to it from the browser: the CLI sees the login by itself.
 Then you should see `Logged in to https://meho.example.com`.
 
@@ -770,7 +780,7 @@ Logged in as <your email> (sub: ...)
   Vault: reachable, read OK (version=1)
   DB:    migrated, revision 0137
   Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)
-  Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured
+  Approvals: a second person must approve; decisions on someone else's instruction are refused; approval key configured
   Features: all configured
   Connector packages: none
 ```
@@ -785,37 +795,50 @@ and digest instead:
     <package name> <version> (sha256:...)
 ```
 
-Keep the new password in your key store, and delete the file. On
+Then open `https://meho.example.com/ui/` in a private browser window and
+log in once as `approver`. Keycloak asks for a new password there too.
+
+Keep both new passwords in your key store, and delete the file. On
 Linux:
 
 ```bash
 shred -u first-login.txt
 ```
 
-macOS has no `shred`. There, use `rm -P first-login.txt`.
+macOS has no `shred`. There, use `rm first-login.txt`. It deletes the
+file and does not overwrite it. The temporary passwords in it no longer
+work after the two logins.
+
+### From v0.49.0 on
+
+A newer chart, with the `meho` command line of the same version, differs
+in three things:
+
+- The install makes one login, `admin`. There is no `approver`, so
+  `first-login.txt` has two lines: `admin_password` and
+  `admin_username`.
+- You log in once, as `admin`.
+- The line `Approvals:` of `meho status` starts with:
+  `you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, who may approve one they asked for, also with a token or an agent; one that can change the approval sign-in never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login`.
 
 ## Step 7: The OpenBao unseal key
 
 OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret
-`meho-core-vault-unseal`, so OpenBao unseals itself. Copy the key to
-your own key store now, for the day the Secret is lost:
+`meho-core-vault-unseal`, so OpenBao unseals itself. Do not copy the
+key and do not delete the Secret.
 
-```bash
-umask 077
-kubectl -n meho get secret meho-core-vault-unseal \
-  -o jsonpath='{.data.key}' | base64 -d > unseal-key.txt
-```
-
-Copy the key from `unseal-key.txt` into your key store, then delete the
-file with `shred -u unseal-key.txt` (on macOS: `rm -P unseal-key.txt`).
-Keep the Secret in the cluster. To
-copy the key without a file, and to choose who unseals OpenBao, see
-[OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
+Include the Secret `meho-core-vault-unseal` and the OpenBao disk (its
+PVC) together in your encrypted cluster backup. To restore, put the
+Secret back first, then the disk. If either one is missing, every
+password stored in MEHO is lost and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy) for backup
+details and how to switch to keyholder at boot.
 
 **MEHO now runs.** Go on with
-[the setup page and the settings file](setup-page.md). To manage a
-vCenter, follow
+[the setup page and the settings file](setup-page.md). Then
+[add your first system in the web console](../guides/first-system-in-the-console.md).
+To manage a vCenter with the command line, follow
 [From a fresh install to the first VMware call](../guides/first-vmware-call.md).
 
 ## Step 8: Remove the install fully
@@ -825,31 +848,47 @@ the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
 
-The third command below deletes every Secret of the setup Job in the
+**Before you delete anything**, the cluster admin writes down the disks,
+as in
+[Write down the disks](form-3-your-kubernetes.md#write-down-the-disks).
+The installer account may not list disks.
+
+The fourth command below deletes every Secret of the setup Job in the
 namespace. So run it only in a namespace that holds this one release
-(see [Another release name](#another-release-name)).
+(see [Another release name](#another-release-name)). Other programs in
+the namespace stay.
 
 ```bash
 helm uninstall meho -n meho --wait
+kubectl -n meho delete job -l app.kubernetes.io/instance=meho
 kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
 kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
-kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
-kubectl -n meho get secret -l meho.evoila.com/managed-by=core-bootstrap --no-headers
+kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings,networkpolicies,ingresses
 ```
 
 You should see `release "meho" uninstalled`, then the two disks, the
 Secrets and four other objects deleted. Each command lists what it
-deletes. The number of Secrets depends on your settings.
+deletes. The number of Secrets depends on your settings. The second
+command says `No resources found` when no setup Job failed. A failed one
+stays after `helm uninstall`, and this command removes it.
 
-The fifth command shows only what the cluster admin made in Step 1 and
-Step 2: the installer account and its RoleBinding, the pull secret and
-the TLS Secret, plus the account `default` and the ConfigMap
-`kube-root-ca.crt` that every namespace has. The last command checks
-the Secrets of the setup Job: it must list no Secret.
+The last command shows what is left: what the cluster admin made in
+Step 1 and Step 2 (the installer account and its RoleBinding, the pull
+secret and the TLS Secret), the account `default` and the ConfigMap
+`kube-root-ca.crt` that every namespace has, and any other program in
+the namespace. No Secret with `-core-` in its name may be left, and not
+`meho-metrics-auth`.
 
-The cluster admin can check with `kubectl get pv` that no disk of the
-install is left.
+Then the cluster admin checks the disks, and does the rest for disks
+that stay (a storage class with the reclaim policy `Retain`). See
+[Check the disks](form-3-your-kubernetes.md#check-the-disks). Delete the
+namespace only when no other program is in it
+([how to check](form-3-your-kubernetes.md#the-namespace)).
+
+The second command was not run on a VKS cluster. It ran in the test that
+[Remove the install fully](form-3-your-kubernetes.md#remove-the-install-fully)
+of the Kubernetes page describes.
 
 ## Common problems
 

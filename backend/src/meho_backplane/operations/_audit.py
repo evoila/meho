@@ -60,7 +60,7 @@ from meho_backplane.operations.audit_row_safe import (
     storable_and_changed,
 )
 from meho_backplane.operations.caller_gone import caller_gone_at
-from meho_backplane.operations.op_class_of import descriptor_op_class
+from meho_backplane.operations.op_class_of import descriptor_op_class, is_audit_query_op
 from meho_backplane.policy.stamp import RuleStamp, refused_rule
 from meho_backplane.request_usage.collector import current_request_id
 from meho_backplane.work_ref import normalize_work_ref
@@ -157,8 +157,8 @@ client_session_id_var: ContextVar[uuid.UUID | None] = ContextVar(
 
 #: ContextVar carrying the command path the ``meho`` CLI sends in the
 #: ``Meho-Command`` header (for example ``"vmware vm list"``). The audit
-#: middleware binds it for the whole request. With ``AUDIT_SESSION_LINKS``
-#: on, the rows of a CLI login session store it as :data:`CLI_COMMAND_KEY`,
+#: middleware binds it for the whole request. The rows of a CLI login
+#: session store it as :data:`CLI_COMMAND_KEY`,
 #: so an uploaded agent session can find the rows of a command that resolves
 #: its operation itself (:mod:`meho_backplane.session_store.audit_links`). It
 #: is a label the client sends. Nothing that decides or advises reads it.
@@ -373,7 +373,7 @@ def resolve_audit_session_id() -> uuid.UUID | None:
 SESSION_FROM_CLIENT_KEY: Final[str] = "session_from_client"
 
 #: Payload key of the CLI command path (:data:`client_command_var`) on a row
-#: of a CLI login session. Written only with ``AUDIT_SESSION_LINKS`` on.
+#: of a CLI login session.
 CLI_COMMAND_KEY: Final[str] = "cli_command"
 
 
@@ -635,7 +635,7 @@ def _build_audit_payload(
     error but the ledger did not. ``None`` (and ``{}``) on a success write;
     the row of a run that stopped because a step waits or was denied (#4275)
     carries that result's extras here too. The envelope
-    is already Tier-1-redacted + capped by the ``operations/_errors.py``
+    is already Tier-1-redacted + capped by the ``operations/_errors/``
     builders, so persisting it to the durable ledger adds no leak surface;
     it is threaded to the audit row only.
     """
@@ -929,7 +929,9 @@ async def write_audit_row(
         "agent_session_id": agent_session_id,
         "method": "DISPATCH",
         "path": descriptor.op_id,
-        "status_code": status_code_for_result(result_status),
+        "status_code": status_code_for_result(
+            result_status, (error_extras or {}).get("error_code")
+        ),
         # #3695: the request's correlation id. A standing-grant
         # auto-approval row written for this call carries the same
         # value, so the approval links forward to this row.
@@ -947,6 +949,7 @@ async def write_audit_row(
             raw_payload=raw_payload,
             redaction_manifest=redaction_manifest,
             error_extras=error_extras,
+            audit_query=is_audit_query_op(descriptor.op_id),
         ),
         audit_id=audit_id,
     )
@@ -987,23 +990,30 @@ async def _store_row(
     raw_payload: Any | None,
     redaction_manifest: list[dict[str, Any]] | None,
     error_extras: dict[str, Any] | None,
+    audit_query: bool,
 ) -> None:
-    """Store the full row; store the short row when the database refuses it (#6452)."""
+    """Store the full row; store the short row when the database refuses it (#6452).
+
+    *audit_query* says whether the row is the row of an audit query: then it
+    gets no ``caller`` block (:mod:`meho_backplane.auth.caller_record`).
+    """
     try:
         async with get_sessionmaker()() as session:
             await _apply_principal_name(session, operator, core, payload)
             apply_client_block(core, operator)
             apply_client_block(payload, operator)
-            apply_caller_block(core, operator)
-            apply_caller_block(payload, operator)
+            apply_caller_block(core, operator, audit_query=audit_query)
+            apply_caller_block(payload, operator, audit_query=audit_query)
             columns, changed = _storable_columns(payload, raw_payload, redaction_manifest)
-            session.add(AuditLog(**row_fields, event_class=event_class, **columns))
+            session.add(
+                AuditLog(**row_fields, event_class=event_class, audit_query=audit_query, **columns)
+            )
             await session.commit()
     except Exception as exc:
         if is_database_unreachable(exc):
             raise
         short = short_row_payload(exc, core, error_extras=error_extras, payload=payload)
-        await _write_short_row(row_fields, event_class, short, exc)
+        await _write_short_row(row_fields, event_class, short, exc, audit_query=audit_query)
         return
     if changed:
         AUDIT_TEXT_CHANGED_TOTAL.inc()
@@ -1041,6 +1051,8 @@ async def _write_short_row(
     event_class: AuditEventClass,
     short_payload: dict[str, Any],
     cause: BaseException,
+    *,
+    audit_query: bool,
 ) -> None:
     """Store the short row when the full row of a call could not be stored (#6452).
 
@@ -1065,7 +1077,14 @@ async def _write_short_row(
     columns, changed = _storable_columns(short_payload, None, None)
     columns["payload"][FULL_ROW_LOST] = {"error_class": error_class}
     async with get_sessionmaker()() as session:
-        session.add(AuditLog(**row_fields, event_class=event_class, payload=columns["payload"]))
+        session.add(
+            AuditLog(
+                **row_fields,
+                event_class=event_class,
+                audit_query=audit_query,
+                payload=columns["payload"],
+            )
+        )
         await session.commit()
     if changed:
         AUDIT_TEXT_CHANGED_TOTAL.inc()

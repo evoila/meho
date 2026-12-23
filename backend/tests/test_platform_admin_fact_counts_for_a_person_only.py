@@ -65,7 +65,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", _BACKPLANE_URL)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -115,7 +114,24 @@ def _get(path: str, signed_login: str) -> tuple[int, Any]:
 def _mcp_job_status(signed_login: str, job_id: uuid.UUID) -> dict[str, Any]:
     with respx.mock(assert_all_called=False) as router:
         _mock_jwks(router, public_jwks(_KEY))
-        response = TestClient(main_app).post(
+        client = TestClient(main_app)
+        auth_headers = {"Authorization": f"Bearer {signed_login}"}
+        init = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            },
+            headers=auth_headers,
+        )
+        assert init.status_code == 200, init.text
+        response = client.post(
             "/mcp",
             json={
                 "jsonrpc": "2.0",
@@ -126,7 +142,7 @@ def _mcp_job_status(signed_login: str, job_id: uuid.UUID) -> dict[str, Any]:
                     "arguments": {"job_id": str(job_id)},
                 },
             },
-            headers={"Authorization": f"Bearer {signed_login}"},
+            headers={**auth_headers, "Mcp-Session-Id": init.headers["mcp-session-id"]},
         )
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()

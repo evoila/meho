@@ -16,7 +16,9 @@ Coverage matrix (per Task #2233 acceptance criteria):
 * **Redaction end to end (AC #3)** — the ``rabbitmq.shovels`` op returns a
   payload whose ``amqp://u:p@h`` userinfo + ``password`` values are blanked.
 * **Vhost scoping** — a topology op forwards ``vhost`` into a
-  percent-encoded path segment.
+  percent-encoded path segment. A ``vhost`` with a ``.`` or ``..`` part, a
+  backslash, a control character, or an encoded dot or slash is refused
+  before any request, so it cannot climb out of the scoped path.
 * **Registration shape (AC #1/#2)** — every curated op is
   ``safety_level="safe"`` + ``requires_approval=False`` and carries the
   ``read-only`` tag. The ``rabbitmq.request`` passthrough is declared as a
@@ -86,7 +88,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -249,6 +250,71 @@ async def test_queues_forwards_vhost_into_encoded_path(
             op_id="rabbitmq.queues",
             target=_ReadTarget(),
             params={"vhost": "/"},
+        )
+
+    assert result.status == "ok", result.error
+    assert route.called
+
+
+@pytest.mark.parametrize("op_id", ["rabbitmq.queues", "rabbitmq.shovels", "rabbitmq.policies"])
+@pytest.mark.parametrize(
+    "vhost",
+    [".", "..", "../x", "a/../b", "x/..", "./", "a\\b", "a\nb", "a\x7fb", "%2e%2e", "a%2Fb", "%2E"],
+)
+@pytest.mark.asyncio
+async def test_a_traversal_shaped_vhost_is_refused_before_any_request(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+    vhost: str,
+) -> None:
+    """Percent-encoding keeps dots, so '..' would turn /api/queues/.. into /api.
+
+    The other shapes could become a dot segment at a proxy that decodes or
+    rewrites the path.
+    """
+    await _register_ops()
+    install_fake_client(monkeypatch, secret={"username": _USERNAME, "password": _PASSWORD})
+
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json=[])
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=op_id,
+            target=_ReadTarget(),
+            params={"vhost": vhost},
+        )
+
+    assert result.status == "error"
+    assert result.extras["exception_class"] == "RabbitMqVhostRefusedError"
+    assert not route.called
+
+
+@pytest.mark.parametrize(
+    ("vhost", "segment"),
+    [("...", "..."), ("a..b", "a..b"), ("/", "%2F"), ("/prod", "%2Fprod"), ("a%20b", "a%2520b")],
+)
+@pytest.mark.asyncio
+async def test_a_normal_vhost_is_kept_and_encoded(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    vhost: str,
+    segment: str,
+) -> None:
+    await _register_ops()
+    install_fake_client(monkeypatch, secret={"username": _USERNAME, "password": _PASSWORD})
+
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        route = mock.get(f"/api/queues/{segment}").respond(200, json=_QUEUES)
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id="rabbitmq.queues",
+            target=_ReadTarget(),
+            params={"vhost": vhost},
         )
 
     assert result.status == "ok", result.error
@@ -574,3 +640,138 @@ def test_op_helper_has_no_default_for_safety_level_or_requires_approval() -> Non
             output_shape="Example.",
             safety_level="safe",
         )
+
+
+# ---------------------------------------------------------------------------
+# HTTP 401: a failed sign-in or a missing right
+# ---------------------------------------------------------------------------
+
+
+async def _dispatch_401(
+    monkeypatch: pytest.MonkeyPatch, body: Any, *, op_id: str = "rabbitmq.queues"
+) -> Any:
+    await _register_ops()
+    install_fake_client(monkeypatch, secret={"username": _USERNAME, "password": _PASSWORD})
+    params: dict[str, Any] = (
+        {"method": "HEAD", "path": "/api/queues"} if op_id == ("rabbitmq.request") else {}
+    )
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        if body is None:
+            mock.route(path__regex=r"/api/.*").respond(401)
+        elif isinstance(body, str):
+            mock.route(path__regex=r"/api/.*").respond(401, text=body)
+        else:
+            mock.route(path__regex=r"/api/.*").respond(401, json=body)
+        return await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=op_id,
+            target=_ReadTarget(),
+            params=params,
+            _approved=op_id == "rabbitmq.request",
+        )
+
+
+def _texts(result: Any) -> str:
+    return f"{result.error} {result.extras.get('remediation')}"
+
+
+def _assert_no_secret(result: Any) -> None:
+    dumped = repr(result)
+    assert _PASSWORD not in dumped
+    assert "Basic " not in dumped
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Not management user",
+        "Not monitor user",
+        "Not administrator user",
+        "User not authorised to access virtual host",
+    ],
+)
+@pytest.mark.asyncio
+async def test_401_for_a_missing_right_shows_the_reason_and_spares_the_password(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": reason})
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401_missing_right"
+    text = _texts(result)
+    assert f"RabbitMQ said: {reason}." in text
+    assert "The password works" in text
+    assert "the credential was refused" not in text
+    assert "password is wrong" not in text
+    _assert_no_secret(result)
+
+
+@pytest.mark.parametrize("reason", ["Login failed", "Not_Authorized"])
+@pytest.mark.asyncio
+async def test_401_for_a_failed_sign_in_says_the_sign_in_was_refused(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": reason})
+
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401_sign_in_failed"
+    assert "the credential was refused" in result.error
+    assert "The password works" not in _texts(result)
+    _assert_no_secret(result)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        "",
+        "<html>401</html>",
+        [],
+        {"error": "not_authorized"},
+        {"error": "not_authorized", "reason": None},
+        {"error": "not_authorized", "reason": 7},
+        {"error": "not_authorized", "reason": "   "},
+        {"error": "not_authorized", "reason": "something new"},
+    ],
+)
+@pytest.mark.asyncio
+async def test_401_that_does_not_tell_the_cause_names_both_and_blames_neither(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, body: Any
+) -> None:
+    result = await _dispatch_401(monkeypatch, body)
+
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401"
+    text = _texts(result)
+    assert "password of target 'rabbitmq-reads' is wrong, or the user lacks" in text
+    assert "the credential was refused" not in text
+    assert "The password works" not in text
+    _assert_no_secret(result)
+
+
+@pytest.mark.asyncio
+async def test_401_reason_that_is_not_plain_text_or_too_long_is_not_echoed(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    odd = "Not monitor user\n<b>x</b>"
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": odd})
+    assert "RabbitMQ said:" not in result.extras["remediation"]
+
+    long_reason = "User not authorised to access virtual host " + "x" * 300
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": long_reason})
+    remediation = result.extras["remediation"]
+    assert "RabbitMQ said: User not authorised" in remediation
+    assert "x" * 101 not in remediation
+
+
+@pytest.mark.asyncio
+async def test_401_on_a_head_passthrough_names_both_causes(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = await _dispatch_401(monkeypatch, None, op_id="rabbitmq.request")
+
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401"
+    _assert_no_secret(result)

@@ -269,6 +269,7 @@ async def write_audit_rows(
                 AuditLog(
                     id=audit_ids[-1],
                     event_class=AuditEventClass.OPERATION_EXECUTION,
+                    audit_query=False,
                     occurred_at=occurred_at,
                     operator_sub=OPERATOR_SUB,
                     tenant_id=tenant_id,
@@ -355,7 +356,7 @@ async def _main(args: argparse.Namespace) -> int:
     settings = get_settings()
     suffix = f"/admin/realms/{REALM}"
     admin_url = settings.keycloak_admin_url.rstrip("/")
-    secret = settings.keycloak_admin_client_secret
+    secret = settings.keycloak_admin_client_secret.get_secret_value()
     if not admin_url.endswith(suffix) or not secret or not settings.keycloak_admin_client_id:
         return _fail(
             f"the MEHO core has no Keycloak admin login for realm {REALM}. Nothing was changed.",

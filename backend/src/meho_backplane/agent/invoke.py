@@ -25,7 +25,7 @@ hits first:
 * **Depth** -- the *height* of the invocation tree. A per-task contextvar
   (:data:`agent_invoke_depth_var`) tracks how many ``invoke_agent`` frames the
   current :mod:`asyncio` task is nested inside. :func:`make_invoke_agent_tool`'s
-  tool pre-increments + checks it against :attr:`Settings.agent_invoke_max_depth`
+  tool pre-increments + checks it against :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`
   *before* the child run starts, so an over-depth invocation never spends. This
   mirrors the composite-recursion cap exactly
   (:data:`~meho_backplane.operations.composite.composite_depth_var` +
@@ -100,11 +100,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 import structlog
 from pydantic_ai import ModelRetry, RunContext, Tool
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.principal_block_gate import PrincipalBlockedRunError
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations._audit import agent_session_id_var
 from meho_backplane.operations.identity_budget import TokenUsage
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:  # pragma: no cover - typing-only imports
     from pydantic_ai.usage import RunUsage
@@ -134,14 +134,14 @@ _log = structlog.get_logger(__name__)
 #: Sentinel depth for a top-level run -- nothing has entered an
 #: ``invoke_agent`` frame yet. The first ``invoke_agent`` call advances
 #: depth to ``1``; an agent invoked *by* that child (invoke-inside-invoke)
-#: advances to ``2``; and so on, until :attr:`Settings.agent_invoke_max_depth`.
+#: advances to ``2``; and so on, until :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`.
 AGENT_INVOKE_DEPTH_TOP_LEVEL: int = 0
 
 
 #: ContextVar tracking how deep the current :mod:`asyncio` task is into an
 #: agent-invokes-agent cascade. Top-level runs see the default (``0``). The
 #: ``invoke_agent`` tool pre-increments this before each child run and compares
-#: the result against :attr:`Settings.agent_invoke_max_depth`, raising
+#: the result against :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`, raising
 #: :class:`AgentInvocationDepthExceeded` *before* the child loop starts when the
 #: next level would breach the cap. Per the asyncio contextvar contract the
 #: value is per-task, not per-process -- two concurrent cascades see independent
@@ -340,14 +340,14 @@ def _check_invoke_depth(child_agent_name: str) -> int:
     """Read + check the per-task invocation depth; return the next depth.
 
     Pre-increments the would-be depth from :data:`agent_invoke_depth_var` and
-    compares against :attr:`Settings.agent_invoke_max_depth`. Raises
+    compares against :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`. Raises
     :class:`AgentInvocationDepthExceeded` when the next call would breach the
     cap, with the agent-name chain that led there. Returns the validated next
     depth so the caller can pass it to :func:`agent_invoke_depth_var.set`.
     """
     current_depth = agent_invoke_depth_var.get()
     attempted_depth = current_depth + 1
-    max_depth = get_settings().agent_invoke_max_depth
+    max_depth = limits.INVOKE_MAX_DEPTH
     if attempted_depth > max_depth:
         current_chain = _agent_name_chain_var.get()
         raise AgentInvocationDepthExceeded(
@@ -479,35 +479,66 @@ def make_invoke_agent_tool(
             operator_sub=operator.sub,
             tenant_id=str(operator.tenant_id),
         )
-        # Heartbeat the child's lease for the duration of its loop (#1501).
-        # The child runs inline under the parent task; if the parent task
-        # dies mid-child both stop, the child's lease lapses, and the reaper
-        # reclaims the child row instead of leaving it stuck ``running``. The
-        # sidecar is cancelled in the ``finally`` once the child loop ends.
-        # A local import avoids the module-scope cycle with
-        # ``meho_backplane.agent.invocation`` (which imports this module to
-        # wire the ``invoke_agent`` tool) -- the same lazy-import discipline
-        # the ``AgentRunError`` handler below uses.
-        child_heartbeat: asyncio.Task[None] | None = None
-        if child_run_id is not None and child_lease_owner is not None:
-            from meho_backplane.agent.invocation import _heartbeat_loop
-
-            child_heartbeat = asyncio.create_task(
-                _heartbeat_loop(child_run_id, child_lease_owner),
-                name=f"agent-heartbeat-{child_run_id}",
-            )
-        try:
-            # Bound 2 -- budget. Sharing ctx.usage threads the child's turns
-            # into the parent's running total; the shared UsageLimits the loop
-            # carries is enforced against that total, so the whole cascade
-            # terminates when the budget trips (UsageLimitExceeded surfaces as
-            # AgentRunError from the child_runner).
-            child_result = await child_runner(
+        # Bound 2 -- budget. Sharing ctx.usage threads the child's turns
+        # into the parent's running total; the shared UsageLimits the loop
+        # carries is enforced against that total, so the whole cascade
+        # terminates when the budget trips (UsageLimitExceeded surfaces as
+        # AgentRunError from the child_runner). The child loop runs in its
+        # own task (it copies the bound contextvars), so a lost lease can
+        # stop the child alone.
+        child_task = asyncio.create_task(
+            child_runner(
                 definition=definition,
                 operator=operator,
                 inputs=inputs,
                 usage=ctx.usage,
+            ),
+            name=f"agent-child-{child_run_id}",
+        )
+        # Heartbeat the child's lease for the duration of its loop (#1501).
+        # If the parent task dies mid-child both stop, the child's lease
+        # lapses, and the reaper reclaims the child row instead of leaving it
+        # stuck ``running``. When the lease is lost (a person cancelled the
+        # child, or the reaper took it), the heartbeat cancels the child loop,
+        # so it makes no more model or tool calls. The sidecar is cancelled
+        # in the ``finally`` once the child loop ends. A local import avoids
+        # the module-scope cycle with ``meho_backplane.agent.invocation``
+        # (which imports this module to wire the ``invoke_agent`` tool) --
+        # the same lazy-import discipline the ``AgentRunError`` handler below
+        # uses.
+        child_heartbeat: asyncio.Task[None] | None = None
+        try:
+            if child_run_id is not None and child_lease_owner is not None:
+                from meho_backplane.agent.invocation import _heartbeat_loop
+
+                def _stop_child() -> None:
+                    child_task.cancel()
+
+                child_heartbeat = asyncio.create_task(
+                    _heartbeat_loop(child_run_id, child_lease_owner, _stop_child),
+                    name=f"agent-heartbeat-{child_run_id}",
+                )
+            child_result = await child_task
+        except asyncio.CancelledError:
+            # Our own task was cancelled (the parent run stops): the await
+            # cancelled the child too, so pass the cancel on.
+            current = asyncio.current_task()
+            if not child_task.cancelled() or (current is not None and current.cancelling()):
+                raise
+            # Only the child was stopped, by its lost lease. Its row already
+            # holds the cancel (or the reaper's failure), so it is not
+            # finalized. The parent model gets a retry it can reason about.
+            _log.warning(
+                "agent_invoke_child_cancelled",
+                child_agent=definition.name,
+                depth=attempted_depth,
+                child_run_id=str(child_run_id) if child_run_id is not None else None,
+                operator_sub=operator.sub,
             )
+            raise ModelRetry(
+                f"child agent {definition.name!r} was cancelled before it ended. "
+                f"Try a different approach or answer directly."
+            ) from None
         except PrincipalBlockedRunError as exc:
             # The person is blocked (or the block list cannot be read). The
             # child row ends failed with the refusal text, and the refusal
@@ -556,6 +587,11 @@ def make_invoke_agent_tool(
             # never outlives the child loop. ``_stop_child_heartbeat`` is a
             # no-op when it was already stopped in the except branch.
             await _stop_child_heartbeat(child_heartbeat)
+            # The child loop never outlives this call either: on an early
+            # error or a cancel of this task, stop it and wait until it ends.
+            if not child_task.done():
+                child_task.cancel()
+                await asyncio.wait({child_task})
             agent_session_id_var.reset(session_token)
             current_agent_run_id_var.reset(run_id_token)
             _agent_name_chain_var.reset(chain_token)

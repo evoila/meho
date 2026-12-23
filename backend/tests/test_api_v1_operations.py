@@ -71,12 +71,9 @@ from ._step_lists import own_step_lists
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -375,6 +372,14 @@ async def test_get_groups_known_connector_zero_enabled_returns_empty_200(
         "connector_id": "vault-1.x",
         "groups": [],
         "next_cursor": None,
+        "raw_operations": {
+            "included": True,
+            "hidden_groups": 0,
+            "note": (
+                "This connector has no typed or multi-step operations, "
+                "so raw operations (made from the vendor API description) are shown."
+            ),
+        },
     }
 
 
@@ -799,7 +804,7 @@ def test_post_call_refuses_undeliverable_receipt_before_dispatch(
     assert body["extras"]["error_code"] == "receipt_too_large"
     assert body["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
     assert body["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert body["audit_id"] is None
+    assert body["audit_id"] is not None
     assert "did not run" in body["error"]
     dispatch_mock.assert_not_awaited()
 

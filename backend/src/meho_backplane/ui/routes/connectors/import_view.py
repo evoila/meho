@@ -27,7 +27,7 @@ Mapping rules (parity with ``import.go``)
 
 * **Known top-level keys** -- ``name``, ``aliases``, ``product``,
   ``version``, ``host``, ``port``, ``fqdn``, ``secret_ref``,
-  ``secret_field_map``, ``auth_model``, ``verify_tls``, ``tls_ca_pin``,
+  ``secret_field_map``, ``background_secret_ref``, ``auth_model``, ``verify_tls``, ``tls_ca_pin``,
   ``tls_server_name``, ``vpn_required``, ``flight_recorder_capture``,
   ``notes``, ``preferred_impl_id``, ``extras`` -- map 1:1 to
   :class:`~meho_backplane.targets.schemas.TargetCreate` /
@@ -78,7 +78,7 @@ from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.safe_yaml import load_yaml_no_alias
 from meho_backplane.ui.templating import get_templates
 
@@ -100,6 +100,7 @@ _KNOWN_TOP_LEVEL: frozenset[str] = frozenset(
     {
         "aliases",
         "auth_model",
+        "background_secret_ref",
         "extras",
         "flight_recorder_capture",
         "fqdn",
@@ -357,18 +358,6 @@ def build_plan(entries: list[dict[str, Any]], existing: set[str]) -> list[PlanEn
     return plan
 
 
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Mirror the chassis CSRF cookie posture for the import renders."""
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-
-
 def _render_inline_error(
     request: Request,
     *,
@@ -393,7 +382,7 @@ def _render_inline_error(
         },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -430,7 +419,7 @@ async def render_import_page(
             "csrf_token": csrf_token,
         },
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -475,7 +464,7 @@ async def render_preview(
             "yaml_text": yaml_text,
         },
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -549,5 +538,5 @@ async def submit_confirm(
             "updated": updated,
         },
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response

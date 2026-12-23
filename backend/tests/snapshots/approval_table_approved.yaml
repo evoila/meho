@@ -634,3 +634,34 @@ approved:
     connector_id: wsfc-ssh-2022.x
     change: lost_never_custom_policy
     reason: the switch CUSTOM_POLICY is gone; no install can turn it on
+  - op_id: targets.probe
+    connector_id: targets-registry-1.x
+    change: lowered_level
+    reason: targets.probe only reads the system at the registered address; an agent probes an approved target at once
+  - op_id: targets.probe
+    connector_id: targets-registry-1.x
+    change: lost_approval
+    reason: targets.probe only reads the system at the registered address; an agent probes an approved target at once
+  - op_id: targets.probe
+    connector_id: targets-registry-1.x
+    change: lowered_level_by_table
+    reason: targets.probe only reads the system at the registered address; an agent probes an approved target at once
+  - op_id: targets.probe
+    connector_id: targets-registry-1.x
+    change: lowered_level_in_force
+    reason: targets.probe only reads the system at the registered address; an agent probes an approved target at once
+  - change: runs_more
+    rule: model:safe_runs
+    reason: targets.probe only reads the system at the registered address; an agent probes an approved target at once
+  - op_id: bind9.record.remove
+    connector_id: bind9-ssh-9.x
+    change: lowered_level_by_table
+    reason: bind9.record.add now accepts optional ttl including 0, so a removed record can be restored exactly while keeping safety_level destructive via level_reason
+  - op_id: policy.apply
+    connector_id: policy-registry-1.x
+    change: lowered_level_by_table
+    reason: policy.apply now retains all policy revisions so any earlier revision can be restored by applying it again
+  - op_id: policy.apply
+    connector_id: policy-registry-1.x
+    change: lost_every_call_waits
+    reason: policy.apply now retains all policy revisions so cannot_be_undone is false while keeping its governed approval rules

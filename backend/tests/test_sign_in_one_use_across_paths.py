@@ -69,7 +69,6 @@ _ROUTE = "/api/v1/principals/blocked"
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     for name in (
         "FRESH_SIGN_IN_MAX_AGE_SECONDS",
@@ -130,14 +129,14 @@ def _sign_in(key: Any, sid: str, *, sub: str = _PERSON) -> str:
     )
 
 
-async def _seed_block(sub: str = _PERSON) -> None:
-    """Block *sub* in the tenant."""
+async def _seed_block(sub: str = _PERSON, tenant: uuid.UUID = _TENANT) -> None:
+    """Block *sub* in *tenant*."""
     async with get_sessionmaker()() as session:
-        await _ensure_tenant(session, _TENANT)
+        await _ensure_tenant(session, tenant)
         session.add(
             PrincipalBlock(
                 sub=sub,
-                scope=str(_TENANT),
+                scope=str(tenant),
                 reason="left the team",
                 blocked_by_sub="admin-person",
                 blocked_at=datetime.now(UTC),
@@ -207,12 +206,14 @@ async def _approve(
     )
 
 
-async def _unblock(ac: httpx.AsyncClient, token: str, sub: str = _PERSON) -> httpx.Response:
+async def _unblock(
+    ac: httpx.AsyncClient, token: str, sub: str = _PERSON, tenant: uuid.UUID = _TENANT
+) -> httpx.Response:
     return await ac.request(
         "DELETE",
         f"{_ROUTE}/{sub}",
         json={"reason": _WHY},
-        headers={"Authorization": f"Bearer {token}", "Meho-Tenant": str(_TENANT)},
+        headers={"Authorization": f"Bearer {token}", "Meho-Tenant": str(tenant)},
     )
 
 
@@ -325,6 +326,54 @@ async def test_a_sign_in_that_approved_in_one_tenant_cannot_remove_the_own_block
     _assert_used(refused)
     assert await _blocked()
     assert await _status(destructive) == ApprovalRequestStatus.APPROVED.value
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_removes_the_own_block_only_once(
+    _client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    ac, key = _client
+    await _seed_block()
+    assert (await _unblock(ac, _sign_in(key, "s-twice"))).status_code == 200
+    await _seed_block()
+
+    _assert_used(await _unblock(ac, _sign_in(key, "s-twice")))
+
+    assert await _blocked()
+    assert (await _unblock(ac, _sign_in(key, "s-twice-new"))).status_code == 200
+    assert not await _blocked()
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_removed_the_own_block_in_one_tenant_cannot_in_another(
+    _client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    ac, key = _client
+    await _seed_block()
+    await _seed_block(tenant=_TENANT_B)
+    assert (await _unblock(ac, _sign_in(key, "s-two-tenants"))).status_code == 200
+
+    _assert_used(await _unblock(ac, _sign_in(key, "s-two-tenants"), tenant=_TENANT_B))
+
+    assert await _blocked()
+    second = await _unblock(ac, _sign_in(key, "s-two-tenants-new"), tenant=_TENANT_B)
+    assert second.status_code == 200, second.text
+    assert not await _blocked()
+
+
+@pytest.mark.asyncio
+async def test_an_unblock_that_removed_nothing_does_not_use_up_the_sign_in(
+    _client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    ac, key = _client
+    await _seed_block(_OTHER)
+    token = _sign_in(key, "s-nothing-removed")
+
+    assert (await _unblock(ac, token)).status_code == 404
+    assert (await _unblock(ac, token, _OTHER)).status_code == 200
+    await _seed_block()
+
+    assert (await _unblock(ac, token)).status_code == 200
 
 
 async def _unblock_rows() -> list[AuditLog]:

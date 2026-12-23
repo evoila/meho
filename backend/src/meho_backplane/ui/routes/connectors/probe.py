@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``POST /ui/connectors/{name}/probe`` -- tenant_admin re-probe action.
+"""``POST /ui/connectors/target/{name}/probe`` -- tenant_admin re-probe action.
 
 Initiative #340 (G10.3 Connectors + Targets UI), Task #873 (T1) work
 item #6. The re-probe button on the detail page (fingerprint card)
@@ -45,6 +45,12 @@ posts here via HTMX (``hx-post`` + ``hx-target="#fingerprint-card"``
 5. Returns the freshly-rendered ``_fingerprint_card.html`` fragment.
    The HTMX swap replaces the previous card in place.
 
+Before the connector runs, the re-probe runs the check of the secret
+field map that the shared probe runs
+(:func:`~meho_backplane.targets.secret_field_map.check_secret_field_map_sources`,
+a read of the secret as the signed-in person). A map that names a field
+the secret does not have answers a 422 alert, and nothing is stored.
+
 An error of the target stores nothing and ends as an HTTP 500, as on
 v0.49.0. The error that leaves the handler is
 :class:`TargetProbeFailedError`: only the class name of the target's
@@ -68,7 +74,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1.targets import PROBE_SETTINGS_CHANGED, finish_probe, probe_facts
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
 from meho_backplane.connectors._shared.fingerprint import (
     CaughtSecretReadError,
@@ -78,6 +83,7 @@ from meho_backplane.connectors._shared.fingerprint import (
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
@@ -85,8 +91,9 @@ from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.db.engine import get_session
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
 from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.targets.secret_field_map import check_secret_field_map_sources
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.detail import _project_target
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
 from meho_backplane.ui.templating import get_templates
@@ -94,6 +101,9 @@ from meho_backplane.ui.templating import get_templates
 __all__ = ["build_probe_router"]
 
 _log = structlog.get_logger(__name__)
+
+#: The ``kind`` of the field map check's 422 (see :func:`check_secret_field_map_sources`).
+_FIELD_MAP_MISSING = "secret_field_map_source_missing"
 
 
 def _render_alert(
@@ -146,15 +156,25 @@ async def _probe(
     A failed read of the target's secret leaves as the fixed-message error,
     with no link to the store's error, also after a retry in the connector.
     An HTTP error of the store keeps its status; no other error gives one.
+    The check of the secret field map runs first, as in the shared probe.
     """
     failed: Exception | None = None
     failed_reads: list[SecretReadFailure] = []
     try:
         return await fingerprint_or_unreachable(
-            connector, target, operator, target_errors=target_errors, failed_reads=failed_reads
+            connector,
+            target,
+            operator,
+            target_errors=target_errors,
+            failed_reads=failed_reads,
+            check_first=lambda: check_secret_field_map_sources(target, operator),
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
         raise
+    except TargetSecretUnconfiguredError:
+        if not any(f.fault == "store_error" for f in failed_reads):
+            raise
+        failed = CaughtSecretReadError(failed_reads[-1])
     except Exception as exc:
         if not failed_reads:
             raise
@@ -163,7 +183,6 @@ async def _probe(
     raise failed  # outside the handler, so it has no link to the store's error
 
 
-@logs_without_store_text  # the whole re-probe: no log line holds store text
 async def _do_probe(
     request: Request,
     *,
@@ -216,7 +235,24 @@ async def _do_probe(
         fp = await _probe(cls(), target, operator, target_errors)
         if target_errors:
             raise TargetProbeFailedError(type(target_errors[0]).__name__, fp.reason) from None
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+    except HTTPException as check_exc:
+        # The field map check's 422: the map names a field the secret does
+        # not have. Field names only; nothing is stored.
+        check_detail = check_exc.detail
+        if not (isinstance(check_detail, dict) and check_detail.get("kind") == _FIELD_MAP_MISSING):
+            raise
+        return _render_alert(
+            request,
+            target_name=target.name,
+            title="The secret field map names a missing field",
+            message=str(check_detail["message"]),
+            status_code=422,
+        )
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.
         detail = target_secret_error_detail(secret_exc, tenant_id=session_ctx.tenant_id)
@@ -228,10 +264,15 @@ async def _do_probe(
             error_code=detail["error"],
             secret_ref=detail.get("secret_ref"),
         )
+        title = (
+            "This target has no login"
+            if isinstance(secret_exc, TargetSecretUnconfiguredError)
+            else "MEHO cannot read the target's secret"
+        )
         return _render_alert(
             request,
             target_name=target.name,
-            title="MEHO cannot read the target's secret",
+            title=title,
             message=str(detail["message"]),
             status_code=422,
         )
@@ -266,21 +307,14 @@ async def _do_probe(
         "connectors/_fingerprint_card.html",
         context,
     )
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
 def build_probe_router() -> APIRouter:
     """Construct the re-probe :class:`APIRouter`.
 
-    Registers the single ``POST /ui/connectors/{name}/probe`` route.
+    Registers the single ``POST /ui/connectors/target/{name}/probe`` route.
     The chassis :class:`~meho_backplane.ui.csrf.CSRFMiddleware`
     enforces the double-submit cookie chain on every state-changing
     UI verb; the template's ``hx-headers`` directive (set on the
@@ -296,7 +330,7 @@ def build_probe_router() -> APIRouter:
         db_session: AsyncSession = _get_session_dep,
         operator: Operator = _require_admin_operator_dep,
     ) -> HTMLResponse:
-        """``POST /ui/connectors/{name}/probe``."""
+        """``POST /ui/connectors/target/{name}/probe``."""
         if not name or len(name) > 200:
             raise HTTPException(status_code=404, detail=f"target {name!r} not found")
         return await _do_probe(
@@ -308,7 +342,7 @@ def build_probe_router() -> APIRouter:
         )
 
     router.add_api_route(
-        "/ui/connectors/{name}/probe",
+        "/ui/connectors/target/{name}/probe",
         _handler,
         methods=["POST"],
         name="ui_connectors_reprobe",

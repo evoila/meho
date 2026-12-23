@@ -41,6 +41,7 @@ from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
 from meho_backplane.mcp.schemas import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.operations._validate import compute_audit_params_hash
 from meho_backplane.operations.ingest.boot_stamp import BOOT_STAMP_OPERATOR_SUB
 from meho_backplane.settings import get_settings
@@ -424,6 +425,7 @@ async def test_write_mcp_audit_row_persists_every_field() -> None:
         duration_ms=12.34,
         payload=payload,
         request_id=request_id,
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -462,8 +464,8 @@ async def test_session_header_propagates_to_agent_session_id(
     client_with_operator: tuple[TestClient, Operator],
 ) -> None:
     """AC: a ``Mcp-Session-Id`` header lands on ``audit_log.agent_session_id``."""
-    client, _op = client_with_operator
-    session_id = uuid4()
+    client, op = client_with_operator
+    session_id = issue_session_id(op)
 
     response = post_mcp(
         client,
@@ -484,20 +486,10 @@ async def test_session_header_propagates_to_agent_session_id(
 
 
 @pytest.mark.asyncio
-async def test_absent_session_header_leaves_agent_session_id_null(
+async def test_absent_session_header_is_rejected_without_audit_row(
     client_with_operator: tuple[TestClient, Operator],
 ) -> None:
-    """AC: no header → ``agent_session_id`` is NULL (G0.14-T6 #1147).
-
-    A header-less call must not invent a synthetic session id. Before
-    #1147 the transport fell back to a fresh per-call ``uuid4()``,
-    which produced non-NULL but completely uncorrelated rows that
-    polluted the G8.2 ``audit/sessions/{id}/replay`` search surface
-    (every call became its own one-row "session"). The decoupled
-    capture contract leaves the column NULL when the client never
-    sent a session id; the row still records the operation but is not
-    part of any session walk.
-    """
+    """AC (#7380): non-initialize call without ``Mcp-Session-Id`` -> -32600, no row."""
     client, _op = client_with_operator
     envelope = {
         "jsonrpc": "2.0",
@@ -506,60 +498,25 @@ async def test_absent_session_header_leaves_agent_session_id_null(
         "params": {"name": "meho_status", "arguments": {}},
     }
 
-    assert post_mcp(client, envelope).status_code == 200
-    assert post_mcp(client, {**envelope, "id": 2}).status_code == 200
-
-    rows = await _audit_rows()
-    mcp_rows = [r for r in rows if r.method == "MCP"]
-    assert len(mcp_rows) == 2
-    assert all(r.agent_session_id is None for r in mcp_rows)
-
-
-@pytest.mark.asyncio
-async def test_malformed_session_header_leaves_agent_session_id_null(
-    client_with_operator: tuple[TestClient, Operator],
-) -> None:
-    """AC: a non-UUID ``Mcp-Session-Id`` does not 500 — it lands NULL.
-
-    A malformed *client* header can't go in the ``uuid`` column. The
-    call still succeeds (the client is wrong; the server doesn't 500
-    on a client-side mistake) but the row's ``agent_session_id``
-    lands as NULL — same as a header-less call. A warning is logged
-    so the misbehaving client is observable in structlog.
-    """
-    client, _op = client_with_operator
-
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "meho_status", "arguments": {}},
-        },
-        headers={"Mcp-Session-Id": "not-a-uuid"},
-    )
+    response = post_mcp(client, envelope, session=False)
     assert response.status_code == 200
-    assert response.json()["result"]["isError"] is False
+    body = response.json()
+    assert body["error"]["code"] == INVALID_REQUEST
+    assert "Mcp-Session-Id" in body["error"]["message"]
+    assert "initialize" in body["error"]["message"]
 
     rows = await _audit_rows()
-    mcp_rows = [r for r in rows if r.method == "MCP"]
-    assert len(mcp_rows) == 1
-    assert mcp_rows[0].agent_session_id is None
+    assert rows == []
 
 
 @pytest.mark.asyncio
-async def test_require_session_id_rejects_missing_header_without_audit_row(
+async def test_old_require_session_id_false_still_rejects_missing_header(
     client_with_operator: tuple[TestClient, Operator],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AC: ``MCP_REQUIRE_SESSION_ID=true`` + no header → -32600, no row.
-
-    The reject must fire *before* dispatch, so no audit row is written
-    for the rejected call (the operation never ran).
-    """
+    """AC (#7380): setting the retired ``MCP_REQUIRE_SESSION_ID=false`` does not reopen it."""
     client, _op = client_with_operator
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
+    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "false")
     get_settings.cache_clear()
 
     response = post_mcp(
@@ -570,6 +527,7 @@ async def test_require_session_id_rejects_missing_header_without_audit_row(
             "method": "tools/call",
             "params": {"name": "meho_status", "arguments": {}},
         },
+        session=False,
     )
     assert response.json()["error"]["code"] == INVALID_REQUEST
 
@@ -578,15 +536,13 @@ async def test_require_session_id_rejects_missing_header_without_audit_row(
 
 
 @pytest.mark.asyncio
-async def test_require_session_id_accepts_when_header_present(
+@pytest.mark.parametrize("bad_header", ["not-a-uuid", "", "   "])
+async def test_malformed_or_empty_session_header_is_rejected_without_audit_row(
     client_with_operator: tuple[TestClient, Operator],
-    monkeypatch: pytest.MonkeyPatch,
+    bad_header: str,
 ) -> None:
-    """AC: require-mode still succeeds when the header is supplied."""
+    """AC (#7380): empty or non-UUID ``Mcp-Session-Id`` -> -32600, no row."""
     client, _op = client_with_operator
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
-    get_settings.cache_clear()
-    session_id = uuid4()
 
     response = post_mcp(
         client,
@@ -596,52 +552,13 @@ async def test_require_session_id_accepts_when_header_present(
             "method": "tools/call",
             "params": {"name": "meho_status", "arguments": {}},
         },
-        headers={"Mcp-Session-Id": str(session_id)},
+        headers={"Mcp-Session-Id": bad_header},
     )
     assert response.status_code == 200
+    assert response.json()["error"]["code"] == INVALID_REQUEST
 
     rows = await _audit_rows()
-    mcp_rows = [r for r in rows if r.method == "MCP"]
-    assert len(mcp_rows) == 1
-    assert mcp_rows[0].agent_session_id == session_id
-
-
-@pytest.mark.asyncio
-async def test_require_session_id_with_malformed_header_succeeds_with_null(
-    client_with_operator: tuple[TestClient, Operator],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """AC: require-mode + malformed header → call succeeds, row is NULL.
-
-    A present-but-malformed header satisfies the require-a-session
-    contract at the transport layer (the client did send a value, just
-    an unparseable one), so the dispatch is not rejected. The audit
-    row's ``agent_session_id`` lands as NULL — same as the default-mode
-    malformed-header path — and the structured ``mcp_malformed_session_id``
-    warning lets the operator see which client is misbehaving without
-    a 4xx breaking client retry logic.
-    """
-    client, _op = client_with_operator
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
-    get_settings.cache_clear()
-
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "meho_status", "arguments": {}},
-        },
-        headers={"Mcp-Session-Id": "not-a-uuid"},
-    )
-    assert response.status_code == 200
-    assert response.json()["result"]["isError"] is False
-
-    rows = await _audit_rows()
-    mcp_rows = [r for r in rows if r.method == "MCP"]
-    assert len(mcp_rows) == 1
-    assert mcp_rows[0].agent_session_id is None
+    assert rows == []
 
 
 @pytest.mark.asyncio
@@ -667,6 +584,7 @@ async def test_write_helper_leaves_agent_session_id_null_without_contextvar() ->
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "test.tool", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -725,6 +643,7 @@ async def test_principal_name_and_email_merged_from_operator() -> None:
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "meho_status", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -772,6 +691,7 @@ async def test_operator_without_name_or_email_writes_no_principal_keys() -> None
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "meho_status", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -816,6 +736,7 @@ async def test_explicit_payload_principal_name_wins_over_operator() -> None:
             "op_class": "read",
             "principal_name": "Acting Agent Name",
         },
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -851,6 +772,7 @@ async def test_target_id_and_name_hoisted_from_contextvars() -> None:
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "call_operation", "op_class": "tool_call"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -885,6 +807,7 @@ async def test_target_id_malformed_contextvar_logs_and_falls_back_to_null() -> N
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "call_operation", "op_class": "tool_call"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -914,6 +837,7 @@ async def test_no_target_contextvar_leaves_target_id_null_and_no_name() -> None:
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "meho_status", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()

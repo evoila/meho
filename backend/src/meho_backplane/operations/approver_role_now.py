@@ -27,7 +27,11 @@ from typing import Any, Final, Literal
 
 import structlog
 
-from meho_backplane.auth.jwt import parse_tenant_entry, role_groups_of
+from meho_backplane.auth.jwt import (
+    bad_entries_of_listed_tenants,
+    parse_tenant_entry,
+    role_groups_of,
+)
 from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminClient,
     KeycloakAdminNotConfiguredError,
@@ -166,8 +170,12 @@ async def _role_of(
         return _Answer()
     entries = [e for e in map(parse_tenant_entry, values.tenant_entries) if e is not None]
     if entries:
-        # Sign-in refuses a login with two role groups in any one tenant.
-        if len({entry.tenant_id for entry in entries}) < len(entries):
+        # Sign-in refuses a login with two role groups in any one tenant,
+        # also when one of them is a bad value of a listed tenant.
+        listed = {entry.tenant_id for entry in entries}
+        if len(listed) < len(entries) or bad_entries_of_listed_tenants(
+            values.tenant_entries, listed
+        ):
             return _Answer()
         if await _platform_admin(kc, settings, person, values):
             return _Answer(role=_PLATFORM_ADMIN)

@@ -114,7 +114,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", "false")
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", False)
     monkeypatch.setenv("GIT_SHA", "old0000000000000000000000000000000000000")
     _set_old_release()
     get_settings.cache_clear()
@@ -425,7 +425,6 @@ def test_start_that_fails_after_registration_step_changes_no_row(
 
     monkeypatch.setenv("GIT_SHA", "new0000000000000000000000000000000000000")
     monkeypatch.setenv("BACKPLANE_URL", "")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     _set_new_release()
     with pytest.raises(RuntimeError, match="audience_not_configured"), TestClient(app):

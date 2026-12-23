@@ -15,6 +15,7 @@ from meho_backplane.connectors.linux.ops_inspect import (
     JOURNAL_TIME_PATTERN,
     MAX_DIR_DEPTH,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 __all__ = ["INSPECT_OPS"]
 
@@ -206,9 +207,10 @@ _DIR_LIST_OP = LinuxOp(
     handler_attr="dir_list",
     summary="List the names, types, sizes, times, modes and owners in a directory.",
     description=(
-        "Lists one directory (depth 1 or 2) under the directory allow-list. Returns {rows, "
-        "total, path, exists, truncated, incomplete}; each row is {name, type, size_bytes, "
-        "mtime, mode, owner}. Read-only. At most 5000 rows."
+        "Lists one directory (depth 1 or 2) under the allowed folders "
+        "(/etc, /var/log, /var/lib, /run, /srv, /mnt, /media, /data, /export, "
+        "/exports, /opt, plus LINUX_DIR_LIST_ROOTS). Returns {rows, total, "
+        "path, exists, truncated, incomplete}. Read-only, max 5000 rows."
     ),
     parameter_schema={
         "type": "object",
@@ -266,8 +268,9 @@ _DIR_LIST_OP = LinuxOp(
     llm_instructions={
         "when_to_call": (
             "Call to see which files are in a directory, for example to find leftovers of a "
-            "failed deploy in an export path. To read a file's content use linux.file.read. "
-            + SSH_TRANSPORT_NOTE
+            "failed deploy in an export path. A path outside the allowed folders is refused "
+            "before any command runs with error_code path_not_allowed and allowed_folders. "
+            "To read a file's content use linux.file.read. " + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {
             "path": "Absolute directory path.",
@@ -295,6 +298,10 @@ _DIR_LIST_OP = LinuxOp(
     caller_address=False,
 )
 
+
+# Any program on the host can write to the journal. ``unit`` stays plain: it is the
+# input of linux.service.status. ``warning`` is journalctl's own text.
+register_untrusted_text_fields(_JOURNAL_TAIL_OP.op_id, ("message", "warning"))
 
 #: The journal, filesystem usage and directory listing tier composed onto ``LINUX_OPS``.
 INSPECT_OPS: tuple[LinuxOp, ...] = (_JOURNAL_TAIL_OP, _FS_USAGE_OP, _DIR_LIST_OP)

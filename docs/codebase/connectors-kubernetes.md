@@ -610,7 +610,7 @@ uses:
   `require_operator` dependency lifts the chassis-validated operator
   and the handler forwards it via
   `cls().fingerprint(target, operator=operator)`.
-- **UI re-probe route** (`POST /ui/connectors/{name}/probe`) —
+- **UI re-probe route** (`POST /ui/connectors/target/{name}/probe`) —
   `resolve_operator_or_403` lifts an operator gated on
   `TENANT_ADMIN`, and the handler forwards it identically.
 - **Dispatch path** (`POST /api/v1/operations/call`) — the dispatcher
@@ -797,7 +797,9 @@ words stay, but these values are hidden: the value of a `NAME=VALUE` or
 `--name=value` whose name holds a secret word (`PGPASSWORD=...`,
 `AWS_SECRET_ACCESS_KEY=...`, `--password=...`, any length), the argument
 after a secret flag (`--password x`, `--token x`, `-p x`; also when the
-flag ends `command` and the value starts `args`), the password in
+flag ends `command` and the value starts `args`, also when the value
+starts with a dash, but not `--` alone, which ends the options, and past a
+redirect and its target in a shell string), the password in
 `user:password` after `-u` or `--user`, the password in a URL that carries
 a user and password, and tokens with a known vendor prefix (`ghp_...`).
 How far such a value runs depends on who reads the list item. A list item
@@ -845,7 +847,12 @@ context (the same pattern as keycloak's `password_secret_ref`, #2401):
   [`load_vault_secret_data`](../../backend/src/meho_backplane/connectors/_shared/vault_creds.py)
   (the same credential-backend seam the kubeconfig loader rides -- no new
   connector dependency), and the resolved key/value is merged into
-  `string_data` (plaintext) / `data` (base64) respectively.
+  `string_data` (plaintext) / `data` (base64) respectively. Plaintext
+  `string_data_secret_ref` values are written verbatim without stripping
+  leading/trailing whitespace or trailing newlines (so PEM certificates and
+  private keys match `k8s.secret.compare_to_ref` immediately, #5807), while
+  `data_secret_ref` still trims stray whitespace from base64 strings and
+  blank/whitespace-only Vault fields are refused.
 - `string_data_secret_mount` / `data_secret_mount` -- the Vault KV-v2
   mount for the corresponding ref map (default `secret`; backends without
   a mount concept, e.g. GSM, ignore it).
@@ -1067,9 +1074,7 @@ by default), `register_operations()` stores the op with the texts of
   `search_operations` answer.
 - A `when_to_use` text, a `dry_run` hint and an `output_shape` text. The
   agent reads them in the `guidance` block of an exact-op
-  `search_operations` call. That block is there only while
-  `OPERATION_CONTRACT_GUIDANCE` is on too (off by default). So on a default
-  install only the summary line reaches the agent.
+  `search_operations` call.
 
 It tells the agent:
 
@@ -1150,6 +1155,31 @@ raises from aiohttp). The discovery reads that
 `DynamicClient` makes before the apply go through the same unchecked
 path, but a denied discovery read still ends in an error (usually
 `ResourceNotFoundError`), not a false success.
+
+**Error text of an `ApiException`.** `str()` of an `ApiException` puts
+the whole `HTTP response headers` dump before the body, so the
+256-character cap of `extras.exception_message` cut off the API server's
+message, and the headers can hold a cookie or a token. The error builder
+`result_connector_error` uses `kubernetes_api_error_text`
+(`connectors/_shared/k8s_api_error.py`) instead: `HTTP <status> <reason>:
+<message>`, where the message is the `message` of the JSON `Status` body,
+else its `reason`, else the body text. The headers are never part of it.
+For an answer with a status, the result also has `extras.http_status`, the
+canonical Kubernetes `Status.reason` (from a closed allowlist of standard
+Kubernetes status reasons; unrecognized strings are discarded) in
+`extras.upstream_reason`, and the message in `extras.upstream_message`, like
+an httpx error. In the dispatcher, Kubernetes HTTP statuses `401`, `403`,
+`404`, `409`, `410`, and `422` map directly to
+`error_code = "connector_http_<status>"` (#5804), so an RBAC denial on a
+secret-sending write (`k8s.secret.create`) keeps `connector_http_403` in
+`resume_outcome.error_code` (shown by `meho approvals show`) and keeps
+`error_code: "connector_http_403"`, `http_status: 403`, and
+`upstream_reason: "Forbidden"` in the error result, stored `resume_result`,
+and durable audit row while vendor message text stays withheld. The
+`k8s.ls` count row and the `k8s.apply` dry-run note use the same text,
+and so does the reason of any preview builder that raises an
+`ApiException` (`preview_failure_reason` in `operations/_preview.py`), which
+a refused park shows as `the preview builder failed: ...`.
 
 **`k8s.apply` API-server warnings (#3842).** The API server can accept
 an apply and still send `Warning` response headers, for example when the
@@ -1387,9 +1417,13 @@ match. `ops_secret_compare.py` answers that without showing the value.
   caller's tenant), `not_found` or `key_not_found`; the call does not
   fail. Other Kubernetes errors, a Vault login failure or an unreachable
   Vault fail the call.
-- `safe`, no approval. The op id is declared `credential_read` in `kubernetes/op_classes.py`, so the
+- `safe`. The op id is declared `credential_read` in `kubernetes/op_classes.py`, so the
   flight recorder never stores the Secret body and the broadcast shows
   only the outcome.
+- The `ref` input names the Vault secret MEHO reads, so it carries the
+  schema mark `x-meho-secret-ref: true` (`operations/secret_ref.py`).
+  Every call waits for a person: no standing grant, no agent rule and no
+  run approval covers it, and the approval card reads nothing.
 
 ### Shared list-op request shape (`ops_listparams.py`)
 
@@ -1423,7 +1457,11 @@ omit some knobs of the full base:
 - `k8s.event.list` keeps `field_selector` + `limit` but omits
   `continue_token` -- the handler's client-side recency-sort +
   truncation contract supersedes server-side paging; the omission is
-  documented in `K8S_EVENT_LIST_PAGINATION_HINT`.
+  documented in `K8S_EVENT_LIST_PAGINATION_HINT`. The answer carries
+  `complete`: it is `false` when `limit` left events out, or when the
+  API holds more than the 500 events the handler reads (it sent a
+  continue token). Then the newest events may be among the ones not
+  read, so narrow the read with a selector.
 - `k8s.service.list`, `k8s.ingress.list`, `k8s.configmap.list`,
   `k8s.secret.list` omit `field_selector` + `limit` + `continue_token` -- these resources
   are typically O(10) per namespace and the
@@ -1563,6 +1601,31 @@ its own parameters.
   time.
 - No result handle is built here; the result reduction does it.
 
+### Newest lines in `k8s.logs` are streamed
+
+Without `since_time`, `k8s.logs` reads the log through the same streamed
+call as the window read (`open_pod_log` in `ops_logs_window.py`), with the
+query of `read_namespaced_pod_log` (`container`, `previous`, `tailLines`,
+`sinceSeconds`). `collect_newest` holds only the last 1 MiB and two bytes
+while the body comes in, so 5000 very long lines are never held at once.
+It keeps the newest whole lines that fit in 1 MiB and reports
+`truncated_byte_count` for the rest. A newest line that is larger than
+1 MiB by itself cannot be returned: the call fails with
+`NewestLogLineTooLargeError`, whose message holds no log text. A line
+counts with its size after decoding (a byte that is not UTF-8 becomes the
+3-byte replacement letter), so the answer stays under 1 MiB; the window
+read counts the same way. The read stops once the cluster sent more than
+32 MiB (`MAX_STREAM_BYTES`) and fails with `LogStreamTooLargeError`,
+which asks for a smaller `tail` or `since`.
+
+### Kubeconfig YAML is read with limits
+
+`parse_kubeconfig_yaml` and the `/wcp/login` `kube_config` string are read
+with `load_yaml_text` (`connectors/_shared/yaml_text.py`): text over 1 MiB
+and YAML anchors or aliases are refused, and every error, also a value
+YAML cannot convert such as `token: !!int ...`, names at most the line
+number. The parser's own message is never used, since it can quote a token.
+
 ### Init container logs in `k8s.logs` (#3686)
 
 `k8s.logs` passes `include_init_containers=True` to
@@ -1677,14 +1740,18 @@ need no raw kubectl:
   - When an excerpt is cut, the row also has `spec_omitted_keys` or
     `status_omitted_keys`: the top-level keys that are not whole in it.
     The key where the cut falls is in the list too.
-  - Pass `fields` (up to 20 paths that start at `spec` or `status`, for
-    example `spec.schedule` or `status.conditions`; a number picks a
-    list item) to `k8s.cr.list` or `k8s.cr.info`. The row then has
+  - Pass `fields` (up to 20 paths starting at `spec`, `status`, or a supported
+    top-level resource body field — `endpoints`, `ports`, `subsets`,
+    `addressType`, `rules`, `subjects`, `roleRef`, `webhooks` — for example
+    `spec.schedule`, `status.conditions`, `endpoints`, `ports`, or `subsets`
+    for `EndpointSlice` / `Endpoints` objects (#8243); a number picks a list
+    item) to `k8s.cr.list` or `k8s.cr.info`. The row then has
     `fields`, a map from each path to its value, never cut. A path that
     is not in the object is in `fields_missing`, so a missing field does
     not look like a null one. The values come from the redacted object:
-    a Secret's `data` is not readable this way, and HelmChart values
-    stay placeholders. The helpers are in
+    `metadata`, `kind`, and a Secret's `data` / `stringData` are never
+    readable this way, secret-named keys inside top-level blocks are
+    scrubbed, and HelmChart values stay placeholders. The helpers are in
     `ops_customresource_fields.py`.
 - **Built-in kinds** (#3840): the same two ops read any kind no
   dedicated op covers. A built-in group with a name (for example
@@ -1769,8 +1836,13 @@ How it behaves:
   sidecar, and only pods that run the same image as the Deployment (a pod
   of the previous rollout runs another tag and is skipped). When the pods
   run two builds of the same tag, `digest` stays null and `pod_digests`
-  lists both. When the pods cannot be read, `digest` is null and
-  `digest_error` says why.
+  lists both. When the pods cannot be read, or there are more than the
+  page cap, `digest` is null and `digest_error` says why.
+- A Deployment list or a cluster `HelmChart` list longer than the page
+  cap (10 pages of 200) is `unknown`, never `not present`: the object
+  not read may be the one. The same holds for the Helm release Secrets
+  when no row was read before the cap. A continue token sent twice stops
+  the read at once and counts as a cut list.
 - The `HelmChart` is looked up in the install namespace first. RKE2 can
   keep it in `kube-system` and install into another namespace through
   `spec.targetNamespace`; then the op lists the cluster's HelmCharts and
@@ -2010,6 +2082,19 @@ conditional on a versioned entry being present.
    ones pass through — writes the audit row, fires the broadcast event,
    and wraps the result in `OperationResult.status="ok"`.
 
+### Path check per API request (`_path_parts.py`)
+
+The client puts a value into the path with `/` encoded as `%2F`, but the API
+server decodes the path before it routes it. So a name like
+`node-a/proxy/configz` in a safe read (`k8s.cr.info`) would reach the node
+proxy, and a `.` or `..` name would drop a part of the path. The wrapper
+that `instrument_api_client()` puts on `RESTClientObject.request` first calls
+`check_path_parts(url)`: a path with an encoded `/`, or with a `.` / `..` part
+after one decode, raises `HiddenPathPartError` (a `ValueError`) and nothing is
+sent. A Kubernetes name never holds these, so no real call is refused. The
+check covers every typed call and `k8s.apply`; the `k8s.exec` websocket uses
+the name of the pod it found, not a caller value.
+
 ### Flight-recorder span per API request (`_wire_span.py`, #3841)
 
 When the flight recorder captures a dispatch, every Kubernetes API HTTP
@@ -2171,7 +2256,11 @@ The `k8s.ls` handler is a thin path parser:
 - `/<namespace>` -- one `list_namespaced_<kind>(namespace=...,
   limit=1)` call per kind in `K8S_NAMESPACED_KIND_LISTERS`; the count
   is derived from `len(items) + remaining_item_count` so the operator
-  pays one round-trip per probed kind, not one per row.
+  pays one round-trip per probed kind, not one per row. When the API
+  server sends a continue token but no `remaining_item_count`, the
+  count is not known: `count` is null with an `error`. A failed kind
+  names the error class (and an API error's own message), never the
+  text of another exception.
 - `/<namespace>/<kind>` -- forwards through
   `KubernetesConnector.execute()` to `k8s.<kind>.list`. The shim is the
   same dispatcher path direct callers use. The forwarder passes the

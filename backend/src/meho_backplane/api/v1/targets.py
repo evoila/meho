@@ -155,7 +155,7 @@ import hashlib
 import sys
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Final, NoReturn
+from typing import Any, Final, NoReturn, cast
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -172,13 +172,10 @@ from meho_backplane.api.v1._wait_for_approval import (
     dispatch_rest_write,
     runs_at_once,
 )
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
-from meho_backplane.auth.store_errors import (
-    log_store_error,
-    logs_without_store_text,
-    store_text_for_log,
-)
+from meho_backplane.auth.store_errors import log_store_error
 from meho_backplane.connectors._shared.credential_backend import (
     SecretReadFailure,
     split_credential_ref,
@@ -197,6 +194,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     DEFAULT_KV_MOUNT,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import (
@@ -225,8 +223,11 @@ from meho_backplane.operations._handler_resolve import (
     get_or_create_connector_instance,
 )
 from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS, compute_target_hash
+from meho_backplane.operations.live_read_gate import LiveReadDeniedError, ensure_live_read_allowed
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.background_login import same_stored_secret
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
+from meho_backplane.targets.field_rules import target_has_unsafe_names
 from meho_backplane.targets.high_risk import (
     drop_lowering_if_moved,
     high_risk_view,
@@ -492,7 +493,7 @@ def _canonicalise_and_validate_product(supplied: str) -> str:
     return supplied
 
 
-def _to_full(t: TargetORM) -> Target:
+def _to_full(t: TargetORM, *, hide_secret_ref: bool = False) -> Target:
     high_risk, high_risk_source = high_risk_view(t)
     return Target(
         id=t.id,
@@ -504,7 +505,7 @@ def _to_full(t: TargetORM) -> Target:
         host=t.host,
         port=t.port,
         fqdn=t.fqdn,
-        secret_ref=t.secret_ref,
+        secret_ref=None if hide_secret_ref else t.secret_ref,
         secret_ref_derived=is_derived_secret_ref(
             t.secret_ref, tenant_id=t.tenant_id, target_name=t.name
         ),
@@ -514,6 +515,7 @@ def _to_full(t: TargetORM) -> Target:
         tls_ca_pin=t.tls_ca_pin,
         tls_server_name=t.tls_server_name,
         secret_field_map=t.secret_field_map or {},
+        background_secret_ref=None if hide_secret_ref else t.background_secret_ref,
         extras=t.extras,
         notes=t.notes,
         fingerprint=t.fingerprint,
@@ -1405,9 +1407,70 @@ def _enforce_secret_ref_tenant_scope(
     )
 
 
+def _enforce_background_ref_scope(
+    background_ref: str, operator: Operator, target_name: str
+) -> None:
+    """Run the path checks of ``secret_ref`` on a sent ``background_secret_ref`` (#7447).
+
+    Raises the 422 of :func:`_enforce_secret_ref_tenant_scope` with ``field``
+    set to ``background_secret_ref`` and a message of its own.
+    """
+    try:
+        _enforce_secret_ref_tenant_scope(background_ref, operator, target_name)
+    except HTTPException as exc:
+        found = cast("dict[str, object]", exc.detail)
+        # Not ``expected_secret_ref``: that is the path of the main login.
+        shown = {k: found[k] for k in ("tenant_prefix", "project", "setting") if k in found}
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={
+                "kind": found["kind"],
+                "field": "background_secret_ref",
+                "background_secret_ref": background_ref,
+                **shown,
+                "message": (
+                    "background_secret_ref must be a plain path inside the credential "
+                    "store places this tenant may read, by the same rules as secret_ref. "
+                    "See docs/codebase/connectors-vault-tenant-scope.md."
+                ),
+            },
+        ) from exc
+
+
+def _enforce_separate_background_secret(background_ref: str | None, secret_ref: str | None) -> None:
+    """Reject two paths of one target that MEHO reads as the same stored secret (#7447).
+
+    The hourly refresh would then read the main login without a person's token.
+    """
+    if same_stored_secret(background_ref, secret_ref):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "kind": "background_secret_ref_same_as_secret_ref",
+                "field": "background_secret_ref",
+                "message": (
+                    "background_secret_ref must not be the same stored secret as "
+                    "secret_ref. Store a separate read-only login for the hourly "
+                    "topology refresh and use its path."
+                ),
+            },
+        )
+
+
+#: Minimum batch size when scanning targets for ``?unsafe_names=true``.
+_UNSAFE_NAMES_SCAN_BATCH_SIZE: Final[int] = 200
+
+
 @router.get("", response_model=TargetListResponse)
 async def list_targets(
     product: str | None = Query(default=None),
+    unsafe_names: bool = Query(
+        default=False,
+        description=(
+            "When true, return only targets whose name, aliases, or secret_ref "
+            "contain characters outside the safe set."
+        ),
+    ),
     limit: int = Query(default=100, ge=1, le=500),
     cursor: str | None = Query(default=None),
     operator: Operator = _require_operator,
@@ -1435,25 +1498,50 @@ async def list_targets(
     exhausted the matching set (so callers see "no more pages" without
     inspecting list length).
     """
-    stmt = select(TargetORM).where(
+    base_stmt = select(TargetORM).where(
         TargetORM.tenant_id == operator.tenant_id,
         TargetORM.deleted_at.is_(None),
     )
     if product is not None:
-        stmt = stmt.where(TargetORM.product == product)
-    if cursor is not None:
-        stmt = stmt.where(TargetORM.name > cursor)
-    # G0.16-T6 review-iter-1 M1 (#1312). Over-fetch ``limit + 1`` so the
-    # presence of an extra row directly proves there's another page,
-    # rather than inferring from ``len(rows) >= limit`` (which produces
-    # a false-positive non-null ``next_cursor`` on the terminal page
-    # when the matching set size is an exact multiple of ``limit``).
-    stmt = stmt.order_by(TargetORM.name).limit(limit + 1)
-    result = await session.execute(stmt)
-    fetched = list(result.scalars().all())
+        base_stmt = base_stmt.where(TargetORM.product == product)
+    hide_secret_ref = is_agent_caller(operator)
+    if unsafe_names:
+        matched: list[TargetORM] = []
+        scan_cursor = cursor
+        batch_size = max(limit + 1, _UNSAFE_NAMES_SCAN_BATCH_SIZE)
+        while len(matched) <= limit:
+            batch_stmt = base_stmt
+            if scan_cursor is not None:
+                batch_stmt = batch_stmt.where(TargetORM.name > scan_cursor)
+            batch_stmt = batch_stmt.order_by(TargetORM.name).limit(batch_size)
+            batch = list((await session.execute(batch_stmt)).scalars().all())
+            if not batch:
+                break
+            for row in batch:
+                checked_ref = None if hide_secret_ref else row.secret_ref
+                if target_has_unsafe_names(row.name, row.aliases, checked_ref):
+                    matched.append(row)
+                    if len(matched) > limit:
+                        break
+            if len(batch) < batch_size:
+                break
+            scan_cursor = batch[-1].name
+        fetched = matched
+    else:
+        stmt = base_stmt
+        if cursor is not None:
+            stmt = stmt.where(TargetORM.name > cursor)
+        # G0.16-T6 review-iter-1 M1 (#1312). Over-fetch ``limit + 1`` so the
+        # presence of an extra row directly proves there's another page,
+        # rather than inferring from ``len(rows) >= limit`` (which produces
+        # a false-positive non-null ``next_cursor`` on the terminal page
+        # when the matching set size is an exact multiple of ``limit``).
+        stmt = stmt.order_by(TargetORM.name).limit(limit + 1)
+        result = await session.execute(stmt)
+        fetched = list(result.scalars().all())
     has_more = len(fetched) > limit
     rows = fetched[:limit]
-    summaries = [project_target_to_summary(t) for t in rows]
+    summaries = [project_target_to_summary(t, hide_secret_ref=hide_secret_ref) for t in rows]
     next_cursor = rows[-1].name if has_more else None
     return TargetListResponse(items=summaries, next_cursor=next_cursor)
 
@@ -1490,10 +1578,19 @@ async def discover_targets(
     literal ``/discover`` segment is matched as this route rather than
     captured as a target name by the parametrised describe route
     (FastAPI resolves routes in declaration order).
+
+    Before any connector runs, an agent needs a grant that lets it run
+    ``targets.discover`` at once (on the seed target when one is given);
+    else it gets 403 ``agent_no_grant`` or ``agent_grant_denied``. In a
+    hosted agent run, the run's agent needs that grant. A revoked agent
+    login gets 403 ``policy_denied``. A service login with a read scope
+    gets 403 ``read_scope_denied`` when the scope does not cover the seed
+    target, or, with no seed, when the scope has no "no target" entry.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DISCOVER_OP_ID,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
 
     seed: TargetORM | None = None
@@ -1501,6 +1598,16 @@ async def discover_targets(
         # resolve_target raises HTTPException(404/409) directly and
         # binds target_id into contextvars for the audit row.
         seed = await resolve_target(session, operator.tenant_id, seed_target)
+    # The connectors below call the vendor system: check the caller's agent
+    # grants or service read scope first.
+    try:
+        await ensure_live_read_allowed(operator, op_id=_DISCOVER_OP_ID, target=seed)
+    except LiveReadDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": exc.code, "message": exc.reason},
+        ) from exc
+    if seed is not None:
         # A connector may log in to the seed below. When a person changed the
         # seed since this process last saw it, drop the logins kept for its
         # old values first, the same as a dispatch does.
@@ -1538,7 +1645,6 @@ async def discover_targets(
                 connector=label,
                 tenant_id=str(operator.tenant_id),
                 error_class=type(exc).__name__,
-                error=store_text_for_log(exc),
             )
             # No cap here: the reason is the connector's whole message.
             reason = connector_failure_text(exc, op_id=_DISCOVER_OP_ID, cap=sys.maxsize)
@@ -1573,7 +1679,7 @@ async def describe_target(
     when nothing matches.
     """
     t = await resolve_route_target(session, operator.tenant_id, name)
-    return _to_full(t)
+    return _to_full(t, hide_secret_ref=is_agent_caller(operator))
 
 
 class FingerprintFailed(HTTPException):
@@ -1613,9 +1719,8 @@ def _raise_fingerprint_failed(
     dispatcher's ``connector_error`` envelope). The log line has the class
     of the exception and a fixed reason, never the exception's text or its
     stacktrace: a connector's error text can hold a credential. A secret
-    store error is logged once more as ``vault_request_failed``. During a
-    probe that line holds no text of the store's error: its ``store_text``
-    field is empty.
+    store error is logged once more as ``vault_request_failed``, with no
+    text of the store's error.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
     if isinstance(exc, CaughtSecretReadError):
@@ -1633,30 +1738,34 @@ def _raise_fingerprint_failed(
 
 
 def _raise_target_secret_error(
-    exc: TargetSecretNotFoundError | TargetSecretForbiddenError, *, operator: Operator
+    exc: TargetSecretNotFoundError | TargetSecretForbiddenError | TargetSecretUnconfiguredError,
+    *,
+    operator: Operator,
 ) -> NoReturn:
     """Turn a target secret MEHO cannot read into a 422 with a clear error code.
 
-    ``detail.error`` is ``target_secret_not_found`` (Vault has no secret at
-    the ref) or ``connector_vault_forbidden`` (Vault refused the read). The
-    detail is the answer a call gets (:func:`target_secret_error_detail`):
-    the target, the ref, whether MEHO built the ref from the target name,
-    and the fix. It has no Vault text and no Vault address.
+    ``detail.error`` is ``target_no_login`` (the target has no ``secret_ref``),
+    ``target_secret_not_found`` (Vault has no secret at the ref), or
+    ``connector_vault_forbidden`` (Vault refused the read). The detail is the
+    answer a call gets (:func:`target_secret_error_detail`): the target, the
+    ref (when set), whether MEHO built the ref from the target name, and the
+    fix. It has no Vault text and no Vault address.
     """
-    detail = target_secret_error_detail(exc, tenant_id=operator.tenant_id)
+    detail = target_secret_error_detail(
+        exc, tenant_id=operator.tenant_id, hide_secret_ref=is_agent_caller(operator)
+    )
     _log.warning(
         "target_probe_secret_unreadable",
         target_name=exc.target_name,
         tenant_id=str(operator.tenant_id),
         operator_sub=operator.sub,
         error_code=detail["error"],
-        secret_ref=exc.secret_ref,
+        secret_ref=exc.secret_ref or None,
     )
     raise HTTPException(status_code=422, detail=detail) from exc
 
 
 @router.post("/{name}/probe", response_model=FingerprintResult)
-@logs_without_store_text  # the whole probe: no log line holds store text
 async def probe_target(
     name: str,
     operator: Operator = _require_operator,
@@ -1688,13 +1797,15 @@ async def probe_target(
       500 for an error of the target, only when the switch
       ``TARGETS_PROBE_REASON`` is on; the result is then stored. With the
       switch off no answer holds ``reason`` or ``refusal``.
-    * **422** when MEHO cannot read the target's secret.
-      ``detail.error`` is ``target_secret_not_found`` when Vault has no
-      secret at the target's ``secret_ref``, and
-      ``connector_vault_forbidden`` when Vault refuses the read. The
-      detail names the target and the ref, says whether MEHO built the
-      ref from the target name (``secret_ref_derived``), and gives the
-      fix in ``message``. It has no Vault text and no Vault address.
+    * **422** when MEHO cannot read the target's secret or the target has
+      no login configured. ``detail.error`` is ``target_no_login`` when the
+      target has no ``secret_ref`` (MEHO did not call the secret store),
+      ``target_secret_not_found`` when Vault has no secret at the target's
+      ``secret_ref``, and ``connector_vault_forbidden`` when Vault refuses
+      the read. The detail names the target and the ref (when set), says
+      whether MEHO built the ref from the target name
+      (``secret_ref_derived``), and gives the fix in ``message``. It has no
+      Vault text and no Vault address.
 
     No error branch writes to the DB row, so a 4xx or 5xx answer
     keeps the stored result. The path value is a name,
@@ -1730,7 +1841,11 @@ async def probe_target(
         fp = await probe_and_store_fingerprint(
             session, t, operator=operator, asked_as=name, store_target_errors=switch_on
         )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as secret_exc:
         _raise_target_secret_error(secret_exc, operator=operator)
     if switch_on:
         return fp
@@ -1815,6 +1930,10 @@ async def probe_and_store_fingerprint(
                 failed_reads=failed_reads,
                 check_first=lambda: check_secret_field_map_sources(t, operator),
             )
+        except TargetSecretUnconfiguredError:
+            if not any(f.fault == "store_error" for f in failed_reads):
+                raise
+            answer = CaughtSecretReadError(failed_reads[-1])
         except Exception as exc:
             # A failed read at the store: the answer is built from its record.
             answer = secret_read_answer(exc, failed_reads)
@@ -1825,10 +1944,15 @@ async def probe_and_store_fingerprint(
     except HTTPException:
         await _raise_if_not_seen(session, t, operator, asked_as)
         raise
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as exc:
         await _raise_if_not_seen(session, t, operator, asked_as)
         # Logged here once, inside the probe's log guard, so the line has no store text.
-        log_store_error(exc, op_id="targets.probe")
+        if not isinstance(exc, TargetSecretUnconfiguredError):
+            log_store_error(exc, op_id="targets.probe")
         raise
     except Exception as exc:
         await _raise_if_not_seen(session, t, operator, asked_as)
@@ -1861,6 +1985,19 @@ def _resolve_create_secret_ref(body: TargetCreate, operator: Operator) -> str | 
     if body.secret_ref is not None:
         _enforce_secret_ref_tenant_scope(body.secret_ref, operator, body.name)
     return body.secret_ref
+
+
+def _resolve_create_secret_refs(body: TargetCreate, operator: Operator) -> str | None:
+    """Check both credential paths of a new target; return its ``secret_ref``.
+
+    The background path is checked against the ``secret_ref`` MEHO stores,
+    also when MEHO derives that path from the name.
+    """
+    secret_ref = _resolve_create_secret_ref(body, operator)
+    if body.background_secret_ref is not None:
+        _enforce_background_ref_scope(body.background_secret_ref, operator, body.name)
+        _enforce_separate_background_secret(body.background_secret_ref, secret_ref)
+    return secret_ref
 
 
 def _validate_create_body_fields(body: TargetCreate, operator: Operator) -> str:
@@ -1942,7 +2079,7 @@ async def create_target(
     # #1723 / #2872: an omitted ``secret_ref`` derives the per-tenant
     # default; an explicit ``{"secret_ref": null}`` persists verbatim. See
     # :func:`_resolve_create_secret_ref`.
-    create_fields["secret_ref"] = _resolve_create_secret_ref(body, operator)
+    create_fields["secret_ref"] = _resolve_create_secret_refs(body, operator)
     # #3711: an empty map is stored as NULL ("no map").
     create_fields["secret_field_map"] = body.secret_field_map or None
     t = TargetORM(
@@ -2004,6 +2141,7 @@ _CONNECTION_FIELDS = frozenset(
         "fqdn",
         "secret_ref",
         "secret_field_map",
+        "background_secret_ref",
         "auth_model",
         "verify_tls",
         "tls_ca_pin",
@@ -2092,7 +2230,7 @@ def _validate_update_body_fields(
 
     Extracted from :func:`update_target` so the handler stays within the
     function-size budget while the validation phase reads as one unit.
-    Five checks, all raising *before* the row is mutated:
+    The checks all raise *before* the row is mutated:
 
     * **product** — G0.14-T4 (#1145) / G0.18-T2 (#1355). Reject
       ``{"product": null}`` and validate a changed product against the
@@ -2108,6 +2246,10 @@ def _validate_update_body_fields(
       for an explicit non-null ``secret_ref``; an explicit null (clear)
       and an absent field pass through. See
       :func:`_enforce_secret_ref_tenant_scope`.
+    * **background_secret_ref** — #7447. The same path checks when it is
+      sent. When either of the two is sent, they must not be the same
+      stored secret after the change. See
+      :func:`_enforce_separate_background_secret`.
     * **secret_field_map** — #3711. The sent entries are merged into the
       stored map (``null`` entry removes, ``null`` map clears) and
       ``updates`` is rewritten to the merged result; a merged map above
@@ -2139,6 +2281,13 @@ def _validate_update_body_fields(
     _validate_preferred_impl_id(updates.get("preferred_impl_id"), effective_product)
     if updates.get("secret_ref") is not None:
         _enforce_secret_ref_tenant_scope(updates["secret_ref"], operator, t.name)
+    if updates.get("background_secret_ref") is not None:
+        _enforce_background_ref_scope(updates["background_secret_ref"], operator, t.name)
+    if "secret_ref" in updates or "background_secret_ref" in updates:
+        _enforce_separate_background_secret(
+            updates.get("background_secret_ref", t.background_secret_ref),
+            updates.get("secret_ref", t.secret_ref),
+        )
     if "extras" in updates:
         enforce_vault_login_extras_platform_admin(
             operator, before=t.extras, after=updates["extras"], target_name=t.name
@@ -2282,7 +2431,7 @@ async def apply_target_update(
         )
     await mark_after_write(session, t)
     await _drop_kept_logins_on_connection_change(session, t, updates)
-    return _to_full(t)
+    return _to_full(t, hide_secret_ref=is_agent_caller(operator))
 
 
 async def delete_target(
@@ -2330,6 +2479,7 @@ async def delete_target(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DELETE_OP_ID,
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     t = await resolve_route_target(session, operator.tenant_id, name)
     await soft_delete_target(session, t, operator=operator, force=force)
@@ -2466,7 +2616,7 @@ async def create_target_route(
     if runs_at_once(operator):
         return await create_target(body=body, operator=operator, session=session)
     _validate_create_body_fields(body, operator)
-    _resolve_create_secret_ref(body, operator)
+    _resolve_create_secret_refs(body, operator)
     await _raise_if_name_taken(session, operator.tenant_id, body.name)
     return await _dispatch_targets_write(
         operator, "targets.register", body.model_dump(mode="json", exclude_unset=True)

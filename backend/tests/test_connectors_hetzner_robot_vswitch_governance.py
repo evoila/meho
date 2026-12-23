@@ -13,9 +13,10 @@ dispatch and approval code against a respx-mocked Robot and prove:
   lowered the approval flag by hand in between;
 * curation switches on only the two membership ops (with their agent
   guidance); the rename and cancel ops stay off;
-* a human waits; the requester cannot approve; an agent without
-  permission is refused; a service login waits; a standing grant for either membership op
-  is refused;
+* a human waits; the requester may approve when the approve rule allows it;
+  an agent waits when a grant of its own tenant covers the op, and is refused
+  without one; a service login waits; a standing grant for either membership
+  op is refused;
 * a parked change approved and resumed twice sends exactly one request to
   Robot, and the second resume returns ``already_resumed``;
 * ``preview_operation`` says the change needs approval and shows the
@@ -27,7 +28,7 @@ dispatch and approval code against a respx-mocked Robot and prove:
 from __future__ import annotations
 
 from collections.abc import Iterator
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 import respx
@@ -61,6 +62,7 @@ from meho_backplane.operations.service_grants import (
 )
 from meho_backplane.settings import get_settings
 
+from ._agent_grants import give_read_everything
 from ._robot_vswitch_fixtures import (
     ADD_OP,
     BASE_URL,
@@ -258,6 +260,40 @@ async def test_agent_without_permission_is_refused() -> None:
     assert await _approval_count() == 0
 
 
+async def test_agent_with_a_grant_waits_for_approval() -> None:
+    target = await _setup(ADD_OP)
+    await give_read_everything(TENANT, "robot-agent")
+    await _park(target, make_operator("robot-agent", principal_kind=PrincipalKind.AGENT))
+    assert await _approval_count() == 1
+
+
+async def test_agent_grant_of_another_tenant_does_not_count() -> None:
+    target = await _setup(ADD_OP)
+    await give_read_everything(uuid4(), "robot-agent")
+    result = await dispatch(
+        operator=make_operator("robot-agent", principal_kind=PrincipalKind.AGENT),
+        connector_id=ROBOT_CONNECTOR_ID,
+        op_id=ADD_OP,
+        target=target,
+        params=membership_params(321),
+    )
+    assert result.status == "denied", result
+    assert result.extras["error_code"] == "agent_no_grant", result
+    assert await _approval_count() == 0
+
+
+async def test_the_person_who_asked_may_approve() -> None:
+    target = await _setup(ADD_OP)
+    requester = make_operator("robot-requester")
+    request_id = await _park(target, requester)
+    async with get_sessionmaker()() as session:
+        await approve_request(session, request_id, operator=requester, params=None)
+        await session.commit()
+        row = await session.get(ApprovalRequest, request_id)
+    assert row is not None
+    assert row.status == "approved"
+
+
 async def test_service_login_waits_for_approval() -> None:
     target = await _setup(ADD_OP)
     await _park(target, make_operator("robot-service", principal_kind=PrincipalKind.SERVICE))
@@ -271,7 +307,6 @@ async def test_standing_grant_for_a_membership_op_is_refused(op_id: str) -> None
         principal_sub="robot-service",
         op_id=op_id,
         connector_id=ROBOT_CONNECTOR_ID,
-        target_id=None,
         reason="unattended vSwitch changes",
         expires_at=None,
     )

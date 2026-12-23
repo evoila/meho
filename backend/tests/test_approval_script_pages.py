@@ -225,7 +225,7 @@ async def test_a_script_over_the_limit_is_refused_with_plain_words_before_it_wai
     assert "invalid_params" in dumped["error"]
     text = repr(dumped["extras"])
     assert "The script is 1,048,577 bytes." in text
-    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for linux.script.run." in text
+    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for a script." in text
     assert "copy a large file to the host first" in text
     assert await _count_requests() == 0
 
@@ -240,7 +240,7 @@ async def test_an_ascii_script_over_the_limit_is_refused_with_plain_words_before
     assert "invalid_params" in dumped["error"]
     text = repr(dumped["extras"])
     assert "The script is 1,048,577 bytes." in text
-    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for linux.script.run." in text
+    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for a script." in text
     assert "at most this many characters" not in text
     assert await _count_requests() == 0
 
@@ -286,12 +286,9 @@ def test_a_check_problem_replaces_only_the_length_error_on_its_own_field() -> No
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -429,6 +426,22 @@ def test_rest_page_read_is_not_open_to_a_person_who_may_not_read_the_request(
     )
     assert other_tenant.status_code == 404, other_tenant.text
     assert "echo hi" not in denied.text + other_tenant.text
+
+
+def test_rest_reads_the_script_of_a_root_run_in_its_own_tenant_only(client: TestClient) -> None:
+    # #3551 -- the root run is its own operation; the approver reads its script too.
+    request_id = _seed("echo root\n", op_id="linux.script.run_as_root")
+    page = _get(client, f"/api/v1/approvals/{request_id}/script", role=TenantRole.OPERATOR)
+    assert page.status_code == 200, page.text
+    assert page.json()["script"] == "echo root\n"
+    other_tenant = _get(
+        client, f"/api/v1/approvals/{request_id}/script", role=TenantRole.OPERATOR, tenant=_TENANT_B
+    )
+    assert other_tenant.status_code == 404, other_tenant.text
+    assert "echo root" not in other_tenant.text
+    near_miss = _seed("echo hi\n", op_id="linux.script.run_as")
+    none = _get(client, f"/api/v1/approvals/{near_miss}/script", role=TenantRole.OPERATOR)
+    assert none.status_code == 404, none.text
 
 
 def test_rest_page_that_does_not_exist_and_a_request_with_no_script_are_404(

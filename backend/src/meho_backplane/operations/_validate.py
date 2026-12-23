@@ -40,7 +40,7 @@ from referencing.exceptions import Unresolvable
 from sqlalchemy import select
 
 from meho_backplane.auth.delegation import resolve_actor_sub
-from meho_backplane.auth.operator import Operator, PrincipalKind, is_human_principal
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
@@ -78,6 +78,7 @@ __all__ = [
     "compute_params_hash",
     "compute_value_fingerprint",
     "derive_install_key",
+    "derive_server_key",
     "gate_decision",
     "ingested_schema_for_validation",
     "params_check_errors",
@@ -177,7 +178,7 @@ def _params_hash_key() -> bytes:
     Without ``PARAMS_HASH_KEY`` the key comes from ``DATABASE_URL`` instead
     (:func:`_database_url_key`), and it changes when ``DATABASE_URL`` changes.
     """
-    own_key = get_settings().params_hash_key
+    own_key = get_settings().params_hash_key.get_secret_value()
     if own_key:
         return _derive_key(own_key)
     return _database_url_key()
@@ -200,10 +201,21 @@ def derive_install_key(label: bytes) -> bytes:
     ``DATABASE_URL``. Without ``PARAMS_HASH_KEY`` it raises
     :class:`InstallKeyMissingError`.
     """
-    own_key = get_settings().params_hash_key
+    own_key = get_settings().params_hash_key.get_secret_value()
     if not own_key:
         raise InstallKeyMissingError
     return hmac.new(_derive_key(own_key), label, hashlib.sha256).digest()
+
+
+def derive_server_key(label: bytes) -> bytes:
+    """Return a server key for one purpose, named by *label*.
+
+    Like :func:`derive_install_key`, but it never raises: without
+    ``PARAMS_HASH_KEY`` it uses the key made from ``DATABASE_URL``, as the
+    params hashes do. The MCP session ids use it
+    (:mod:`meho_backplane.mcp.session_binding`).
+    """
+    return hmac.new(_params_hash_key(), label, hashlib.sha256).digest()
 
 
 def warn_if_params_hash_key_missing(params_hash_key: str) -> bool:
@@ -354,7 +366,7 @@ def params_hash_candidates(params: dict[str, Any]) -> tuple[str, ...]:
     as with the first one alone.
     """
     candidates = [compute_params_hash(params)]
-    if get_settings().params_hash_key:
+    if get_settings().params_hash_key.get_secret_value():
         older = hmac.new(_database_url_key(), _canonical_params(params), hashlib.sha256)
         candidates.append(older.hexdigest())
     candidates.append(_unkeyed_params_hash(params))
@@ -376,8 +388,6 @@ def params_hash_matches(params: dict[str, Any], stored: str) -> bool:
 def validate_params(
     parameter_schema: dict[str, Any],
     params: dict[str, Any],
-    *,
-    stored: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate *params* against *parameter_schema* via JSON Schema 2020-12.
 
@@ -391,9 +401,9 @@ def validate_params(
     here; :func:`~meho_backplane.operations._errors.result_invalid_params`
     caps what reaches the envelope.
 
-    With *stored* (the entries are stored, as for a call that runs after an
-    approval), each map key the caller sent is named by its place
-    (``<key 2>``), except a top-level name the schema declares.
+    A key keeps its name only where the schema declares that name at that
+    spot. Every other key is the fixed mark ``<key>``, in every answer: also
+    the answer to a new call can be stored (an async run stores it whole).
 
     One rule comes first, also for an operation without a schema: a text or
     a key name with a NUL character is refused, because the database cannot
@@ -414,9 +424,7 @@ def validate_params(
             lazily — jsonschema resolves refs while validating — which
             is why the ``iter_errors`` loop sits inside the guard.
     """
-    declared = parameter_schema.get("properties") if parameter_schema else None
-    fields = frozenset(declared) if isinstance(declared, dict) else frozenset()
-    unstorable = nul_character_errors(params, stored=stored, fields=fields)
+    unstorable = nul_character_errors(params, parameter_schema)
     if unstorable:
         return unstorable
     if not parameter_schema:
@@ -424,13 +432,9 @@ def validate_params(
     out: list[dict[str, Any]] = []
     try:
         validator = Draft202012Validator(parameter_schema)
-        if stored:
-            out.extend(
-                describe_violation(err, sent=params, fields=fields)
-                for err in validator.iter_errors(params)
-            )
-        else:
-            out.extend(describe_violation(err) for err in validator.iter_errors(params))
+        out.extend(
+            describe_violation(err, parameter_schema) for err in validator.iter_errors(params)
+        )
     except Unresolvable as exc:
         pointer = str(exc.ref)
         missing_ref = f"#{pointer}" if pointer.startswith("/") else pointer
@@ -626,7 +630,7 @@ async def _grant_or_run_approval(
             grant_id=str(grant_id),
         )
     if grant_id is not None:
-        return "standing_grant", f"auto-granted by standing grant {grant_id}"
+        return "standing_grant", f"standing grant {grant_id} covers this call"
 
     # #4126: a person approved the operation list of this run once.
     run_approval_id = await consult_and_record_run_approval(
@@ -640,7 +644,7 @@ async def _grant_or_run_approval(
         record=not decide_only,
     )
     if run_approval_id is not None:
-        return "run_approval", f"auto-approved by run approval {run_approval_id}"
+        return "run_approval", f"run approval {run_approval_id} covers this call"
     return None
 
 
@@ -661,16 +665,13 @@ def waits_only_for_token_call(operator: Operator, descriptor: EndpointDescriptor
     )
 
 
-#: Why a call to an operation set to always wait for approval waits. It
-#: names no approver: who may approve is the approve rule's answer.
-REQUIRES_APPROVAL_REASON = "the operation is set to always wait for approval"
-
-
 async def _service_read_scope_denial(*, operator: Operator, target: Any) -> str | None:
     """The #4992 read-scope refusal for a service principal, or ``None``.
 
-    Runs only for a call that would otherwise run at once. A person can
-    limit a service principal's reads to named targets; a call on a
+    Runs for a call that would otherwise run at once, also for a read that
+    a standing grant or a run approval covers
+    (:func:`~meho_backplane.operations.decide_call._read_scope_refusal`).
+    A person can limit a service principal's reads to named targets; a call on a
     target outside that list (or without a target, when the scope has no
     "no target" entry) is denied. A principal without a scope is not
     limited. Reads one row, writes nothing.
@@ -680,7 +681,7 @@ async def _service_read_scope_denial(*, operator: Operator, target: Any) -> str 
     return await read_scope_denial(operator=operator, target=target)
 
 
-def _reader_change_denial(
+async def _reader_change_denial(
     operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
 ) -> str | None:
     """Why a caller with the Reader role may not ask for this call, or ``None``.
@@ -692,9 +693,9 @@ def _reader_change_denial(
     asked for the run
     (:func:`~meho_backplane.operations.role_floors.requester_change_denial`).
     """
-    denial = reader_change_denial(operator, descriptor, params) or requester_change_denial(
-        descriptor, params
-    )
+    denial = await reader_change_denial(
+        operator, descriptor, params
+    ) or await requester_change_denial(descriptor, params)
     if denial is not None:
         _log.info(
             "policy_gate_reader_change_denied",
@@ -846,7 +847,7 @@ async def gate_decision(facts: CallFacts) -> CallDecision:
         if is_step_row(descriptor)
         else descriptor
     )
-    reader_denial = _reader_change_denial(operator, asked, params)
+    reader_denial = await _reader_change_denial(operator, asked, params)
     if reader_denial is not None:
         return _refused_before_model("reader_change", reader_denial)
     requester_denial = _requester_denial(operator, descriptor, params)
@@ -946,14 +947,15 @@ async def _revoked_agent_denial(operator: Operator) -> str | None:
 
     Read from the agent's row (``DELETE /api/v1/agent-principals/{name}/revoke``),
     so a token that has not ended yet is refused too. Both logins are
-    checked: the caller, when it is an agent login, and the acting agent of
-    a hosted agent run (:func:`resolve_actor_sub`). A login with no row is
-    left to the other checks.
+    checked: the caller, when it is a machine login (an agent or a service
+    account token), and the acting agent of a hosted agent run
+    (:func:`resolve_actor_sub`). A login with no row is left to the other
+    checks.
     """
     from meho_backplane.db.models import AgentPrincipal
 
     client_ids = []
-    if operator.principal_kind is PrincipalKind.AGENT and operator.client_id:
+    if not is_human_principal(operator) and operator.client_id:
         client_ids.append(operator.client_id)
     actor_sub = resolve_actor_sub()
     if actor_sub is not None:
@@ -1001,7 +1003,9 @@ async def _profile_denial(
     # Imported here: the ``mcp`` package imports this module.
     from meho_backplane.mcp.profiles import profile_denial, profile_target_denial
 
-    mutating = asks_for_change(descriptor, params) or _is_mutating(descriptor)
+    mutating = await asks_for_change(operator.tenant_id, descriptor, params) or _is_mutating(
+        descriptor
+    )
     denial = profile_denial(operator.mcp_tool_profile, connector_id, mutating=mutating)
     if denial is not None:
         return denial

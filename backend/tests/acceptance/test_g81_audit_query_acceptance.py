@@ -616,6 +616,7 @@ async def test_scenario_3_audit_row_payload_is_aggregate_only(
         "op_id",
         "op_class",
         "row_count",
+        "client",
         "broadcast_detail_origin",
         "broadcast_detail_effective",
     }, f"audit row payload leaked extra keys: {sorted(payload.keys())}"
@@ -807,10 +808,28 @@ async def _mcp_call(
     envelope: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "id": request_id}
     if params is not None:
         envelope["params"] = params
+    headers = {**_bearer(token), "Accept": "application/json, text/event-stream"}
+    if method != "initialize":
+        init = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "method": "initialize",
+                "id": 0,
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "acceptance-test", "version": "0"},
+                },
+            },
+            headers=headers,
+        )
+        assert init.status_code == 200, f"MCP initialize → {init.status_code}: {init.text}"
+        headers["Mcp-Session-Id"] = init.headers["mcp-session-id"]
     resp = await client.post(
         "/mcp",
         json=envelope,
-        headers={**_bearer(token), "Accept": "application/json, text/event-stream"},
+        headers=headers,
     )
     assert resp.status_code == 200, f"MCP {method} → {resp.status_code}: {resp.text}"
     decoded: dict[str, Any] = resp.json()
@@ -825,12 +844,10 @@ async def test_scenario_6_mcp_tools_list_contains_query_audit_only(
 ) -> None:
     """Issue body scenario 6 (tools/list): query_audit advertised; no per-shape shortcuts."""
     # The MCP audience-binding middleware reads the canonical resource
-    # URI from BACKPLANE_URL (preferred) or MCP_RESOURCE_URI; without
-    # either, every /mcp request 401s with audience_not_configured.
-    # Pin both to the in-tree fixture's value
+    # URI from BACKPLANE_URL; without it, every /mcp request 401s with
+    # audience_not_configured. Pin it to the in-tree fixture's value
     # (matches tests/integration/test_mcp_inspector.py).
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", MCP_RESOURCE_URI)
     get_settings.cache_clear()
     app = _build_audit_acceptance_app()
     key = make_rsa_keypair("kid-A")
@@ -861,7 +878,6 @@ async def test_scenario_6_mcp_query_audit_call_returns_expected_shape(
 ) -> None:
     """Issue body scenario 6 (tools/call): query_audit returns rows + next_cursor."""
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", MCP_RESOURCE_URI)
     get_settings.cache_clear()
     async with await _session_for_url(async_pg_url) as session:
         target_a = await seed_target(

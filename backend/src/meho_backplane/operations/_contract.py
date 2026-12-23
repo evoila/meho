@@ -24,9 +24,8 @@ op_id)`` and builds an :class:`OperationContract`:
   it, so the payload leaves both out.
 * ``recovery`` -- what a good retry looks like.
 * ``guidance`` -- the op's written advice from ``llm_instructions``,
-  size-limited (:mod:`~meho_backplane.operations._contract_guidance`).
-  Only when the ``OPERATION_CONTRACT_GUIDANCE`` switch is on and the op
-  has some; otherwise the key is left out of the payload (#4757).
+  size-limited (:mod:`~meho_backplane.operations._contract_guidance`),
+  when the op has some; otherwise the key is left out of the payload (#4757).
 
 The lookup is deterministic: no ranking, no embedding. It uses the same
 visible-scope rule the dispatcher uses
@@ -61,7 +60,6 @@ from meho_backplane.operations.op_policy import (
     CLASSIFICATION_FIELDS,
     apply_effective_policy,
 )
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import VENDOR_TEXT_RULE
 
 __all__ = [
@@ -122,9 +120,9 @@ class UnknownOperationError(ValueError):
 class OperationContract(BaseModel):
     """Everything a caller needs to form one valid ``call_operation``.
 
-    ``description`` is the original text, or the admin's
-    ``custom_description`` while the ``AGENT_READS_CUSTOM_DESCRIPTION``
-    switch is on (:func:`~meho_backplane.operations._search.agent_description`).
+    ``description`` is the admin's ``custom_description`` when set and not
+    empty, else the original text
+    (:func:`~meho_backplane.operations._search.agent_description`).
 
     ``category`` and ``labels`` are the operation's classification for the
     caller's tenant, the same values as on a search hit. They are left out
@@ -354,9 +352,5 @@ async def build_operation_contract(
             target_required=target_required,
             safety_level=descriptor.safety_level,
         ),
-        guidance=(
-            bounded_guidance(llm_instructions)
-            if get_settings().operation_contract_guidance
-            else None
-        ),
+        guidance=bounded_guidance(llm_instructions),
     )

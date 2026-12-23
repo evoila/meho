@@ -88,12 +88,9 @@ _PRODUCT = "discoverp"
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -423,3 +420,8 @@ def test_discover_shows_no_store_text_of_a_failed_store_read(client: TestClient)
     assert "InternalServerError: The secret store returned an error." in resp.text
     assert [e["event"] for e in logs].count("vault_request_failed") == 1
     assert "vault.test" not in str(logs)
+    # The log has the class of the error, never its text.
+    assert "marker-store-words" not in str(logs)
+    (failed,) = [e for e in logs if e["event"] == "targets_discover_connector_failed"]
+    assert failed["error_class"] == "InternalServerError"
+    assert "error" not in failed

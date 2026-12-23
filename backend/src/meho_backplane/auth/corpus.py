@@ -86,6 +86,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import zlib
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -116,6 +117,8 @@ from meho_backplane.targets.ssrf_guard import (
 
 __all__ = [
     "CORPUS_ALLOWED_HOSTS_ENV",
+    "CORPUS_ANSWER_CALL_TIMEOUT_SECONDS",
+    "CORPUS_CALL_TIMEOUT_SECONDS",
     "READ_CALLER_HEADER",
     "CorpusAnswerError",
     "CorpusChunk",
@@ -150,6 +153,16 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+#: Limit for one search, read or status call to the docs add-on. A slow
+#: add-on gives :class:`CorpusUnavailable`.
+CORPUS_CALL_TIMEOUT_SECONDS: Final[float] = 10.0
+
+#: Limit for one answer call to the docs add-on. An answer runs a search and
+#: one or more model calls, so it takes longer than a search. Keep it below
+#: the read timeout of any proxy in front of the add-on, so that MEHO gives
+#: up first and answers with its own 503.
+CORPUS_ANSWER_CALL_TIMEOUT_SECONDS: Final[float] = 60.0
 
 
 class CorpusUnavailable(RuntimeError):  # noqa: N818 -- "Unavailable" reads better than "Error" in the 503 detail
@@ -357,6 +370,112 @@ def _corpus_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=build_pinned_async_transport(_pin_corpus_addresses),
         timeout=timeout,
+        # _read_capped decodes gzip itself and refuses any other encoding.
+        headers={"Accept-Encoding": "gzip"},
+    )
+
+
+#: Most bytes MEHO reads from one corpus answer: on the wire, and again
+#: after decoding. A search, answer or read answer is a few hundred KiB at
+#: most, so a larger one is refused rather than held in memory.
+_MAX_CORPUS_RESPONSE_BYTES: Final[int] = 8 * 1024 * 1024
+
+
+def _gzip_decoder(response: httpx.Response) -> zlib._Decompress | None:
+    """Return a gzip decoder for *response*, or ``None`` for a plain answer.
+
+    MEHO asks the corpus for ``gzip`` only (:func:`_corpus_client`). An
+    answer that names more than one ``Content-Encoding``, or any encoding
+    but ``gzip``, is refused with :class:`CorpusUnavailable`.
+    """
+    codings = [
+        coding.strip().lower()
+        for coding in response.headers.get_list("content-encoding", split_commas=True)
+        if coding.strip().lower() not in ("", "identity")
+    ]
+    if len(codings) > 1:
+        raise CorpusUnavailable("corpus answer names more than one content encoding")
+    if not codings:
+        return None
+    if codings[0] not in ("gzip", "x-gzip"):
+        raise CorpusUnavailable("corpus answer uses a content encoding MEHO does not accept")
+    return zlib.decompressobj(16 + zlib.MAX_WBITS)
+
+
+async def _read_capped(response: httpx.Response) -> httpx.Response:
+    """Read a streamed corpus answer within :data:`_MAX_CORPUS_RESPONSE_BYTES`.
+
+    Reads the raw bytes from the wire and decodes gzip here, step by step:
+    each step may give at most the bytes left under the cap, so a
+    compression bomb is stopped before it fills memory. Refuses, with
+    :class:`CorpusUnavailable`, an encoding other than one ``gzip``
+    (:func:`_gzip_decoder`), a declared ``Content-Length`` over the cap,
+    more raw or decoded bytes than the cap, broken gzip, data after the
+    end of the gzip stream, and a gzip stream that stops before its end.
+    The returned answer holds the decoded body without the encoding
+    headers, so it is not decoded a second time.
+    """
+    decoder = _gzip_decoder(response)
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > _MAX_CORPUS_RESPONSE_BYTES:
+        raise CorpusUnavailable("corpus answer is larger than MEHO accepts")
+    if response.is_stream_consumed:
+        # The transport read and decoded the body already (httpx.MockTransport
+        # does); only the size check is left.
+        if len(response.content) > _MAX_CORPUS_RESPONSE_BYTES:
+            raise CorpusUnavailable("corpus answer is larger than MEHO accepts")
+        return _decoded_response(response, response.content)
+    chunks: list[bytes] = []
+    wire = 0
+    total = 0
+    async for raw in response.aiter_raw():
+        wire += len(raw)
+        if wire > _MAX_CORPUS_RESPONSE_BYTES:
+            raise CorpusUnavailable("corpus answer is larger than MEHO accepts")
+        if decoder is None:
+            chunks.append(raw)
+        else:
+            total = _gunzip_step(decoder, raw, chunks, total)
+    if decoder is not None and wire and not decoder.eof:
+        raise CorpusUnavailable("corpus answer stops before the end of the gzip stream")
+    return _decoded_response(response, b"".join(chunks))
+
+
+def _gunzip_step(decoder: zlib._Decompress, raw: bytes, chunks: list[bytes], total: int) -> int:
+    """Decode *raw* into *chunks*; return the decoded total so far.
+
+    Each decode call may give at most the bytes left under the cap plus
+    one, so MEHO never holds much more than the cap. Data after the end
+    of the gzip stream, broken gzip and a total over the cap are
+    :class:`CorpusUnavailable`.
+    """
+    data = raw
+    while data:
+        if decoder.eof:
+            raise CorpusUnavailable("corpus answer has data after the end of the gzip stream")
+        try:
+            out = decoder.decompress(data, _MAX_CORPUS_RESPONSE_BYTES - total + 1)
+        except zlib.error as exc:
+            raise CorpusUnavailable("corpus answer is not valid gzip") from exc
+        total += len(out)
+        if total > _MAX_CORPUS_RESPONSE_BYTES:
+            raise CorpusUnavailable("corpus answer is larger than MEHO accepts")
+        chunks.append(out)
+        data = decoder.unconsumed_tail or decoder.unused_data
+    return total
+
+
+def _decoded_response(response: httpx.Response, body: bytes) -> httpx.Response:
+    """Return *response* with the decoded *body* and without its encoding headers."""
+    headers = response.headers.copy()
+    for name in ("content-encoding", "content-length"):
+        if name in headers:
+            del headers[name]
+    return httpx.Response(
+        status_code=response.status_code,
+        headers=headers,
+        content=body,
+        request=response.request,
     )
 
 
@@ -376,11 +495,20 @@ async def _dial_corpus(
     connect error, a timeout, a refused address from the pinned transport,
     or any other transport failure is logged under *event* by exception
     type only (never the credential or the body) and maps onto
-    :class:`CorpusUnavailable`, so the consuming route renders a 503.
+    :class:`CorpusUnavailable`, so the consuming route renders a 503. The
+    answer is read within a byte cap (:func:`_read_capped`); an answer
+    over it, or one with stacked encodings, is :class:`CorpusUnavailable`
+    too.
     """
     try:
-        async with _corpus_client(timeout) as client:
-            return await client.request(method, url, json=json, params=params, headers=headers)
+        async with (
+            _corpus_client(timeout) as client,
+            client.stream(method, url, json=json, params=params, headers=headers) as response,
+        ):
+            return await _read_capped(response)
+    except CorpusUnavailable:
+        _log.warning(event, error="response_refused")
+        raise
     except httpx.HTTPError as exc:
         _log.warning(event, error=type(exc).__name__)
         raise CorpusUnavailable(f"corpus unreachable: {type(exc).__name__}") from exc
@@ -421,7 +549,7 @@ def _corpus_auth_headers(settings: Settings) -> dict[str, str]:
     that requires auth fails closed (401 → :class:`CorpusUnavailable`)
     rather than the operator bearer being forwarded to it.
     """
-    token = settings.corpus_service_token
+    token = settings.corpus_service_token.get_secret_value()
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
@@ -754,7 +882,7 @@ async def search_corpus(
     POSTs a JSON search request to it carrying the deployment-configured
     corpus service credential (``settings.corpus_service_token``) — the
     caller's raw operator JWT is **never** forwarded (#290). The request is
-    bounded by ``settings.corpus_timeout_seconds`` across connect / read
+    bounded by :data:`CORPUS_CALL_TIMEOUT_SECONDS` across connect / read
     / write so a slow or hung corpus raises rather than blocking the
     event loop. *audience* (RFC 8707), when set, is forwarded as the
     requested resource indicator; the corpus may use it to bind the
@@ -818,7 +946,7 @@ async def search_corpus(
         payload["audience"] = resolved_audience
 
     headers = _corpus_auth_headers(settings)
-    timeout = httpx.Timeout(settings.corpus_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "POST",
@@ -1062,8 +1190,8 @@ async def ask_corpus(
     which a backend that refuses unknown request keys needs. Deliberately
     never sent: ``with_rerank`` (ranking policy belongs to the backend).
 
-    The request has its own bound, ``settings.corpus_answer_timeout_seconds``
-    (default 60): a grounded answer runs retrieval plus one or more model
+    The request has its own bound, :data:`CORPUS_ANSWER_CALL_TIMEOUT_SECONDS`
+    (60 s): a grounded answer runs retrieval plus one or more model
     calls, so the 10 s search bound would cut it off.
 
     Args:
@@ -1106,7 +1234,7 @@ async def ask_corpus(
         payload["audience"] = resolved_audience
 
     headers = _corpus_auth_headers(settings)
-    timeout = httpx.Timeout(settings.corpus_answer_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_ANSWER_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "POST",
@@ -1386,7 +1514,7 @@ async def read_corpus(
     posture: the dial is screened (``https`` + a public host,
     allowlist-aware), the deployment's corpus service credential is presented
     (the operator JWT is **never** forwarded), the request is bounded by
-    ``settings.corpus_timeout_seconds``, and the response body is never echoed.
+    :data:`CORPUS_CALL_TIMEOUT_SECONDS`, and the response body is never echoed.
 
     It POSTs ``{read_handle, mode, before, after}`` to *read_url*, plus
     ``cursor`` and ``filters`` only when given. The backend refuses unknown
@@ -1427,7 +1555,7 @@ async def read_corpus(
         payload["filters"] = dict(filters)
 
     headers = {**_corpus_auth_headers(settings), READ_CALLER_HEADER: caller}
-    timeout = httpx.Timeout(settings.corpus_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "POST",
@@ -1521,7 +1649,7 @@ async def corpus_status(
     credential (``settings.corpus_service_token``) — the caller's operator
     JWT is **never** forwarded (#290), the same downstream-credential
     contract as :func:`search_corpus`. Bounded by
-    ``settings.corpus_timeout_seconds``; every fail-closed branch
+    :data:`CORPUS_CALL_TIMEOUT_SECONDS`; every fail-closed branch
     collapses to one :class:`CorpusUnavailable` so the probe route never
     persists a partial / stale liveness snapshot.
 
@@ -1557,7 +1685,7 @@ async def corpus_status(
 
     params = {"audience": resolved_audience} if resolved_audience else None
     headers = _corpus_auth_headers(settings)
-    timeout = httpx.Timeout(settings.corpus_timeout_seconds)
+    timeout = httpx.Timeout(CORPUS_CALL_TIMEOUT_SECONDS)
 
     response = await _dial_corpus(
         "GET",

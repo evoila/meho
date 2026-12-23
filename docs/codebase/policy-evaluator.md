@@ -34,7 +34,7 @@ The policy gate no longer runs the evaluator. It decides every call with
   the real call is refused: a person below the operation's role floor
   (rule `model:role_floor`), and an agent login, a hosted agent run or a
   service login that the operation's own check refuses (rule
-  `gate:requester_check`, for example `policy.apply`, `policy.classify`,
+  `gate:requester_check`, for example `addon.set_operations`, `policy.apply`, `policy.classify`,
   `policy.op_edit`, `policy.op_remove_override` and `tools.sign_out`).
   The role floor refuses people. An agent login or a service login below
   the role waits for a person who has it; no agent rule, no standing grant
@@ -88,7 +88,7 @@ no delete sign. It reads the code's own values, so an admin's edit never
 looks like the code's mark. The caller-address check reads the stored
 schema, as the approval floor does, so a field that a switch hides still
 counts. A delete sign is the code's `destructive` level, the HTTP verb
-`DELETE`, the `destructive` tag or a delete name. The delete names are the
+`DELETE` or a delete name. The delete names are the
 built-in list `STANDING_GRANT_DELETE_PATTERNS` (`delete_names.py`); an
 install cannot change it. It reads no database. The step rule of an
 approved run reads it (`_only_plain_mark` in

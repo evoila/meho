@@ -57,7 +57,11 @@ creator's ``sub`` with the runner's own token and Vault role, and a
 runbook verification runs under the assigned person's ``sub`` with no
 token at all, so its Vault read is refused and it must not find that
 person's open connection. A connection is reused until closed or idle
-past ``_POOL_TTL_S`` (default 5 min). A per-key lock
+past ``_POOL_TTL_S`` (default 5 min). A command holds its connection
+through :meth:`SshConnector._lease_connection`, and a connection held by a
+command is never idle, however long the command runs. Each new login
+closes the idle connections of every caller, so the pool does not grow
+with callers who never come back. A per-key lock
 lets concurrent requests to distinct keys proceed in parallel; only
 requests for the *same* caller and target serialize during the SSH
 handshake. SSH key exchange is expensive — pooling matters more here than
@@ -97,8 +101,9 @@ that override ``_auth_config`` MUST include a ``known_hosts`` entry).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -132,6 +137,11 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureReason
 from meho_backplane.flight_recorder import typed as flight_recorder_typed
+from meho_backplane.redaction.call_secrets import CallSecrets
+from meho_backplane.redaction.target_secrets import (
+    kept_login_secrets,
+    restore_kept_login_secrets,
+)
 
 logger = structlog.get_logger()
 
@@ -140,6 +150,10 @@ logger = structlog.get_logger()
 type Target = Any
 
 _POOL_TTL_S: float = 300.0  # 5-minute idle eviction window
+# Keep long silent commands (e.g. linux.script.run up to 3600s) alive through
+# stateful NAT/firewalls while failing closed within ~2 minutes if the peer dies.
+_KEEPALIVE_INTERVAL_S: float = 30.0
+_KEEPALIVE_COUNT_MAX: int = 4
 
 type PoolKey = tuple[str, str, str, str, str, str]
 
@@ -527,10 +541,28 @@ async def _dial(
             client_keys=auth_kwargs.get("client_keys"),
             password=auth_kwargs.get("password"),
             known_hosts=auth_kwargs["known_hosts"],
+            keepalive_interval=_KEEPALIVE_INTERVAL_S,
+            keepalive_count_max=_KEEPALIVE_COUNT_MAX,
             **alias_kwargs,
         )
 
     return await connect_checked(target.host, _open, port=port)
+
+
+async def _close_all(conns: Iterable[asyncssh.SSHClientConnection]) -> None:
+    """Close each connection that is still open and wait until it is closed.
+
+    A connection that fails to close is logged by the error's class name
+    only (its text may name the host or the login), and the next one still
+    closes.
+    """
+    for conn in conns:
+        try:
+            if not conn.is_closed():
+                conn.close()
+                await conn.wait_closed()
+        except Exception as exc:
+            logger.warning("ssh_connection_close_failed", error=type(exc).__name__)
 
 
 class SshConnector(Connector):
@@ -554,11 +586,28 @@ class SshConnector(Connector):
         # was opened noted (``secret_read_as``). A reuse notes it again for the
         # audit row of the call that uses the connection.
         self._read_as: dict[PoolKey, str | None] = {}
+        # Per pool key: the login secrets kept when the connection was opened,
+        # restored on reuse even if the global LRU evicted the target.
+        self._login_secrets: dict[PoolKey, tuple[CallSecrets, ...]] = {}
         # Short-lived lock protecting only _connections and _connect_locks dicts.
         self._pool_lock = asyncio.Lock()
         # Per-key connect locks — SSH handshakes for distinct callers or
-        # targets run in parallel. Keyed on the same tuple as the pool.
+        # targets run in parallel. Keyed on the same tuple as the pool. A
+        # lock lives while a call holds it or waits for it; the number of
+        # such calls is in ``_lock_users``.
         self._connect_locks: dict[PoolKey, asyncio.Lock] = {}
+        self._lock_users: dict[PoolKey, int] = {}
+        # Per connection: the number of commands that hold it now
+        # (:meth:`_lease_connection`). A held connection is never idle.
+        self._in_use: dict[asyncssh.SSHClientConnection, int] = {}
+        # Connections that left the pool while a command held them. Each
+        # closes when its last command ends.
+        self._close_when_free: set[asyncssh.SSHClientConnection] = set()
+        # Connections taken out of the pool to be closed whose close has not
+        # finished. Each is added under ``_pool_lock`` and leaves once its
+        # own close ends (:meth:`_close_taken`), so a sweep that is stopped
+        # part way leaves the rest here for :meth:`aclose`.
+        self._closing: set[asyncssh.SSHClientConnection] = set()
         # Per-target drop counter (#3879), keyed on ``target_cache_key`` so
         # one drop covers every caller's login to the target.
         # ``invalidate_credentials`` raises it; ``_connect`` reads it on
@@ -645,86 +694,171 @@ class SshConnector(Connector):
         The pool is keyed on the caller too (:func:`_pool_key`), so a hit
         is always a connection the same caller opened after their own
         Vault read. Fast path (no lock): returns the cached connection when
-        it is open and within the idle TTL. Slow path: acquires the per-key
-        connect lock, evicts stale/closed entries, and opens a fresh
-        connection.
+        it is open and not idle (:meth:`_is_idle`). Slow path: closes the
+        idle connections of every caller, acquires the per-key connect lock,
+        evicts a closed or idle entry, and opens a fresh connection.
+
+        A caller that runs a command on the connection uses
+        :meth:`_lease_connection`, so the connection is not closed as idle
+        while the command runs.
         """
-        target_key = target_cache_key(target)
         cache_key = _pool_key(target, operator)
         # Read the drop counter first (#3879). A call that waits for the
         # connect lock keeps the target values it was given. When a drop
         # runs while it waits, those values are old, and the call must not
         # log in with them after it gets the lock.
-        generation = self._pool_generations.get(target_key, 0)
+        generation = self._pool_generations.get(target_cache_key(target), 0)
         # Fast path: check without acquiring any lock.
         entry = self._connections.get(cache_key)
         if entry is not None:
             conn, last_used = entry
-            now = time.monotonic()
-            if not conn.is_closed() and (now - last_used) <= _POOL_TTL_S:
-                return self._reuse(cache_key, conn, operator)
+            if not conn.is_closed() and not self._is_idle(conn, last_used, time.monotonic()):
+                return self._reuse(cache_key, conn, operator, target=target)
 
-        # Get or create the per-target connect lock.
+        # Get or create the per-target connect lock, and take out what any
+        # caller left idle.
         async with self._pool_lock:
-            if cache_key not in self._connect_locks:
-                self._connect_locks[cache_key] = asyncio.Lock()
-            t_lock = self._connect_locks[cache_key]
+            idle = self._pop_idle_entries(time.monotonic())
+            self._closing.update(idle)
+            t_lock = self._connect_locks.setdefault(cache_key, asyncio.Lock())
+            self._lock_users[cache_key] = self._lock_users.get(cache_key, 0) + 1
+        try:
+            await self._close_taken(idle)
+            async with t_lock:
+                return await self._connect_locked(target, operator, cache_key, generation)
+        finally:
+            self._lock_users[cache_key] -= 1
+            if not self._lock_users[cache_key]:
+                # No call holds the lock or waits for it, so the next call
+                # can safely start a new one.
+                del self._lock_users[cache_key]
+                del self._connect_locks[cache_key]
 
-        async with t_lock:
-            # Double-check under per-target lock.
-            now = time.monotonic()
-            entry = self._connections.get(cache_key)
-            if entry is not None:
-                conn, last_used = entry
-                if not conn.is_closed() and (now - last_used) <= _POOL_TTL_S:
-                    return self._reuse(cache_key, conn, operator)
-                # Evict closed or idle-expired entry. It leaves the pool
-                # before the wait, so a drop that runs meanwhile finds it gone.
-                async with self._pool_lock:
-                    self._connections.pop(cache_key, None)
-                    self._read_as.pop(cache_key, None)
-                if not conn.is_closed():
-                    conn.close()
-                    await conn.wait_closed()
+    async def _connect_locked(
+        self,
+        target: Target,
+        operator: Operator | None,
+        cache_key: PoolKey,
+        generation: int,
+    ) -> asyncssh.SSHClientConnection:
+        """Run the slow path of :meth:`_connect` with the per-key connect lock held."""
+        target_key = target_cache_key(target)
+        # Double-check under per-target lock.
+        now = time.monotonic()
+        entry = self._connections.get(cache_key)
+        if entry is not None:
+            conn, last_used = entry
+            if not conn.is_closed() and not self._is_idle(conn, last_used, now):
+                return self._reuse(cache_key, conn, operator, target=target)
+            # Evict closed or idle-expired entry. It leaves the pool
+            # before the wait, so a drop that runs meanwhile finds it gone.
+            async with self._pool_lock:
+                popped = self._connections.pop(cache_key, None)
+                self._read_as.pop(cache_key, None)
+                self._login_secrets.pop(cache_key, None)
+                taken = self._take_to_close([popped] if popped is not None else [])
+            await self._close_taken(taken)
 
-            if self._values_are_old(cache_key, generation):
-                # The target changed while this call waited for the lock, or
-                # a call with newer values already keeps a connection. The
-                # values this call was given are old; it must not log in.
-                logger.info("ssh_login_dropped_target_changed", target=target.name)
-                raise SshTargetChangedError(target.name)
-            auth_kwargs = await self._auth_config(target, operator)
-            # ``known_hosts`` is fail-closed: the base ``_auth_config`` (and
-            # every subclass override) resolves it via
-            # ``_known_hosts_from_secret``. A missing key here means a
-            # subclass override forgot to thread it — refuse rather than
-            # silently disable verification.
-            if "known_hosts" not in auth_kwargs:
-                raise SshHostKeyUnpinnedError(getattr(target, "name", "?"))
-            if self._values_are_old(cache_key, generation):
-                # The target changed while this call read the secret.
-                logger.info("ssh_login_dropped_target_changed", target=target.name)
-                raise SshTargetChangedError(target.name)
+        if self._values_are_old(cache_key, generation):
+            # The target changed while this call waited for the lock, or
+            # a call with newer values already keeps a connection. The
+            # values this call was given are old; it must not log in.
+            logger.info("ssh_login_dropped_target_changed", target=target.name)
+            raise SshTargetChangedError(target.name)
+        auth_kwargs = await self._auth_config(target, operator)
+        # ``known_hosts`` is fail-closed: the base ``_auth_config`` (and
+        # every subclass override) resolves it via
+        # ``_known_hosts_from_secret``. A missing key here means a
+        # subclass override forgot to thread it — refuse rather than
+        # silently disable verification.
+        if "known_hosts" not in auth_kwargs:
+            raise SshHostKeyUnpinnedError(getattr(target, "name", "?"))
+        if self._values_are_old(cache_key, generation):
+            # The target changed while this call read the secret.
+            logger.info("ssh_login_dropped_target_changed", target=target.name)
+            raise SshTargetChangedError(target.name)
 
-            conn = await _dial(
-                target, auth_kwargs, lambda: not self._values_are_old(cache_key, generation)
-            )
-            if self._values_are_old(cache_key, generation):
-                # The target was changed while this login ran: the secret
-                # read above, and maybe the host, are the old ones. Keeping
-                # the connection would serve later calls with the old login.
-                conn.close()
-                await conn.wait_closed()
-                logger.info("ssh_login_dropped_target_changed", target=target.name)
-                raise SshTargetChangedError(target.name)
-            self._connections[cache_key] = (conn, time.monotonic())
-            self._read_as[cache_key] = current_secret_read_as()
-            self._newest_change[target_key] = max(
-                self._newest_change.get(target_key, ""), cache_key[5]
-            )
+        conn = await _dial(
+            target, auth_kwargs, lambda: not self._values_are_old(cache_key, generation)
+        )
+        if self._values_are_old(cache_key, generation):
+            # The target was changed while this login ran: the secret
+            # read above, and maybe the host, are the old ones. Keeping
+            # the connection would serve later calls with the old login.
+            await _close_all([conn])
+            logger.info("ssh_login_dropped_target_changed", target=target.name)
+            raise SshTargetChangedError(target.name)
+        self._newest_change[target_key] = max(self._newest_change.get(target_key, ""), cache_key[5])
+        # Close the older connections before this one goes into the pool.
+        # Until then no other call can find it, so none closes it. From
+        # here to the return, and on to :meth:`_lease_connection`, there is
+        # no wait, so the lease holds it before anything else runs.
+        try:
             await self._close_older_entries(cache_key)
-            logger.info("ssh_connected", target=target.name, host=target.host)
-            return conn
+        except BaseException:
+            conn.close()
+            raise
+        if self._values_are_old(cache_key, generation):
+            # The target changed while the older connections closed.
+            await _close_all([conn])
+            logger.info("ssh_login_dropped_target_changed", target=target.name)
+            raise SshTargetChangedError(target.name)
+        self._connections[cache_key] = (conn, time.monotonic())
+        self._read_as[cache_key] = current_secret_read_as()
+        self._login_secrets[cache_key] = kept_login_secrets(target)
+        logger.info("ssh_connected", target=target.name, host=target.host)
+        return conn
+
+    def _is_idle(self, conn: asyncssh.SSHClientConnection, last_used: float, now: float) -> bool:
+        """Say whether *conn* is idle: no command holds it, and none used it for ``_POOL_TTL_S``."""
+        return not self._in_use.get(conn) and now - last_used > _POOL_TTL_S
+
+    def _pop_idle_entries(self, now: float) -> list[asyncssh.SSHClientConnection]:
+        """Take every closed or idle connection, of any caller, out of the pool.
+
+        Call with ``_pool_lock`` held. An idle connection is never handed out
+        again, but without this sweep it stays open until the same caller
+        comes back, which may be never. A connection a command holds is not
+        idle and stays. Returns the connections; the caller closes them
+        after it lets go of the lock.
+        """
+        taken: list[asyncssh.SSHClientConnection] = []
+        for key in list(self._connections):
+            conn, last_used = self._connections[key]
+            if conn.is_closed() or self._is_idle(conn, last_used, now):
+                del self._connections[key]
+                self._read_as.pop(key, None)
+                self._login_secrets.pop(key, None)
+                taken.append(conn)
+        return taken
+
+    @contextlib.asynccontextmanager
+    async def _lease_connection(
+        self, target: Target, operator: Operator | None = None
+    ) -> AsyncIterator[asyncssh.SSHClientConnection]:
+        """Hold the pooled connection of this caller for one command.
+
+        Use it for every command run on a pooled connection. While held,
+        the connection is not idle, so another login's sweep does not close
+        it, also when the command runs longer than ``_POOL_TTL_S``. At the
+        end the idle time starts again. A connection that left the pool
+        while held (the target changed) closes when its last command ends.
+        """
+        conn = await self._connect(target, operator)
+        self._in_use[conn] = self._in_use.get(conn, 0) + 1
+        try:
+            yield conn
+        finally:
+            self._in_use[conn] -= 1
+            if not self._in_use[conn]:
+                del self._in_use[conn]
+                now = time.monotonic()
+                for key in [k for k, (pooled, _) in self._connections.items() if pooled is conn]:
+                    self._connections[key] = (conn, now)
+                if conn in self._close_when_free:
+                    self._close_when_free.discard(conn)
+                    self._closing.add(conn)
+                    await self._close_taken([conn])
 
     def _values_are_old(self, cache_key: PoolKey, generation: int) -> bool:
         """Say whether the target values a call was given are out of date.
@@ -742,7 +876,8 @@ class SshConnector(Connector):
         """Close and drop every connection of the same target with an older change time.
 
         Any caller's connection counts. Those connections were opened with
-        target values that are out of date, and no call uses their keys.
+        target values that are out of date, and no new call uses their keys.
+        A connection a command still holds closes when that command ends.
         """
         async with self._pool_lock:
             older = [
@@ -753,16 +888,50 @@ class SshConnector(Connector):
             dropped = [self._connections.pop(key) for key in older]
             for key in older:
                 self._read_as.pop(key, None)
+                self._login_secrets.pop(key, None)
+            taken = self._take_to_close(dropped)
+        await self._close_taken(taken)
+
+    def _take_to_close(
+        self, dropped: Iterable[tuple[asyncssh.SSHClientConnection, float]]
+    ) -> list[asyncssh.SSHClientConnection]:
+        """Sort pool entries that left the pool into close now and close later.
+
+        Call with ``_pool_lock`` held. A connection a command holds goes to
+        ``_close_when_free`` and closes when its last command ends. The
+        others go to ``_closing`` and are returned for
+        :meth:`_close_taken`.
+        """
+        taken: list[asyncssh.SSHClientConnection] = []
         for conn, _ in dropped:
-            if not conn.is_closed():
-                conn.close()
-                await conn.wait_closed()
+            if self._in_use.get(conn):
+                self._close_when_free.add(conn)
+            else:
+                taken.append(conn)
+        self._closing.update(taken)
+        return taken
+
+    async def _close_taken(self, conns: Iterable[asyncssh.SSHClientConnection]) -> None:
+        """Close *conns*, each already in ``_closing``, one after the other.
+
+        Each connection leaves ``_closing`` once its own close ends. When
+        the task is stopped part way, the connection being closed has had
+        ``close()`` already, and the ones not reached stay in ``_closing``,
+        so :meth:`aclose` still closes them.
+        """
+        for conn in conns:
+            try:
+                await _close_all([conn])
+            finally:
+                self._closing.discard(conn)
 
     def _reuse(
         self,
         cache_key: PoolKey,
         conn: asyncssh.SSHClientConnection,
         operator: Operator | None,
+        *,
+        target: Target | None = None,
     ) -> asyncssh.SSHClientConnection:
         """Hand back a pooled connection and note who read its secret.
 
@@ -775,6 +944,8 @@ class SshConnector(Connector):
         self._connections[cache_key] = (conn, time.monotonic())
         if operator is not None and not is_system_operator(operator):
             record_secret_read_as(self._read_as.get(cache_key) or KEPT_LOGIN_READER_UNKNOWN)
+            if target is not None:
+                restore_kept_login_secrets(target, self._login_secrets.get(cache_key, ()))
         return conn
 
     async def _run_command(
@@ -798,7 +969,6 @@ class SshConnector(Connector):
         the remote command line, such as a password. It is never logged and
         never reaches the flight-recorder span (only *cmd* and the result do).
         """
-        conn = await self._connect(target, operator)
         # Flight-recorder typed span (#3217, F8) -- the shared SSH-transport
         # seam, so every SSH-based typed connector (bind9 / holodeck / pfsense
         # / rke2 / windows_dns) records one span per command with no
@@ -809,9 +979,10 @@ class SshConnector(Connector):
         # omits both and degrades the trace to operator-only (F5) -- an SSH
         # command / its output never reaches a span un-redacted.
         _fr_start = flight_recorder_typed.typed_span_start(f"ssh {getattr(target, 'name', '?')}")
-        result = await asyncio.wait_for(
-            run_capped(conn, cmd, target_name=target.name, stdin=stdin), timeout=timeout
-        )
+        async with self._lease_connection(target, operator) as conn:
+            result = await asyncio.wait_for(
+                run_capped(conn, cmd, target_name=target.name, stdin=stdin), timeout=timeout
+            )
         _record_ssh_span(_fr_start, cmd=cmd, result=result)
         logger.info(
             "ssh_command_executed",
@@ -860,8 +1031,9 @@ class SshConnector(Connector):
         The pool holds one connection per caller, so a target may have
         several. All of them were opened with the old host and secret, and
         all are dropped, so the next command of each caller opens a new one
-        with the current values. Called after a failed login and after a
-        target change. A login that is still running is not waited for: the
+        with the current values. A connection a command holds is not cut
+        off: it closes when that command ends. Called after a failed login
+        and after a target change. A login that is still running is not waited for: the
         drop counter tells :meth:`_connect` to discard its result instead.
         """
         target_key = target_cache_key(target)
@@ -873,22 +1045,23 @@ class SshConnector(Connector):
             ]
             for key in [key for key in self._read_as if key[:2] == target_key]:
                 del self._read_as[key]
+            for key in [key for key in self._login_secrets if key[:2] == target_key]:
+                del self._login_secrets[key]
             self._pool_generations[target_key] = self._pool_generations.get(target_key, 0) + 1
-        for conn, _ in dropped:
-            if not conn.is_closed():
-                conn.close()
-                await conn.wait_closed()
+            taken = self._take_to_close(dropped)
+        await self._close_taken(taken)
 
     async def aclose(self) -> None:
         """Close all pooled connections. Called by lifespan or cleanup."""
         async with self._pool_lock:
-            to_close = list(self._connections.values())
+            to_close = [conn for conn, _ in self._connections.values()]
+            to_close += self._close_when_free
+            to_close += self._closing
             self._connections.clear()
             self._read_as.clear()
-            self._connect_locks.clear()
+            self._login_secrets.clear()
+            self._close_when_free.clear()
+            self._closing.clear()
             self._pool_generations.clear()
             self._newest_change.clear()
-        for conn, _ in to_close:
-            if not conn.is_closed():
-                conn.close()
-                await conn.wait_closed()
+        await _close_all(to_close)

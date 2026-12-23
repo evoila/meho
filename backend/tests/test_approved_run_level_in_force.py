@@ -60,7 +60,6 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.main import app
 from meho_backplane.operations import (
-    declared_effects,
     dispatch,
     register_typed_operation,
     reset_dispatcher_caches,
@@ -76,6 +75,7 @@ from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.deny_reasons import LEVEL_ROSE_SINCE_APPROVAL
 from meho_backplane.settings import get_settings
 from tests._composite_wait_audit_helpers import EMBEDDING
+from tests._declared_rows import store_step_row
 from tests._oidc_jwt_helpers import (
     AUDIENCE,
     ISSUER,
@@ -132,8 +132,6 @@ class _PackConnector(_NoOpVaultConnector):
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.delenv("GIT_SHA", raising=False)
     monkeypatch.delenv("CHART_VERSION", raising=False)
@@ -503,10 +501,10 @@ async def test_a_step_raised_after_the_approval_raises_only_the_calls_level(
     approval the call does not run, after an Admin's approval it runs.
     """
     declare_steps(monkeypatch, _OP, _CONNECTOR, (_STEP,))
-    monkeypatch.setitem(declared_effects._READS, (_CONNECTOR, _STEP), True)
     async with get_sessionmaker()() as session:
         session.add(_step_row())
         await session.commit()
+    await store_step_row(_CONNECTOR, _STEP, "read")
     await _grant(_OP, "needs-approval")
     request_id = await _park(_operator())
     await _assert_card_says_caution(request_id)

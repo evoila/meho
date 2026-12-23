@@ -4,7 +4,7 @@
 """Per-call docs log fields (#3915).
 
 Every docs call logs the hit and cited chunk ids, never content; query text
-is logged only behind ``DOCS_DEBUG_LOG_QUERY_TEXT``; a search that requested a
+is logged only behind ``KEEP_SEARCH_QUESTION_TEXT``; a search that requested a
 product or version and found nothing warns and counts. These tests
 run the real search / expand / retrieve / synthesize primitives and the
 ``ask_docs`` answer seam (both the local pipeline and the upstream answer
@@ -72,8 +72,8 @@ from meho_backplane.settings import get_settings
 _CORPUS_SEAM = "meho_backplane.docs_search.backends.corpus_http.search_corpus"
 #: The corpus-http backend's answer transport seam (#3911).
 _ASK_SEAM = "meho_backplane.docs_search.backends.corpus_http.ask_corpus"
-_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_anthropic_ingest_llm_client"
-_BUILD_SYNTH_CLIENT = "meho_backplane.docs_search.synthesis.build_anthropic_ingest_llm_client"
+_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_docs_answer_llm_client"
+_BUILD_SYNTH_CLIENT = "meho_backplane.docs_search.synthesis.build_docs_answer_llm_client"
 #: A collection opted in to its backend's answer endpoint.
 _UPSTREAM_BACKEND: dict[str, Any] = {
     "type": "corpus-http",
@@ -135,7 +135,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin the env ``get_settings()`` needs, with the debug flag unset."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
-    monkeypatch.delenv("DOCS_DEBUG_LOG_QUERY_TEXT", raising=False)
+    monkeypatch.delenv("KEEP_SEARCH_QUESTION_TEXT", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -157,7 +157,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def _enable_query_text_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DOCS_DEBUG_LOG_QUERY_TEXT", "true")
+    monkeypatch.setenv("KEEP_SEARCH_QUESTION_TEXT", "true")
     get_settings.cache_clear()
 
 
@@ -605,14 +605,14 @@ async def test_upstream_call_failure_logs_no_hit_fields(records: list[dict[str, 
 
 
 # ---------------------------------------------------------------------------
-# Query text only behind DOCS_DEBUG_LOG_QUERY_TEXT
+# Query text only behind KEEP_SEARCH_QUESTION_TEXT
 # ---------------------------------------------------------------------------
 
 
 async def test_flag_off_no_query_or_variant_string_is_logged(
     records: list[dict[str, Any]],
 ) -> None:
-    assert get_settings().docs_debug_log_query_text is False
+    assert get_settings().keep_search_question_text is False
 
     await _run_local_ask((_CHUNK_DOCS, _CHUNK_KB))
 
@@ -655,14 +655,27 @@ def test_query_text_logger_writes_under_the_info_log_floor() -> None:
     assert [(e["event"], e["log_level"]) for e in entries] == [("docs_query_text", "debug")]
 
 
+async def test_the_old_debug_variable_logs_no_query_text(
+    records: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``DOCS_DEBUG_LOG_QUERY_TEXT`` is gone: set alone, it keeps no words."""
+    monkeypatch.setenv("DOCS_DEBUG_LOG_QUERY_TEXT", "true")
+    get_settings.cache_clear()
+
+    await _run_local_ask((_CHUNK_DOCS, _CHUNK_KB))
+
+    assert _events(records, "docs_query_text") == []
+    _assert_no_content(records, _QUERY, _VARIANT)
+
+
 @pytest.mark.parametrize(("raw", "expected"), [("true", True), ("1", True), ("no", False)])
 def test_debug_flag_reads_the_env(
     monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
 ) -> None:
-    monkeypatch.setenv("DOCS_DEBUG_LOG_QUERY_TEXT", raw)
+    monkeypatch.setenv("KEEP_SEARCH_QUESTION_TEXT", raw)
     get_settings.cache_clear()
 
-    assert get_settings().docs_debug_log_query_text is expected
+    assert get_settings().keep_search_question_text is expected
 
 
 # ---------------------------------------------------------------------------

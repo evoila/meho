@@ -18,7 +18,9 @@ What a block text names:
   new one, and one of a client made again with the same name.
   MEHO compares the token's client id with the block text, exactly. It
   does this only for a login that is not a person: a person's token is
-  never refused by an agent name.
+  never refused by an agent name. On a hosted run that a person started,
+  the agent acts for the person, and the block of the agent stops that
+  run too (see "Control flow" below).
 - Such a text must be exactly the name of an agent in the admin's reach:
   the own tenant for a tenant admin, every tenant for a platform admin. A
   revoked agent counts. MEHO does not trim the text or change its letter
@@ -169,13 +171,15 @@ A platform admin's way back:
   sign-in, 401 `fresh_sign_in_required`. The block stays in both cases.
 - The audit row `principal.unblock` holds the reason and the sign-in
   (`sign_in`).
-- The sign-in of an own unblock must not have approved anything. A
-  sign-in that already approved
+- The sign-in of an own unblock is good for one own unblock, and it must
+  not have approved anything. A sign-in that already removed an own block,
+  in this tenant or in another one (a `principal.unblock` row with the same
+  `sign_in_key`), or that already approved
   a request (an `approval.decision` row with the same `sign_in_key`) or
   the operation list of a run (the audit row of a `run_approval.approve`
   request that MEHO answered with 2xx, with the same `sign_in_key`) cannot
   remove the own block: 401 `fresh_sign_in_already_used`, and the block
-  stays. A refused approve uses up no sign-in. The unblock reads the person's earlier
+  stays. A refused approve and a refused unblock use up no sign-in. The unblock reads the person's earlier
   audit rows through `earlier_sign_in_uses` in `auth/sign_in_use.py`, under
   the advisory lock of the sign-in. Both approves take the same lock and
   commit their audit row together with the approve. An approve asks nothing about its
@@ -223,7 +227,9 @@ The text names no admin and no reason.
   and `block_principal`, `unblock_principal`, `list_blocked`,
   `block_set_digest`.
 - `meho_backplane/auth/principal_block_agents.py`: what a block text
-  names. `agent_name_of_token` gives the agent name of a token, and
+  names. `agent_name_of_token` gives the agent name of a token,
+  `acting_agent_name` the agent name every check of a caller compares (of
+  the token, else of the hosted agent that acts for the person), and
   `raise_if_unknown_agent` checks a block text that starts with `agent:`.
 - `meho_backplane/api/v1/principal_blocks.py`: the REST routes.
 - `meho_backplane/operations/_principal_block_gate.py`: the check for
@@ -324,10 +330,11 @@ Where the list is checked:
 | `dispatch()` (`operations/dispatcher.py`) | Every top-level operation call, also the calls of hosted agent runs and scheduled runs. The top-level check reads the `sub` and the agent name of the caller's token. Each step of a multi-step operation that runs through `dispatch()` checks again before it is sent. A `denied` result, and the vendor gets no call. |
 | `enforce_subop_policy`, `run_governed_subop` (`operations/composite.py`) | Each governed direct step of a multi-step operation, also a step that is sent again on a resume. The step is refused before it is sent, and the operation returns the refusal. |
 | `raise_if_send_refused` (`auth/principal_block.py`) | A check that MEHO runs at fixed points while a call runs. A call that reaches it while its login is blocked ends with the block refusal; `dispatch()` returns it. |
-| `PrincipalBlockGate` (`agent/principal_block_gate.py`) | Every tool call and every model request of a hosted agent run and of its child runs (`invoke_agent`). It checks the `sub` and the agent name of the run's token. The tool does not run, the model gets no further request, and the run ends failed with the refusal text. The audit row of the refused tool call has status 403 (503 when the list cannot be read). |
+| `PrincipalBlockGate` (`agent/principal_block_gate.py`) | Every tool call and every model request of a hosted agent run and of its child runs (`invoke_agent`). It checks the `sub` and the agent name: of the run's token, or on a run a person started, of the agent that acts for the person. The tool does not run, the model gets no further request, and the run ends failed with the refusal text. The audit row of the refused tool call has status 403 (503 when the list cannot be read). |
 | `invoke_agent` (`agent/invoke.py`) | A child run that is refused because its person is blocked ends failed with the refusal text, and its heartbeat stops. The refusal goes on to the parent run: the parent stops with no retry and ends failed with the same text. |
-| `refuse_resume_if_asker_blocked` (`operations/approval_queue.py`) | An approved call does not run while the login that asked is blocked: its `sub`, or for an agent its agent name, read from the request's own record of who asked (`asker_agent_name`). The request is refused like a release change: the claim is taken, one audit row is written, and the refusal is the stored result. This refusal is final: a re-run (`POST /api/v1/approvals/{id}/rerun`) of the request is refused with `asker_blocked`, also after the block is lifted. The in-process agent waiter calls it too, and so does the console's start of an approved run (`start_approved_run` in `ui/routes/approvals/run_watch.py`). The run checks it again ahead of the stop of a pod (`meho_shutting_down`): a block that came after the approve is stored as the refusal also then. A request with no readable record of who asked does not run after an approval (`requester_record_missing`). |
+| `refuse_resume_if_asker_blocked` (`operations/approval_queue.py`) | An approved call does not run while the login that asked is blocked: its `sub`, or for an agent its agent name, read from the request's own record of who asked (`asker_agent_name`). For a request a hosted agent asked for in a run a person started, the agent name is the request's `principal_act`. The request is refused like a release change: the claim is taken, one audit row is written, and the refusal is the stored result. This refusal is final: a re-run (`POST /api/v1/approvals/{id}/rerun`) of the request is refused with `asker_blocked`, also after the block is lifted. The in-process agent waiter calls it too, and so does the console's start of an approved run (`start_approved_run` in `ui/routes/approvals/run_watch.py`). The run checks it again ahead of the stop of a pod (`meho_shutting_down`): a block that came after the approve is stored as the refusal also then. A request with no readable record of who asked does not run after an approval (`requester_record_missing`). |
 | `approve_request` (`operations/approval_queue.py`) | The approve of a request whose login that asked is blocked, by its `sub` or for an agent by its agent name, is refused before anything is stored. A person approves on REST and in the web console: `POST /api/v1/approvals/{id}/approve` and `/decide` answer 409 `principal_blocked`, and the console shows a banner. The request waits: a person approves it after the block is lifted, or rejects it. A block list that cannot be read refuses the approve too, also for a request that waits for the one who asked (for example `secret.handoff.export`): REST answers 503 `principal_block_check_unavailable`, the console banner says that MEHO cannot check the block list at this moment, and neither says that the login is blocked. After a passkey touch, the result page (`finish_touch` in `ui/routes/approvals/touch_return.py`) says the sentence of the banner, for a blocked login and for a list that cannot be read: the request waits. Over MCP no one approves: only the one who asked uses an approval, and that run checks the block itself. |
+| `_is_asker_blocked` (`ui/routes/approvals/routes.py`) | When the approval modal opens for a pending request, one cached `is_principal_blocked` check scoped to the session's tenant runs for the login that asked (`principal_sub` and `asker_agent_name`). When blocked, the modal shows `"The login that asked is blocked in MEHO. If you approve, the request will not run."` without disabling Approve or changing Deny. When the block list cannot be read, the modal logs only the error class and request id and shows no extra banner (approve and run still check fail-closed). |
 | `_asker_block_refusal` (`operations/gateway_commands.py`) | The mint of a remote write checks the login that asked, by its `sub` and its agent name. A blocked login gets `asker_blocked`, and the approval stays unused. |
 
 MEHO checks the block again at fixed points while a call runs
@@ -429,7 +436,14 @@ stream as well. A stream that waits for an announcement checks again after
 at most 2 seconds old. So a block ends the stream within 4 seconds.
 
 A hosted agent run acts as the person who started it, so it stops when
-that person is blocked. A scheduled run acts as the agent's own login. It
+that person is blocked. The agent of that run acts for the person (the
+bound actor, `actor_delegation`), so the run also stops when the agent is
+blocked by its name: each tool call and model request, each operation call
+and step (`acting_agent_name`), and the approve and the run of each request
+the run asked for. Such a request keeps the agent's name in
+`principal_act`, and `asker_agent_name` reads it from there. The person's
+own work, with no agent acting, is not refused by the agent's block. A
+scheduled run acts as the agent's own login. It
 signs in with the agent's own token, so the token check refuses it when
 the agent's login id or its agent name is blocked.
 
@@ -488,7 +502,9 @@ CLI: `meho principal block <sub> --reason <text>`,
 `meho principal unblock <sub> [--reason <text>]`, `meho principal blocked`.
 On a 401 with the challenge, `unblock` opens the browser approval sign-in
 (the same way as `meho approvals approve`) and sends the call again with
-that token; the token stays in memory for this one run. This holds also
+that token; the token stays in memory for this one run. On a 401
+`fresh_sign_in_already_used` it says to run the same command again, which
+opens a new browser sign-in. This holds also
 when the challenge comes in the answer after the stored login was renewed.
 
 Console: the page `/ui/blocked-people` lists the blocks the admin may see

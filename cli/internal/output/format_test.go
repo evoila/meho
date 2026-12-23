@@ -85,6 +85,37 @@ func TestRenderHumanHealth_OperationCatalog(t *testing.T) {
 	}
 }
 
+func TestRenderHumanHealth_UnsafeTargetNames(t *testing.T) {
+	base := func(count *int) string {
+		var buf bytes.Buffer
+		resp := &api.HealthResponse{
+			Operator:               api.OperatorIdentity{Sub: "admin-sub"},
+			Vault:                  api.VaultStatus{Reachable: true, ReadOk: true},
+			Db:                     api.DbStatus{Migrated: ptrBool(true)},
+			UnsafeTargetNamesCount: count,
+		}
+		if err := PrintHealth(&buf, resp); err != nil {
+			t.Fatalf("PrintHealth: %v", err)
+		}
+		return buf.String()
+	}
+	zero := 0
+	one := 1
+	three := 3
+	if got := base(nil); strings.Contains(got, "--unsafe-names") {
+		t.Errorf("nil count must omit line; got:\n%s", got)
+	}
+	if got := base(&zero); strings.Contains(got, "--unsafe-names") {
+		t.Errorf("zero count must omit line; got:\n%s", got)
+	}
+	if got := base(&one); !strings.Contains(got, "1 target has a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names") {
+		t.Errorf("singular line missing; got:\n%s", got)
+	}
+	if got := base(&three); !strings.Contains(got, "3 targets have a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names") {
+		t.Errorf("plural line missing; got:\n%s", got)
+	}
+}
+
 // TestRenderHumanHealth_ConnectorPackages: `meho status` lists the
 // connector packages the image carries (#5036), prints "none" for the
 // plain public image, and prints nothing when an older backplane sends
@@ -279,7 +310,7 @@ func TestFormatApprovals_ByRole(t *testing.T) {
 		want string
 	}{
 		{"admin", withRole(api.TenantRoleTenantAdmin),
-			"you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login"},
+			"you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, who may approve one they asked for, also with a token or an agent; one that can change the approval sign-in never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login"},
 		{"operator", withRole(api.TenantRoleOperator),
 			"you may approve changes up to `dangerous`, also your own; a `destructive` change, a change of rights and the request of an agent or service login with no known person behind it need an Admin or a Platform Admin; a stricter policy file can ask for a higher role; a few operations, for example registering a target, need the Admin role: you cannot run them or approve them"},
 		{"reader", withRole(api.TenantRoleReadOnly),

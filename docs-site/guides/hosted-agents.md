@@ -175,9 +175,8 @@ More rules:
   - The close target names of a "no target" answer leave out the targets
     outside the list, so there can be fewer than five, or none.
   - `result_query` reads only results that were stored under the list.
-  - With the setting `AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST` on, an agent
-    with a `connectors` list does not get `query_topology`. The setting is
-    off by default.
+  - An agent with a `connectors` list does not get `query_topology`: the
+    topology links the objects of every connector.
 - The `connectors` list does **not** limit Memory, the knowledge base or
   the activity feed. `search_memory`, `search_knowledge`,
   `read_context_resource`, `broadcast_recent` and `broadcast_watch` show
@@ -606,7 +605,12 @@ definition in their tenant.
 
     The agent also acts with the `operator` role at most, like its own
     login. So a run that a `tenant_admin` starts cannot do tenant-admin
-    work.
+    work. It cannot use Vault either: Vault reads the rights from your own
+    token, and that token gives Admin rights. MEHO refuses such a run's
+    secret reads before it contacts Vault. The same holds when you are
+    `tenant_admin` in any other tenant, or a platform admin. To run an
+    agent that reads secrets, start it with a login that has no Admin
+    rights in any tenant.
 
 ```bash
 meho agent run pod-reader \

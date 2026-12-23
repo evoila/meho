@@ -61,7 +61,6 @@ from meho_backplane.scheduler.cron import (
     next_fire_after,
 )
 from meho_backplane.scheduler.schemas import (
-    CHECK_EVENTS_OFF_NOTICE,
     CheckSource,
     ScheduledTriggerCreate,
 )
@@ -70,9 +69,8 @@ from meho_backplane.scheduler.service import (
     CheckSourceNotFoundError,
     SchedulerAdminService,
 )
-from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.work_ref_form import form_work_ref
 from meho_backplane.ui.templating import get_templates
 
@@ -83,23 +81,6 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
-
-
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Re-set the ``meho_csrf`` cookie on a modal-rendering response.
-
-    A modal render mints a fresh token; the cookie must be rotated in
-    lockstep or the double-submit pair desyncs (#1693 / #1754). Same
-    attributes the list / connectors / approvals renders use.
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
 
 
 async def _modal_context(
@@ -122,8 +103,6 @@ async def _modal_context(
         "in_flight_policy_values": [p.value for p in ScheduledTriggerInFlightPolicy],
         "in_flight_policy_default": ScheduledTriggerInFlightPolicy.FAIL_INTO_AUDIT.value,
         "check_choices": check_choices,
-        "check_events_on": get_settings().checks_agent_events,
-        "check_events_off_notice": CHECK_EVENTS_OFF_NOTICE,
         "error_message": error_message,
     }
     return csrf_token, context
@@ -143,7 +122,7 @@ async def render_create_modal(
     """
     csrf_token, context = await _modal_context(session_ctx, error_message=None)
     response = get_templates().TemplateResponse(request, "scheduler/_create_modal.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -381,7 +360,7 @@ async def _rerender_modal_with_error(
     """
     csrf_token, context = await _modal_context(session_ctx, error_message=error_message)
     response = get_templates().TemplateResponse(request, "scheduler/_create_modal.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -398,6 +377,7 @@ def _bind_audit_for_create(*, session_ctx: UISessionContext, kind: str) -> None:
         tenant_id=str(session_ctx.tenant_id),
         audit_op_id="scheduler.create",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_trigger_kind=kind,
     )
 

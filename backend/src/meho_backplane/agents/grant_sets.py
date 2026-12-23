@@ -33,6 +33,11 @@ admin removes them like any other grant.
 The pick is required. For a definition it is required only when its agent
 has no live grant yet: at
 create, and when an edit points ``identity_ref`` at another agent.
+
+With ``APPROVAL_PRESENCE_TOUCH=required`` a pick that adds rows is
+refused before anything is made (:func:`refuse_rows_without_touch`): a
+standing grant then needs a passkey touch, which only the Permission
+grants page makes. ``none`` still works.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AgentPermission
+from meho_backplane.operations.grant_touch import GRANT_TOUCH_URL, grant_touch_required
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -55,6 +61,7 @@ from meho_backplane.targets.resolver import (
 )
 
 __all__ = [
+    "AGENT_SETUP_PERSON_ONLY",
     "MAX_STARTING_TARGETS",
     "NOT_CHOSEN",
     "PERSON_ONLY_REMEDIATION",
@@ -65,6 +72,7 @@ __all__ = [
     "StartingGrantsError",
     "audit_fields",
     "has_live_grant",
+    "refuse_rows_without_touch",
     "require_pick",
     "resolve_scopes",
     "write_starting_grants",
@@ -165,6 +173,18 @@ PERSON_ONLY_REMEDIATION: Final[str] = (
 )
 
 
+#: Why a machine login may not create, change or delete an agent
+#: definition or a scheduled trigger. A definition names the agent login
+#: a run uses (``identity_ref``) and a trigger says when it runs, so a
+#: machine login could otherwise start runs as a sibling agent with that
+#: agent's grants. The REST routes and the MCP tools both send this text.
+AGENT_SETUP_PERSON_ONLY: Final[str] = (
+    "Only a person may create, change or delete agent definitions and "
+    "scheduled triggers, because they decide which agent login runs and "
+    "when. Ask a person to do it in the operator console or with the meho CLI."
+)
+
+
 def writes_rows(starting: StartingGrants | None) -> bool:
     """Return whether the pick adds grant rows (any set but ``none``)."""
     return starting is not None and starting.set is not StartingGrantSet.NONE
@@ -188,6 +208,25 @@ _READ_EVERYTHING_TEXT: Final[str] = (
     "dangerous calls wait, and with the default policy they wait for a "
     "person; destructive calls always wait)"
 )
+
+
+def refuse_rows_without_touch(
+    starting: StartingGrants | None, *, outcome: str = "Nothing was created."
+) -> None:
+    """Raise ``touch_required`` for a pick that adds rows while the touch is required.
+
+    With ``APPROVAL_PRESENCE_TOUCH=required`` every new standing grant
+    needs a passkey touch, and a starting grant pick carries none. So only
+    ``none`` (or no pick) goes through. Callers run this before they make
+    anything: no Keycloak client, no definition row, no grant row.
+    """
+    if writes_rows(starting) and grant_touch_required():
+        raise StartingGrantsError(
+            "touch_required",
+            "with the passkey touch required, a new agent starts with "
+            "set='none'. Then add its grants on the Permission grants page "
+            f"({GRANT_TOUCH_URL}) with your passkey. {outcome}",
+        )
 
 
 def require_pick(starting: StartingGrants | None) -> None:

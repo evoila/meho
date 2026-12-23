@@ -83,7 +83,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -411,7 +410,7 @@ async def test_quota_list_empty_fleet_returns_empty_list(
         mock.get(_QUOTAS_URL).mock(return_value=respx.MockResponse(200, json=[]))
         result = await connector.quota_list(_make_operator(), _TARGET, {})
 
-    assert result == {"quotas": []}
+    assert result == {"quotas": [], "complete": True}
     await connector.aclose()
 
 

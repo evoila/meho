@@ -40,7 +40,10 @@
 # writes, with the Helm version the download ships (#4735).
 #
 # The job also tests the scripts that CI jobs use to get their tools
-# (scripts/ci), with fake commands and no network.
+# (scripts/ci), with fake commands and no network, and runs every other
+# test under scripts/tests/ (set-up scripts, pre-pr.sh, CI helpers) and
+# shellcheck on scripts/setup/. scripts/tests/test_scripts_tests_run_in_ci.py
+# fails when a test file under scripts/tests/ is run by no step here.
 #
 # The custom policy check script (scripts/acceptance/custom-policy-check.sh)
 # and its docs page are triggers too: job test runs shellcheck on it, and job
@@ -71,17 +74,18 @@ on:
       - 'scripts/ci/install_spacy_model.sh'
       - 'scripts/ci/fetch_with_retry.sh'
       - 'scripts/ci/retry.sh'
-      - 'scripts/tests/test_ci_tool_scripts.py'
+      - 'scripts/ci/hide_proxy_name.py'
+      - 'scripts/ci/check-openbao-unseal.sh'
+      - 'scripts/setup/**'
+      - 'scripts/pre-pr.sh'
+      - 'scripts/tests/**'
       - 'scripts/acceptance/custom-policy-check.sh'
-      - 'scripts/tests/test_custom_policy_check.py'
-      - 'scripts/tests/test_custom_policy_check_live.py'
-      - 'scripts/tests/custom_policy_check_fixture.py'
       - 'docs/acceptance/custom-policy-check.md'
       - 'scripts/acceptance/policy_plan_*.py'
       - 'scripts/acceptance/policy_plan_pinned.json'
       - 'scripts/acceptance/policy-plan-e2e.example.yaml'
-      - 'scripts/tests/test_policy_plan_e2e.py'
-      - 'scripts/tests/policy_plan_e2e_fixture.py'
+      - 'scripts/release/policy_plan_against_build.py'
+      - 'backend/scripts/write_policy_plan_tables.py'
       - 'backend/tests/policy_plan/plan_tables.yaml'
       - 'backend/tests/test_policy_approve_rule.py'
       - 'backend/tests/test_policy_model.py'
@@ -89,6 +93,9 @@ on:
       - 'backend/src/meho_backplane/policy/approvals_part.py'
       - 'backend/src/meho_backplane/policy/approve_rule.py'
       - 'docs/acceptance/policy-plan-e2e.md'
+      - 'scripts/acceptance/install-verify.sh'
+      - 'scripts/acceptance/live_security_check.py'
+      - 'docs/acceptance/live-security-check.md'
   workflow_dispatch:
 
 permissions:
@@ -119,6 +126,23 @@ jobs:
 
       - name: Run the tests of the CI tool scripts
         run: python -m unittest discover -s scripts/tests -p 'test_ci_tool_scripts.py' -v
+
+      - name: Run the tests of the live security check
+        run: python -m unittest discover -s scripts/tests -p 'test_live_security_check.py' -v
+
+      - name: Check that openssl and jq are there
+        # The test of the review-App token script runs both for real. A
+        # missing tool must fail here with its name, not deep in a test.
+        run: openssl version && jq --version
+
+      - name: Run the tests of the set-up scripts, pre-pr.sh and the CI helpers
+        run: |
+          set -euo pipefail
+          for pattern in test_mint_review_app_token.py test_openbao_unseal_conditions.py \
+              test_pre_pr.py test_hide_proxy_name.py test_install_verify.py \
+              test_scripts_tests_run_in_ci.py; do
+            python -m unittest discover -s scripts/tests -p "${pattern}" -v
+          done
 
       - name: Install shellcheck
         # Pinned version and checksum. The checksum is the sha256 digest that
@@ -162,7 +186,7 @@ jobs:
               grep -rlE --exclude-dir=tests '^#!(/usr/bin/env |/bin/)(ba)?sh' deploy/linux-server deploy/appliance || true
             } | sort -u
           )
-          scripts+=(scripts/acceptance/custom-policy-check.sh)
+          scripts+=(scripts/acceptance/custom-policy-check.sh scripts/setup/*.sh)
           printf 'checking %s\n' "${scripts[@]}"
           shellcheck "${scripts[@]}"
 
@@ -297,9 +321,10 @@ jobs:
   policy-plan-e2e:
     name: Run the tests of the policy plan test
     # Same runner choice as job test: a fork PR runs on a disposable
-    # GitHub-hosted runner.
+    # GitHub-hosted runner. The tests run the whole runner about 200 times
+    # and took about 8 minutes in December 2026, so the job has 15.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'meho-runners-ci' }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -309,10 +334,15 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Install PyYAML
-        # The generator reads the plan's data file, and the runner the
-        # stand-in file. Same pin as compat-gates.yml.
-        run: python -m pip install 'PyYAML==6.0.3'
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: "0.13.0"
+          enable-cache: true
+          add-problem-matchers: false
+
+      - name: Sync backend runtime for policy plan tests
+        run: uv sync --project backend --frozen --no-dev
 
       - name: Run the tests
-        run: python -m unittest discover -s scripts/tests -p 'test_policy_plan_e2e.py' -v
+        run: uv run --project backend --no-sync python -m unittest discover -s scripts/tests -p 'test_policy_plan_*.py' -v

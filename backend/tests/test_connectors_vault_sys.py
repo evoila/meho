@@ -119,7 +119,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -927,22 +926,45 @@ async def test_mounts_tune_handler_forwards_supplied_knobs_only(
 
 
 @pytest.mark.parametrize(
-    ("op_id", "params"),
+    ("op_id", "params", "auth_path", "granted"),
     [
-        ("vault.sys.auth.enable", {"method_type": "userpass", "path": "userpass"}),
-        ("vault.sys.auth.tune", {"path": "userpass", "default_lease_ttl": "1h"}),
-        ("vault.sys.mounts.enable", {"backend_type": "kv", "path": "kv-prod"}),
-        ("vault.sys.mounts.tune", {"path": "secret", "description": "x"}),
+        (
+            "vault.sys.auth.enable",
+            {"method_type": "userpass", "path": "userpass"},
+            "sys/auth/userpass",
+            ["read", "update", "sudo"],
+        ),
+        (
+            "vault.sys.auth.tune",
+            {"path": "userpass", "default_lease_ttl": "1h"},
+            "sys/auth/userpass/tune",
+            ["read", "update", "sudo"],
+        ),
+        (
+            "vault.sys.mounts.enable",
+            {"backend_type": "kv", "path": "kv-prod"},
+            "sys/mounts/kv-prod",
+            ["read", "update"],
+        ),
+        (
+            "vault.sys.mounts.tune",
+            {"path": "secret", "description": "x"},
+            "sys/mounts/secret/tune",
+            ["read", "update"],
+        ),
     ],
 )
 async def test_bootstrap_ops_are_approval_gated_on_dispatch(
     monkeypatch: pytest.MonkeyPatch,
     op_id: str,
     params: dict[str, Any],
+    auth_path: str,
+    granted: list[str],
     _registered_vault_sys_ops: None,
 ) -> None:
-    """DoD: a bootstrap dispatch parks as ``awaiting_approval`` (handler never runs)."""
+    """DoD: a bootstrap dispatch with required rights parks as ``awaiting_approval``."""
     fake = install_fake_client(monkeypatch)
+    fake.sys.capabilities_by_path = {auth_path: granted}
     result = await _dispatch_vault(op_id, params)
 
     assert result.status == "awaiting_approval", result.error

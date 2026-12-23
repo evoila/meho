@@ -33,8 +33,11 @@ pattern).
 from __future__ import annotations
 
 import asyncio
+import html
+import re
 import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -86,6 +89,7 @@ from meho_backplane.ui.auth.session_store import (
     load_session,
     reset_fernet_cache_for_testing,
 )
+from meho_backplane.ui.auth.verifier_store import PendingFlow
 from tests.conftest import (
     DEFAULT_AUDIENCE,
     DEFAULT_ISSUER,
@@ -105,6 +109,31 @@ _REDIRECT_URI = f"{_BACKPLANE_URL}/ui/auth/callback"
 _AUTHORIZATION_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/auth"
 _TOKEN_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/token"
 _END_SESSION_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/logout"
+
+_META_REFRESH_RE = re.compile(
+    r'<meta\s+http-equiv="refresh"\s+content="0;url=([^"]*)"\s*/?>',
+    re.IGNORECASE,
+)
+_CONTINUE_LINK_RE = re.compile(
+    r'<a\b[^>]*\bhref="([^"]*)"[^>]*\bdata-testid="auth-sign-in-continue"',
+    re.IGNORECASE,
+)
+
+
+def sign_in_return_url(response: httpx.Response) -> str:
+    """Assert *response* is the 200 HTML sign-in return page and return its next URL."""
+    assert response.status_code == 200, response.text
+    assert "location" not in response.headers
+    assert response.headers.get("cache-control") == "no-store"
+    assert "text/html" in response.headers.get("content-type", "")
+    refresh_match = _META_REFRESH_RE.search(response.text)
+    link_match = _CONTINUE_LINK_RE.search(response.text)
+    assert refresh_match is not None, response.text
+    assert link_match is not None, response.text
+    refresh_url = html.unescape(refresh_match.group(1))
+    link_url = html.unescape(link_match.group(1))
+    assert refresh_url == link_url
+    return refresh_url
 
 
 def _patch_oauth_token_transport(
@@ -170,6 +199,14 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_jwks_cache()
     reset_engine_for_testing()
     reset_read_revalidation_cache_for_testing()
+
+
+def _stored_flow(location: str) -> PendingFlow:
+    """The pending flow the login redirect to *location* stored, left in the store."""
+    state = parse_qs(urlparse(location).query)["state"][0]
+    flow = asyncio.run(get_verifier_store()._read(state))
+    assert flow is not None
+    return flow
 
 
 def _mock_oidc_metadata(
@@ -309,8 +346,11 @@ def test_login_fresh_sign_in_asks_keycloak_for_the_credentials_again() -> None:
         assert "prompt" not in params
         assert "max_age" not in params
     # The flag is kept out of the stored return path.
-    store = get_verifier_store()
-    assert {flow.return_to for flow in store._flows.values()} == {"/ui/approvals", "/ui/"}
+    assert asyncio.run(get_verifier_store().size()) == 3
+    assert [
+        _stored_flow(response.headers["location"]).return_to
+        for response in (fresh, plain, other_value)
+    ] == ["/ui/approvals", "/ui/approvals", "/ui/"]
 
 
 def test_login_persists_verifier_in_server_side_store_not_cookie() -> None:
@@ -327,9 +367,8 @@ def test_login_persists_verifier_in_server_side_store_not_cookie() -> None:
         client = TestClient(_build_app(), follow_redirects=False)
         response = client.get("/ui/auth/login")
     # The store has exactly one pending flow now.
-    store = get_verifier_store()
-    assert store.size() == 1
-    pending = next(iter(store._flows.values()))
+    assert asyncio.run(get_verifier_store().size()) == 1
+    pending = _stored_flow(response.headers["location"])
     # The only cookie the login redirect sets is the login-binding
     # cookie, and it does NOT carry the session cookie or the PKCE
     # verifier -- both stay server-side.
@@ -399,20 +438,16 @@ def test_login_sanitises_return_to_against_open_redirect(
         _mock_oidc_metadata(mock_router)
         client = TestClient(_build_app(), follow_redirects=False)
         if raw:
-            client.get(f"/ui/auth/login?return_to={raw}")
+            response = client.get(f"/ui/auth/login?return_to={raw}")
         else:
-            client.get("/ui/auth/login")
+            response = client.get("/ui/auth/login")
     # Pop the registered flow -- the stored ``return_to`` is what
     # the callback would honour. Inspecting it confirms the sanitiser
     # ran before the value reached storage.
-    store = get_verifier_store()
     # There's exactly one flow; the state value is whatever authlib
-    # generated. Iterate over the flows dict to read it.
-    assert store.size() == 1
-    # Reach into the dict directly -- this is a test-only invariant
-    # check; production code uses :meth:`pop`.
-    flows = store._flows
-    pending = next(iter(flows.values()))
+    # generated, on the redirect to Keycloak.
+    assert asyncio.run(get_verifier_store().size()) == 1
+    pending = _stored_flow(response.headers["location"])
     assert pending.return_to == expected_return_to
 
 
@@ -500,9 +535,10 @@ def test_callback_creates_session_and_sets_cookie(monkeypatch: pytest.MonkeyPatc
     assert auth_header.startswith("Basic ")
     assert len(auth_header) > len("Basic ")
 
-    # Step 3: callback redirects to the originally-requested return_to.
-    assert callback_response.status_code == 302
-    assert callback_response.headers["location"] == "/ui/dashboard"
+    # Step 3: callback returns a 200 HTML bounce page to the originally-requested
+    # return_to (breaking any cross-site redirect chain so the browser sends the
+    # SameSite=Strict session cookie on the target page).
+    assert sign_in_return_url(callback_response) == "/ui/dashboard"
 
     # Cookie attributes -- HttpOnly + Secure + SameSite=Strict + Path=/.
     # Starlette emits the directives capitalised as shown but lowercases
@@ -597,7 +633,7 @@ def test_first_console_login_creates_the_tenant_row(monkeypatch: pytest.MonkeyPa
     assert asyncio.run(_tenant_rows()) == []
     client = _https_client()
     callback = _console_login(client, monkeypatch)
-    assert callback.status_code == 302
+    assert sign_in_return_url(callback) == "/ui/sentinel"
     assert SESSION_COOKIE_NAME in callback.cookies
 
     assert asyncio.run(_tenant_rows()) == [
@@ -615,7 +651,7 @@ def test_console_login_twice_keeps_one_tenant_row_and_its_name(
     """A second login leaves exactly one row and does not rename it."""
     key = make_rsa_keypair("test-kid")
     first = _console_login(_https_client(), monkeypatch, key)
-    assert first.status_code == 302
+    assert sign_in_return_url(first) == "/ui/sentinel"
     assert SESSION_COOKIE_NAME in first.cookies
 
     async def _rename() -> None:
@@ -627,7 +663,7 @@ def test_console_login_twice_keeps_one_tenant_row_and_its_name(
 
     asyncio.run(_rename())
     second = _console_login(_https_client(), monkeypatch, key)
-    assert second.status_code == 302
+    assert sign_in_return_url(second) == "/ui/sentinel"
     assert SESSION_COOKIE_NAME in second.cookies
 
     assert asyncio.run(_tenant_rows()) == [(f"tenant-{DEFAULT_TENANT_ID}", "Chosen Name")]
@@ -650,7 +686,7 @@ async def _stored_display_name(cookie_value: str) -> tuple[bytes | None, str | N
 def test_callback_stores_the_name_claim_encrypted(monkeypatch: pytest.MonkeyPatch) -> None:
     """The login keeps the token's ``name`` for the user menu, encrypted."""
     callback = _console_login(_https_client(), monkeypatch, name="Alice Example")
-    assert callback.status_code == 302
+    assert sign_in_return_url(callback) == "/ui/sentinel"
     raw, loaded = asyncio.run(_stored_display_name(callback.cookies[SESSION_COOKIE_NAME]))
     assert raw is not None
     assert b"Alice" not in raw
@@ -660,7 +696,7 @@ def test_callback_stores_the_name_claim_encrypted(monkeypatch: pytest.MonkeyPatc
 def test_callback_without_a_name_claim_stores_no_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """No ``name`` claim, no name -- never the ``sub`` in its place."""
     callback = _console_login(_https_client(), monkeypatch, name=None)
-    assert callback.status_code == 302
+    assert sign_in_return_url(callback) == "/ui/sentinel"
     assert asyncio.run(_stored_display_name(callback.cookies[SESSION_COOKIE_NAME])) == (None, None)
 
 
@@ -698,13 +734,36 @@ def test_callback_rejects_missing_state() -> None:
     assert response.json()["detail"] == AUTHORIZATION_STATE_EXPIRED_DETAIL
 
 
-def test_callback_expired_state_html_redirects_to_login() -> None:
-    """AC 1/2: an HTML navigation on expired ``state`` gets a 303 login restart.
+def _assert_recovery_page(response: Any, *, detail: str, message: str) -> None:
+    """The callback answered a browser with the styled recovery page, not JSON."""
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("text/html")
+    body = response.text
+    assert f'data-error-code="{detail}"' in body
+    assert message in body
+    # The two ways back, for the installed app that has no address bar.
+    assert 'href="/ui/auth/login"' in body
+    assert "Sign in again" in body
+    assert 'href="/ui/approvals"' in body
+    assert "Back to Approvals" in body
+    # The console theme, as on every other console page.
+    assert 'data-theme="evoila-system"' in body
+    # Never cached, and never shown inside another site's frame.
+    assert response.headers.get("cache-control") == "no-store"
+    assert response.headers.get("x-frame-options") == "DENY"
+    # The callback runs before any session exists: no cookie is set.
+    assert SESSION_COOKIE_NAME not in response.cookies
 
-    The whole point of #2089 Leg 1: instead of the raw-JSON dead-end a
-    browser would render for ``{"detail": "..."}``, an operator who let
-    the login window lapse is bounced back to ``/ui/auth/login`` on one
-    click -- no hand-navigation, no cookie to clear (pre-session).
+
+_EXPIRED_MESSAGE = "This sign-in or touch link expired. Nothing was approved."
+
+
+def test_callback_expired_state_html_shows_the_recovery_page() -> None:
+    """A browser on an expired ``state`` gets a page with a way back, not raw JSON.
+
+    The installed console app has no address bar: a JSON body left the
+    person stranded. The page says nothing was approved and offers
+    "Sign in again" and "Back to Approvals".
     """
     with respx.mock(assert_all_called=False) as mock_router:
         _mock_oidc_metadata(mock_router)
@@ -713,23 +772,70 @@ def test_callback_expired_state_html_redirects_to_login() -> None:
             "/ui/auth/callback?code=test-code&state=not-a-real-state",
             headers=_HTML_ACCEPT,
         )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/ui/auth/login"
-    # No dead ``meho_session`` cookie is set -- the callback runs before
-    # any session exists, so there is nothing to clear.
-    assert SESSION_COOKIE_NAME not in response.cookies
-    # Never re-cache a redirect the browser might replay stale.
-    assert response.headers.get("cache-control") == "no-store"
+    _assert_recovery_page(
+        response, detail=AUTHORIZATION_STATE_EXPIRED_DETAIL, message=_EXPIRED_MESSAGE
+    )
 
 
-def test_callback_missing_state_html_redirects_to_login() -> None:
-    """AC 1/2: a missing-``state`` HTML navigation also restarts the login flow."""
+def test_callback_missing_state_html_shows_the_recovery_page() -> None:
+    """A browser on a callback with no ``state`` gets the same page."""
     with respx.mock(assert_all_called=False) as mock_router:
         _mock_oidc_metadata(mock_router)
         client = TestClient(_build_app(), follow_redirects=False)
         response = client.get("/ui/auth/callback?code=test-code", headers=_HTML_ACCEPT)
-    assert response.status_code == 303
-    assert response.headers["location"] == "/ui/auth/login"
+    _assert_recovery_page(
+        response, detail=AUTHORIZATION_STATE_EXPIRED_DETAIL, message=_EXPIRED_MESSAGE
+    )
+
+
+def test_callback_page_load_without_accept_still_shows_the_page() -> None:
+    """``Sec-Fetch-Dest: document`` alone marks a page load, whatever ``Accept`` says."""
+    with respx.mock(assert_all_called=False) as mock_router:
+        _mock_oidc_metadata(mock_router)
+        client = TestClient(_build_app(), follow_redirects=False)
+        response = client.get(
+            "/ui/auth/callback?code=test-code&state=not-a-real-state",
+            headers={"sec-fetch-dest": "document", "accept": "*/*"},
+        )
+    _assert_recovery_page(
+        response, detail=AUTHORIZATION_STATE_EXPIRED_DETAIL, message=_EXPIRED_MESSAGE
+    )
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({"accept": "*/*"}, id="no-html-accept"),
+        pytest.param({}, id="no-accept-header"),
+        pytest.param({"accept": "text/html", "hx-request": "true"}, id="htmx"),
+        pytest.param({"accept": "text/html", "sec-fetch-dest": "empty"}, id="fetch"),
+    ],
+)
+def test_callback_expired_state_is_json_when_not_a_page_load(headers: dict[str, str]) -> None:
+    """Scripts, htmx and ``fetch`` keep the machine-readable body."""
+    with respx.mock(assert_all_called=False) as mock_router:
+        _mock_oidc_metadata(mock_router)
+        client = TestClient(_build_app(), follow_redirects=False)
+        response = client.get(
+            "/ui/auth/callback?code=test-code&state=not-a-real-state", headers=headers
+        )
+    assert response.status_code == 400
+    assert response.json() == {"detail": AUTHORIZATION_STATE_EXPIRED_DETAIL}
+
+
+def test_callback_recovery_page_does_not_repeat_the_link() -> None:
+    """Nothing from the address reaches the page: not the code, not the state."""
+    code = "made-up-secret-code-7f3a9c"
+    state = "made-up-secret-state-<script>alert(1)</script>"
+    with respx.mock(assert_all_called=False) as mock_router:
+        _mock_oidc_metadata(mock_router)
+        client = TestClient(_build_app(), follow_redirects=False)
+        response = client.get(
+            "/ui/auth/callback", params={"code": code, "state": state}, headers=_HTML_ACCEPT
+        )
+    assert response.status_code == 400
+    assert "made-up-secret" not in response.text
+    assert "<script>alert(1)</script>" not in response.text
 
 
 def test_callback_propagates_idp_error_to_400() -> None:
@@ -744,13 +850,12 @@ def test_callback_propagates_idp_error_to_400() -> None:
     assert response.json()["detail"] == "authorization_failed"
 
 
-def test_callback_idp_error_html_is_not_collapsed_to_login_restart() -> None:
-    """AC 4: a genuine IdP decline is NOT swept into the "start over" affordance.
+def test_callback_idp_error_html_shows_its_own_recovery_page() -> None:
+    """A login-server decline shows a page in a browser, with its own words.
 
-    Even with an HTML ``Accept``, ``?error=access_denied`` stays a 400
-    ``authorization_failed`` JSON body -- it is distinct from the
-    recoverable expired-state class and must remain diagnosable rather
-    than looping the operator back to a login that will decline again.
+    The page keeps the decline apart from an expired link: it names the
+    login server, and its code is ``authorization_failed``. The text the
+    login server sent is not put on the page.
     """
     with respx.mock(assert_all_called=False) as mock_router:
         _mock_oidc_metadata(mock_router)
@@ -759,8 +864,12 @@ def test_callback_idp_error_html_is_not_collapsed_to_login_restart() -> None:
             "/ui/auth/callback?error=access_denied&error_description=user-cancelled",
             headers=_HTML_ACCEPT,
         )
-    assert response.status_code == 400
-    assert response.json()["detail"] == "authorization_failed"
+    _assert_recovery_page(
+        response,
+        detail="authorization_failed",
+        message="The login server did not finish this sign-in. Nothing was approved.",
+    )
+    assert "user-cancelled" not in response.text
 
 
 def test_callback_502s_when_token_endpoint_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -808,7 +917,7 @@ def test_callback_rejects_replayed_state_after_first_consumption(
         state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
         first = client.get(f"/ui/auth/callback?code=code-1&state={state}")
         second = client.get(f"/ui/auth/callback?code=code-2&state={state}")
-    assert first.status_code == 302
+    assert sign_in_return_url(first) == "/ui/"
     assert second.status_code == 400
 
 
@@ -853,7 +962,7 @@ def test_login_sets_browser_binding_cookie_with_lax_httponly_secure() -> None:
     assert f"max-age={AUTHORIZATION_FLOW_TTL_SECONDS}" in lowered
     # The cookie value is the per-flow secret the store stashed -- not
     # the PKCE verifier, and distinct from the OAuth ``state``.
-    pending = next(iter(get_verifier_store()._flows.values()))
+    pending = _stored_flow(response.headers["location"])
     assert response.cookies[name] == pending.browser_binding
     assert pending.browser_binding != state
 
@@ -908,8 +1017,7 @@ def test_callback_same_browser_succeeds_and_clears_binding_cookie(
         login = client.get("/ui/auth/login?return_to=/ui/dashboard")
         state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
         callback = client.get(f"/ui/auth/callback?code=test-code&state={state}")
-    assert callback.status_code == 302
-    assert callback.headers["location"] == "/ui/dashboard"
+    assert sign_in_return_url(callback) == "/ui/dashboard"
     assert SESSION_COOKIE_NAME in callback.cookies
     # The binding cookie is expired (Max-Age=0) on the success response.
     name = login_binding_cookie_name(state)
@@ -944,10 +1052,8 @@ def test_concurrent_logins_bind_independently_and_both_complete(
         assert login_binding_cookie_name(state1) != login_binding_cookie_name(state2)
         cb1 = client.get(f"/ui/auth/callback?code=c1&state={state1}")
         cb2 = client.get(f"/ui/auth/callback?code=c2&state={state2}")
-    assert cb1.status_code == 302
-    assert cb1.headers["location"] == "/ui/one"
-    assert cb2.status_code == 302
-    assert cb2.headers["location"] == "/ui/two"
+    assert sign_in_return_url(cb1) == "/ui/one"
+    assert sign_in_return_url(cb2) == "/ui/two"
 
 
 def test_exchange_code_rejects_missing_browser_binding() -> None:
@@ -1027,7 +1133,7 @@ def test_exchange_code_rejects_non_ascii_browser_binding() -> None:
 
 
 # ---------------------------------------------------------------------------
-# /ui/auth/logout -- revoke + clear + Keycloak end-session redirect (AC 3)
+# POST /ui/auth/logout -- revoke + clear + Keycloak end-session redirect (AC 3)
 # ---------------------------------------------------------------------------
 
 
@@ -1057,9 +1163,9 @@ def test_logout_revokes_session_and_clears_cookie_and_redirects_to_end_session()
         _mock_oidc_metadata(mock_router)
         client = TestClient(_build_app(), follow_redirects=False)
         client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
-        response = client.get("/ui/auth/logout")
+        response = client.post("/ui/auth/logout")
 
-    assert response.status_code == 302
+    assert response.status_code == 303
     location = response.headers["location"]
     # End-session endpoint with the BFF's two parameters.
     assert location.startswith(_END_SESSION_ENDPOINT)
@@ -1089,18 +1195,21 @@ def test_logout_redirects_to_login_when_end_session_endpoint_absent() -> None:
     with respx.mock(assert_all_called=False) as mock_router:
         _mock_oidc_metadata(mock_router, include_end_session=False)
         client = TestClient(_build_app(), follow_redirects=False)
-        response = client.get("/ui/auth/logout")
-    assert response.status_code == 302
+        response = client.post("/ui/auth/logout")
+    assert response.status_code == 303
     assert response.headers["location"] == f"{_BACKPLANE_URL}/ui/auth/login"
 
 
 def test_logout_without_cookie_still_redirects_and_clears() -> None:
-    """An anonymous ``/ui/auth/logout`` hit drops nothing but still redirects."""
+    """An anonymous ``POST /ui/auth/logout`` drops nothing but still redirects.
+
+    This app has no CSRF middleware; the handler alone is under test.
+    """
     with respx.mock(assert_all_called=False) as mock_router:
         _mock_oidc_metadata(mock_router)
         client = TestClient(_build_app(), follow_redirects=False)
-        response = client.get("/ui/auth/logout")
-    assert response.status_code == 302
+        response = client.post("/ui/auth/logout")
+    assert response.status_code == 303
     # Still bounces to the end-session URL so an IdP-side session
     # the operator may have under a different tab also gets a
     # clean termination.
@@ -1238,6 +1347,12 @@ def test_middleware_lets_authenticated_ui_request_through() -> None:
                 access_token="a",
                 refresh_token="r",
                 lifetime=timedelta(hours=1),
+                client_block={
+                    "azp": "meho-web",
+                    "channel": "web",
+                    "principal_kind": "user",
+                    "sid_hash": None,
+                },
             )
             return decrypted.id
 
@@ -1355,6 +1470,12 @@ def _seed_session_with_token(access_token: str) -> uuid.UUID:
                 access_token=access_token,
                 refresh_token="refresh-token-1",
                 lifetime=timedelta(hours=1),
+                client_block={
+                    "azp": "meho-web",
+                    "channel": "web",
+                    "principal_kind": "user",
+                    "sid_hash": None,
+                },
             )
             return decrypted.id
 
@@ -1560,7 +1681,7 @@ def test_read_path_within_drift_window_skips_revalidation() -> None:
 
 
 # ---------------------------------------------------------------------------
-# PKCE verifier store -- in-process semantics
+# PKCE verifier store -- one-time take and expiry
 # ---------------------------------------------------------------------------
 
 
@@ -1588,20 +1709,15 @@ def test_pkce_verifier_store_expires_past_ttl(
         store = PKCEVerifierStore()
         # First put -- normal.
         await store.put("state-stale", code_verifier="v1", return_to="/ui/", browser_binding="bs")
-        assert store.size() == 1
-        # Fast-forward monotonic time past the TTL by patching the
-        # store's internal time reference.
-        import meho_backplane.ui.auth.flow as flow_mod
+        assert await store.size() == 1
+        # Move the store's clock past the TTL.
+        import meho_backplane.ui.auth.verifier_store as store_mod
 
-        original = flow_mod.time.monotonic
-        monkeypatch.setattr(
-            flow_mod.time,
-            "monotonic",
-            lambda: original() + AUTHORIZATION_FLOW_TTL_SECONDS + 1,
-        )
+        later = store_mod._now() + timedelta(seconds=AUTHORIZATION_FLOW_TTL_SECONDS + 1)
+        monkeypatch.setattr(store_mod, "_now", lambda: later)
         # A fresh put triggers the reap and drops the stale entry.
         await store.put("state-fresh", code_verifier="v2", return_to="/ui/", browser_binding="bf")
-        assert store.size() == 1
+        assert await store.size() == 1
         assert await store.pop("state-stale") is None
         fresh = await store.pop("state-fresh")
         assert fresh is not None and fresh.code_verifier == "v2"
@@ -1683,13 +1799,12 @@ def test_full_login_round_trip_lets_authenticated_page_through(
             deep_link.headers["location"].replace("https://testserver", ""),
         )
         state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
-        # 3. Callback creates the session + sets the cookie.
+        # 3. Callback creates the session + sets the cookie + returns 200 bounce page.
         callback_response = client.get(
             f"/ui/auth/callback?code=test-code&state={state}",
         )
-        assert callback_response.status_code == 302
         # Final return_to is /ui/sentinel via the original deep link.
-        assert callback_response.headers["location"] == "/ui/sentinel"
+        assert sign_in_return_url(callback_response) == "/ui/sentinel"
         # 4. Now the sentinel is reachable. The HTTPS client keeps the
         # session cookie from the callback and sends it once.
         cookie_value = callback_response.cookies[SESSION_COOKIE_NAME]

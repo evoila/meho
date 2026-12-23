@@ -26,9 +26,9 @@ import (
 // asks for them (--scores, #3668); omitempty keeps them out of the
 // --json output when the backend did not send them.
 //
-// RequiredParams and TargetRequired are only on the wire while the
-// backend's SEARCH_HIT_CALL_HINTS switch is on (#4331); omitempty and
-// the pointer keep them out of the --json output otherwise.
+// RequiredParams and TargetRequired are call hints on each ranked hit
+// (#4331); omitempty and the pointer keep them out of --json output when
+// omitted.
 //
 // Kept hand-written for the same reason as GroupSummary (see
 // groups.go): the FastAPI route types its response as
@@ -175,8 +175,7 @@ func newSearchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&scores, "scores", false,
 		"add ranking scores to each hit (honoured for tenant_admin only)")
 	cmd.Flags().BoolVar(&includeRaw, "include-raw", false,
-		"also show raw operations made from the vendor API description "+
-			"(matters only while the backplane switch SEARCH_TYPED_FIRST is on)")
+		"also show raw operations made from the vendor API description")
 	cmd.Flags().BoolVar(&jsonOut, "json", false,
 		"emit machine-readable JSON to stdout instead of the human table")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",

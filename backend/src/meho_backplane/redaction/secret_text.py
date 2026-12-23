@@ -9,7 +9,7 @@ the Helm values of a custom resource. A secret-named field inside such a
 text has no key of its own in the answer, so the key-name walk of the
 default view does not see it. This module hides it in the text.
 
-:func:`hide_secret_text` runs four steps over one string:
+:func:`hide_secret_text` runs five steps over one string:
 
 1. :func:`~meho_backplane.redaction.secret_fields.scrub_secret_fields_in_text`:
    quoted pairs, as in JSON (``"password": "..."``), Python text and escaped
@@ -38,7 +38,11 @@ default view does not see it. This module hides it in the text.
    in a text that reads as YAML, a comment line such as
    ``# dbPassword: ...``; in a text that does not, every ``key: value``
    line.
-4. An XML step (:func:`~meho_backplane.redaction.secret_markup.hide_secret_xml`):
+4. :func:`~meho_backplane.redaction.key_value_secrets.hide_secret_key_values`:
+   a ``key=value`` or ``key = value`` line with a secret-named key (an
+   ``.env``, INI or properties file). A key later in a line (``?password=``
+   in a logged web address) is left to the value-shape rules.
+5. An XML step (:func:`~meho_backplane.redaction.secret_markup.hide_secret_xml`):
    the text of a secret-named element, a secret-named attribute, and the
    ``value`` attribute of an element whose ``name`` or ``key`` is a secret
    name, and the text of such an element; the ``<value>`` child of an
@@ -69,6 +73,7 @@ from typing import Any, Final
 
 import yaml
 
+from meho_backplane.redaction.key_value_secrets import hide_secret_key_values
 from meho_backplane.redaction.secret_fields import (
     SECRET_FIELD_MARKER,
     _is_placeholder,
@@ -103,9 +108,6 @@ _KEPT_TAGS: Final[frozenset[str]] = frozenset({"tag:yaml.org,2002:bool", "tag:ya
 _MAX_TEXT_DEPTH: Final[int] = 3
 
 _QUOTED_MARKER: Final[str] = f'"{SECRET_FIELD_MARKER}"'
-
-#: The anchor and tag in front of a node's text (``&name !!str``).
-_NODE_PROPERTIES: Final[re.Pattern[str]] = re.compile(r"(?:[&!]\S*\s+)+")
 
 
 def _is_secret_name(name: str) -> bool:
@@ -163,9 +165,22 @@ def _anchors(span: str) -> str:
     the text still points at it. A tag (``!!binary``) is dropped: the
     marker would not fit it.
     """
-    properties = _NODE_PROPERTIES.match(span)
-    names = properties.group(0).split() if properties else []
-    return "".join(f"{name} " for name in names if name.startswith("&"))
+    n = len(span)
+    pos = 0
+    anchors: list[str] = []
+    while pos < n and span[pos] in ("&", "!"):
+        token_end = pos + 1
+        while token_end < n and not span[token_end].isspace():
+            token_end += 1
+        ws_end = token_end
+        while ws_end < n and span[ws_end].isspace():
+            ws_end += 1
+        if ws_end == token_end:
+            break
+        if span[pos] == "&":
+            anchors.append(f"{span[pos:token_end]} ")
+        pos = ws_end
+    return "".join(anchors)
 
 
 class _Finder:
@@ -385,7 +400,7 @@ def _hide_yaml_body(text: str, depth: int) -> str:
 
 def _hide_text(text: str, depth: int) -> str:
     try:
-        hidden = _hide_yaml(scrub_secret_fields_in_text(text), depth)
+        hidden = hide_secret_key_values(_hide_yaml(scrub_secret_fields_in_text(text), depth))
         if _MAY_HOLD_SECRET_NAME.search(hidden) or "&#" in hidden:
             return hide_secret_xml(hidden)
     except RecursionError:

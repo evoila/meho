@@ -16,7 +16,9 @@ server. IdM is Red Hat's build of FreeIPA. One target is one IPA server.
 - FreeIPA has no OpenAPI description. Its API is JSON-RPC, so the connector
   has typed (hand-written) operations only. Nothing is ingested.
 - Forty-three operations. Seventeen read (`safe`, no approval). Twenty-six
-  change something, and each change waits until a second person approves:
+  change something, and each change waits until a person approves it (who
+  that may be: [approvals](../../docs-site/guides/approvals-and-break-glass.md#who-may-approve);
+  it may be the person who asked):
   - seven change host groups, their members, automember rules and hosts;
   - eleven change sudo commands, sudo rules, access rules (HBAC) and
     password policies;
@@ -97,7 +99,17 @@ registrar stores every operation of `FREEIPA_TYPED_OPS` with
    cached session.
 5. A refused login answers 401 and names the reason in
    `X-IPA-Rejection-Reason` (for example `invalid-password`,
-   `password-expired`, `user-locked`). The error message carries the reason.
+   `password-expired`, `user-locked`). The error message carries the reason,
+   cut to 200 characters. A reason that repeats the password, as is or
+   encoded (also one encoding inside another), is left out, and so is a
+   reason over 4096 characters. The refused answer's HTTP error is not
+   chained, so the error answer never reads its body. The login answer is
+   read through the shared response byte cap; a larger answer fails the
+   login. A transport error after the login was sent keeps its type, but its
+   text is only the type name, since it can quote server bytes. An error
+   before anything was sent (a refused connection or address, a certificate
+   MEHO does not trust, a connect timeout) is kept as it is, so the probe
+   reason and the certificate answer still work.
    A 400 at login raises `FreeipaRequestRefusedError`.
 
 ### One command
@@ -170,8 +182,9 @@ only a group name, so its errors (such as `NotFound`) stay visible.
 
 Bodies are in `writes.py`, metadata in `ops_host_writes.py`. All six are in
 the `hosts` group and carry the tag `write`. Every write has
-`requires_approval: true`: the dispatcher runs the body only after a second
-person approved. A change and a delete are `dangerous`.
+`requires_approval: true`: the dispatcher runs the body only after a person
+approved. A change and a delete are `dangerous`, so an Operator, an Admin or
+a Platform Admin may approve, also their own request.
 `_op_common.write_op` builds the metadata of every write.
 
 | Operation | Command | Risk level | Parameters | Returns |
@@ -262,6 +275,12 @@ in `op_classes.py`.
   host with `freeipa.host.delete`, then try again). The password is never
   returned as a fallback. A log line `freeipa_join_password_not_stored`
   names the target, the host and the error class.
+- **When the login was blocked between the two steps**, or the block list
+  could not be read, the answer is not the one above. The dispatcher stops
+  the whole call with `principal_blocked` or
+  `principal_block_check_unavailable` and `execution_outcome: uncertain`.
+  The host exists, and nobody knows its password: delete the host and
+  create it again, with a login that is not blocked.
 - **No trace holds it.** The flight recorder records FreeIPA's answer before
   the body sees it. The op class `credential_mint` makes the recorder leave
   out both bodies of this call. On top of that, the connector's
@@ -276,16 +295,16 @@ in `op_classes.py`.
 
 The join. A person runs the reviewed script
 `connectors/freeipa/scripts/join-client.sh` on the new machine with one
-approved `linux.script.run`:
+approved `linux.script.run_as_root`:
 
 1. `secret_env` `{"IPA_OTP": "<otp_ref>"}`: MEHO reads the password from
    Vault at run time and sends it to the script over standard input, never
    on MEHO's command line, the approval card or the audit row.
 2. `env`: `IPA_SERVER`, `IPA_DOMAIN`, `IPA_REALM` and `IPA_HOSTNAME`. The
-   `linux.script.run` card shows every `env` value to a person, so the
+   script card shows every `env` value to a person, so the
    approver sees which IPA server gets the password. (`arguments` would
    show only their size.)
-3. `use_sudo: true`, `script_ref` (the script's path in this repository)
+3. `script_ref` (the script's path in this repository)
    and `expected_sha256` (its SHA-256). The card then shows that the script
    matches the reviewed copy. The hash is on the onboarding page.
 
@@ -299,9 +318,8 @@ with the installer's exit code (0 joined, 3 already joined). The password is
 on the installer's command line for the few seconds of the join; the owner
 accepted this for one-time passwords (decision of 1 December 2026 on #5358).
 FreeIPA 4.13 overwrites it with `X` in its own process list, keeps it out of
-its log, and passes it on to `ipa-join -w` for the join. The script needs a
-`linux.script.run` with `use_sudo`, because `ipa-client-install` runs as
-root. The steps for a person are in
+its log, and passes it on to `ipa-join -w` for the join. The script needs
+`linux.script.run_as_root`, because `ipa-client-install` runs as root. The steps for a person are in
 [`docs/cross-repo/freeipa-onboarding.md`](../cross-repo/freeipa-onboarding.md).
 
 ### The user, group and role writes
@@ -505,7 +523,7 @@ The other writes show the generic echo of their parameters.
   before any change; `otp_ref` is a reference `secret_env` takes; the trace
   mask; and the join script (its hash on the onboarding page, the three
   places that use the password, no print of it, the documented call passes
-  the `linux.script.run` checks and its card shows the IPA server, and runs
+  the `linux.script.run_as_root` checks and its card shows the IPA server, and runs
   with a fake installer, also with each value empty).
 - `backend/tests/test_connectors_freeipa_access_writes.py`: the same for the
   sudo, access rule and password policy writes, plus the external names of

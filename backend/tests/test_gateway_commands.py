@@ -5,7 +5,8 @@
 
 Initiative #2415 (Remote execution gateway), Task #2500 — the authorization
 keystone. Covers the central mint gate (the safe-only wall + policy-gate
-refusals that write no rows), the delivery predicate + params-hash
+refusals that write no command rows, and refused remote-write mints that
+write one audit row), the delivery predicate + params-hash
 substitution defence, the one-way consumption latch with central replay
 refusal, expiry bounding, and the result → mint audit lineage.
 
@@ -21,7 +22,9 @@ import base64
 import hashlib
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -65,10 +68,13 @@ from meho_backplane.operations.gateway_commands import (
     consume_command,
     mint_gateway_command,
 )
+from meho_backplane.runner.wire import ResolvedTargetDescriptor
 from meho_backplane.runner.work_item_signing import (
     TARGETLESS_SCOPE,
+    SignedWorkItem,
     load_verify_key,
     params_digest,
+    target_connection_digest,
     verify_remote_write_item,
 )
 from meho_backplane.settings import get_settings
@@ -118,6 +124,7 @@ async def _seed_committed_approval(
     *params_hash* overrides the stored hash (default: the keyed
     :func:`compute_params_hash` of the params).
     """
+    await _seed_tenant()
     resolved = params if params is not None else dict(_PARAMS)
     now = datetime.now(UTC)
     approval = ApprovalRequest(
@@ -165,11 +172,23 @@ def _operator() -> Operator:
     )
 
 
+def _signed_principal(operator: Operator | None = None) -> dict[str, str]:
+    """The principal fields a command signature binds, for *operator* (default: the minter)."""
+    operator = operator or _operator()
+    return {
+        "principal_tenant_id": str(operator.tenant_id),
+        "principal_sub": operator.sub,
+        "principal_role": operator.effective_tenant_role.value,
+        "principal_kind": operator.principal_kind.value,
+    }
+
+
 def _descriptor(
     *,
     safety_level: str = "safe",
     requires_approval: bool = False,
     parameter_schema: dict[str, object] | None = None,
+    handler_ref: str | None = None,
 ) -> EndpointDescriptor:
     return EndpointDescriptor(
         product="net",
@@ -177,6 +196,7 @@ def _descriptor(
         impl_id="net",
         op_id=_OP_ID,
         source_kind="typed",
+        handler_ref=handler_ref,
         safety_level=safety_level,
         requires_approval=requires_approval,
         parameter_schema=parameter_schema if parameter_schema is not None else {},
@@ -290,7 +310,7 @@ async def _claim() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Mint gate — the safe-only wall + policy-gate refusals (no rows)
+# Mint gate — refusals write no command row; refused remote-write mints write one audit row
 # ---------------------------------------------------------------------------
 
 
@@ -379,10 +399,12 @@ async def _mint_caution(
     connector_id: str = _CONNECTOR_ID,
     params: dict[str, object] | None = None,
     target: object = None,
+    target_descriptor: dict[str, object] | None = None,
+    handler_ref: str | None = None,
 ) -> gc.MintResult:
     """Mint a ``caution`` (remote-write) op through the real mint orchestration."""
     await _seed_tenant()
-    _patch_lookup(monkeypatch, _descriptor(safety_level="caution"))
+    _patch_lookup(monkeypatch, _descriptor(safety_level="caution", handler_ref=handler_ref))
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         result = await mint_gateway_command(
@@ -393,6 +415,7 @@ async def _mint_caution(
             target=target,
             params=params if params is not None else dict(_PARAMS),
             runner_id=_RUNNER,
+            target_descriptor=target_descriptor,
             approval_request_id=approval_id,
         )
         await session.commit()
@@ -456,19 +479,22 @@ async def test_mint_remote_write_binds_approval_and_signs(
     command = result.command
     assert command is not None and command.signature is not None
     # The signature verifies under the provisioned verify key over the canonical
-    # payload (op_id + the runner's params digest + targetless scope + the
-    # bounded expires_at).
-    assert (
-        verify_remote_write_item(
-            load_verify_key(_VERIFY_KEY_B64),
-            command.signature,
-            op_id=_OP_ID,
-            params_hash=params_digest(_PARAMS),
-            target_scope=TARGETLESS_SCOPE,
-            expires_at=command.expires_at,
-        )
-        is True
+    # payload (op_id + the runner's params digest + no handler + targetless
+    # scope and connection + the new row's id + the runner + the bounded
+    # expires_at).
+    signed = SignedWorkItem(
+        op_id=_OP_ID,
+        params_hash=params_digest(_PARAMS),
+        safety_level="caution",
+        handler_ref="",
+        target_scope=TARGETLESS_SCOPE,
+        target_connection=TARGETLESS_SCOPE,
+        **_signed_principal(),
+        command_id=str(command.id),
+        runner_id=_RUNNER,
+        expires_at=command.expires_at,
     )
+    assert verify_remote_write_item(load_verify_key(_VERIFY_KEY_B64), command.signature, signed)
     assert await _count(GatewayCommand) == 1
     # Single-use: the binding approval is now consumed.
     assert await _approval_resumed_at(approval_id) is not None
@@ -536,6 +562,160 @@ async def test_mint_remote_write_rollback_preserves_credential_handoff(
         approval = await fresh.get(ApprovalRequest, request.id)
         assert approval is not None and approval.resumed_at is None
         assert await fresh.get(ApprovalExecutionPayload, request.execution_handle) is not None
+
+
+async def test_mint_remote_write_signs_handler_target_command_and_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The signature binds the handler, the target connection, the row id and the runner.
+
+    The runner checks the same fields from what it receives; any of them
+    changed, or the item sent under another command id or to another runner,
+    no longer verifies.
+    """
+    target_id = uuid.uuid4()
+    approval_id = await _seed_committed_approval(target_id=target_id)
+    await _seed_write_allowlist()
+    descriptor = {
+        "id": str(target_id),
+        "tenant_id": str(_TENANT),
+        "name": "host-a",
+        "product": "net",
+        "host": "10.0.0.1",
+        "port": "22",  # a text port: the runner reads it as the number 22
+        "secret_ref": "wrapped:token-one",
+    }
+    handler_ref = "meho_backplane.connectors.net.ops.net_ping"
+
+    result = await _mint_caution(
+        monkeypatch,
+        approval_id=approval_id,
+        target=SimpleNamespace(id=target_id),
+        target_descriptor=descriptor,
+        handler_ref=handler_ref,
+    )
+
+    assert result.minted
+    command = result.command
+    assert command is not None and command.signature is not None
+    # What the runner computes from the row it receives.
+    received = ResolvedTargetDescriptor.model_validate(command.target_descriptor)
+    signed = SignedWorkItem(
+        op_id=_OP_ID,
+        params_hash=params_digest(command.params),
+        safety_level="caution",
+        handler_ref=handler_ref,
+        target_scope=str(received.id),
+        target_connection=target_connection_digest(received.model_dump(mode="json")),
+        **_signed_principal(),
+        command_id=str(command.id),
+        runner_id=_RUNNER,
+        expires_at=command.expires_at,
+    )
+    verify_key = load_verify_key(_VERIFY_KEY_B64)
+    assert verify_remote_write_item(verify_key, command.signature, signed)
+    for change in (
+        {"safety_level": "safe"},
+        {"principal_tenant_id": str(uuid.uuid4())},
+        {"principal_sub": "someone-else"},
+        {"principal_role": "admin"},
+        {"principal_kind": "user"},
+        {"runner_id": "runner-b"},
+        {"command_id": str(uuid.uuid4())},
+        {"handler_ref": "meho_backplane.connectors.net.ops.net_tcp_check"},
+        {
+            "target_connection": target_connection_digest(
+                received.model_copy(update={"host": "10.6.6.6"}).model_dump(mode="json")
+            )
+        },
+    ):
+        assert not verify_remote_write_item(
+            verify_key,
+            command.signature,
+            replace(signed, **change),  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_descriptor",
+    [
+        {"host": "10.0.0.1"},  # no id, tenant or product
+        {"id": "not-a-uuid", "tenant_id": str(_TENANT), "name": "x", "product": "net", "host": "h"},
+    ],
+)
+async def test_mint_remote_write_refused_on_unreadable_target_descriptor(
+    monkeypatch: pytest.MonkeyPatch, bad_descriptor: dict[str, object]
+) -> None:
+    """A descriptor the runner cannot read is refused before the approval is used.
+
+    Its connection fields cannot be signed the way the runner will check them,
+    so no capability mints and the approval stays unused.
+    """
+    approval_id = await _seed_committed_approval()
+    await _seed_write_allowlist()
+
+    result = await _mint_caution(
+        monkeypatch, approval_id=approval_id, target_descriptor=bad_descriptor
+    )
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.REMOTE_WRITE_SIGNING_UNAVAILABLE
+    assert "target descriptor" in (result.refusal_reason or "")
+    assert await _count(GatewayCommand) == 0
+    assert await _approval_resumed_at(approval_id) is None
+
+
+_OTHER_TENANT = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+
+
+@pytest.mark.parametrize(
+    ("case", "with_target"),
+    [
+        ("other_tenant", True),
+        ("other_target", True),
+        ("descriptor_without_target", False),
+        ("target_without_descriptor", True),
+    ],
+)
+async def test_mint_remote_write_refused_when_descriptor_is_not_this_target(
+    monkeypatch: pytest.MonkeyPatch, case: str, with_target: bool
+) -> None:
+    """The mint signs only a descriptor of the approved target in the asker's tenant.
+
+    A descriptor from a second tenant, one for another target, a descriptor
+    with no target, or a target with no descriptor is refused before the
+    approval is used, so no signature covers the wrong connection fields.
+    """
+    target_id = uuid.uuid4()
+    approval_id = await _seed_committed_approval(target_id=target_id if with_target else None)
+    await _seed_write_allowlist()
+    descriptor: dict[str, object] | None = {
+        "id": str(target_id),
+        "tenant_id": str(_TENANT),
+        "name": "host-a",
+        "product": "net",
+        "host": "10.0.0.1",
+    }
+    assert descriptor is not None
+    if case == "other_tenant":
+        descriptor["tenant_id"] = str(_OTHER_TENANT)
+    elif case == "other_target":
+        descriptor["id"] = str(uuid.uuid4())
+    elif case == "target_without_descriptor":
+        descriptor = None
+
+    result = await _mint_caution(
+        monkeypatch,
+        approval_id=approval_id,
+        target=SimpleNamespace(id=target_id) if with_target else None,
+        target_descriptor=descriptor,
+    )
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.REMOTE_WRITE_SIGNING_UNAVAILABLE
+    assert "target descriptor" in (result.refusal_reason or "")
+    assert await _count(GatewayCommand) == 0
+    assert await _approval_resumed_at(approval_id) is None
 
 
 async def test_mint_remote_write_refused_on_params_swap(
@@ -907,6 +1087,8 @@ async def test_every_remote_write_refusal_writes_one_audit_row(
     assert rows[0].event_class == AuditEventClass.POLICY_DECISION
     assert rows[0].status_code == 403
     assert rows[0].payload["result_status"] == code.value
+    if case == "no_request_id":
+        assert "approval_request_id" not in rows[0].payload
     assert await _count(GatewayCommand) == 0
     # The other mint of the race case used the approval; no case uses it here.
     used_by_other = case == "used_by_concurrent_mint"
@@ -1404,6 +1586,183 @@ async def test_mint_writes_synchronous_audit_row(monkeypatch: pytest.MonkeyPatch
     assert await _count(GatewayCommand) == 1
 
 
+async def test_safe_mint_is_signed_with_its_risk_level_and_principal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``safe`` command is signed too, so the runner never trusts an unsigned item.
+
+    The signature binds ``safety_level="safe"``: the same item relabelled
+    ``caution``, or run as another principal, does not verify.
+    """
+    await _seed_tenant()
+    handler_ref = "meho_backplane.connectors.net.ops.net_ping"
+    _patch_lookup(monkeypatch, _descriptor(safety_level="safe", handler_ref=handler_ref))
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        result = await mint_gateway_command(
+            session,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=dict(_PARAMS),
+            runner_id=_RUNNER,
+        )
+        command = result.command
+        assert command is not None
+        signature, command_id, expires_at = command.signature, command.id, command.expires_at
+        await session.commit()
+
+    assert signature is not None
+    signed = SignedWorkItem(
+        op_id=_OP_ID,
+        params_hash=params_digest(_PARAMS),
+        safety_level="safe",
+        handler_ref=handler_ref,
+        target_scope=TARGETLESS_SCOPE,
+        target_connection=TARGETLESS_SCOPE,
+        **_signed_principal(),
+        command_id=str(command_id),
+        runner_id=_RUNNER,
+        expires_at=expires_at,
+    )
+    verify_key = load_verify_key(_VERIFY_KEY_B64)
+    assert verify_remote_write_item(verify_key, signature, signed)
+    for change in (
+        {"safety_level": "caution"},
+        {"principal_tenant_id": str(uuid.uuid4())},
+        {"principal_sub": "someone-else"},
+    ):
+        assert not verify_remote_write_item(
+            verify_key,
+            signature,
+            replace(signed, **change),  # type: ignore[arg-type]
+        )
+
+
+async def test_mint_signs_the_role_a_platform_admin_runs_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A platform admin with only a Reader group counts as ``tenant_admin``.
+
+    The signature binds that role, the one every role check reads
+    (``effective_tenant_role``), not the raw Reader group. An item that
+    names the Reader group does not verify.
+    """
+    await _seed_tenant()
+    handler_ref = "meho_backplane.connectors.net.ops.net_ping"
+    _patch_lookup(monkeypatch, _descriptor(safety_level="safe", handler_ref=handler_ref))
+    admin = Operator(
+        sub="platform-admin-sub",
+        raw_jwt="",
+        tenant_id=_TENANT,
+        tenant_role=TenantRole.READ_ONLY,
+        principal_kind=PrincipalKind.USER,
+        platform_admin=True,
+        role_from_platform_admin=True,
+    )
+    assert admin.effective_tenant_role is TenantRole.TENANT_ADMIN
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        result = await mint_gateway_command(
+            session,
+            operator=admin,
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=dict(_PARAMS),
+            runner_id=_RUNNER,
+        )
+        command = result.command
+        assert command is not None
+        signature, command_id, expires_at = command.signature, command.id, command.expires_at
+        await session.commit()
+
+    assert signature is not None
+    signed = SignedWorkItem(
+        op_id=_OP_ID,
+        params_hash=params_digest(_PARAMS),
+        safety_level="safe",
+        handler_ref=handler_ref,
+        target_scope=TARGETLESS_SCOPE,
+        target_connection=TARGETLESS_SCOPE,
+        **_signed_principal(admin),
+        command_id=str(command_id),
+        runner_id=_RUNNER,
+        expires_at=expires_at,
+    )
+    assert signed.principal_role == TenantRole.TENANT_ADMIN.value
+    verify_key = load_verify_key(_VERIFY_KEY_B64)
+    assert verify_remote_write_item(verify_key, signature, signed)
+    assert not verify_remote_write_item(
+        verify_key, signature, replace(signed, principal_role=TenantRole.READ_ONLY.value)
+    )
+
+
+async def test_safe_mint_refused_without_signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No signing key: a ``safe`` command is refused too and nothing is stored."""
+    await _seed_tenant()
+    _patch_lookup(monkeypatch, _descriptor(safety_level="safe"))
+    monkeypatch.setenv("SATELLITE_WRITE_SIGNING_KEY", "")
+    get_settings.cache_clear()
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        result = await mint_gateway_command(
+            session,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=dict(_PARAMS),
+            runner_id=_RUNNER,
+        )
+        await session.commit()
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.SIGNING_UNAVAILABLE
+    assert await _count(GatewayCommand) == 0
+
+
+@pytest.mark.parametrize("case", ["second_tenant", "other_target", "no_descriptor"])
+async def test_safe_mint_refuses_a_descriptor_it_cannot_sign(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A ``safe`` command is refused for a 2nd tenant's target, another target or no descriptor."""
+    await _seed_tenant()
+    _patch_lookup(monkeypatch, _descriptor(safety_level="safe"))
+    target_id = uuid.uuid4()
+    descriptor: dict[str, object] | None = {
+        "id": str(uuid.uuid4() if case == "other_target" else target_id),
+        "tenant_id": str(uuid.uuid4() if case == "second_tenant" else _TENANT),
+        "name": "host-a",
+        "product": "net",
+        "host": "10.0.0.1",
+    }
+    if case == "no_descriptor":
+        descriptor = None
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        result = await mint_gateway_command(
+            session,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=SimpleNamespace(id=target_id),
+            params=dict(_PARAMS),
+            runner_id=_RUNNER,
+            target_descriptor=descriptor,
+        )
+        await session.commit()
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.SIGNING_UNAVAILABLE
+    assert await _count(GatewayCommand) == 0
+
+
 async def test_mint_bounds_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
     """expires_at is NOT NULL at mint and a too-long caller TTL is bounded down."""
     await _seed_tenant()
@@ -1750,3 +2109,96 @@ async def test_a_block_between_the_mints_read_and_its_claim_mints_nothing(
     assert rows[0].payload["result_status"] == MintRefusalCode.ASKER_BLOCKED.value
     assert await _count(GatewayCommand) == 0
     assert await _approval_resumed_at(approval_id) is None
+
+
+async def test_sqlite_caller_with_earlier_write_keeps_its_row_after_lost_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On SQLite, a caller that already wrote in its transaction keeps its row
+    when a subsequent remote-write mint loses the claim (no driver rollback)."""
+    approval_id = await _seed_committed_approval()
+    await _seed_write_allowlist()
+    _patch_lookup(monkeypatch, _descriptor(safety_level="caution"))
+
+    # Claim the approval before the caller opens its write transaction so the
+    # caller's real consume_remote_write_approval UPDATE matches zero rows.
+    async with get_sessionmaker()() as winner:
+        winner_row = await winner.get(ApprovalRequest, approval_id)
+        assert winner_row is not None
+        assert await gc.consume_remote_write_approval(winner, winner_row)
+        await winner.commit()
+
+    real_screen = gc._screen_remote_write
+
+    async def _screen_as_unconsumed(*args: Any, **kwargs: Any) -> Any:
+        async with get_sessionmaker()() as snap:
+            row = await snap.get(ApprovalRequest, approval_id)
+            assert row is not None
+        _, signing_key, _ = await real_screen(*args, **kwargs)
+        return row, signing_key or object(), None
+
+    monkeypatch.setattr(gc, "_screen_remote_write", _screen_as_unconsumed)
+
+    other_tenant_id = uuid.uuid4()
+    async with get_sessionmaker()() as session:
+        session.add(Tenant(id=other_tenant_id, slug="caller-write-t", name="caller-write-t"))
+        await session.flush()
+        result = await mint_gateway_command(
+            session,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=dict(_PARAMS),
+            runner_id=_RUNNER,
+            approval_request_id=approval_id,
+        )
+        await session.commit()
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.REMOTE_WRITE_GATE_UNSATISFIED
+    async with get_sessionmaker()() as check:
+        kept = await check.get(Tenant, other_tenant_id)
+    assert kept is not None
+
+
+async def test_failed_refusal_audit_write_logs_every_identifying_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the refusal audit write fails, the mint still refuses with no audit id
+    and logs caller, approval_request_id, runner, op, code, and agent_session_id."""
+    approval_id = await _seed_committed_approval()
+    _patch_lookup(monkeypatch, _descriptor(safety_level="caution"))
+
+    async def _audit_boom(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("pool exhausted")
+
+    monkeypatch.setattr(gc, "_write_gateway_audit_row", _audit_boom)
+    session_uuid = uuid.uuid4()
+    tok = agent_session_id_var.set(session_uuid)
+    try:
+        with capture_logs() as logs:
+            async with get_sessionmaker()() as session:
+                result = await mint_gateway_command(
+                    session,
+                    operator=_operator(),
+                    connector_id=_CONNECTOR_ID,
+                    op_id=_OP_ID,
+                    target=None,
+                    params=dict(_PARAMS),
+                    runner_id=_RUNNER,
+                    approval_request_id=approval_id,
+                )
+    finally:
+        agent_session_id_var.reset(tok)
+
+    assert not result.minted
+    assert result.refusal_code is MintRefusalCode.REMOTE_WRITE_NOT_ALLOWLISTED
+    assert result.refusal_audit_id is None
+    err = next(e for e in logs if e["event"] == "gateway_command_mint_refusal_audit_failed")
+    assert err["reason"] == MintRefusalCode.REMOTE_WRITE_NOT_ALLOWLISTED.value
+    assert err["op_id"] == _OP_ID
+    assert err["operator_sub"] == _MINTER_SUB
+    assert err["runner_id"] == _RUNNER
+    assert err["approval_request_id"] == str(approval_id)
+    assert err["agent_session_id"] == str(session_uuid)

@@ -1,0 +1,30 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The page of a touch link from the command line (#6217).
+
+  ``meho approvals approve`` prints this link, its match code and a QR
+  code when a request needs a passkey touch. The person opens it on any
+  device with a console session. The touch card is open in the approval
+  window of the page, with a field for the reason, so the outcome card
+  replaces it in place. Opening the page starts nothing: the touch starts
+  with "Touch to approve".
+
+  Context: the context of ``approvals/_touch.html``, with ``as_page`` true.
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Passkey touch &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-xl space-y-4" data-testid="approval-touch-link">
+  <h1 class="text-2xl font-semibold">Approve with your passkey</h1>
+  <p class="text-sm text-muted">
+    When you are done here, go back to the command line. You can close this page.
+  </p>
+  <a class="btn btn-sm btn-ghost" href="/ui/approvals">All approvals</a>
+</section>
+{% endblock %}
+
+{% block approvals_modal %}{% include "approvals/_touch.html" %}{% endblock %}

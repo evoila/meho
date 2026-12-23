@@ -45,8 +45,9 @@ from meho_backplane.mcp.tools.knowledge import _similar_check_payload
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.retrieval.retriever import RetrievalHit
 from meho_backplane.settings import get_settings
-from meho_backplane.untrusted_text import BLOCK_START
+from meho_backplane.untrusted_text import BLOCK_START, DATA_NOTICE
 from tests._kb_embedding_stub import fake_embedding_service
+from tests._kb_ingest_root import use_shared_ingest_root
 from tests.mcp_test_fixtures import (
     build_operator,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -68,7 +69,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[N
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("KB_INGEST_ROOT", str(tmp_path))
-    monkeypatch.delenv("KB_SIMILAR_MIN_SCORE", raising=False)
+    use_shared_ingest_root(monkeypatch)
     monkeypatch.setenv("KB_SIMILAR_CHECK", "true")
     get_settings.cache_clear()
     yield
@@ -131,8 +132,10 @@ async def _seed(
 
 
 def test_default_min_score_is_pinned() -> None:
-    """The threshold is a setting; its default is 0.85."""
-    assert get_settings().kb_similar_min_score == 0.85
+    """The threshold is fixed in code at 0.85."""
+    from meho_backplane.kb.similar import SIMILAR_MIN_SCORE
+
+    assert SIMILAR_MIN_SCORE == 0.85
 
 
 def test_check_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,10 +168,22 @@ async def test_with_the_check_off_a_create_is_written_as_before(
     assert await KbService().get_entry(op.tenant_id, "snapshot-revert-2") is not None
 
 
-def test_min_score_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("KB_SIMILAR_MIN_SCORE", "0.9")
+async def test_kb_similar_min_score_env_var_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With ``KB_SIMILAR_MIN_SCORE=0.1`` set, a 0.5 match still does not count as similar."""
+    monkeypatch.setenv("KB_SIMILAR_MIN_SCORE", "0.1")
     get_settings.cache_clear()
-    assert get_settings().kb_similar_min_score == 0.9
+    tenant = uuid.uuid4()
+    await _seed(tenant, "snapshot-note")
+    mock, _ = _fake_retrieve(tenant, close={"snapshot-note": 0.5})
+    with patch("meho_backplane.kb.similar.retrieve", mock):
+        similar = await find_similar_entries(
+            tenant,
+            "Another note.",
+            {},
+            actor_sub="a",
+            may_change_any=False,
+        )
+    assert similar == []
 
 
 async def test_same_product_and_version_comes_before_close_meaning() -> None:
@@ -661,6 +676,7 @@ async def test_mcp_create_next_to_a_similar_entry_is_not_written(
     # Stored text is marked as data, not instructions.
     assert by_slug["snapshot-revert"]["summary"].startswith(BLOCK_START)
     assert by_slug["snapshot-revert"]["snippet"].startswith(BLOCK_START)
+    assert refused["data_notice"] == dry["data_notice"] == DATA_NOTICE
     assert dry["reason"] == "dry_run"
     assert dry["similar"] == refused["similar"]
     assert await KbService().get_entry(tenant, "snapshot-revert-2") is None

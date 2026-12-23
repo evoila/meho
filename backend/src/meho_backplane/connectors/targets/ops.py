@@ -84,7 +84,6 @@ carries a clean message the MCP front maps to ``-32602``.
 
 from __future__ import annotations
 
-import shlex
 import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -99,6 +98,10 @@ from meho_backplane.api.v1.targets import (
     soft_delete_target,
 )
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors.targets.card_view import (
+    reads_whole_target_preview,
+    strip_restricted_secret_ref_keys,
+)
 from meho_backplane.connectors.targets.register_secret_ref import machine_secret_ref_refusal
 from meho_backplane.connectors.targets.schemas import (
     TARGETS_REGISTER_PARAMETER_SCHEMA,
@@ -107,18 +110,36 @@ from meho_backplane.connectors.targets.schemas import (
     TARGETS_REMOVE_RESPONSE_SCHEMA,
 )
 from meho_backplane.connectors.targets.service_refusal import service_refusal_text
+from meho_backplane.connectors.vault.target_auth import (
+    VAULT_MOUNT_EXTRAS_KEY,
+    check_target_login_mount,
+)
 from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.input_refusal import placed_path, refusal_entries, refusal_text
+from meho_backplane.input_refusal import marked_path, refusal_entries, refusal_text
+from meho_backplane.operations._cli_hint import format_meho_command
 from meho_backplane.operations._preview import _redact_echoed_params
 from meho_backplane.operations._validate import params_problem, register_params_check
 from meho_backplane.operations.role_floors import register_role_floor
 from meho_backplane.operations.secondary_target_policy import seen_by_caller
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
+from meho_backplane.targets.required_extras import (
+    KEYCLOAK_PRODUCT,
+    KeycloakRealmError,
+    check_keycloak_managed_realm,
+    has_managed_realm,
+)
 from meho_backplane.targets.resolver import resolve_target_by_id
 from meho_backplane.targets.schemas import NO_DESTINATION_SCREEN, TargetCreate
+from meho_backplane.targets.ssrf_guard import (
+    TARGET_NETWORKS_COMMAND,
+    TARGET_SSRF_ALLOWLIST_ENV,
+    TARGET_SSRF_PROTECTED_RANGES_ENV,
+    TargetDestinationBlockedError,
+    assert_public_destination_without_dns,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -210,7 +231,7 @@ def model_refusal(exc: ValidationError, sent: Mapping[str, Any]) -> str:
 
     The text reaches the answer, the stored result and the audit row, and
     the input can hold a value of ``extras``. A map key in *sent* (the
-    checked fields) is named by its place, not by its text.
+    checked fields) is a fixed mark, not its text.
     """
     return f"invalid target parameters: {refusal_text(exc, sent=sent)}"
 
@@ -220,8 +241,8 @@ def model_params_problem(model: type[BaseModel], fields: dict[str, Any]) -> dict
 
     Returns the :func:`params_problem` entry of the first error, without
     the input, or ``None``. The check runs again when an approved call
-    starts, and its answer is then stored, so the path names a sent map
-    key by its place (:func:`~meho_backplane.input_refusal.placed_path`).
+    starts, and its answer is then stored, so a sent map key in the
+    path is a fixed mark (:func:`~meho_backplane.input_refusal.marked_path`).
     The destination screen with the port is skipped
     (:data:`~meho_backplane.targets.schemas.NO_DESTINATION_SCREEN`), because
     it can do a DNS lookup; the handler runs it.
@@ -232,18 +253,79 @@ def model_params_problem(model: type[BaseModel], fields: dict[str, Any]) -> dict
         error = exc.errors(include_input=False, include_url=False)[0]
         first = refusal_entries([error])[0]
         return params_problem(
-            placed_path(error["loc"], fields, kind=str(first["type"])),
+            marked_path(error["loc"], fields, kind=str(first["type"])),
             f"{first['msg']} ({first['type']})",
             "Fix this field and send the call again. Nothing was stored.",
         )
     return None
 
 
-def _register_model_check(params: dict[str, Any]) -> dict[str, Any] | None:
-    return model_params_problem(TargetCreate, params)
+_RESEND = "send the call again. Nothing was stored."
 
 
-register_params_check(TARGETS_REGISTER_OP_ID, _register_model_check)
+def _register_params_check(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Refuse a registration that would fail after approval, before it waits.
+
+    Runs the model check, then the address screen without a DNS lookup
+    (an IP address that is not public and not on the allowlist), then the
+    ``extras`` a product needs (a Keycloak target's realms, a Vault
+    target's login mount). The handler runs the same checks again, and
+    the full address screen, when the approved call starts. No text names
+    a sent value.
+    """
+    problem = model_params_problem(TargetCreate, params)
+    if problem is not None:
+        return problem
+    body = TargetCreate.model_validate(params, context={NO_DESTINATION_SCREEN: True})
+    return _address_problem(body) or _extras_problem(body)
+
+
+def _address_problem(body: TargetCreate) -> dict[str, Any] | None:
+    for field, value in (("host", body.host), ("fqdn", body.fqdn)):
+        if value is None:
+            continue
+        try:
+            assert_public_destination_without_dns(value, body.port)
+        except TargetDestinationBlockedError:
+            return params_problem(
+                field,
+                f"a public address, or one on {TARGET_SSRF_ALLOWLIST_ENV}: this "
+                "address is private, loopback, link-local or not public in another way",
+                "Use a public address, or ask an admin to add the address or its "
+                f"range to {TARGET_SSRF_ALLOWLIST_ENV} (on a Linux server install: "
+                f"{TARGET_NETWORKS_COMMAND}), then {_RESEND}",
+            )
+        except ValueError:
+            return params_problem(
+                field,
+                f"MEHO cannot check the address: its {TARGET_SSRF_ALLOWLIST_ENV} or "
+                f"{TARGET_SSRF_PROTECTED_RANGES_ENV} setting is not valid",
+                f"Ask an admin to fix the setting, then {_RESEND}",
+            )
+    return None
+
+
+def _extras_problem(body: TargetCreate) -> dict[str, Any] | None:
+    if body.product.strip().lower() == KEYCLOAK_PRODUCT and not has_managed_realm(body.extras):
+        return params_problem(
+            "extras.managed_realm",
+            "the realm this Keycloak target manages; a Keycloak target must name one",
+            f"Add extras.managed_realm with the realm name, then {_RESEND}",
+        )
+    try:
+        check_keycloak_managed_realm(body.product, body.extras, quote_value=False)
+    except KeycloakRealmError as exc:
+        return params_problem("extras", exc.fixed_text, f"Fix the realm name, then {_RESEND}")
+    try:
+        check_target_login_mount(body.product, body.extras)
+    except ValueError as exc:
+        return params_problem(
+            f"extras.{VAULT_MOUNT_EXTRAS_KEY}", str(exc), f"Fix the mount path, then {_RESEND}"
+        )
+    return None
+
+
+register_params_check(TARGETS_REGISTER_OP_ID, _register_params_check)
 
 
 async def targets_register(
@@ -310,15 +392,16 @@ async def build_targets_register_preview(ctx: PreviewContext) -> dict[str, Any]:
     target of the caller's tenant has the name already, the preview says the
     call would fail. Reads only.
     """
+    restricted = ctx.agent_preview and not reads_whole_target_preview(ctx.operator)
     shown = _redact_echoed_params(
-        dict(ctx.params),
+        strip_restricted_secret_ref_keys(ctx.params) if restricted else dict(ctx.params),
         connector_id=ctx.connector_id,
         tenant=str(ctx.operator.tenant_id),
         op_id=TARGETS_REGISTER_OP_ID,
     )
     name = ctx.params.get("name")
     derived = "secret_ref" not in ctx.params and isinstance(name, str)
-    if derived:
+    if derived and not restricted:
         shown["secret_ref"] = tenant_secret_ref(ctx.operator.tenant_id, str(name))
     preview: dict[str, Any] = {
         "action": TARGETS_REGISTER_OP_ID,
@@ -350,16 +433,30 @@ def _probe_next_step(name: str) -> str:
 
     Registration does not contact the system: its login is often stored
     only after the target exists. So a new target has no fingerprint, and
-    the register result names the probe that adds one. The CLI command
-    quotes the name for a POSIX shell and ends the options with ``--``, so
-    it is safe to copy for any valid name.
+    the register result names the probe that adds one. Safe target names
+    get a POSIX-quoted CLI command after ``--``; names outside the safe
+    character set are shown on their own line with no ready-to-paste
+    command.
     """
-    cli_command = f"meho targets probe -- {shlex.quote(name)}"
+    own_line, cmd = format_meho_command(
+        "targets probe",
+        value_label="target name",
+        value=name,
+        positional_sep=True,
+    )
+    if cmd is not None:
+        return (
+            f"Target {name!r} is not probed yet, so MEHO does not know its product "
+            f"version. Probe it next: call_operation with connector_id "
+            f"{TARGETS_REGISTRY_CONNECTOR_ID!r}, op_id 'targets.probe' and params "
+            f"{{'name': {name!r}}}, or {cmd} in the CLI. The probe "
+            "runs at once, with no approval."
+        )
     return (
         f"Target {name!r} is not probed yet, so MEHO does not know its product "
         f"version. Probe it next: call_operation with connector_id "
         f"{TARGETS_REGISTRY_CONNECTOR_ID!r}, op_id 'targets.probe' and params "
-        f"{{'name': {name!r}}}, or `{cli_command}` in the CLI."
+        f"{{'name': {name!r}}}. The probe runs at once, with no approval.{own_line}"
     )
 
 

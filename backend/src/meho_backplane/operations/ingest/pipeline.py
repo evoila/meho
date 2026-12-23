@@ -82,7 +82,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -97,6 +97,7 @@ from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.connectors.profile import AuthSchemeName, ExecutionProfile
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._ingested_owner import assert_ingest_target_accepts
+from meho_backplane.operations.ingest import import_guard
 from meho_backplane.operations.ingest._internals import (
     OP_CROSS_TENANT_INGEST,
     write_audit_row,
@@ -152,6 +153,10 @@ from meho_backplane.operations.ingest.register_ingested import (
 from meho_backplane.operations.ingest.rules_version import rules_version_for
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.operations.ingest.setup_file_format import (
+    ParsedSetupFile,
+    parse_setup_file,
+)
 from meho_backplane.operations.ingest.source_replacement import (
     SourceClaim,
     ensure_one_decision_per_source,
@@ -182,8 +187,11 @@ class _DryRunEmbedding(EmbeddingService):
 
     def __init__(self) -> None:
         # The base class loads its model on the first encode only, and
-        # :meth:`encode_one` below never asks for it.
+        # :meth:`encode` and :meth:`encode_one` below never ask for it.
         super().__init__(model_name="dry-run-zero-vector", cache_dir="")
+
+    async def encode(self, texts: Iterable[str]) -> list[list[float]]:
+        return [[0.0] * EMBEDDING_DIMENSION for _ in texts]
 
     async def encode_one(self, text: str) -> list[float]:
         return [0.0] * EMBEDDING_DIMENSION
@@ -198,6 +206,8 @@ class LlmClientUnavailable(RuntimeError):  # noqa: N818 -- "Unavailable" reads b
     layer maps this onto HTTP 503 (Service Unavailable); the CLI / MCP
     sibling tasks render their own operator-facing error.
     """
+
+    committed_result: IngestionPipelineResult | None = None
 
 
 #: Type alias for the LLM-client factory the pipeline uses.
@@ -231,13 +241,15 @@ def default_llm_client_factory() -> LlmClient:
     raise LlmClientUnavailable(
         "no LLM client configured for spec-ingestion grouping; this is "
         "the fail-closed default that runs when no factory was injected "
-        "and FastAPI lifespan startup did not wire one. Tests inject a "
-        "deterministic stub via "
+        "and FastAPI lifespan startup did not wire one (or a direct "
+        "in-process caller bypassed Depends(get_llm_client_factory)). Tests "
+        "inject a deterministic stub via "
         "IngestionPipelineService(..., llm_client_factory=...); "
         "production deploys wire build_anthropic_ingest_llm_client at "
         "lifespan startup (#1386) — if you hit this on a real deploy, "
-        "lifespan startup did not run or ANTHROPIC_API_KEY drove a "
-        "different LlmClientUnavailable from the production factory.",
+        "lifespan startup did not run, a direct caller omitted the factory, "
+        "or ANTHROPIC_API_KEY drove a different LlmClientUnavailable from "
+        "the production factory.",
     )
 
 
@@ -496,6 +508,7 @@ class IngestionPipelineResult:
                 RefusedOpModel(op_id=refused.op_id, reason=refused.reason)
                 for refused in self.ingestion.refused_ops
             ],
+            setup_file=self.ingestion.setup_file,
         )
         grouping_model: GroupingResultModel | None = None
         if self.grouping is not None:
@@ -597,7 +610,12 @@ class IngestionPipelineService:
         caller), and :meth:`ingest` re-runs it as defence-in-depth so
         the CLI / MCP siblings that hit the service layer directly
         get the same isolation even if they skip the route gate.
+        Only a person imports: an agent login, a service login and a hosted
+        agent run get
+        :class:`~meho_backplane.operations.ingest.import_guard.ImportNeedsPersonError`
+        (a :class:`PermissionError`) first, in every scope.
         """
+        import_guard.refuse_non_person(self._operator)
         if tenant_id is None:
             if not self._operator.platform_admin:
                 raise PermissionError(
@@ -610,6 +628,23 @@ class IngestionPipelineService:
             raise PermissionError(
                 f"operator tenant_id={self._operator.tenant_id} cannot ingest into "
                 f"tenant_id={tenant_id}",
+            )
+
+    async def assert_tenant_import_allowed(
+        self, *, product: str, version: str, impl_id: str, tenant_id: UUID | None
+    ) -> None:
+        """Refuse a tenant import under the name of a connector that has built-in operations.
+
+        Raises
+        :class:`~meho_backplane.operations.ingest.import_guard.TenantImportOfBuiltinConnectorError`.
+        :meth:`ingest` runs it before any spec fetch or write. The REST
+        route and the MCP tool run the same check before a background
+        import stores its job row
+        (:func:`~meho_backplane.operations.ingest.import_guard.refuse_tenant_import_of_builtin_connector`).
+        """
+        async with self._sessionmaker()() as session:
+            await import_guard.assert_tenant_import_allowed(
+                session, product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
             )
 
     def _validate_spec_versions(
@@ -761,6 +796,7 @@ class IngestionPipelineService:
         spec_info_versions_compatible: tuple[str, ...] | None = None,
         auth_scheme: AuthSchemeName | None = None,
         auth_secret_fields: tuple[str, ...] | None = None,
+        setup_file: str | None = None,
     ) -> IngestionPipelineResult:
         """Run the full pipeline (parse → register → group) for one connector.
 
@@ -801,6 +837,12 @@ class IngestionPipelineService:
         behind the #1971 review gate, never auto-enabled. ``None`` keeps the
         historical bare-shim behaviour. Ignored on the ``dry_run`` path (which
         registers nothing).
+
+        ``setup_file`` is the text of a setup file another MEHO exported. The
+        file is read and checked before any download or write
+        (:class:`~meho_backplane.operations.ingest.setup_file_format.SetupFileRefusedError`).
+        Its groups are used, so no language model runs, and its answers are
+        stored as proposals (:mod:`~meho_backplane.operations.ingest.setup_file_import`).
         """
         self.authorize_scope(tenant_id)
         # From here on each spec's ``uri`` and ``replaces`` are the stored form;
@@ -819,10 +861,20 @@ class IngestionPipelineService:
         # The rows would run on the class that serves this name; refuse when
         # that class runs only its own hand-written operations.
         assert_ingest_target_accepts(product=product, version=version, impl_id=impl_id)
+        await self.assert_tenant_import_allowed(
+            product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+        )
         # A label that belongs to none of the product's catalog versions is
         # refused before any download (#8129): MEHO cannot tell which safety
         # rules hold for it.
         rules_version_for(product=product, version=version, impl_id=impl_id)
+        setup = (
+            await asyncio.to_thread(parse_setup_file, setup_file)
+            if setup_file is not None
+            else None
+        )
+        if setup is not None:
+            setup.refuse_other_connector(product=product, version=version)
         connector_id = build_connector_id(product, version, impl_id)
         log = _log.bind(
             connector_id=connector_id,
@@ -867,6 +919,7 @@ class IngestionPipelineService:
                 tenant_id=tenant_id,
                 connector_id=connector_id,
                 log=log,
+                setup_file=setup,
             )
 
         execution_profile = (
@@ -890,6 +943,7 @@ class IngestionPipelineService:
             connector_id=connector_id,
             log=log,
             execution_profile=execution_profile,
+            setup_file=setup,
         )
 
     # ----- private helpers ------------------------------------------------
@@ -972,6 +1026,7 @@ class IngestionPipelineService:
         connector_id: str,
         log: structlog.stdlib.BoundLogger,
         execution_profile: ExecutionProfile | None = None,
+        setup_file: ParsedSetupFile | None = None,
     ) -> IngestionPipelineResult:
         """Drive the register → group phases for a non-dry-run ingest.
 
@@ -996,6 +1051,7 @@ class IngestionPipelineService:
             connector_id=connector_id,
             sessionmaker=sessionmaker,
             execution_profile=execution_profile,
+            setup_file=setup_file,
         )
         log.info(
             "ingestion_pipeline_register_complete",
@@ -1004,6 +1060,12 @@ class IngestionPipelineService:
             skipped_count=aggregated.skipped_count,
             connector_registered=aggregated.connector_registered,
         )
+
+        if setup_file is not None:
+            # The groups came from the setup file, so no language model runs.
+            return IngestionPipelineResult(
+                connector_id=connector_id, ingestion=aggregated, grouping=None
+            )
 
         # Grouping reads the descriptor rows the register phase just wrote
         # and writes its OperationGroup rows under the same product. The
@@ -1036,7 +1098,16 @@ class IngestionPipelineService:
                 tenant_id=tenant_id,
                 sessionmaker=sessionmaker,
             )
-        except (LlmClientUnavailable, LlmOutputInvalid):
+        except (LlmClientUnavailable, LlmOutputInvalid) as exc:
+            # Attach the already-committed register counts so async jobs and
+            # the console panel can show that operations were stored and
+            # grouping did not complete (#8330), while keeping the exception
+            # type unchanged for REST 503 / 400 and async error_class contracts.
+            exc.committed_result = IngestionPipelineResult(
+                connector_id=connector_id,
+                ingestion=aggregated,
+                grouping=None,
+            )
             raise
         except Exception as exc:
             log.warning(
@@ -1074,6 +1145,7 @@ class IngestionPipelineService:
         tenant_id: UUID | None,
         connector_id: str,
         log: structlog.stdlib.BoundLogger,
+        setup_file: ParsedSetupFile | None = None,
     ) -> IngestionPipelineResult:
         """Run the register phase of the real import, then roll it back.
 
@@ -1112,6 +1184,7 @@ class IngestionPipelineService:
                         )
                         for spec, (_protos, provenance) in zip(specs, parsed, strict=True)
                     ],
+                    setup_file=setup_file,
                 )
             finally:
                 await session.rollback()
@@ -1141,6 +1214,7 @@ class IngestionPipelineService:
         connector_id: str,
         sessionmaker: async_sessionmaker[AsyncSession],
         execution_profile: ExecutionProfile | None = None,
+        setup_file: ParsedSetupFile | None = None,
     ) -> IngestionResult:
         """Parse + register every spec under the same connector triple.
 
@@ -1198,6 +1272,7 @@ class IngestionPipelineService:
                 )
                 for spec, (_protos, provenance) in zip(specs, parsed, strict=True)
             ],
+            setup_file=setup_file,
         )
         login_setup: LoginSetupOutcome | None = None
         connector_registered = registered.connector_registered
@@ -1290,10 +1365,10 @@ class IngestionPipelineService:
         After the grouping, each group's "attributes confirmed" mark is set
         again (:func:`~meho_backplane.operations.ingest.group_attributes.refresh_group_marks`):
         a group that got an operation with no stored attributes is not
-        confirmed any more, and a group the pack's overlay names in full is
-        confirmed by the pack. The operations with no group before the
-        grouping are the ones that can join a group; a person's mark that
-        this step clears or replaces gets one audit row that names them.
+        confirmed any more, and a group whose stored answers are all the ones
+        the pack's overlay declares is confirmed by the pack. The operations
+        with no group before the grouping are the ones that can join a group.
+        A person's mark that this step clears or replaces gets one audit row.
         """
         async with sessionmaker() as session:
             ungrouped = await load_unassigned_ops(
@@ -1321,7 +1396,7 @@ class IngestionPipelineService:
                 version=version,
                 impl_id=impl_id,
                 tenant_id=tenant_id,
-                overlay_keys=attributes_overlay_for(
+                overlay=attributes_overlay_for(
                     product,
                     rules_version_for(product=product, version=version, impl_id=impl_id) or version,
                 ),

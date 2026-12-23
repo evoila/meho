@@ -5,7 +5,7 @@
 rule of lib/targets.sh, writes it to the install record and to
 values-place.yaml (with the two ranges of the install that the target
 guard protects, #6869), sets MEHO_TARGET_SSRF_ALLOWLIST in the ConfigMap
-meho-config, and restarts the meho Deployment. The install side is in
+meho-settings, and restarts the meho Deployment. The install side is in
 test_target_networks.py."""
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from test_target_networks import LIST, target_block
 
 RECORD_PATH = "/etc/meho/install.json"
 VALUES_PATH = "/etc/meho/values-place.yaml"
-CONFIGMAP = "meho-config"
+CONFIGMAP = "meho-settings"
 KEY = "MEHO_TARGET_SSRF_ALLOWLIST"
 SUPPORT_HINT = "run 'meho-host support-bundle' and send the file to support."
 
@@ -43,7 +43,7 @@ def install_record(target_line: str | None = '    "target_networks": "",\n') -> 
         "{\n"
         '  "meho_version": "0.36.0",\n'
         '  "chart_version": "0.36.0",\n'
-        '  "rke2_version": "v1.37.1+rke2r1",\n'
+        '  "rke2_version": "v1.37.4+rke2r1",\n'
         '  "installed_at": "2026-11-20T08:00:00Z",\n'
         '  "options": {\n'
         '    "hostname": "meho.example.com",\n'
@@ -115,7 +115,7 @@ class TargetNetworksTests(TargetNetworksTestCase):
         self.assertEqual({KEY: LIST, "LOG_LEVEL": "INFO"}, self.host.configmap(CONFIGMAP))
         self.assertEqual(1, self.host.deployment_restarts())
         calls = self.host.calls().splitlines()
-        patch = next(i for i, line in enumerate(calls) if " patch configmap meho-config " in line)
+        patch = next(i for i, line in enumerate(calls) if " patch configmap meho-settings " in line)
         restart = next(
             i for i, line in enumerate(calls) if " rollout restart deployment/meho" in line
         )
@@ -247,7 +247,7 @@ class TargetNetworksFailureTests(TargetNetworksTestCase):
 
         self.assertEqual(0, result.returncode, self.output(result))
         self.assertEqual(
-            "[WARN] the ConfigMap meho-config could not be changed, so MEHO still uses the old "
+            "[WARN] the ConfigMap meho-settings could not be changed, so MEHO still uses the old "
             "target networks. Run the command again.\n",
             result.stderr,
         )

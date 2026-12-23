@@ -46,6 +46,7 @@ _NAME = "null-target"
 _PATCH_ANSWER: dict[str, int] = {
     "aliases": 422,
     "auth_model": 422,
+    "background_secret_ref": 200,
     "extras": 422,
     "extras_changes": 422,
     "flight_recorder_capture": 200,
@@ -74,6 +75,7 @@ _STORED: dict[str, Any] = {
     "port": 443,
     "fqdn": "box.example.com",
     "secret_ref": "tenants/a/null-target",
+    "background_secret_ref": "tenants/a/null-target-background",
     "tls_ca_pin": "stored-pem",
     "tls_server_name": "box.example.com",
     "secret_field_map": {"username": "user"},

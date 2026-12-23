@@ -53,6 +53,10 @@ from typing import Any
 import structlog
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors.adapters.http import (
+    DEFAULT_ASYNC_HTTP_READ_TIMEOUT_SECONDS,
+    async_operation_read_timeout_var,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalRequest,
@@ -355,7 +359,9 @@ class OperationRunService:
         dies, the sidecar dies with it, the lease lapses, and the reaper
         drives the row to ``failed``.
         """
-        structlog.contextvars.bind_contextvars(audit_op_id=op_id, audit_op_class="write")
+        structlog.contextvars.bind_contextvars(
+            audit_op_id=op_id, audit_op_class="write", row_is_audit_query=False
+        )
         heartbeat = asyncio.create_task(
             self._heartbeat_loop(run_id, owner),
             name=f"operation-run-heartbeat-{run_id}",
@@ -364,6 +370,9 @@ class OperationRunService:
             if not await self._mark_running(run_id):
                 # The run was cancelled before it started; do not dispatch.
                 return
+            timeout_token = async_operation_read_timeout_var.set(
+                DEFAULT_ASYNC_HTTP_READ_TIMEOUT_SECONDS
+            )
             try:
                 envelope = await coro_factory()
             except asyncio.CancelledError:
@@ -380,6 +389,8 @@ class OperationRunService:
                 )
                 await self._finalize_failure(run_id, error=f"{type(exc).__name__}: {exc}")
                 return
+            finally:
+                async_operation_read_timeout_var.reset(timeout_token)
             await self._finalize_success(run_id, result=_normalize_envelope(envelope))
         finally:
             heartbeat.cancel()

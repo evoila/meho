@@ -43,6 +43,7 @@ from meho_backplane.db.models import Target
 from tests._hard_to_undo_helpers import add_connector, register_op, seed_target
 from tests._oidc_jwt_helpers import mint_token
 from tests._policy_doors_helpers import doors_env, seed_tenant
+from tests._probe_waits import make_the_probe_wait
 from tests._shared_role_check_logins import Login, rest
 from tests.approval_table import register_all_descriptors
 from tests.test_api_v1_connectors_group_attributes import (
@@ -214,6 +215,8 @@ def system() -> uuid.UUID:
     register_connector_v2(
         product=_PROBED_PRODUCT, version="2.0", impl_id="probed-rest", cls=_ProbedConnector
     )
+    # The approve checks below need a probe that waits, as an admin can make it.
+    asyncio.run(make_the_probe_wait())
     return asyncio.run(seed_target("the-system", product=_PROBED_PRODUCT, version=""))
 
 
@@ -305,7 +308,7 @@ def test_a_login_with_the_role_of_a_reader_approves_no_target_operation(
     # The role check inside targets.remove and targets.probe is not reached
     # here: no door that asks for an operation brings a login with the Reader
     # role to it. POST /api/v1/operations/call refuses the Reader first
-    # (require_operator_for_call), call_operation over MCP refuses it by the
+    # (require_call_role), call_operation over MCP refuses it by the
     # tool's role, the console call answers operator_required, and the
     # approve step refuses it (this test). So this test checks the approve
     # step, and the target stays as it is.

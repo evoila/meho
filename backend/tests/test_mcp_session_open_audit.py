@@ -30,6 +30,7 @@ from meho_backplane.main import app
 from meho_backplane.mcp.audit import SESSION_OPEN_OP_ID
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.schemas import INTERNAL_ERROR, PROTOCOL_VERSION
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.settings import get_settings
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
@@ -232,13 +233,11 @@ def mail_client() -> Iterator[TestClient]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", [False, True])
-async def test_the_row_keeps_the_rest_only_with_client_identity(
-    mail_client: TestClient, monkeypatch: pytest.MonkeyPatch, identity: bool
+async def test_the_row_always_keeps_full_client_identity(
+    mail_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every new session writes the row with the tool name; the rest stays with
-    ``AUDIT_CLIENT_IDENTITY``."""
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true" if identity else "false")
+    """Every new session writes full client_version, user_agent, and email even if env is false."""
+    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "false")
     get_settings.cache_clear()
 
     post_mcp(
@@ -254,10 +253,7 @@ async def test_the_row_keeps_the_rest_only_with_client_identity(
         "user_agent": "claude-code/1.2.3",
         "principal_email": "person@example.invalid",
     }
-    if identity:
-        assert {key: row.payload.get(key) for key in identity_part} == identity_part
-    else:
-        assert not set(identity_part) & set(row.payload)
+    assert {key: row.payload.get(key) for key in identity_part} == identity_part
 
 
 @pytest.mark.asyncio
@@ -359,11 +355,11 @@ async def test_notification_writes_no_row(
 async def test_resumed_session_writes_no_row(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
-    client, _op = client_with_operator
+    client, op = client_with_operator
     response = post_mcp(
         client,
         _initialize({"name": "claude-code", "version": "2.1.0"}),
-        headers={"Mcp-Session-Id": "11111111-2222-3333-4444-555555555555"},
+        headers={"Mcp-Session-Id": str(issue_session_id(op))},
     )
 
     assert response.status_code == 200

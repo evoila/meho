@@ -11,8 +11,7 @@ An audit row that belongs to a stored agent session links to it:
 
 Only a viewer who may read sessions
 (:func:`~meho_backplane.session_store.audit_links.may_read_sessions`) gets
-the part, and only with the switch ``AUDIT_SESSION_LINKS`` on. For anyone
-else the drawer leaves it out, the same as for a row with no stored
+the part. For anyone else the drawer leaves it out, the same as for a row with no stored
 session, so it gives no hint that a session exists.
 """
 
@@ -24,11 +23,10 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.models import AuditLog
 from meho_backplane.session_store.audit_links import (
     may_read_sessions,
-    session_links_on,
     stored_session_for,
 )
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.roles import resolve_ui_operator
 
 __all__ = ["drawer_rights", "stored_session_context"]
 
@@ -38,7 +36,7 @@ async def drawer_rights(session: UISessionContext) -> tuple[bool, bool]:
 
     One role lift for both. A failed lift gives ``(False, False)``.
     """
-    operator = await resolve_ui_operator(session)
+    operator = await ui_roles.resolve_ui_operator(session)
     if operator is None:
         return False, False
     return operator.effective_tenant_role is TenantRole.TENANT_ADMIN, may_read_sessions(operator)
@@ -48,7 +46,7 @@ async def stored_session_context(
     db_session: AsyncSession, row: AuditLog, *, may_read: bool
 ) -> dict[str, object] | None:
     """Return the drawer's "Stored session" values for *row*, or ``None``."""
-    if not may_read or row.tenant_id is None or not session_links_on():
+    if not may_read or row.tenant_id is None:
         return None
     link = await stored_session_for(
         db_session,

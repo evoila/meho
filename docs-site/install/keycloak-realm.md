@@ -30,7 +30,7 @@ the end, then return to the trail.
 | `meho approval sign-in level` | Login flow, bound to `meho-cli-approve` and `meho-web-approve` | Asks for the password (and the one-time code, when the person has one). Gives the approval level `meho-approve`. |
 | `acr.loa.map` | Realm attribute (**Realm settings → General → ACR to LoA mapping**) | Names the sign-in levels: `meho-approve` is level 2, `meho-touch` is level 3. |
 | `meho-mcp` | **Public** client, authorization-code + PKCE | Browser-capable MCP clients (Claude Desktop, MCP Inspector, …) |
-| `meho-mcp-code`, `meho-mcp-desktop` | **Public** clients, copies of `meho-mcp` | The Claude Code plugin and the Claude Desktop extension, each with a login of its own, when `MCP_CLIENT_PER_TOOL_KIND` is on. See [The MCP clients of the AI tools](#the-mcp-clients-of-the-ai-tools). |
+| `meho-mcp-code`, `meho-mcp-desktop` | **Public** clients, copies of `meho-mcp` | The Claude Code plugin and the Claude Desktop extension, each with a login of its own. See [The MCP clients of the AI tools](#the-mcp-clients-of-the-ai-tools). |
 | `meho-mcp-profile-<name>` | **Public** client, copy of `meho-mcp` plus a fixed claim (optional) | A session tied to one MCP tool profile. See [A login client for one tool profile](#a-login-client-for-one-tool-profile). |
 | `meho-web` | Confidential client, authorization-code + PKCE | The MEHO web UI. Redirect URI `https://<host>/ui/auth/callback`. |
 | `meho-web-approve` | Confidential client with the secret of `meho-web`, authorization-code + PKCE, with the login flow `meho approval sign-in level` | The console's second sign-in, before it shows a secret value. Redirect URI `https://<host>/ui/auth/approval-callback`. See [The console approval client](#the-console-approval-client-meho-web-approve). |
@@ -71,9 +71,8 @@ the end, then return to the trail.
     the old and the new value, and changes nothing.
 
     In MEHO's own login realm, a `keycloak.client.update` of a sign-in
-    client always needs a second platform admin, also from the web
-    console, and your own approve is refused. With one platform admin,
-    change the client by hand in the admin console.
+    client always waits, also from the web console. A platform admin
+    approves it, and that may be the platform admin who asked.
 
 ## Step 1 — Trust the deployment's CA on your workstation
 
@@ -203,9 +202,9 @@ flow; you can delete the older flow after that.
 
 **On an existing realm.** Create `meho-cli-approve` by hand as above,
 or with the operation `keycloak.client.create`. In MEHO's own login
-realm, `keycloak.client.create` always needs a second platform admin,
-also from the web console, and your own approve is refused. With one
-platform admin, create the client by hand as above. Set the two token
+realm, `keycloak.client.create` always waits, also from the web console.
+A platform admin approves it, and that may be the platform admin who
+asked. Set the two token
 settings on an existing `meho-cli-approve` in the Keycloak admin console.
 In MEHO's own login realm, MEHO refuses this change through
 `keycloak.client.update`: both settings are in the client's `attributes`
@@ -214,7 +213,9 @@ the next section says.
 Do not
 run `meho admin keycloak bootstrap-clients` for this: on an existing
 realm it also rewrites the `meho-cli` and `meho-mcp` clients and their
-tenant and role mappers. Use it only for a new realm. On a new realm,
+tenant and role mappers. Use it only for a new realm. A run with
+`--dry-run` is safe: it changes nothing, and shows for each client what
+differs from the expected setup. On a new realm,
 a run that stopped half-way leaves a flow with missing steps; the next
 run finishes it. A flow `meho approval sign-in level` with other steps
 than the ones above, or with other level settings, is left as it is, and
@@ -357,8 +358,8 @@ With the built-in Keycloak, `helm upgrade` adds the flow without this call.
 
 In MEHO's own login realm, a platform admin makes this change alone only
 from the web console. The command below asks from the command line, so
-there the request waits for a second platform admin, and your own
-approve is refused.
+there the request waits, and you approve it yourself in the web console
+as a platform admin.
 
 ```bash
 meho operation call keycloak-admin-26.x keycloak.authflow.ensure_approval_flow \
@@ -417,7 +418,9 @@ list never shows the provider's secret.
 
 MEHO can ask a person to touch their passkey (Face ID, Touch ID, Windows
 Hello or a hardware key) right before a dangerous or destructive
-approval. Keycloak checks the touch. MEHO stores no passkeys. This
+approval. A person with a passkey on their MEHO account page touches it
+in the console, and MEHO checks it. For everyone else, and for run
+approval lists and standing grants, Keycloak checks the touch. This
 section sets up the Keycloak part. MEHO asks for the touch only when the
 setting `APPROVAL_PRESENCE_TOUCH` is on; it is off by default, and then
 nothing changes for anyone.
@@ -537,8 +540,8 @@ it with a click in the web console, and may be the person who asked
 
 In MEHO's own login realm, a platform admin makes this change alone only
 from the web console. The command below asks from the command line, so
-there the request waits for a second platform admin, and your own
-approve is refused.
+there the request waits, and you approve it yourself in the web console
+as a platform admin.
 
 ```bash
 meho operation call keycloak-admin-26.x keycloak.authflow.ensure_approval_touch \
@@ -595,9 +598,9 @@ meho operation call keycloak-admin-26.x keycloak.authflow.ensure_approval_touch 
 The way back: `keycloak.client.update` on `meho-web` with
 `{"authenticationFlowBindingOverrides": {"browser": ""}}`. The console
 then uses the realm's browser flow again.
-In MEHO's own login realm this client update always needs a second
-platform admin, also from the web console, and your own approve is
-refused. With one platform admin, clear the browser flow override of
+In MEHO's own login realm this client update always waits, also from the
+web console. A platform admin approves it, and that may be the platform
+admin who asked. You can also clear the browser flow override of
 `meho-web` by hand in the admin console (**Clients → `meho-web` →
 Advanced → Authentication flow overrides**).
 
@@ -729,6 +732,28 @@ design of the role groups is in the
 The rules are in the
 [decision record on approval groups](https://github.com/evoila/meho/blob/main/docs/decisions/approval-groups-and-self-approval.md).
 
+### What a Reader can do
+
+A person in **`MEHO-Readers`** reads. Over REST, MCP (`call_operation`,
+`preview_operation`) and the web console call form, a Reader may call an
+operation, and the policy decides as for every caller:
+
+- a `safe` read runs at once;
+- a read above `safe` waits for a person, for example a read of a stored
+  secret;
+- a change is refused with `insufficient_role` and one plain sentence.
+  MEHO stores no approval request and runs nothing.
+
+A Reader's agent gets the same answers. `meho policy explain` gives a
+Reader the answer that the call would give.
+
+A Reader does not see approval requests, approves nothing, makes no
+grant and changes no setting. The approval pages of the web console and
+`/api/v1/approvals` both answer a Reader with `403 insufficient_role`;
+the bell shows a Reader no count. A Reader also does not search the
+operation list: to call, the Reader needs the operation id, for example
+from a person with the Operator role.
+
 ### More than one tenant
 
 A person can be in role groups of several tenants, one group per
@@ -786,9 +811,9 @@ group. A binding never changes the role in the token.
 
 ## Step 6 — Create an operator user
 
-Device-code login requires a real user to approve the request — a
-fresh realm prepared only for service-to-service traffic may not have
-one. Create at least one user with:
+Device-code login needs a real user who signs in through the browser. A
+fresh realm prepared only for service-to-service traffic may have none.
+Create at least one user with:
 
 - a password (whatever your realm policy requires), and
 - membership in the **`MEHO-Admins`** group, so the user gets the
@@ -1007,15 +1032,14 @@ adds them to a running realm at the next upgrade.
 2. Give neither client a fixed tenant or role. A person gets their tenant
    and role from their group, as with `meho-mcp`.
 3. Give MEHO's Keycloak admin client the realm-management role
-   `manage-users`. With the switch on, the account page of the web
-   console shows "Your tools", and its "Sign out this tool" button needs
-   this role to list and end the signed-in person's logins. Without the
-   role, the button shows an error that names it. On the built-in
-   Keycloak, `meho-admin` already has the role.
+   `manage-users`. The account page of the web console shows "Your
+   tools", and its "Sign out this tool" button needs this role to list
+   and end the signed-in person's logins. Without the role, the button
+   shows an error that names it. On the built-in Keycloak, `meho-admin`
+   already has the role.
 
-**Then turn the switch on.** Set `MCP_CLIENT_PER_TOOL_KIND=true` on the
-backplane (Helm: `config.mcpClientPerToolKind: "true"`).
-`GET /api/v1/auth-config` then lists
+**Automatic discovery.** Once the clients exist in Keycloak,
+`GET /api/v1/auth-config` lists
 `"mcp_clients": {"claude-code": "meho-mcp-code", "claude-desktop": "meho-mcp-desktop"}`.
 The plugin and the extension read it at start. Each person signs in
 once more in each tool.
@@ -1034,7 +1058,6 @@ MEHO keeps the answer for one minute.
   `ok`, `missing` (the `missing` list names the clients) or `unknown`
   (`detail` says why).
 
-With the switch off (the default), both tools keep `meho-mcp`, as before.
 Older plugins and other MCP clients keep `meho-mcp` in any case. MEHO
 accepts tokens of all three clients on `/mcp`. None of them can approve
 a request: an approval needs `meho-cli-approve` or the web console.
@@ -1086,7 +1109,7 @@ login client, such as `meho-mcp`.
 | `meho-cli` | `meho login` (the default) | Long login (`offline_access`). It renews itself. | After 48 hours without use, or after 7 days at most. |
 | `meho-cli` | `meho login --offline=false` | Short login | At the realm's SSO Session Idle limit: 1 hour (`3600`) on a realm the MEHO chart created new. An older realm or a realm made by hand keeps its own limit (Keycloak's default is 30 minutes). |
 | `meho-mcp` | The Claude Code plugin, the Claude Desktop bundle, a plain HTTP entry in Claude Code's `.mcp.json` | Long login (`offline_access`). It renews itself. | After 48 hours without use, or after 7 days at most. |
-| `meho-mcp-code`, `meho-mcp-desktop` | The Claude Code plugin and the Claude Desktop extension, when `MCP_CLIENT_PER_TOOL_KIND` is on | Same as `meho-mcp` | Same as `meho-mcp` |
+| `meho-mcp-code`, `meho-mcp-desktop` | The Claude Code plugin and the Claude Desktop extension | Same as `meho-mcp` | Same as `meho-mcp` |
 | `meho-web` | The web console | Browser session | At the realm's SSO Session limits. |
 
 The 7-day maximum is set in MEHO's built-in login setup (realm setting
@@ -1157,6 +1180,8 @@ built-in login setup gets the scope at the next upgrade. On your own
 Keycloak, assign it as described in Step 2, in the admin console. Do
 not run `meho admin keycloak bootstrap-clients` on a realm that already
 works: it also rewrites the other sign-in clients and their mappers.
+A run with `--dry-run` is safe: it changes nothing, and shows for each
+client what differs from the expected setup.
 
 ### How long an MCP login lasts
 
@@ -1393,7 +1418,7 @@ In MEHO's own login realm, MEHO refuses this change through the operation
 `keycloak.realm.update` (the keys `rememberMe`,
 `ssoSessionIdleTimeoutRememberMe`, `ssoSessionMaxLifespanRememberMe` and
 the passkey policy keys `webAuthnPolicyPasswordless...`). No approval lets
-it run, also not the approval of a second platform admin. Make it by hand
+it run, also not the approval of another platform admin. Make it by hand
 in the Keycloak admin console, with the table above.
 
 **A realm made before Keycloak 26.4.** Keycloak 26.4 added a step to the
@@ -1409,8 +1434,8 @@ because it changes how every person of the realm logs in:
 
 In MEHO's own login realm, a platform admin makes this change alone only
 from the web console. The command below asks from the command line, so
-there the request waits for a second platform admin, and your own
-approve is refused.
+there the request waits, and you approve it yourself in the web console
+as a platform admin.
 
 ```bash
 meho operation call keycloak-admin-26.x keycloak.authflow.ensure_passkey_code_skip \
@@ -1446,11 +1471,10 @@ meho operation call keycloak-admin-26.x keycloak.realm.update \
   --target <keycloak-target> --params '{"representation": {"browserFlow": "browser"}}'
 ```
 
-In MEHO's own login realm this realm change always needs a second
-platform admin, also from the web console, and your own approve is
-refused. With one platform admin, bind the flow `browser` as the
-browser flow by hand in the Keycloak admin console, under
-**Authentication**.
+In MEHO's own login realm this realm change always waits, also from the
+web console. A platform admin approves it, and that may be the platform
+admin who asked. You can also bind the flow `browser` as the browser flow
+by hand in the Keycloak admin console, under **Authentication**.
 
 The copy then has no effect, and you can delete it.
 
@@ -1551,15 +1575,35 @@ usually appear:
 |---|---|---|
 | `unauthorized_client` at login start | The client is confidential, or the device grant is off | Step 2 — public client, device grant **On**. |
 | `meho login` fails at once with `invalid_request` and "Missing parameter: code_challenge_method" | The login client (`meho-cli`) requires a PKCE method, and the CLI is older than 0.44.0. Those versions send no PKCE at the device login, and Keycloak checks PKCE there too. A realm made with MEHO 0.40.0, 0.41.0, 0.42.0 or 0.43.0 (the built-in Keycloak, or `meho admin keycloak bootstrap-clients`) set `S256` on it. | Update the CLI to 0.44.0 or later. Or clear the PKCE method on the login client in the Keycloak admin console (Advanced → Proof Key for Code Exchange, set it to empty). In MEHO's own login realm, MEHO refuses this change through the operation `keycloak.client.update` (the key `attributes`). Step 2. |
-| Token issued, every call 401s with `invalid_audience` / `missing_tenant_claim` / `missing_tenant_role_claim` | Missing protocol mappers, or the person is in none of the role groups | Step 3 — add all the mappers; Step 5 — put the person in one group. Then log out and back in. |
-| Everyone gets the same role, whatever their group | A fixed-value (Hardcoded claim) `tenant_role` mapper is still on the client | Delete it, and add the User Attribute mapper of Step 3 in the admin console. On an existing realm, do not run `meho admin keycloak bootstrap-clients` for this: it rewrites all the mappers and clients. |
+| Token issued, every call 401s with `invalid_audience` / `missing_tenant_claim` / `missing_tenant_role_claim` | Missing protocol mappers, or the person is in none of the role groups | Step 3 — add all the mappers; Step 5 — put the person in one group. Then log out and back in. To see which claim is missing, [look at the token in Keycloak](#look-at-a-login-token-in-keycloak). |
+| Everyone gets the same role, whatever their group | A fixed-value (Hardcoded claim) `tenant_role` mapper is still on the client | Delete it, and add the User Attribute mapper of Step 3 in the admin console. On an existing realm, do not run `meho admin keycloak bootstrap-clients` for this: it rewrites all the mappers and clients. A run with `--dry-run` is safe: it changes nothing, and shows for each client what differs. |
 | Token issued, every call 401s with `invalid_token` or `missing_sub`; the decoded token has no `sub` | The `basic` scope is not a default scope on the client | Step 4 — assign it, re-login (existing tokens stay broken). |
 | `meho approvals approve` fails with `approval_sign_in_required` right after you signed in | The access token was not made for the approval client: the chart's `config.keycloakCliApproveClientId` does not name the client | Check the client ID in Step 2. Or approve in the web interface. |
 | For your own change of rights, or for an edit that turns approval off or lowers a risk level, the console shows **Sign in to approve** right after you signed in with your password | The access token of `meho-web` has no `auth_time` (the `basic` scope is missing on `meho-web`), or `PER_ACTION_SIGN_IN_MAX_AGE_SECONDS` is very short | Step 4 — assign `basic` to `meho-web` as a default scope, then sign in again. |
-| The browser shows "Client not found" or "Invalid parameter: redirect_uri" during `meho approvals approve` | `meho-cli-approve` is missing, or `http://127.0.0.1:*` is not one of its redirect URIs | Step 2 — create it, or add the redirect URI with `keycloak.client.update`. Use `meho admin keycloak bootstrap-clients` only on a new realm. |
-| `meho login` times out before you can approve | An ambient wrapper timeout (CI step, IDE task) shorter than the approval wait | Run `meho login` in a real terminal, or raise the wrapper timeout. |
+| The browser shows "Client not found" or "Invalid parameter: redirect_uri" during `meho approvals approve` | `meho-cli-approve` is missing, or `http://127.0.0.1:*` is not one of its redirect URIs | Step 2 — create it, or add the redirect URI with `keycloak.client.update`. Use `meho admin keycloak bootstrap-clients` only on a new realm; with `--dry-run` it changes nothing and shows what differs. |
+| `meho login` times out before you can sign in | An ambient wrapper timeout (CI step, IDE task) shorter than the wait for the sign-in | Run `meho login` in a real terminal, or raise the wrapper timeout. |
 | MCP login fails with `invalid_scope` ("Invalid scopes: …") and the Keycloak login page never appears | The client asked for a scope that `meho-mcp` does not offer: `offline_access`, `mcp:read`, `mcp:execute` or `mcp:admin` | Create the scope if it is missing (for example with `keycloak.client_scope.create`), then assign it as an **optional** scope on `meho-mcp` (see the MCP client table above). On a new realm, `meho admin keycloak bootstrap-clients` does both. |
 | `x509: certificate signed by unknown authority` | Workstation OS trust store missing your CA | Step 1 / [TLS and ingress](tls-ingress.md#your-workstation-os-trust-store). |
+
+### Look at a login token in Keycloak
+
+Keycloak can show the token a person would get, with no login. In the
+Keycloak admin console, pick the realm of MEHO:
+
+1. Open **Clients →** the client (`meho-cli` for the command line,
+   `meho-mcp` for MCP clients) **→ Client scopes → Evaluate**.
+2. Pick the person in **Users**.
+3. Open **Generated access token** and look for `tenant_id` and
+   `tenant_role`.
+
+| What is missing | Cause |
+|---|---|
+| Both claims, for every person | The client has no `tenant-id` and no `tenant-role` mapper (Step 3) |
+| Both claims, for this person only | The person is in no role group (Step 5) |
+| Only one of the two | Its mapper is missing on the client or names another **User Attribute** (Step 3), or the role group does not have the attribute (Step 5) |
+
+The token on this page is an example that Keycloak does not sign. Nobody
+can log in with it.
 
 The client-by-client troubleshooting page is
 [Connect clients: troubleshooting](../clients/troubleshooting.md). The

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -145,6 +146,9 @@ type StructuredError struct {
 	// error reaches it. Set via the package-level constants
 	// (ExitAuthExpired, ExitUnreachable, ExitUnexpected).
 	Exit int
+	// Message is the plain sentence the server sent next to its code,
+	// or empty. WithRefusal fills it.
+	Message string
 }
 
 // Error renders the structured error for stderr. The format mirrors
@@ -153,10 +157,39 @@ type StructuredError struct {
 // default, so the result file in `auto-implement-issue` runs
 // captures this exact string when a status command fails.
 func (e *StructuredError) Error() string {
-	if e.Detail == "" {
-		return fmt.Sprintf("meho: %s", e.Code)
+	parts := []string{"meho", e.Code}
+	// "insufficient_role: insufficient_role: <sentence>" says the code twice.
+	if e.Detail != "" && (e.Message == "" || e.Detail != e.Code) {
+		parts = append(parts, e.Detail)
 	}
-	return fmt.Sprintf("meho: %s: %s", e.Code, e.Detail)
+	if e.Message != "" {
+		parts = append(parts, e.Message)
+	}
+	return strings.Join(parts, ": ")
+}
+
+// WithRefusal adds the sentence of a 403 answer to the error. The server
+// refuses a role with {"detail": "<code>", "message": "<sentence>"}: the
+// sentence goes to Message, and a Detail that holds the raw body shows the
+// code instead. Any other answer leaves the error as it is. Every command
+// that prints a server refusal calls it.
+func (e *StructuredError) WithRefusal(statusCode int, body string) *StructuredError {
+	if statusCode != http.StatusForbidden {
+		return e
+	}
+	var refusal struct {
+		Detail  string `json:"detail"`
+		Message string `json:"message"`
+	}
+	body = strings.TrimSpace(body)
+	if json.Unmarshal([]byte(body), &refusal) != nil || strings.TrimSpace(refusal.Message) == "" {
+		return e
+	}
+	e.Message = refusal.Message
+	if refusal.Detail != "" {
+		e.Detail = strings.ReplaceAll(e.Detail, body, refusal.Detail)
+	}
+	return e
 }
 
 // ExitCode returns the process exit code main() should propagate.
@@ -179,6 +212,7 @@ type ExitCoder interface {
 type jsonError struct {
 	Error    string `json:"error"`
 	Detail   string `json:"detail,omitempty"`
+	Message  string `json:"message,omitempty"`
 	ExitCode int    `json:"exit_code"`
 }
 
@@ -268,6 +302,7 @@ func RenderError(stderrW io.Writer, err *StructuredError, jsonOut bool) error {
 		body := jsonError{
 			Error:    err.Code,
 			Detail:   err.Detail,
+			Message:  err.Message,
 			ExitCode: err.Exit,
 		}
 		// Encoding can fail only on unsupported types, which the
@@ -399,7 +434,26 @@ func PrintHealth(stdoutW io.Writer, resp *api.HealthResponse) error {
 	if line := formatAgentModelSpend(resp.AgentModelSpend); line != "" {
 		fmt.Fprintln(stdoutW, line)
 	}
+
+	// Legacy targets with names or secret_ref outside the safe character
+	// set (shown to admins only when count > 0).
+	if line := formatUnsafeTargetNames(resp.UnsafeTargetNamesCount); line != "" {
+		fmt.Fprintln(stdoutW, line)
+	}
 	return nil
+}
+
+func formatUnsafeTargetNames(count *int) string {
+	if count == nil || *count <= 0 {
+		return ""
+	}
+	if *count == 1 {
+		return "  1 target has a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names"
+	}
+	return fmt.Sprintf(
+		"  %d targets have a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names",
+		*count,
+	)
 }
 
 // formatAgentModelSpend renders the one warning line for a default agent
@@ -619,9 +673,8 @@ const (
 	approvalsAdmin = "you may approve your own changes " +
 		"(a change of rights only with a click in the web console; " +
 		"in MEHO's own login realm a change of rights needs a platform admin, " +
-		"one you sent with a token needs a second person who is a platform admin, " +
-		"and so does one that can change the approval sign-in, " +
-		"which never runs alone, also not for a platform admin); " +
+		"who may approve one they asked for, also with a token or an agent; " +
+		"one that can change the approval sign-in never runs alone, also not for a platform admin); " +
 		"MEHO refuses a change that resets or sets the password of your own login"
 	approvalsOperatorOff = "you may approve changes up to `dangerous`, also your own; " +
 		"a `destructive` change, a change of rights and the request of an agent or " +

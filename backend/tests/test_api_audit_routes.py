@@ -109,12 +109,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -685,6 +682,10 @@ def test_show_returns_404_when_substrate_yields_no_rows(client: TestClient) -> N
         )
     assert resp.status_code == 404
     assert resp.status_code != 403
+    # The 404 must come from a lookup scoped to the caller's own tenant.
+    mock_query.assert_awaited_once()
+    assert mock_query.await_args.kwargs["tenant_id"] == _TENANT_A
+    assert mock_query.await_args.args[0].audit_id == cross_tenant_audit_id
 
 
 # ---------------------------------------------------------------------------

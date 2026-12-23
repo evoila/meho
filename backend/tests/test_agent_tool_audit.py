@@ -16,7 +16,7 @@ The tests drive real runs through :class:`AgentInvoker` with a scripted
 * A child run started by ``invoke_agent`` keys its rows by the child's run
   id; the parent's ``invoke_agent`` row keeps the parent's run id. A child's
   error row never replaces the parent's row after the cutover.
-* With ``AUDIT_WRAPPER_ROWS_RETIRED`` on, the rows carry a decision or
+* With request counting on, the rows carry a decision or
   execution class, not ``legacy_request``.
 * Audit is fail-closed: if the row cannot be written, the run fails.
 * The run row records ``ended_at`` for succeeded, failed and cancelled runs.
@@ -346,7 +346,6 @@ async def test_child_error_rows_do_not_replace_the_parent_row_after_cutover(
     # not count as the record of the parent's invoke_agent call, or the
     # parent's own row is skipped.
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     get_settings.cache_clear()
     await _seed_definition(name="parent", toolset=_PARENT_TOOLSET)
     await _seed_definition(name="child", system_prompt="CHILD: you read secrets.")
@@ -370,7 +369,6 @@ async def test_rows_carry_decision_or_execution_class_after_cutover(
     stub_embedding_service: AsyncMock,
 ) -> None:
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     get_settings.cache_clear()
     await _seed_definition(toolset=_ONLY_VAULT)
     await _seed_echo_op(stub_embedding_service)

@@ -45,11 +45,15 @@ User docs: `docs-site/install/first-start-checks.md`.
    - the system trust bundle of the container (`ssl.create_default_context`,
      which honours `SSL_CERT_FILE`);
    - plus the CA in `CONSOLE_CA_FILE` (`settings.console_ca_file`) when
-     the setting names a file (#6698). Form 2 sets it in
+     the setting names a file (#6698, #8181). Form 2 sets it in
      `values-single-node.yaml` to the optional ConfigMap
      `meho-console-trust`, which `meho-host certificate` writes
      ([linux-server-meho-host.md](linux-server-meho-host.md),
-     `certificate`). The CA is added with `load_verify_locations(cafile=)`,
+     `certificate`). Form 3 sets it in `deployment.yaml` to
+     `/var/run/meho/core-ca/ca.crt` from the optional ConfigMap
+     `<release>-core-ca` whenever the chart makes its own TLS Secret
+     (`meho.core.publishesCa`) and `extraEnv` does not already set
+     `CONSOLE_CA_FILE`. The CA is added with `load_verify_locations(cafile=)`,
      and `VERIFY_X509_STRICT` is cleared then, as in
      `connectors/net/http_probe_trust.py`. Python 3.13 and newer set that
      flag by default, and it refuses a private CA without key identifiers
@@ -59,7 +63,8 @@ User docs: `docs-site/install/first-start-checks.md`.
      only. A missing file (a fresh form-2 install, where the ConfigMap
      does not exist) gives the system trust bundle only.
 
-   With `CONSOLE_CA_FILE` set, the "not trusted" sentence names
+   With `CONSOLE_CA_FILE` set to a form-2 trust path (anything other than
+   the form-3 `/core-ca/ca.crt` mount), the "not trusted" sentence names
    `sudo meho-host certificate --cert <chain.pem> --key <key.pem>` in place
    of "the trust bundle of MEHO", which a form-2 customer cannot reach.
 3. `check_network` (skipped when the DNS line is red) resolves the host again
@@ -96,9 +101,13 @@ User docs: `docs-site/install/first-start-checks.md`.
    other login (Vault) is read only when the caller is a person (not a
    machine login, see `is_human_principal`) signed in to the target's
    tenant: the Vault role follows the person's tenant. Otherwise its
-   outcome is `needs_person`, and the line is `skipped` (or red when another system
-   is down) and names such systems. The line names the systems that did
-   not answer, at most `_MAX_NAMES_SHOWN` (10) and a count of the rest.
+   otherwise its outcome is `needs_person`, and the line is `skipped` (or red when another system
+   failed) and names such systems. Failed probes run through
+   `fingerprint_or_unreachable` and are separated by real cause (`down` for no
+   network answer, `tls_error` for TLS certificate verification failure,
+   `no_login` for targets with no `secret_ref`, `login_refused` for auth
+   refusals, and `secret_unreadable` for secret-store failures), naming at most
+   `_MAX_NAMES_SHOWN` (10) systems per bucket and a count of the rest.
    For the list of all tenants (`tenant_id` `None`), each name carries the
    tenant slug (`esx-2 (tenant blue)`, read by `_tenant_slugs`; the tenant
    id when the slug cannot be read).
@@ -121,6 +130,10 @@ line, 2 without a login (it then calls nothing), 5 without the admin role;
 `WARN` label for a warning. The console page `/ui/first-start`
 (`ui/routes/first_start.py`) shows the same list and shares its runs and
 kept lists.
+
+The "Get started" page (`/ui/get-started`, see [ui.md](ui.md)) runs only
+`run_site_checks`: the DNS name, certificate, network and clock checks. It
+does not contact the systems, and it keeps no list.
 
 ## Dependencies
 

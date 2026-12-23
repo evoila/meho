@@ -111,7 +111,7 @@ The transport. An async `httpx` client that screens the corpus URL
 (`https` + a public, allowlist-aware host) and then POSTs a search
 request to it carrying the deployment-configured corpus service
 credential (`settings.corpus_service_token`), bounded by
-`settings.corpus_timeout_seconds`. The URL and RFC 8707 audience are
+`CORPUS_CALL_TIMEOUT_SECONDS` (10 s, fixed in `auth/corpus.py`). The URL and RFC 8707 audience are
 optional overrides (`corpus_url=` / `audience=`); `None` falls back to
 the global `settings.corpus_url` / `settings.corpus_audience` — the
 seam the `corpus-http` backend uses to pass a per-collection endpoint
@@ -228,9 +228,16 @@ for search's `metadata_filters`). Each key is omitted when there is nothing
 to send, so with both gates off the body is exactly `{query, top_k}` (plus
 `audience`), the body the answer call sent before the gates were wired. Its
 own bound is
-`CORPUS_ANSWER_TIMEOUT_SECONDS` (default **60**; the search bound stays
-`CORPUS_TIMEOUT_SECONDS`, default 10), kept below any proxy read timeout in
-front of the corpus.
+`CORPUS_ANSWER_CALL_TIMEOUT_SECONDS` (**60 s**, fixed; the search bound is
+10 s). Keep the read timeout of any proxy in front of the corpus above it.
+
+Every corpus answer (search, answer, read, probe) is read within 8 MiB, on
+the wire and again after decoding. MEHO asks for `gzip` only and decodes
+it itself from the raw bytes, a step at a time, so a compression bomb is
+stopped before it fills memory. An answer that names more than one
+`Content-Encoding`, or one other than `gzip`, is refused before its body
+is read; broken gzip, a gzip stream cut short, and data after its end are
+refused too. All are `CorpusUnavailable`.
 
 The response is parsed by `UpstreamAnswer`: the `answer` text, the
 `citations` (`chunk_index` + `chunk_id`), the `hits` (each a `CorpusChunk`,
@@ -258,7 +265,7 @@ backend's read endpoint (`backend.ref["read"] = "upstream"`). It POSTs
 request keys, so there is no `audience` and no `scope` on a read. Same
 posture as `search_corpus`: the `https` + destination screen, the
 deployment's corpus service credential (never the operator JWT), the
-`CORPUS_TIMEOUT_SECONDS` bound, and the response body never echoed.
+10 s bound, and the response body never echoed.
 
 - **Caller header.** Every read carries `X-Meho-Caller` (`READ_CALLER_HEADER`)
   with `read_caller_id(operator)`: HMAC-SHA256 of the operator's subject,
@@ -347,8 +354,7 @@ registry (`connectors/registry.py`) **minus the version tie-break ladder**
 The binary-scope gate (G4.6-T3 #1552, the **scope inversion**).
 `collection` is the **mandatory** binary scope — a missing or blank value
 raises `MissingDocsFilterError` (HTTP 422 at the route, `-32602` at the
-MCP face), **unconditionally**. `settings.corpus_require_filters` still
-exists, but nothing reads it. `product` / `version` demote to **optional refinements** within
+MCP face), **unconditionally**. `product` / `version` demote to **optional refinements** within
 the chosen collection: present, they reach the backend only through the
 scope gates (below), as a soft scope or as `as_filters()`; absent, the
 collection alone scopes the query. Blank-after-strip values are treated
@@ -675,9 +681,10 @@ this step rewrites the question into a small set of query variants:
   into the expansion prompt, so the model expands acronyms and product
   synonyms in the corpus's own domain terms. Empty optional fields are
   omitted rather than framed as bare `None` lines.
-- **Fail-closed, like synthesis.** It reuses the **same** #1386 fail-closed
-  Anthropic Messages client (`build_anthropic_ingest_llm_client`) via the
-  shared `LlmClient` Protocol. No `ANTHROPIC_API_KEY` raises
+- **Fail-closed, like synthesis.** It uses the **same** fail-closed model
+  client as synthesis (`build_docs_answer_llm_client`, which follows
+  `AGENT_MODEL_BACKEND`; see "Fail-closed synthesis client" below) via the
+  shared `LlmClient` Protocol. A model server that is not set up raises
   `LlmClientUnavailable`; a model that returns non-JSON or a wrong shape
   raises `DocsQueryExpansionError`. Neither is caught in the handler — both
   bubble to `-32603` (the MCP analogue of 503). The pipeline never silently
@@ -742,9 +749,23 @@ acceptance criterion:
   model — the one answer path produced with no LLM call, precisely so it
   cannot hallucinate.
 - **Fail-closed synthesis client.** The default client is
-  `build_anthropic_ingest_llm_client` (the #1386 Anthropic-Messages
-  adapter, reused via the shared `LlmClient` Protocol). No
-  `ANTHROPIC_API_KEY` raises `LlmClientUnavailable`; a model that runs but
+  `build_docs_answer_llm_client` (`docs_search/answer_model.py`), which
+  picks the client from `AGENT_MODEL_BACKEND`:
+  - `anthropic` (the default): the #1386 Anthropic Messages adapter
+    (`build_anthropic_ingest_llm_client`), as before.
+  - `openai`: `OpenAICompatJsonLlmClient`
+    (`operations/ingest/openai_compat_client.py`) on `OPENAI_BASE_URL` with
+    `OPENAI_API_KEY` and the bare `OPENAI_DEFAULT_MODEL`. The answer schema
+    goes out as the Chat Completions `json_schema` response format, and a
+    `length` stop comes back as `max_tokens` (so `cause=truncated` works).
+    No base URL, key or model name, or a server that refuses the request
+    (HTTP 400 / 404 / 422, for example an unknown model or no JSON-schema
+    support), raises
+    `LlmClientUnavailable`. No request goes to Anthropic.
+  - `bedrock` / `vcf-paif`: not supported for docs answers yet; raises
+    `LlmClientUnavailable`.
+
+  A model server that is not set up raises `LlmClientUnavailable`; a model that runs but
   breaks the JSON / citation contract raises `DocsSynthesisError`. Neither
   is caught in the handler — both surface as `-32603` (the MCP analogue of
   503). The synthesis model is never relaxed into an ungrounded answer.
@@ -1442,11 +1463,9 @@ read.
   contextvars into the `audit_log` row.
 - `meho_backplane.settings` — `corpus_url` / `corpus_audience` /
   `corpus_service_token` / `corpus_allowed_hosts` /
-  `corpus_timeout_seconds` (default 10) / `corpus_answer_timeout_seconds`
-  (default 60) / `docs_debug_log_query_text`, and
+  `keep_search_question_text`, and
   `ui_session_encryption_key` for reads (`CORPUS_*` env vars, plus
-  `DOCS_DEBUG_LOG_QUERY_TEXT` and `UI_SESSION_ENCRYPTION_KEY`).
-  `corpus_require_filters` still exists, but nothing reads it.
+  `KEEP_SEARCH_QUESTION_TEXT` and `UI_SESSION_ENCRYPTION_KEY`).
 
 ## Cross-surface entitlement contract + diagnosability (T2 #1802)
 
@@ -1457,8 +1476,8 @@ off the `Operator`: `tenant_id` (scopes the tenant-first resolve) and
 `capabilities` (holds `meho-docs:<key>`). The entitlement contract is
 **verified consistent** because all three build that `Operator` from the
 **same constructor** via `verify_jwt_for_audience` → the chassis JWT chain,
-which lifts `tenant_id` from `jwt_tenant_claim_name` and `capabilities` from
-`jwt_capabilities_claim_name` — identical claim derivation, no per-surface
+which lifts `tenant_id` and `capabilities` from the claims with these fixed
+names — identical claim derivation, no per-surface
 divergence. (The UI passes the session's current tenant
 (`UISessionContext.tenant_id`) to `verify_access_token_with_refresh`, like
 the `Meho-Tenant` header on REST, and the chain checks it against the
@@ -1531,14 +1550,15 @@ uses the same keys:
 | `docs_ask_completed` | info | `answer_docs_question` (every successful `ask_docs`, either path: REST, MCP, UI Ask mode) | `operator_sub`, `collection_key`, `product`, `version`, `scope_forwarded`, `scope_source`, `target`, `answer_source` (`local` or `upstream`), hit fields of the chunks the answer was composed over, `citation_count`, `cited_chunk_ids`; upstream also `upstream_total_ms` / `upstream_llm_ms` |
 | `docs_ask_upstream_failed` | warning | `answer_docs_question` (a failed upstream answer) | `operator_sub`, `collection_key`, `answer_source="upstream"`, `scope_forwarded`, `leg`, `cause`, `upstream_status`, `retry_after`; hit fields only when the backend returned hits that failed to map (`citation_resolution`) |
 | `docs_search_scoped_zero_hits` | warning | `search_docs` | `operator_sub`, `collection_key`, `product`, `version`, `scope_forwarded` |
-| `docs_query_text` | debug | `log_query_text`, only with `DOCS_DEBUG_LOG_QUERY_TEXT=true` | `source`, `collection_key`, `queries` |
+| `docs_query_text` | debug | `log_query_text`, only with `KEEP_SEARCH_QUESTION_TEXT=true` | `source`, `collection_key`, `queries` |
 
 **Never logged:** chunk text, answer text and query text. The question is
 hashed into the audit row (SHA-256) and nowhere else.
 
-**Query text behind an opt-in flag.** `DOCS_DEBUG_LOG_QUERY_TEXT`
-(`settings.docs_debug_log_query_text`, default `false`) is the only way a
-query string reaches the logs. When it is true, `expand_docs_query` writes
+**Query text behind an opt-in flag.** `KEEP_SEARCH_QUESTION_TEXT`
+(`settings.keep_search_question_text`, default `false`) is the only way a
+query string reaches the logs. The same variable also makes the operation
+search record keep its query text ([operation-picks.md](operation-picks.md)). When it is true, `expand_docs_query` writes
 one `docs_query_text` record with `source="expansion"` and the variants it
 retrieved on (the operator's question first). The upstream answer path
 (#3911) does not log query text yet, even with the flag on: the backend

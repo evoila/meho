@@ -5,6 +5,7 @@ This page explains how to use MEHO on a phone or a laptop:
 - install MEHO as an app, so it opens in its own window on the approvals
   page;
 - turn on a notification for each request that waits for your approval;
+- test a shared chat channel for approval notices (tenant admins);
 - sign in and approve with a passkey.
 
 The app shows only pages of your MEHO. Your phone or laptop needs the
@@ -164,6 +165,37 @@ random number: it says nothing about the operation. Nothing else of the
 request leaves your network: no operation, no parameters, no target and
 no name of a person.
 
+## Chat channels
+
+A notification on your phone goes to you alone. A chat channel is shared:
+everyone in it reads the message. So a chat message from MEHO never names
+the request, the target, the tenant or a person. It has fixed words and a
+link to the approvals page. Nobody can approve in the chat: open the link
+(over the VPN), sign in and decide there.
+
+A tenant admin sets this up:
+
+1. Ask the person who runs the MEHO install to open the network to the chat
+   service. It is closed by default. See
+   [Chat channels: network and hosts](https://github.com/evoila/meho/blob/main/docs/deploying.md#chat-channels-network-and-hosts).
+2. Save the channel on the command line with `meho approvals notifications
+   add`. Slack, Microsoft Teams (Workflows) and Mattermost work. The webhook
+   address is a secret, and MEHO never shows it again.
+3. In the web console, open **Approvals**, then **Chat channels**. The page
+   shows the label and the provider of each channel. Click **Send test
+   pointer**. The channel gets "Test message from MEHO: this channel can get
+   approval notices." and the link.
+
+| What the page says | What to do |
+|---|---|
+| Test message sent | The chat service took the message. Look in the channel. |
+| The test failed, with a reason | Read the reason. When MEHO cannot reach the chat service, the network is most often still closed (step 1). |
+| Too many test messages in a short time | You can send 5 in a minute. Wait, then try again. |
+
+A test proves that MEHO can post to the channel. Which chat services get a
+message for a waiting request in your version is in
+[the chat channel notes](https://github.com/evoila/meho/blob/main/docs/codebase/chatops.md).
+
 ## Sign in with a passkey
 
 A passkey is a login key that your device keeps for you. You unlock it
@@ -233,6 +265,12 @@ your fingerprint or your PIN. You are signed in.
 On the command line, `meho approvals approve` opens the browser, and its
 login page offers the passkey too. If you have a one-time code, that
 login still asks for the code after the passkey.
+
+When your admin has turned on the passkey touch, **Approve** on a
+`dangerous` or `destructive` request asks for your passkey right on the
+approvals page. Add the phone's passkey on your MEHO account page once.
+See
+[Approving with a passkey touch](approvals-and-break-glass.md#approving-with-a-passkey-touch).
 
 ### A lost or new device
 

@@ -513,6 +513,45 @@ async def test_two_role_groups_in_another_tenant_give_no_role(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        pytest.param(f"{_TENANT_A}:main:Owners", id="approver-tenant"),
+        pytest.param(f" {_TENANT_A}:main:readers", id="approver-tenant-space"),
+        pytest.param(f"{_TENANT_B}:other:Owners", id="other-listed-tenant"),
+    ],
+)
+async def test_a_bad_value_of_a_listed_tenant_gives_no_role(
+    monkeypatch: pytest.MonkeyPatch, bad_value: str
+) -> None:
+    """A bad ``meho_tenant`` value that starts with a listed tenant's UUID is a second group.
+
+    Sign-in refuses the login, so the Admin of tenant A has no role either.
+    """
+    _keycloak_on(monkeypatch)
+    groups = [
+        _role_group("Admins"),
+        _group("B-Readers", meho_tenant=[f"{_TENANT_B}:other:Readers"]),
+        _group("Typo", meho_tenant=[bad_value]),
+    ]
+    with _keycloak() as router:
+        _person(router, groups)
+        assert await _role_at_call() == approver_role_now.RoleAtCall(None, "realm")
+
+
+@pytest.mark.asyncio
+async def test_a_bad_value_of_an_unlisted_tenant_keeps_the_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sign-in drops a bad value that names no listed tenant, so the role stays."""
+    _keycloak_on(monkeypatch)
+    groups = [_role_group("Admins"), _group("Typo", meho_tenant=[f"{_TENANT_B}:other:Owners"])]
+    with _keycloak() as router:
+        _person(router, groups)
+        assert await _role_at_call() == approver_role_now.RoleAtCall("Admin", "realm")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("parent_tenant", ["other", "same"])
 async def test_meho_tenant_values_at_two_levels_of_one_group_chain_give_no_role(
     monkeypatch: pytest.MonkeyPatch, parent_tenant: str

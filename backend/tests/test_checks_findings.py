@@ -58,12 +58,9 @@ _EXAMPLE_FILTER: dict[str, object] = {
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://kc.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho")
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
@@ -628,20 +625,6 @@ async def test_replay_after_a_newer_run_stored_its_finding_writes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_switch_off_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, mails: list[dict[str, Any]]
-) -> None:
-    monkeypatch.setenv("CHECKS_AGENT_EVENTS", "false")
-    get_settings.cache_clear()
-    dashboard_id = await _seed_dashboard()
-    run_id, work_ref = await _finding_run(dashboard_id=dashboard_id)
-
-    assert await findings_mod.record_finding_for_event(_payload(run_id, work_ref)) is False
-    assert await _noise_entry() is None
-    assert mails == []
-
-
-@pytest.mark.asyncio
 async def test_failure_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     dashboard_id = await _seed_dashboard()
     run_id, work_ref = await _finding_run(dashboard_id=dashboard_id)
@@ -705,21 +688,6 @@ async def test_drain_replay_after_a_failed_processed_stamp_mails_once(
 
     assert (await _noise_entry()).metadata["run_id"] == str(run_id)
     assert len(mails) == 1
-
-
-@pytest.mark.asyncio
-async def test_drain_with_switch_off_does_nothing(
-    monkeypatch: pytest.MonkeyPatch, mails: list[dict[str, Any]]
-) -> None:
-    monkeypatch.setenv("CHECKS_AGENT_EVENTS", "false")
-    get_settings.cache_clear()
-    dashboard_id = await _seed_dashboard()
-    run_id, work_ref = await _finding_run(dashboard_id=dashboard_id)
-    await _publish_completed(run_id, work_ref)
-
-    assert await run_one_drain_tick() == 1
-    assert await _noise_entry() is None
-    assert mails == []
 
 
 def test_module_never_imports_operations_dispatcher() -> None:

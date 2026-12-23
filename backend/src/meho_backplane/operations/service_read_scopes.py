@@ -17,6 +17,8 @@ optional "no target" entry.
   service principal on a call that would otherwise run at once. Returns
   the deny reason, which starts with the stable error code
   ``read_scope_denied``, or ``None`` when the call may run.
+* :func:`targets_in_read_scope` -- the same check for an answer about many
+  targets: which of them the caller may read.
 
 The check never writes anything, so the preview path may run it too.
 """
@@ -24,6 +26,7 @@ The check never writes anything, so the preview path may run it too.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from typing import Any
@@ -31,7 +34,7 @@ from typing import Any
 import structlog
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ServicePrincipalReadScope
 from meho_backplane.operations._errors import READ_SCOPE_DENIED_CODE
@@ -47,6 +50,7 @@ __all__ = [
     "ServiceReadScopeService",
     "read_scope_denial",
     "stored_entries",
+    "targets_in_read_scope",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -209,15 +213,8 @@ def _target_fields(target: Any) -> tuple[uuid.UUID | None, str | None, str | Non
     )
 
 
-async def read_scope_denial(*, operator: Operator, target: Any) -> str | None:
-    """Return the deny reason when the caller's read scope does not cover *target*.
-
-    ``None`` when the principal has no scope, or when an entry covers the
-    target (or, for a call without a target, when the scope has a
-    ``no_target`` entry). The reason starts with ``read_scope_denied:`` so
-    :func:`meho_backplane.operations._errors.result_denied` reports that
-    stable error code. Reads one row; writes nothing.
-    """
+async def _scope_of(operator: Operator) -> list[ReadScopeEntry] | None:
+    """The read scope of *operator*, ``None`` when it has none. Reads one row."""
 
     async def load() -> list[Any] | None:
         async with get_sessionmaker()() as session:
@@ -231,27 +228,61 @@ async def read_scope_denial(*, operator: Operator, target: Any) -> str | None:
 
     # The import card asks for each operation: the scope is read once.
     stored = await remembered(("read_scope", operator.tenant_id, operator.sub), load)
-    if stored is None:
+    return None if stored is None else [ReadScopeEntry.model_validate(entry) for entry in stored]
+
+
+def _covers(entries: Iterable[ReadScopeEntry], target: Any) -> bool:
+    target_id, target_product, target_name = _target_fields(target)
+    return any(
+        _entry_matches(
+            entry, target_id=target_id, target_product=target_product, target_name=target_name
+        )
+        for entry in entries
+    )
+
+
+async def targets_in_read_scope[T](
+    operator: Operator, targets: Iterable[T]
+) -> tuple[list[T], bool]:
+    """The *targets* the caller may read, and whether it may read what has no target.
+
+    Only a service login has a read scope. Any other caller, and a service
+    login without a scope, gets every target and ``True``.
+    """
+    rows = list(targets)
+    if operator.principal_kind is not PrincipalKind.SERVICE:
+        return rows, True
+    entries = await _scope_of(operator)
+    if entries is None:
+        return rows, True
+    return [row for row in rows if _covers(entries, row)], any(e.no_target for e in entries)
+
+
+async def read_scope_denial(*, operator: Operator, target: Any) -> str | None:
+    """Return the deny reason when the caller's read scope does not cover *target*.
+
+    ``None`` when the principal has no scope, or when an entry covers the
+    target (or, for a call without a target, when the scope has a
+    ``no_target`` entry). The reason starts with ``read_scope_denied:`` so
+    :func:`meho_backplane.operations._errors.result_denied` reports that
+    stable error code. Reads one row; writes nothing.
+    """
+    entries = await _scope_of(operator)
+    if entries is None:
         return None
-    entries = [ReadScopeEntry.model_validate(entry) for entry in stored]
 
     if target is None:
         if any(entry.no_target for entry in entries):
             return None
         return (
             f"{READ_SCOPE_DENIED_CODE}: this call has no target, and the read scope of "
-            f"service principal {operator.sub!r} has no 'no target' entry; {_HOW_TO_CHANGE}"
+            f"service login {operator.sub!r} has no 'no target' entry; {_HOW_TO_CHANGE}"
         )
 
-    target_id, target_product, target_name = _target_fields(target)
-    if any(
-        _entry_matches(
-            entry, target_id=target_id, target_product=target_product, target_name=target_name
-        )
-        for entry in entries
-    ):
+    if _covers(entries, target):
         return None
+    target_id, _product, target_name = _target_fields(target)
     return (
         f"{READ_SCOPE_DENIED_CODE}: target {target_name!r} ({target_id}) is outside the read "
-        f"scope of service principal {operator.sub!r}; {_HOW_TO_CHANGE}"
+        f"scope of service login {operator.sub!r}; {_HOW_TO_CHANGE}"
     )

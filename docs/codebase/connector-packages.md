@@ -161,7 +161,7 @@ first two are always needed:
 
    ```python
    # meho_backplane/connectors/example_widget/op_classes.py
-   from meho_backplane.op_classes import declare_op_classes
+   from meho_connector_kit import declare_op_classes
 
    declare_op_classes(credential_write=("example.widget.set_password",))
    ```
@@ -241,6 +241,11 @@ Rules the code checks at start:
   the operation at `caution` or higher, and it waits for a person's
   approval. The operation contract check fails when an input looks like
   an address and has no marker.
+- Call the kit's `declare_per_call_approval(op_ids)` at import for
+  every operation whose call gives rights, for example one that adds a
+  member to a directory group. Each call then waits for its own
+  approval. A generic op id names its connector with `product` and
+  `impl_id`.
 - Call the kit's `declare_root_shell(op_ids)` at import for every
   operation that changes a host by running a command or script as root
   (for example over SSH with `sudo`). A run approval never covers such
@@ -332,6 +337,8 @@ More to read:
   `Connector` base class, fingerprint and probe.
 - [`connectors-shared-vault-creds.md`](connectors-shared-vault-creds.md):
   how a connector reads the target's secret.
+- [`connectors-shared-url-safety.md`](connectors-shared-url-safety.md):
+  how a connector checks a value before it goes into a vendor URL path.
 
 ## Building an overlay image
 
@@ -485,7 +492,8 @@ A test vendor often has no TLS and sits on a private address:
   target. The default is `https`.
 - A vendor on a private address needs that address or range in
   `config.targetSsrfAllowlist`. MEHO refuses private addresses by default
-  ([`target-ssrf-guard.md`](target-ssrf-guard.md)).
+  ([`target-ssrf-guard.md`](target-ssrf-guard.md); named file sources use
+  [`file-sources.md`](file-sources.md)).
 
 ### Tier 2: an image evoila signs
 
@@ -893,6 +901,74 @@ below `destructive` is `destructive` in force with the mark, and
 (`policy-classification.md`, "The blast-radius mark of a preview"). No
 decision of MEHO reads it in this version.
 
+From kit 1.18 the kit has `declare_op_classes` and
+`declare_per_call_approval`: the same functions as in `op_classes.py`,
+so a package declares the class and the per-call mark of its operations
+without an import of a core module. The kit does not have
+`declare_no_secret_value`, `declare_credential_capable`,
+`declare_credential_capable_match` or `declare_credential_check`: only
+connectors inside this repository call them today. A package that needs
+one asks for it in a kit change of its own.
+
+From kit 1.19 the kit has `require_authenticated_tls`, `AuthenticatedTls`
+and `InsecureTransportError` (`connectors/_shared/authenticated_tls.py`).
+A package calls `require_authenticated_tls(target)` before it reads the
+target's secret. It refuses a target set to `extras.scheme=http`, a
+`verify_tls` that is not exactly `True`, a host or TLS server name that is
+not a bare host name or IP address (checked against an allowlist of DNS
+label signs), a port outside 1 to 65535, and a CA pin that is not a PEM
+bundle. It has
+no switch to turn it off. Otherwise it returns an SSL context with
+`CERT_REQUIRED` and the host name check on (the certifi or `SSL_CERT_FILE`
+store, plus the CA pin through `_build_ca_pinned_ssl_context` of the HTTP
+adapter), and the name the certificate must match (`tls_server_name`, else
+the host). `HttpConnector` does not call it yet: it still honours
+`verify_tls=false` and `extras.scheme=http` for the targets that use them.
+
+From kit 1.20 the kit has `follow_no_redirect` (`connectors/adapters/http.py`).
+A request sent inside it on the client of `HttpConnector` follows no
+redirect: MEHO sends exactly one request and gives back the 3xx answer
+without its body. A per-call `follow_redirects=False` on that client runs
+the same block; a per-call `True` stays ignored. A read that uses a query to
+keep secret fields out of the answer must use it.
+
+From kit 1.23 the kit has the check for a value in a vendor URL path
+(`connectors/_shared/url_safety.py`). `vendor_path("api", "vms", vm_id)`
+builds the path and refuses a part with `/`, `%`, `?`, `#`, a space or a
+control character, and a part that is `..`, `.` or empty. `vendor_segment`
+checks one part. Both raise `UnsafePathSegmentError`, whose text never holds
+the value. The Semgrep rule `meho-url-path-from-params`
+(`.semgrep/rules/meho-url-path.yaml`) flags an input that goes into a URL
+path without a check.
+
+From kit 1.22 the kit has the two readers for input from a caller or a
+vendor. `safe_yaml_load` (`connectors/_shared/yaml_text.py`) reads one YAML
+document like `yaml.safe_load`, through `load_yaml_text`: it refuses text
+over 1 MiB, any anchor or alias, lists and maps nested deeper than 64
+levels, and more than 100 000 values, all counted while the parser reads,
+before a value is built. Every error is a `YamlTextError` that names at
+most a line. `read_zip_member_bounded` (`connectors/_shared/zip_member.py`)
+reads one member of an archive in memory. It refuses an archive over 50 MiB
+or with more than 1000 entries (counted before `zipfile` reads the entry
+list), and a member that is encrypted, not a plain file, has an unsafe name,
+or is packed with anything but stored or deflate. It unpacks deflate with
+`zlib` and a hard output cap (10 MiB, and at most 100 times the packed size
+from 64 KiB up), then checks the stated size and checksum. Every error is a
+`ZipReadError` with fixed text. The Semgrep rule
+`meho-connector-unbounded-parse` (`.semgrep/rules/meho-connector-parse.yaml`)
+flags a direct YAML load, a YAML loader built in place, `zipfile.ZipFile`,
+`zipfile.Path` and `shutil.unpack_archive` under `connectors/`.
+
+From kit 1.23 the kit has `register_untrusted_text_fields`
+(`operations/untrusted_fields.py`). A package names the answer fields of an
+operation that hold free text somebody else wrote. An agent then gets those
+values in an envelope; the stored result and the REST answer stay plain.
+Declare the text that people or outside systems write: the notes of a virtual
+machine, the message of a firewall log, the description and the command line
+of an alert. Do not declare its id, name or time. See
+[untrusted-text-envelope.md](untrusted-text-envelope.md), "Declared free-text
+fields".
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`
@@ -912,7 +988,7 @@ For every other class the kit promises only the name.
    command. The test also checks that the kit version is the same in the
    list file, the kit's `pyproject.toml` and `backend/uv.lock`, and that
    both kinds of target MEHO hands a connector (the database row in
-   `db/models.py` and the read model in `targets/schemas.py`) still have
+   `db/models/tenancy.py` and the read model in `targets/schemas.py`) still have
    every field of `Target`. It also runs mypy on a small connector written
    only with the kit's types, so the kit's types keep fitting each other,
    and checks that reading a private target field is a type error.
@@ -981,8 +1057,9 @@ What the dispatcher does on `True`:
   target alone; `rejected` is optional.
 - The audit row of the call has `session_relogin` (true whenever MEHO dropped
   the kept login), `session_resent` (true only when MEHO sent the operation
-  again), `result_unknown` (true when MEHO did not send it again: the change
-  may or may not have been made) and `session_relogin_status`.
+  again), `result_unknown` (true when the operation was not safe to repeat,
+  so the change may or may not have been made; false when a safe read failed
+  before sending again) and `session_relogin_status`.
 - A method that answers something other than `True` or `False`, or that
   raises, counts as "no". MEHO writes one warning log line for it.
 - It never repeats twice. If the sign-in is refused, the caller gets
@@ -991,6 +1068,32 @@ What the dispatcher does on `True`:
   still ended the session.
 - The connector needs `invalidate_session` as well; without it the hook is not
   asked. Details: `docs/architecture/connector-auth.md`.
+
+### Wrong input from a handler
+
+A handler raises `kit.ConnectorInvalidParamsError(sentence, param=...)` when
+the input does not fit and nothing changed yet (a read to find that out is
+fine). The dispatcher, and the old run path without it, answer
+`invalid_params`: the `error` text and the one `validation_errors` entry
+(`validator: handler_check`, `path: $.<param>`) hold the sentence, and the
+call's audit row has the same code. Write the sentence yourself, with no
+secret and no vendor text. Every other error keeps its `connector_error`
+answer. `bind9.record.add` and `bind9.record.remove` use it for a name
+outside the zone and for a zone or view they cannot find.
+
+### A check before the wait
+
+`kit.register_park_check(op_id, check)` registers a check that runs before
+a call waits for approval, and in the preview of such a call
+(`operations/_park_check.py`). It may read the target, and it answers with
+the reason it refuses the call, the `ValueError` that the run would raise,
+or `None`. When a read in it gets a login failure (an `httpx` status error),
+it may call `kit.refresh_rejected_session(ctx, exc)` and, on `True`, read
+once more. What it must not do: change the target, name a param value in
+its reason (only a value it first found to have a fixed safe shape), or
+retry more than once. A check that raises refuses the call, and only the
+error's class name is shown. The old name `_refresh_rejected_session` works
+until the next kit version.
 
 ### `Connector.execute`
 
@@ -1066,6 +1169,58 @@ tested on a real system. It is one small file for every connector family.
   exists in the registry or in the enterprise pack list. The VCF manifest
   (`vcf-api-contract-manifest.yaml`) accepts a `live-verified` row only when
   this file has a test for that component at that version.
+
+## Connector guides
+
+A connector folder can hold how-to pages for agents in `guides/*.md`.
+The code is `meho_backplane/connectors/guides.py`. This first part only
+reads and checks the files; nothing shows them to agents yet.
+
+Each file starts with a YAML front block between two `---` lines, then a
+Markdown body:
+
+```markdown
+---
+id: vmware.host.safe-evacuate
+title: Move all VMs off a host before maintenance
+when_to_use: A host must go into maintenance mode.
+applies_to:
+  - connector: vmware
+    versions: ">=8.0,<10.0"
+operations:
+  - vmware.host.list
+---
+Run `vmware.host.list` first.
+```
+
+- All five keys are required, and no other key is allowed.
+- `id` is a dotted lowercase name and is unique across all guides.
+- `versions` is a PEP 440 version range, or `"*"` for any version. Quote
+  the `*`: bare, YAML reads it as an alias and the file is refused.
+- A file that holds what looks like a secret is refused (the same check as
+  for knowledge pages, `kb/secret_check.py`).
+- A guide file is at most 64 KiB and its front block at most 8 KiB. The
+  front block may not use YAML anchors, aliases, merge keys or a key
+  twice, and its nesting and number of values are capped.
+- A link (symlink) is refused: a connector folder, a `guides` folder or a
+  guide file must be the real thing. So is a special file, such as a pipe.
+- A folder or file that cannot be read (for example, no read right) is
+  refused too. It is not treated as empty.
+
+`discover_connector_guides` walks every package folder (one with an
+`__init__.py`) under `connectors/`, the same folders the start-up check
+looks at. A package's folders sit there too and pass the start-up check
+first, so the walk finds built-in and package guides alike and imports no
+code. One bad file stops the load with `GuideError`; nothing is skipped.
+
+`filter_guides_for_estate` keeps the guides whose connectors are all
+installed and where at least one detected version fits a range. Several
+`applies_to` rows for one connector are alternatives. A target with an
+unknown version fits only `"*"`.
+
+`validate_guide_operations` returns each op ID in `operations`, or in a
+body code span that starts with a connector or op prefix the guide names,
+that is missing from the operation catalog.
 
 ## Known limits
 

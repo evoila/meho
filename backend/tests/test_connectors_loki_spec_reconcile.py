@@ -110,7 +110,10 @@ class _RecordingLoki(LokiConnector):
     ) -> dict[str, Any]:
         del operator, target, params, tenant
         self.paths.append(path)
-        return {}
+        # Good enough for every typed read's answer check.
+        if path.endswith(("/query", "/query_range")):
+            return {"status": "success", "data": {"resultType": "vector", "result": []}}
+        return {"status": "success"}
 
 
 def _minimal_params(parameter_schema: dict[str, Any]) -> dict[str, Any]:

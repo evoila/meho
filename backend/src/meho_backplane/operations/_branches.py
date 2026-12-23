@@ -44,6 +44,7 @@ from typing import Any
 from urllib.parse import quote
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.call_headers import CallHeaders
 from meho_backplane.connectors.base import Connector
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.flight_recorder import typed as flight_recorder_typed
@@ -202,13 +203,13 @@ def _substitute_path(path_template: str, path_params: dict[str, Any]) -> str:
     still percent-encoded -- only the reserved structural chars differ.
     ``?`` and ``#`` are never in the reserved safe set (see
     :data:`_RFC6570_RESERVED_SAFE`), so a value can never open a query string
-    or fragment; and before either form encodes the value, a ``..`` traversal
+    or fragment; and before either form encodes the value, a ``.`` or ``..``
     dot-segment (:func:`~meho_backplane.operations._rfc6570.has_dot_segment`)
     is rejected -- so the resolved wire path can never address a resource
     outside the op's declared template, which is what the governance/audit
     gate authorised on ``descriptor.op_id`` (#S04).
 
-    Missing path vars raise :class:`KeyError`, and a ``..`` dot-segment value
+    Missing path vars raise :class:`KeyError`, and a ``.`` or ``..`` value
     raises :class:`ValueError`, so the dispatcher's caller surfaces both as a
     caller-side ``invalid_params`` fault rather than producing a request with
     a literal ``{var}`` -- or a traversed path -- in the URL. The lookup is
@@ -223,8 +224,8 @@ def _substitute_path(path_template: str, path_params: dict[str, Any]) -> str:
         value = str(path_params[name])
         if has_dot_segment(value):
             raise ValueError(
-                f"path parameter {name!r} may not contain a '..' path-traversal "
-                "segment; supply a value without parent-directory references"
+                f"path parameter {name!r} may not contain a '.' or '..' path-traversal "
+                "segment; supply a value without dot segments"
             )
         safe = _RFC6570_RESERVED_SAFE if operator in ("+", "#") else ""
         return quote(value, safe=safe)
@@ -260,16 +261,18 @@ class IngestedRequest:
             ``None`` when the op declares no body param -- the same value
             passed as httpx's ``json=``.
         headers: The header-located params bucket (``loc=="header"``), or
-            ``None`` when the op declares no header param -- merged onto the
+            ``None`` when the op declares no header param -- added to the
             connector's :meth:`~meho_backplane.connectors.adapters.http.HttpConnector.auth_headers`
-            as the transport's ``extra_headers=``.
+            as the transport's ``extra_headers=``. It is
+            :class:`CallHeaders`, so the transport refuses a reserved
+            header or a clash with an auth header.
     """
 
     method: str
     path: str
     query: dict[str, Any] | None
     body: Any
-    headers: dict[str, Any] | None
+    headers: CallHeaders | None
 
 
 async def resolve_ingested_request(
@@ -321,7 +324,7 @@ async def resolve_ingested_request(
         path=substituted,
         query=query_params or None,
         body=_unwrap_body(body_params),
-        headers=header_params or None,
+        headers=CallHeaders(header_params) if header_params else None,
     )
 
 
@@ -347,6 +350,11 @@ def _profile_pagination(connector: Connector) -> Any:
     return pagination
 
 
+#: Hard page ceiling for declarative ``cursor_token`` pagination loops so a
+#: non-terminating vendor cursor cannot pin a worker or grow memory unboundedly.
+_MAX_INGESTED_CURSOR_PAGES: int = 200
+
+
 async def _dispatch_ingested_cursor_token(
     *,
     request_json: Any,
@@ -354,6 +362,7 @@ async def _dispatch_ingested_cursor_token(
     request: IngestedRequest,
     operator: Operator,
     pagination: Any,
+    timeout: Any = None,
 ) -> dict[str, Any]:
     """Follow a ``cursor_token`` pagination loop, concatenating each page's rows.
 
@@ -361,10 +370,13 @@ async def _dispatch_ingested_cursor_token(
     query under ``pagination.cursor.req_param``, unwraps the rows from the
     literal top-level ``pagination.items_key``, and reads the next cursor
     from the literal top-level ``pagination.cursor.resp_field``. The loop
-    stops when that field is falsy (absent / empty). Returns the assembled
-    set under the same ``items_key`` plus a ``total`` count — the unwrapped,
-    cursor-free shape the reducer / agent consumes, mirroring the hand-coded
-    gcloud paginators (``{rows, total}``).
+    stops when that field is falsy (absent / empty). Fails closed with
+    :exc:`RuntimeError` if a vendor repeats a cursor token (cycle) or exceeds
+    :data:`_MAX_INGESTED_CURSOR_PAGES` pages without terminating, rather than
+    spinning forever or returning a silently truncated slice. Returns the
+    assembled set under the same ``items_key`` plus a ``total`` count — the
+    unwrapped, cursor-free shape the reducer / agent consumes, mirroring the
+    hand-coded gcloud paginators (``{rows, total}``).
 
     A page whose ``items_key`` is missing or not a list is treated as a
     zero-row page (a vendor that signals "no more" with an empty body),
@@ -374,27 +386,41 @@ async def _dispatch_ingested_cursor_token(
     cursor = pagination.cursor
     rows: list[Any] = []
     page_token: str | None = None
-    while True:
+    seen_tokens: set[str] = set()
+    for _page in range(_MAX_INGESTED_CURSOR_PAGES):
         query = dict(request.query or {})
         if page_token:
             query[cursor.req_param] = page_token
+        call_kwargs: dict[str, Any] = {
+            "operator": operator,
+            "params": query or None,
+            "json": request.body,
+            "extra_headers": request.headers,
+        }
+        if timeout is not None:
+            call_kwargs["timeout"] = timeout
         payload = await request_json(
             target,
             request.method,
             request.path,
-            operator=operator,
-            params=query or None,
-            json=request.body,
-            extra_headers=request.headers,
+            **call_kwargs,
         )
         page_rows = payload.get(items_key) if isinstance(payload, dict) else None
         if isinstance(page_rows, list):
             rows.extend(page_rows)
         next_token = payload.get(cursor.resp_field) if isinstance(payload, dict) else None
         if not next_token:
-            break
-        page_token = str(next_token)
-    return {items_key: rows, "total": len(rows)}
+            return {items_key: rows, "total": len(rows)}
+        next_token_str = str(next_token)
+        if next_token_str in seen_tokens:
+            raise RuntimeError(
+                f"ingested cursor pagination repeated token {next_token_str!r} on {request.path}"
+            )
+        seen_tokens.add(next_token_str)
+        page_token = next_token_str
+    raise RuntimeError(
+        f"ingested cursor pagination exceeded {_MAX_INGESTED_CURSOR_PAGES} pages on {request.path}"
+    )
 
 
 async def dispatch_ingested(
@@ -444,6 +470,8 @@ async def dispatch_ingested(
     # transport: the connector's credential loader resolves the per-target
     # secret under the operator's identity (operator-context Vault read).
     # See docs/architecture/connector-auth.md.
+    op_timeout_fn = getattr(connector, "op_timeout", None)
+    op_timeout = op_timeout_fn(descriptor.op_id) if callable(op_timeout_fn) else None
     if request.method in ("GET", "HEAD", "OPTIONS"):
         request_json = getattr(connector, "_request_json", None)
         if request_json is None:
@@ -463,15 +491,21 @@ async def dispatch_ingested(
                 request=request,
                 operator=operator,
                 pagination=pagination,
+                timeout=op_timeout,
             )
+        req_kwargs: dict[str, Any] = {
+            "operator": operator,
+            "params": request.query,
+            "json": request.body,
+            "extra_headers": request.headers,
+        }
+        if op_timeout is not None:
+            req_kwargs["timeout"] = op_timeout
         return await request_json(
             target,
             request.method,
             request.path,
-            operator=operator,
-            params=request.query,
-            json=request.body,
-            extra_headers=request.headers,
+            **req_kwargs,
         )
     # Non-idempotent verb -- POST / PUT / PATCH / DELETE. Routes through
     # ``_post_json`` (no retry), forwarding the *actual* declared verb so a
@@ -486,14 +520,19 @@ async def dispatch_ingested(
             f"connector {type(connector).__name__} has no _post_json "
             f"(ingested non-idempotent dispatch requires HttpConnector)"
         )
+    post_kwargs: dict[str, Any] = {
+        "operator": operator,
+        "verb": request.method,
+        "params": request.query,
+        "json": request.body,
+        "extra_headers": request.headers,
+    }
+    if op_timeout is not None:
+        post_kwargs["timeout"] = op_timeout
     return await post_json(
         target,
         request.path,
-        operator=operator,
-        verb=request.method,
-        params=request.query,
-        json=request.body,
-        extra_headers=request.headers,
+        **post_kwargs,
     )
 
 
@@ -619,7 +658,7 @@ async def dispatch_composite(
     # audit-tree contextvar lives in ``_audit``; deferring to call time
     # mirrors ``get_dispatch_child`` / ``enforce_subop_policy``.
     from meho_backplane.auth.principal_block import checking_logins_for_steps
-    from meho_backplane.auth.principal_block_agents import agent_name_of_token
+    from meho_backplane.auth.principal_block_agents import acting_agent_name
     from meho_backplane.auth.principal_block_run import mark_request_sent
     from meho_backplane.operations._audit import parent_audit_id_var
     from meho_backplane.operations.composite import composite_dispatch_var, composite_target_var
@@ -656,7 +695,7 @@ async def dispatch_composite(
         with (
             composite_step_journal(op_id) as journal,
             checking_logins_for_steps(
-                operator.sub, operator.tenant_id, agent_name_of_token(operator)
+                operator.sub, operator.tenant_id, acting_agent_name(operator)
             ),
         ):
             if journal.earlier_sent:

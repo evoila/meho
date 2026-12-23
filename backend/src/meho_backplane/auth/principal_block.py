@@ -37,7 +37,9 @@ Where it is checked (all through :func:`is_principal_blocked`):
 * every tool call and model request of a hosted agent run
   (:class:`~meho_backplane.agent.principal_block_gate.PrincipalBlockGate`).
   A scheduled run acts as the agent's own login, so it is refused only
-  when that login is blocked;
+  when that login is blocked. A run a person started is refused when the
+  person or the agent is blocked, and so are its operation calls and the
+  run of a request it asked for;
 * an approved call, which does not run while the person who asked is
   blocked (:func:`~meho_backplane.operations.approval_queue.refuse_resume_if_asker_blocked`);
 * a call under a run approval, which that run approval does not cover
@@ -82,7 +84,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block_agents import (
     UnknownLoginError,
-    agent_name_of_token,
+    acting_agent_name,
     is_agent_name,
     raise_if_unknown_agent,
 )
@@ -199,7 +201,7 @@ class OwnBlockStaysError(Exception):
 
 
 class SignInAlreadyUsedError(Exception):
-    """The fresh sign-in of an own-login unblock already approved a request."""
+    """The fresh sign-in of an own-login unblock was already used for another step."""
 
 
 class BlockSetChangedError(Exception):
@@ -328,7 +330,7 @@ async def is_principal_blocked(
 ) -> bool:
     """True when *sub*, or the agent name *agent_name*, is blocked everywhere or in *tenant_id*.
 
-    Pass :func:`~meho_backplane.auth.principal_block_agents.agent_name_of_token`
+    Pass :func:`~meho_backplane.auth.principal_block_agents.acting_agent_name`
     as *agent_name*, or use :func:`is_operator_blocked`. An *agent_name*
     that does not start with ``agent:`` is not compared. The list copy may
     be *max_age* seconds old at most (default :data:`BLOCK_CACHE_SECONDS`).
@@ -348,13 +350,15 @@ async def is_operator_blocked(
 
     The login is blocked when its ``sub`` is on the list, or when it is
     not a person, its token's client id starts with ``agent:``, and that
-    exact text is on the list. The token check and the hosted agent run use
-    this one rule.
+    exact text is on the list. On a hosted run a person started, the agent
+    that acts for them counts too
+    (:func:`~meho_backplane.auth.principal_block_agents.acting_agent_name`).
+    The token check and the hosted agent run use this one rule.
 
     Raises :class:`PrincipalBlockUnavailableError` when the list cannot be read.
     """
     return await is_principal_blocked(
-        operator.sub, tenant_id, agent_name=agent_name_of_token(operator), max_age=max_age
+        operator.sub, tenant_id, agent_name=acting_agent_name(operator), max_age=max_age
     )
 
 
@@ -424,7 +428,7 @@ async def refusal_of_step(
     return await _refusal_for_login(
         operator.sub,
         operator.tenant_id,
-        agent_name=agent_name_of_token(operator),
+        agent_name=acting_agent_name(operator),
         only_in_steps=only_in_steps,
     )
 
@@ -670,7 +674,10 @@ async def _delete_read_blocks(session: AsyncSession, blocks: list[BlockedPerson]
 async def _refuse_used_sign_in(
     session: AsyncSession, operator: Operator, sign_in: dict[str, Any]
 ) -> None:
-    """Raise :class:`SignInAlreadyUsedError` when an approve already used the sign-in.
+    """Raise :class:`SignInAlreadyUsedError` when the sign-in was already used.
+
+    An approve is a use, and so is an earlier removal of the person's own
+    block, in any tenant.
 
     Raises :class:`PrincipalBlockUnavailableError` when the lock or the
     audit rows cannot be read, so nothing is removed.
@@ -692,7 +699,7 @@ async def _refuse_used_sign_in(
         operation="sign_in_check",
         error=PrincipalBlockUnavailableError,
     )
-    if any(use.kind == "approval" for use in uses):
+    if uses:
         _log.warning("principal_unblock_sign_in_reused")
         raise SignInAlreadyUsedError
 
@@ -719,11 +726,12 @@ async def unblock_principal(
     the lock of the sign-in or the audit rows cannot be read, or the table
     cannot be written; then nothing is removed. *reason* and *sign_in*
     (the proof of a fresh sign-in) go into the audit row when they are
-    given. A *sign_in* that an ``approval.decision`` audit row already
-    names is used up: the call raises :class:`SignInAlreadyUsedError` and
-    removes nothing. The scan and the removal run under the advisory lock
-    of the sign-in (:mod:`meho_backplane.auth.sign_in_use`). *route* is
-    the method and path the audit row names; the default is the REST
+    given. A *sign_in* that already approved something or already removed
+    an own block, in any tenant, is used up: the call raises
+    :class:`SignInAlreadyUsedError` and removes nothing. The scan and the
+    removal run under the advisory lock of the sign-in
+    (:mod:`meho_backplane.auth.sign_in_use`). *route* is the method and path
+    the audit row names; the default is the REST
     route. When *shown* is given (the :func:`block_set_digest` of the
     blocks the admin was shown), MEHO removes the blocks only when they
     are still exactly those blocks, and else raises

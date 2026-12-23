@@ -179,7 +179,6 @@ def servers(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Servers]:
     monkeypatch.setenv("VAULT_ADDR", vault.url)
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.setenv("MEHO_RUNNER_VAULT_ADDR", vault.url)
     monkeypatch.setenv("VAULT_SCHEDULER_TOKEN", _made_up("scheduler"))
     monkeypatch.delenv("VAULT_SCHEDULER_TOKEN_FILE", raising=False)
@@ -518,7 +517,7 @@ async def test_scheduler_read_falls_back_to_the_environment(
     servers.vault.redirect_from = path
     servers.vault.redirect_status = 307
     servers.vault.redirect_to = f"{servers.second.url}{path}"
-    pattern = get_settings().scheduler_agent_secret_env_pattern
+    pattern = "MEHO_AGENT_SECRET_{tenant_id}_{client_id}"
     env_name = pattern.format(
         tenant_id=_TENANT.hex, client_id=agent_client_id_from_identity_ref(_AGENT_REF)
     ).upper()

@@ -149,7 +149,11 @@ from meho_backplane.api.v1._freetext_filter import (
     resolve_free_text_filter,
 )
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.rbac import (
+    KNOWLEDGE_ADMIN_PERSON_ONLY,
+    ensure_human_principal,
+    require_role,
+)
 from meho_backplane.kb import (
     KbEntry,
     KbIngestionResult,
@@ -163,6 +167,7 @@ from meho_backplane.kb.schemas import (
     KbSharedNotAllowedError,
     KbSharedSlugError,
 )
+from meho_backplane.kb.secret_check import KbSecretDetectedError, audit_kb_secret_refusal
 from meho_backplane.kb.service import KbListOrder
 from meho_backplane.kb.similar import KbSimilarCheck, check_new_entry
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
@@ -178,7 +183,21 @@ router = APIRouter(prefix="/api/v1/kb", tags=["knowledge"])
 #: :mod:`meho_backplane.api.v1.retrieve` and
 #: :mod:`meho_backplane.api.v1.connectors_ingest`.
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
-_require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+_require_tenant_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+
+
+def _require_person_admin(operator: Operator = _require_tenant_admin) -> Operator:
+    """Admit a ``tenant_admin`` who is a person; 403 for a machine login.
+
+    An agent, service or runner login gets 403 ``human_principal_required``
+    even with ``tenant_admin``: these writes decide what agents read as
+    trusted knowledge.
+    """
+    ensure_human_principal(operator, remediation=KNOWLEDGE_ADMIN_PERSON_ONLY)
+    return operator
+
+
+_require_admin = Depends(_require_person_admin)
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per route.
 #: Pinned as module constants so the contract is greppable from tests +
@@ -416,6 +435,7 @@ async def list_kb(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_KB_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = KbService()
     entries = await service.list_entries(
@@ -450,6 +470,7 @@ async def show_kb(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_KB_OP_IDS["show"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = KbService()
     entry = await service.get_entry(tenant_id=operator.tenant_id, slug=slug)
@@ -510,16 +531,10 @@ async def create_kb(
     bump; a change to the metadata alone adds a revision but embeds
     nothing again.
 
-    Status code (#1845 ask 1): the service reports whether the slug
-    was genuinely new. This handler returns **201 Created** only for a
-    fresh slug and **200 OK** when an existing row was overwritten in
-    place -- ``201`` for an in-place mutation is REST-incorrect, and
-    the response body already differentiates the two cases (preserved
-    ``id`` + ``created_at`` on overwrite). The decorator declares
-    ``201`` as the default so OpenAPI advertises the create path;
-    ``response.status_code`` is reset to ``200`` on the overwrite path
-    (FastAPI lets an injected :class:`Response` override the declared
-    code while still applying ``response_model``).
+    Status code: **201 Created** for a new slug, **200 OK** when an
+    existing row was overwritten in place (the answer keeps its ``id`` and
+    ``created_at``). The decorator declares ``201``; the injected
+    :class:`Response` sets ``200`` on the overwrite path.
 
     Cross-principal overwrite is wiki-like and intentional (any
     ``tenant_admin`` may replace any other's row in-tenant); this
@@ -528,12 +543,10 @@ async def create_kb(
     ``last_updated_by_sub`` into the entry's ``metadata`` -- the entry
     is then self-describing about authorship on every read surface.
 
-    Binds ``audit_op_id="kb.create"`` + ``audit_op_class="write"``
-    before the substrate call. ``audit_slug`` is bound so the audit
-    log payload (and the broadcast ``params``) carries the slug
-    that was created. The body content is NOT bound -- the audit
-    row is for the operation, not the document content (which lives
-    in the ``documents`` table and is recoverable via ``kb.show``).
+    Binds ``audit_op_id="kb.create"``, ``audit_op_class="write"`` and
+    ``audit_slug``, so the audit row and the broadcast ``params`` carry the
+    slug. The body is NOT bound: it lives in the ``documents`` table
+    (``kb.show`` reads it).
 
     A new slug is first checked for similar entries
     (:func:`~meho_backplane.kb.similar.check_new_entry`). When some exist
@@ -544,6 +557,7 @@ async def create_kb(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_KB_OP_IDS["create"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=body.slug,
     )
     service = KbService()
@@ -577,6 +591,22 @@ async def create_kb(
             actor_sub=operator.sub,
             expected_revision=body.expected_revision,
         )
+    except KbSecretDetectedError as exc:
+        if exc.field == "slug":
+            structlog.contextvars.bind_contextvars(audit_slug="[REDACTED:secret_detected]")
+        await audit_kb_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id=_KB_OP_IDS["create"],
+            slug=body.slug,
+            error=exc,
+            surface="rest",
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except (InvalidKbSlugError, LessonHeaderError) as exc:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -639,6 +669,7 @@ async def delete_kb(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_KB_OP_IDS["delete"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=slug,
     )
     service = KbService()
@@ -671,7 +702,9 @@ async def ingest_kb(
     closing the path-traversal / LFI hole (#101 L8 + L14) even for a
     ``tenant_admin``. A path inside the root that does not exist or is
     not a directory fails closed with ``directory_not_found`` /
-    ``not_a_directory`` (also 400).
+    ``not_a_directory`` (also 400). The root is the caller's tenant
+    folder ``<KB_INGEST_ROOT>/<tenant_id>``, so another tenant's folder
+    is outside it too.
 
     Binds ``audit_op_id="kb.ingest"`` + ``audit_op_class="write"``
     plus the five result counters in the audit payload (NOT the
@@ -681,6 +714,7 @@ async def ingest_kb(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_KB_OP_IDS["ingest"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_dry_run=body.dry_run,
     )
     if body.tarball_url:
@@ -716,6 +750,7 @@ async def ingest_kb(
             directory=Path(body.directory),
             tenant_id=operator.tenant_id,
             dry_run=body.dry_run,
+            actor_sub=operator.sub,
         )
     except KbIngestRootError as exc:
         # Path-traversal / LFI guard (#101): directory resolved outside
@@ -748,8 +783,16 @@ async def ingest_kb(
 
 
 def _require_importer(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
-    """Admit a ``tenant_admin`` or a ``kb_import_only`` login; 403 for anyone else."""
-    if operator.kb_import_only or operator.effective_tenant_role is TenantRole.TENANT_ADMIN:
+    """Admit a ``kb_import_only`` login or a person who is ``tenant_admin``; 403 for anyone else.
+
+    A machine login with ``tenant_admin`` but without ``kb_import_only``
+    gets 403 ``human_principal_required``: an import overwrites entries
+    and may save them as ``confirmed``.
+    """
+    if operator.kb_import_only:
+        return operator
+    if operator.effective_tenant_role is TenantRole.TENANT_ADMIN:
+        ensure_human_principal(operator, remediation=KNOWLEDGE_ADMIN_PERSON_ONLY)
         return operator
     structlog.get_logger(__name__).warning(
         "insufficient_role",
@@ -771,7 +814,8 @@ async def import_kb_pages(
     """Import knowledge pages sent in the request into the caller's tenant (#5728).
 
     The tenant wiki's CI job calls this after each merge, with the
-    ``kb_import_only`` login. A ``tenant_admin`` may call it too. Every
+    ``kb_import_only`` login. A person who is ``tenant_admin`` may call it
+    too; a machine login needs ``kb_import_only``. Every
     page gets one row in the answer: ``create``, ``update``,
     ``unchanged`` or ``skip`` with the reason. ``dry_run`` writes
     nothing. The rules are in :mod:`meho_backplane.kb.page_import`.
@@ -782,6 +826,7 @@ async def import_kb_pages(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_KB_OP_IDS["import"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_dry_run=body.dry_run,
     )
     result = await import_pages(body, tenant_id=operator.tenant_id, actor_sub=operator.sub)
@@ -828,6 +873,7 @@ async def export_kb_pages(operator: Operator = Depends(_require_exporter)) -> Kb
     structlog.contextvars.bind_contextvars(
         audit_op_id=_KB_OP_IDS["export"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     result = await export_pages(operator.tenant_id)
     structlog.contextvars.bind_contextvars(

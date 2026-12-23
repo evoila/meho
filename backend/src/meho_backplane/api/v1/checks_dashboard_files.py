@@ -20,7 +20,7 @@ The rules of the import are in :mod:`meho_backplane.checks.dashboard_file`.
 
 from __future__ import annotations
 
-from typing import Annotated, Final
+from typing import Annotated, Any, Final
 from uuid import UUID
 
 import structlog
@@ -28,6 +28,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from fastapi.responses import JSONResponse
 
+from meho_backplane.api.v1._person_writes import (
+    MACHINE_DASHBOARD_WRITE_REMEDIATION,
+    require_admin_person,
+)
 from meho_backplane.audit_cutover import note_preview
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
@@ -50,7 +54,7 @@ __all__ = ["router"]
 router = APIRouter(prefix="/api/v1/checks/dashboard-files", tags=["checks-dashboards"])
 
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
-_require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+_require_admin_person = require_admin_person(MACHINE_DASHBOARD_WRITE_REMEDIATION)
 
 _OP_IDS: Final[dict[str, str]] = {
     "export": "dashboard.export",
@@ -79,6 +83,7 @@ async def export_dashboard_file(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["export"],
         audit_op_class="read",
+        row_is_audit_query=False,
         audit_dashboard_name=name,
     )
     _bind_tenant_scope(operator, target_tenant)
@@ -95,7 +100,7 @@ async def export_dashboard_file(
 @router.post("/import", response_model=DashboardImportResult)
 async def import_dashboard_file(
     body: DashboardImportRequest,
-    operator: Annotated[Operator, _require_admin],
+    operator: Annotated[Operator, _require_admin_person],
 ) -> DashboardImportResult:
     """Create or update a Dashboard and its Sensors from a file.
 
@@ -108,6 +113,7 @@ async def import_dashboard_file(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["import"],
         audit_op_class="read" if body.dry_run else "write",
+        row_is_audit_query=False,
         audit_dashboard_name=body.file.dashboard.name,
         audit_dry_run=body.dry_run,
         audit_target_map=dict(body.target_map),
@@ -132,11 +138,12 @@ async def import_dashboard_file(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=exc.error_code,
         ) from exc
-    structlog.contextvars.bind_contextvars(
-        audit_dashboard_id=None if result.dashboard_id is None else str(result.dashboard_id),
-        audit_import={
+    audit_extras: dict[str, Any] = {
+        "audit_dashboard_id": None if result.dashboard_id is None else str(result.dashboard_id),
+        "audit_import": {
             "changed": result.changed,
             "dashboard": result.dashboard_action,
+            "dashboard_changed_fields": result.dashboard_changed_fields,
             "sensors": {s.name: s.action for s in result.sensors},
             "members_added": result.members_added,
             "members_removed": result.members_removed,
@@ -146,5 +153,9 @@ async def import_dashboard_file(
                 if s.identity_sub_after is not None
             },
         },
-    )
+    }
+    if not body.dry_run and result.dashboard_action == "update" and result.dashboard_before:
+        audit_extras["audit_before"] = result.dashboard_before
+        audit_extras["audit_after"] = result.dashboard_after
+    structlog.contextvars.bind_contextvars(**audit_extras)
     return result

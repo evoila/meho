@@ -65,7 +65,7 @@ identical ``{detail, leg, cause, message}`` envelope (here on
 ``HTTPException.detail``; there on JSON-RPC ``error.data``). The route layer
 chooses the HTTP status the model only names the leg:
 
-* ``expand_failed`` / ``model_unavailable`` (no ``ANTHROPIC_API_KEY``, or a
+* ``expand_failed`` / ``model_unavailable`` (model server not set up, or a
   malformed expansion) -> **503**: a server-side config / availability
   fault, the analogue of the MCP ``-32603``. Never an un-expanded /
   ungrounded answer.
@@ -507,6 +507,7 @@ async def ask_docs_endpoint(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_ASK_OP_ID,
         audit_op_class="read",
+        row_is_audit_query=False,
         audit_query_hash=_compute_query_hash(body.query),
         audit_collection=docs_scope.collection_key,
         audit_product=docs_scope.product,

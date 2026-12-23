@@ -79,12 +79,9 @@ _KC_PATH = "meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settin
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.setenv("KEYCLOAK_ADMIN_URL", "https://keycloak.test/admin/realms/meho")
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_ID", "meho-admin")
@@ -102,6 +99,9 @@ def _stub_vault_write(monkeypatch: pytest.MonkeyPatch) -> None:
         return f"secret/data/agents/{identity_ref}/credentials"
 
     monkeypatch.setattr("meho_backplane.auth.agent_principals.write_agent_secret", _noop_write)
+    monkeypatch.setattr(
+        "meho_backplane.auth.agent_principals.scheduler_vault_configured", lambda: True
+    )
 
 
 @pytest.fixture
@@ -693,13 +693,16 @@ async def test_definition_pick_from_a_machine_login_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_definition_with_set_none_from_a_service_login_works(
+async def test_definition_with_set_none_from_a_service_login_is_refused(
     client: TestClient,
 ) -> None:
+    """Only a person makes agent definitions, even with set='none'."""
     await _seed_tenants()
     sub = await _seed_principal("triage-bot")
     resp = _post(client, "/api/v1/agents", _definition(sub, {"set": "none"}), kind="service")
-    assert resp.status_code == 201, resp.text
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"].startswith("human_principal_required:")
+    assert await _definitions() == []
     assert await _grants(sub) == []
 
 

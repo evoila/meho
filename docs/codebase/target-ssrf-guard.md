@@ -58,6 +58,9 @@ off-switch.
   - `assert_public_destination(host)` / `assert_public_destination_async(host)`
     — sync (schema-validator) and async (dispatch pre-check hot path, via
     `asyncio.to_thread`) entry points; screen and discard.
+  - `assert_public_destination_without_dns(host, port)` — the same screen
+    with no DNS lookup: an IP address is screened, a host name passes.
+    `targets.register` runs it before a call waits for approval.
   - Port checks — `assert_public_destination`, `screen_and_resolve`,
     `screen_dial_addresses` and `connect_checked` take an optional
     `port`. A port embedded in the stored host wins over it (an explicit
@@ -322,3 +325,5 @@ server the admin uses an IP address.
 - Sibling guard: `backend/src/meho_backplane/operations/ingest/openapi.py`
   (`_assert_fetchable_remote_url`) — different sink, same rejection
   classes.
+- Named file sources: [`file-sources.md`](file-sources.md) — shared check
+  for file download addresses using the address guard.

@@ -5,7 +5,7 @@
 
 Each test asks for the preview through a public entry point: the REST route
 ``POST /api/v1/operations/preview`` or the MCP tool ``preview_operation``,
-with ``AUDIT_WRAPPER_ROWS_RETIRED`` off and on.
+with request counting (``REQUEST_USAGE_RETENTION_DAYS``) off and on.
 
 * With ``K8S_APPLY_PREVIEW_DRY_RUN`` on, the preview writes one audit row of
   the class read: the caller, the tenant, the target, the operation and the
@@ -63,8 +63,10 @@ _TARGET = _Target(id=uuid.UUID("00000000-0000-0000-0000-0000000a7a11"))
 
 @pytest.fixture(params=[False, True], ids=["wrapper-rows-kept", "wrapper-rows-retired"])
 def retired(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[bool]:
-    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if request.param else "false")
+    if request.param:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    else:
+        monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
     monkeypatch.setattr(
         meta_tools, "_resolve_target_or_error", AsyncMock(return_value=(_TARGET, None))
     )

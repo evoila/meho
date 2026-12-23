@@ -201,6 +201,17 @@ async def test_agent_caller_is_limited_by_the_hosted_agent_grants() -> None:
     assert "agent agent:reader acting for agent:caller" in reason
 
 
+async def test_agent_caller_that_may_run_waits_when_the_hosted_agent_needs_approval() -> None:
+    """The stricter answer wins: the caller may run, the hosted agent must wait, so it waits."""
+    await _seed_grant("*", "auto-execute", principal_sub="agent:caller")
+    await _seed_grant("*", "needs-approval")
+    with actor_delegation(_AGENT):
+        verdict, _reason = await policy_gate(
+            operator=_agent_caller(), descriptor=_descriptor(), target=None
+        )
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL
+
+
 async def test_agent_caller_own_grants_still_apply_inside_a_direct_run() -> None:
     """The caller's own deny grant holds even when the hosted agent may run the op."""
     await _seed_grant("*", "deny", principal_sub="agent:caller")

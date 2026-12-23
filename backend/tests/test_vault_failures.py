@@ -79,7 +79,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -349,10 +348,10 @@ async def test_vault_internal_server_error_during_login_raises_client_error(
     with pytest.raises(VaultClientError) as exc_info:
         async with vault_client_for_operator(_make_operator()):
             pytest.fail("body must not run when login raises")
-    # The message is a sentence MEHO wrote; the store's text stays in fields.
+    # The message is a sentence MEHO wrote; no field of the error holds the store's text.
     assert str(exc_info.value) == "The secret store failed the login."
     assert exc_info.value.store_status == 500
-    assert "backend exploded" in (exc_info.value.store_text or "")
+    assert "backend exploded" not in str(vars(exc_info.value))
 
 
 async def test_vault_login_failure_skips_body_and_skips_revoke(

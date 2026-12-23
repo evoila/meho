@@ -24,6 +24,7 @@ from meho_backplane.connectors.kubernetes.manifest_yaml import (
     load_manifest_documents,
 )
 from meho_backplane.op_classes import (
+    declare_card_reads_no_secret_ref,
     declare_credential_capable,
     declare_hidden_stored_param,
     declare_no_secret_value,
@@ -68,8 +69,10 @@ declare_op_classes(
     ),
 )
 
-# The compare read returns only "same" or "different", never a value. So it
-# runs without waiting for approval (meho_backplane.operations.credential_read).
+# The compare read returns only "same" or "different", never a value. So the
+# credential read floor does not raise it (meho_backplane.operations.credential_read).
+# Its ``ref`` input names the Vault secret it reads, so every call still waits
+# for a person (meho_backplane.operations.secret_ref).
 declare_no_secret_value(("k8s.secret.compare_to_ref",))
 
 # Every call of these operations waits for a person, and no standing grant,
@@ -279,7 +282,9 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     :func:`~meho_backplane.redaction.command_program.read_snmp_words` reads
     (``snmpwalk`` in ``env LC_ALL=C snmpwalk`` and after the ``--`` of
     ``kubectl exec``). A flag and its value may be
-    two list items or two words of one string. An argument YAML reads as a
+    two list items or two words of one string; the item after a secret flag
+    is its value also when it starts with a dash (``--password -x``), but
+    ``--`` alone ends the options and stays. An argument YAML reads as a
     number, a yes/no value or a date is read as its text, so
     ``--password 123456`` is hidden too; an argument with nothing hidden
     keeps its type.
@@ -296,11 +301,9 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     (:func:`_hide_apply_item`): ``-p`` is a secret flag only after a program
     that takes a password there (``mysql -p x``; ``mkdir -p /data`` stays),
     and there a value glued to it is hidden too (``mysql -pVALUE``). A
-    password glued to ``-u`` is hidden (``curl -uuser:password``), and the
-    item after a secret flag is its value also when it starts with a dash
-    (``--password -x``). Inside one item it reads words that a space or a
-    line continuation separates, and a new line ends a command, as in a
-    shell script.
+    password glued to ``-u`` is hidden (``curl -uuser:password``). Inside one
+    item it reads words that a space or a line continuation separates, and a
+    new line ends a command, as in a shell script.
     """
     hidden: list[Any] = []
     pending: str | None = None
@@ -314,9 +317,7 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
             hidden.append(part)
             previous = ""
             continue
-        if pending is not None and (
-            p_after_programs or not (isinstance(part, str) and part.startswith("-"))
-        ):
+        if pending is not None and part != "--":
             shown = hide_flag_value(pending, text)
             pending = None
         elif text.startswith("-c") and index in snmp:
@@ -489,3 +490,8 @@ HANDOFF_KEY_REFUSAL: Final[str] = (
 declare_hidden_stored_param(
     "k8s.apply", "manifest", manifest_holds_credential, refusal=HANDOFF_KEY_REFUSAL
 )
+
+# A call that sets the ref input waits for a person (x-meho-secret-ref). The
+# card hooks of these ops show the ref or read the target, never the named
+# secret, so the card keeps them (meho_backplane.operations.secret_ref).
+declare_card_reads_no_secret_ref(("k8s.secret.create", "k8s.secret.update"))

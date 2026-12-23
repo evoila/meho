@@ -184,7 +184,8 @@ spec:
   `secret_field_map` (#3711) maps the field names a connector reads to the
   field names in the secret; names only, never values. The file holds the
   whole map: an import removes stored entries the file leaves out, and an
-  empty map clears it. The checks of the target routes all apply. For a new
+  empty map clears it. `background_secret_ref` (#7447) is the path of the
+  read-only login of the hourly topology refresh. The checks of the target routes all apply. For a new
   target, the preview and the apply run the same checks, in one function
   (`_validate_create_body_fields` in `api/v1/targets.py`): the product,
   `preferred_impl_id`, the Keycloak realm, the Vault login mount, and the
@@ -212,8 +213,8 @@ are in `instance_settings/console_only.py`.
 |---|---|---|
 | `run_approval_target_kinds` | Yes: `true` lets one run approval cover a whole target kind ([run-approvals.md](run-approvals.md)) | `false` -> `true` refused; `true` -> `false` applies |
 | `announce_gate_enabled` | Yes: `false` turns the announce gate off | `true` -> `false` refused; `false` -> `true` applies |
-| `flight_recorder.*` | No. Its own route `PATCH /api/v1/tenants/flight-recorder-policy` writes at once for a token | applies |
-| `mail_recipient_allowlist` | No. Its own route `PATCH /api/v1/tenants/mail-recipient-policy` writes at once for a token | applies |
+| `flight_recorder.*` | No. Its own route `PATCH /api/v1/tenants/flight-recorder-policy` writes at once for a person's token | applies |
+| `mail_recipient_allowlist` | No. Its own route `PATCH /api/v1/tenants/mail-recipient-policy` writes at once for a person's token | applies |
 | `knowledge_wiki_collection` | No. It names a docs collection that knowledge search also reads, and each read still checks the caller's own entitlement to that collection | applies |
 
 The file has no install-level part, so an import writes no install setting.
@@ -276,8 +277,9 @@ secret check and the CI check (below) catch secret-shaped values anywhere.
   `SATELLITE_WRITE_SIGNING_KEY`, `VCF_PAIF_OIDC_CLIENT_SECRET`,
   `MAIL_SMTP_PASSWORD`, `METRICS_AUTH_TOKEN`, `CORPUS_SERVICE_TOKEN`,
   `WEB_PUSH_VAPID_PRIVATE_KEY`.
-  `UI_KEYCLOAK_CLIENT_SECRET` and `UI_SESSION_ENCRYPTION_KEY` are also
-  held as `SecretStr` in the running backplane, so they print as
+  Every value in this list is also held as `SecretStr` in the running
+  backplane (`DATABASE_URL` is not: it holds the password inside a URL and has
+  its own check), so they print as
   `**********` in a log line, an error or a dump of the settings; only the
   code that uses the value reads it with `.get_secret_value()`.
 - Every generated `<release>-core-*` Kubernetes Secret (#4041, #4043, #4044).
@@ -546,7 +548,7 @@ nothing (see "Who may call"). Otherwise it adds or updates, never deletes:
 `ui/routes/settings.py`, templates in `ui/templates/settings/`:
 
 - `GET /ui/settings`: the page with the export button, the upload form and
-  the history (`list_history`, newest first, at most 50).
+  the history (`list_history`, newest first, at most 50, summary only).
 - `GET /ui/settings/export`: calls the REST export route
   (`GET /api/v1/settings/export`, no `tenant_id`), so the download is the file
   of `meho settings export`. A refused export (409) shows the page again with
@@ -588,7 +590,7 @@ The apply binds `op_id=settings.import` and owns its transaction
 request's one audit row, with the id that the revision keeps, to the same
 transaction as the settings and the revision, and commits them together.
 The row is the one the audit middleware would write: `legacy_request`, or
-`operation_execution` with `AUDIT_WRAPPER_ROWS_RETIRED=true`, with the
+`operation_execution` with request counting on, with the
 `target_id` of a changed target, the `client` block of the login
 (`AUDIT_CLIENT_IDENTITY`) and the time since the request started. The
 middleware then writes no row of its own in either mode, and sends this
@@ -618,6 +620,14 @@ The revisions the caller may see, newest first. `limit` is 1 to 500 (default
 `audit_id`, `file_sha256`, `api_version`, `exported_from`, `summary` and
 `diff` (worked out from `spec_before` and `spec_after` when read, without
 `not_in_file`).
+
+The read goes newest first in pages of 100 rows and stops when it has
+`limit` rows, so its memory does not grow with the number of stored
+revisions. A person who is a platform admin loads at most `limit + 100`
+rows; for a read of 50 that is one page of 100. Everyone else sees only the
+revisions that touched their own tenant alone, so their read pages past
+other tenants' revisions until it has `limit` rows or reaches the end. The
+console list shows only the summary, so it asks for no `diff`.
 
 ## The table: `instance_settings_revision`
 

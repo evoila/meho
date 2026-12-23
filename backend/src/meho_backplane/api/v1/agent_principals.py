@@ -26,7 +26,8 @@ Route inventory
   HTTP 201. 409 on duplicate ``(tenant, name)``. Role: ``tenant_admin``.
 * ``DELETE /api/v1/agent-principals/{name}/revoke`` — revoke an agent
   (kill switch: disables Keycloak client + marks row revoked). Returns
-  the updated row. Role: ``tenant_admin``.
+  the updated row. Role: ``tenant_admin``, and the caller must be a
+  person (403 ``human_principal_required``).
 
 Tenant scoping
 --------------
@@ -52,8 +53,9 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi import status as http_status
 from pydantic import BaseModel, ConfigDict
 
-from meho_backplane.agents.grant_sets import audit_fields
+from meho_backplane.agents.grant_sets import audit_fields, writes_rows
 from meho_backplane.auth.agent_principals import (
+    AGENT_SECRET_STORE_NOT_SET,
     NAME_MAX_LENGTH,
     AgentPrincipalCreate,
     AgentPrincipalExistsError,
@@ -67,10 +69,17 @@ from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminNotConfiguredError,
 )
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_human_principal, require_role
+from meho_backplane.auth.rbac import (
+    ensure_human_principal,
+    require_human_principal,
+    require_role,
+)
+from meho_backplane.middleware import verify_jwt_and_bind
+from meho_backplane.operations.grant_touch import refuse_grant_change_without_touch
 from meho_backplane.scheduler.vault_credentials import (
     SCHEDULER_VAULT_TOKEN_INVALID_DETAIL,
     SchedulerVaultBrokerError,
+    SchedulerVaultNotConfiguredError,
 )
 
 __all__ = ["router"]
@@ -84,9 +93,22 @@ _require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
 #: so a non-human ``principal_kind`` (agent / service / runner) cannot mint
 #: another agent principal over REST, even holding the ``tenant_admin`` role
 #: an agent principal is minted with — the REST half of
-#: :mod:`meho_backplane.mcp.human_only`'s policy. List / show / revoke keep
-#: their existing role gate.
+#: :mod:`meho_backplane.mcp.human_only`'s policy. List / show keep their
+#: role gate; revoke has its own person gate below.
 _require_human = Depends(require_human_principal)
+
+_REVOKE_NEEDS_PERSON: Final[str] = (
+    "only a person can revoke an agent principal. A person with the tenant_admin "
+    "role runs `meho agent-principal revoke <name>` with their own sign-in, or "
+    "revokes it in the operator console."
+)
+
+
+def _require_person_to_revoke(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    """Refuse a service, agent or runner login before a revoke runs."""
+    ensure_human_principal(operator, remediation=_REVOKE_NEEDS_PERSON)
+    return operator
+
 
 _OP_IDS: Final[dict[str, str]] = {
     "list": "agent_principal.list",
@@ -148,6 +170,7 @@ async def list_agent_principals(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = AgentPrincipalService()
     principals = await service.list_(
@@ -168,6 +191,7 @@ async def show_agent_principal(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["show"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = AgentPrincipalService()
     entry = await service.get(operator.tenant_id, name)
@@ -192,16 +216,23 @@ async def register_agent_principal(
     """Register a new agent principal (creates Keycloak client + DB row).
 
     ``tenant_admin`` only. Returns 409 on duplicate ``(tenant, name)``.
-    Returns 503 when Keycloak admin is not configured. Returns 422 when
+    Returns 503 when Keycloak admin is not configured, and 503
+    ``agent_secret_store_not_set`` when MEHO has no scheduler Vault token
+    to store the new login's secret; nothing is made then. Returns 422 when
     the starting grant pick is missing (``starting_grants_required``) or
-    names a target that does not resolve; nothing is created then.
+    names a target that does not resolve; nothing is created then. With
+    ``APPROVAL_PRESENCE_TOUCH=required`` a pick that adds grants gets 401
+    ``touch_required`` and nothing is created (``set='none'`` works).
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["register"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_principal_name=body.name,
         **audit_fields(body.starting_grants),
     )
+    if writes_rows(body.starting_grants):
+        refuse_grant_change_without_touch()
     service = AgentPrincipalService()
     try:
         return await service.register(
@@ -216,12 +247,15 @@ async def register_agent_principal(
         ) from exc
     except KeycloakAdminError as exc:
         raise _handle_admin_error(exc) from exc
+    except SchedulerVaultNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=AGENT_SECRET_STORE_NOT_SET,
+        ) from exc
     except SchedulerVaultBrokerError as exc:
         # ``VAULT_SCHEDULER_TOKEN`` is set but the Vault write failed
         # (unreachable / denied). 502 upstream failure; the just-created
-        # Keycloak client is already rolled back. (An *unset* token is not
-        # an error — the service skips the write and the agent uses the
-        # env-var fallback.) The broker's ``lookup-self`` probe (#2652)
+        # Keycloak client is already rolled back. The broker's ``lookup-self`` probe (#2652)
         # says whether the token is dead — that case gets the
         # gold-standard three-clause detail naming the re-mint, because
         # its remediation *is* knowable; everything else keeps the bare
@@ -241,7 +275,11 @@ async def register_agent_principal(
         ) from exc
 
 
-@router.delete("/{name}/revoke", response_model=AgentPrincipalRead)
+@router.delete(
+    "/{name}/revoke",
+    response_model=AgentPrincipalRead,
+    dependencies=[Depends(_require_person_to_revoke)],
+)
 async def revoke_agent_principal(
     name: Annotated[str, Path(max_length=NAME_MAX_LENGTH)],
     operator: Operator = _require_admin,
@@ -250,11 +288,14 @@ async def revoke_agent_principal(
 
     Disables the Keycloak client (blocks new token grants) and marks
     the DB row ``revoked=true``. Returns the updated row.
-    ``tenant_admin`` only. Returns 404 when absent or already revoked.
+    Only a person with ``tenant_admin``: a service, agent or runner login
+    gets 403 ``human_principal_required``. Returns 404 when absent or
+    already revoked.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["revoke"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_principal_name=name,
     )
     service = AgentPrincipalService()

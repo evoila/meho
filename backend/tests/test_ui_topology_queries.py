@@ -50,6 +50,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import GraphEdge, GraphNode, Tenant
 from meho_backplane.settings import get_settings
+from meho_backplane.topology import focus_path
 from meho_backplane.ui.auth import (
     SESSION_COOKIE_NAME,
     UISessionMiddleware,
@@ -66,6 +67,7 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRFMiddleware
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.topology import path_queries
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._ui_role_helpers import allow_ui_operator_role
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
@@ -452,6 +454,57 @@ def test_path_overlay_unreachable_returns_no_path_state() -> None:
         response = client.get("/ui/topology?view=graph&from=vm-island-a&to=vm-island-b")
     assert response.status_code == 200, response.text
     assert "no path found" in response.text
+    assert "The two are not connected." in response.text
+
+
+@pytest.mark.parametrize(
+    ("limit", "said"),
+    [
+        ("hops", "There may be a longer one."),
+        ("nodes", "too many nodes are connected to both"),
+        ("time", "it took too long"),
+    ],
+)
+def test_path_overlay_that_hits_a_limit_never_says_not_connected(
+    monkeypatch: pytest.MonkeyPatch, limit: str, said: str
+) -> None:
+    """A link by name still works, and a stopped search is not "no path"."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_three_tier_graph(_TENANT_A)
+    url = "/ui/topology?view=graph&from=target-app&to=network-1"
+    if limit == "hops":
+        url += "&max_hops=2"
+    elif limit == "nodes":
+        monkeypatch.setattr(focus_path, "MAX_FRONTIER_NODES", 0)
+    else:
+        monkeypatch.setattr(path_queries, "FOCUS_TIME_BUDGET_MS", 0)
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get(url)
+    assert response.status_code == 200, response.text
+    assert said in response.text
+    assert "The two are not connected." not in response.text
+
+
+def test_path_overlay_never_crosses_into_another_tenant() -> None:
+    """Rows that point into the other tenant do not make a path."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_tenant_row(_TENANT_B, "tenant-b")
+    vm = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-1")
+    host = _seed_node(tenant_id=_TENANT_A, kind="host", name="host-1")
+    foreign = _seed_node(tenant_id=_TENANT_B, kind="host", name="foreign")
+    _seed_edge(tenant_id=_TENANT_A, from_node_id=vm, to_node_id=foreign)
+    _seed_edge(tenant_id=_TENANT_A, from_node_id=foreign, to_node_id=host)
+    _seed_edge(tenant_id=_TENANT_B, from_node_id=vm, to_node_id=host)
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/topology?view=graph&from=vm-1&to=host-1")
+        other = client.get("/ui/topology?view=graph&from=vm-1&to=foreign")
+    assert "The two are not connected." in response.text
+    assert other.status_code == 404
 
 
 # ---------------------------------------------------------------------------

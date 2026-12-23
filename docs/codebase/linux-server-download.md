@@ -30,7 +30,7 @@ is owned by root (0/0), and only root can change it. `install.sh`,
 | `install.sh`, `meho-host`, `lib/*.sh`, `storage/local-path-storage.yaml` | the install script and the host command ([linux-server-install.md](linux-server-install.md), [linux-server-meho-host.md](linux-server-meho-host.md)) | `deploy/linux-server/` |
 | `appliance/banner.sh` | the appliance's console banner script; an update of an appliance installs it ([appliance-firststart.md](appliance-firststart.md)) | `deploy/appliance/firststart/` |
 | `VERSION` | `MEHO_VERSION`, `MEHO_IMAGE_TAG`, `CHART_VERSION`, `RKE2_VERSION`, `HELM_VERSION`, `BUILD_DATE`, one `KEY=value` per line | written by the build |
-| `rke2/install.sh` | RKE2's installer at the RKE2 release tag | GitHub, `rancher/rke2` at `v1.37.1+rke2r1`, sha256 pinned |
+| `rke2/install.sh` | RKE2's installer at the RKE2 release tag | GitHub, `rancher/rke2` at `v1.37.4+rke2r1`, sha256 pinned |
 | `rke2/rke2.linux-amd64.tar.gz`, `rke2/rke2-images.linux-amd64.tar.zst`, `rke2/sha256sum-amd64.txt` | RKE2 and its images | the RKE2 release; the checksum file is pinned by sha256 and checks the other two |
 | `images/meho-images.linux-amd64.tar.zst` | every image of the chart, with the core on, plus the two images of the storage manifest | the registries, by digest (see below) |
 | `chart/meho-<chart version>.tgz` | the MEHO chart | `oci://ghcr.io/evoila/meho-chart`, checked with `cosign verify` |
@@ -305,8 +305,11 @@ MEHO_REGISTRY=registry.example.com MEHO_REGISTRY_USERNAME=robot MEHO_REGISTRY_PA
 
 - **Size.** The tar is about 1.8 GiB (the build of main on 2026-10-22:
   1,910,231,040 bytes, 1.78 GiB), close to the limit of 1.9 GiB. The MEHO
-  image grows with each release. When the build fails on the size, the
-  design's answer is two release files (RKE2 in one, the core in the other).
+  image grows with each release. The download of v0.52.0 (RKE2 v1.37.1) is
+  1,872,281,600 bytes. The two RKE2 files of v1.37.4 are 55,156,994 bytes
+  larger than those of v1.37.1 (the sizes of the RKE2 release files). When
+  the build fails on the size, the design's answer is two release files
+  (RKE2 in one, the core in the other).
 - **Docker Hub without a login.** The build fetches four images from Docker
   Hub without a login. Docker Hub allows 100 pulls in 6 hours per address,
   and the build uses a few. A shared runner address can still reach the

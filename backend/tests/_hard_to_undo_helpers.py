@@ -67,8 +67,6 @@ def start(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the sign-in settings and clear every cache."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     finish()
 
@@ -98,8 +96,12 @@ async def register_op(
     version: str = "1.0",
     impl_id: str = "undo-api",
     safety_level: str = "caution",
+    **facts: Any,
 ) -> None:
-    """An operation that waits for approval, with no delete name, verb or tag."""
+    """An operation that waits for approval, with no delete name, verb or tag.
+
+    *facts* are passed on as they are, for example ``cannot_be_undone=True``.
+    """
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
     embedding.encode.return_value = [[0.1] * 384]
@@ -118,6 +120,7 @@ async def register_op(
         requires_approval=True,
         hard_to_undo=hard_to_undo,  # type: ignore[arg-type]
         embedding_service=embedding,
+        **facts,
     )
 
 

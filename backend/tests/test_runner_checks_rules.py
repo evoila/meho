@@ -224,18 +224,11 @@ async def test_create_and_edit_refuse_an_op_the_runner_cannot_run(switch_on: Non
 
 
 @pytest.mark.asyncio
-async def test_mcp_create_takes_a_runner_name_only_while_the_switch_is_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_mcp_create_always_accepts_runner_name() -> None:
     definition, _handler = get_tool("meho_sensor_create") or (None, None)
     assert definition is not None
-    off = tool_for_settings(definition, _admin())
-    assert "runner_name" not in off.inputSchema["properties"]
-
-    monkeypatch.setenv("RUNNER_CHECKS_ENABLED", "true")
-    get_settings.cache_clear()
-    on = tool_for_settings(definition, _admin())
-    assert on.inputSchema["properties"]["runner_name"]["type"] == "string"
+    shown = tool_for_settings(definition, _admin())
+    assert shown.inputSchema["properties"]["runner_name"]["type"] == "string"
 
     await _seed_identities()
     await _seed_descriptor(op_id=_OP_SAFE)
@@ -253,7 +246,7 @@ def test_create_schema_leaves_runner_name_optional_and_not_null() -> None:
 
 
 @pytest.mark.asyncio
-async def test_switch_off_answers_have_no_runner_name(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_answers_include_runner_name_only_when_set() -> None:
     await _seed_identities()
     central = await _seed_sensor(name="central", runner_name=None)
     bound = await _seed_sensor(name="bound", runner_name="runner-a")
@@ -262,7 +255,7 @@ async def test_switch_off_answers_have_no_runner_name(monkeypatch: pytest.Monkey
         return SensorRead.model_validate(sensor, from_attributes=True).model_dump(mode="json")
 
     assert "runner_name" not in dumped(await _sensor(central))
-    assert "runner_name" not in dumped(await _sensor(bound))
+    assert dumped(await _sensor(bound))["runner_name"] == "runner-a"
     paused = await pause_tools._status_handler("pause", pause_tools.SensorStatus.PAUSED)(
         _admin(), {"sensor_id": str(central)}
     )
@@ -273,11 +266,6 @@ async def test_switch_off_answers_have_no_runner_name(monkeypatch: pytest.Monkey
     assert "runner_name" not in resumed
     member = DashboardMemberView.model_fields["runner_name"]
     assert member.default is None
-
-    monkeypatch.setenv("RUNNER_CHECKS_ENABLED", "true")
-    get_settings.cache_clear()
-    assert dumped(await _sensor(bound))["runner_name"] == "runner-a"
-    assert "runner_name" not in dumped(await _sensor(central))
 
 
 # ---------------------------------------------------------------------------
@@ -535,35 +523,6 @@ async def test_a_failed_marking_leaves_the_runner_for_the_next_sweep(
 
     assert await _stale_at() is not None
     assert (await _sensor(sensor_id)).last_state == "unknown"
-
-
-# ---------------------------------------------------------------------------
-# Clean-up with the switch off
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_clean_up_keeps_every_raw_row_while_the_switch_is_off() -> None:
-    from meho_backplane.checks.evidence_retention import _run_one_prune_tick
-
-    await _seed_identities()
-    async with get_sessionmaker()() as session:
-        session.add(
-            RunnerCheckResult(
-                tenant_id=_TENANT,
-                runner_name="runner-a",
-                result_uid="old",
-                check_ref="c",
-                op_id=_OP_SAFE,
-                status="ok",
-                received_at=datetime.now(UTC) - timedelta(days=30),
-            )
-        )
-        await session.commit()
-
-    await _run_one_prune_tick()
-
-    assert await _stored_count() == 1
 
 
 # ---------------------------------------------------------------------------

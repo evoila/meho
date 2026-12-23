@@ -43,6 +43,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
@@ -51,11 +52,18 @@ from meho_backplane.connectors._shared.vcf_auth import (
     basic_auth_header,
     is_acceptable_auth_model,
 )
-from meho_backplane.connectors.adapters.http import HttpConnector, change_sent_once_before
+from meho_backplane.connectors.adapters.http import (
+    HttpConnector,
+    ResponseTooLargeError,
+    _read_capped_json_response,
+    change_sent_once_before,
+)
+from meho_backplane.connectors.phpipam._common import as_int, is_strict_false
 from meho_backplane.connectors.phpipam._errors import (
     AUTH_REMEDIATION,
     PhpipamApiError,
     auth_error,
+    body_message,
     phpipam_message,
 )
 from meho_backplane.connectors.phpipam._paths import _USER_PATH, api_path
@@ -71,6 +79,7 @@ from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
     ProbeResult,
+    TopologyHints,
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
@@ -168,6 +177,7 @@ class PhpipamConnector(HttpConnector):
         ),
     )
     test_operation = "phpipam.subnet.list"
+    topology_requires_estate_graph_switch = True
 
     def __init__(self, *, credentials_loader: PhpipamCredentialsLoader | None = None) -> None:
         super().__init__()
@@ -228,7 +238,9 @@ class PhpipamConnector(HttpConnector):
         path = api_path(config.base_path, _USER_PATH, {"app_id": config.app_id})
         client = await self._http_client(target)
         with login_request():
-            response = await client.post(
+            response = await _read_capped_json_response(
+                client,
+                "POST",
                 path,
                 headers={
                     "Authorization": basic_auth_header(
@@ -320,6 +332,8 @@ class PhpipamConnector(HttpConnector):
         *,
         json: dict[str, Any] | None = None,
         not_found_ok: bool = False,
+        not_found_messages: frozenset[str] | None = None,
+        strict_envelope: bool = False,
     ) -> dict[str, Any] | None:
         """Send one call to phpIPAM and return its answer (``{code, success, data, ...}``).
 
@@ -378,13 +392,44 @@ class PhpipamConnector(HttpConnector):
                         response, target=target, stage="call", after_relogin=attempt == 2
                     ) from exc
                 if status == 404 and not_found_ok:
-                    return None
+                    if not_found_messages is None:
+                        return None
+                    try:
+                        err_body: Any = response.json()
+                    except ValueError:
+                        err_body = None
+                    if (
+                        isinstance(err_body, dict)
+                        and as_int(err_body.get("code")) == 404
+                        and "success" in err_body
+                        and is_strict_false(err_body.get("success"))
+                        and ("data" not in err_body or err_body["data"] in (None, [], {}))
+                        and isinstance(err_body.get("message"), str)
+                        and err_body["message"].strip().lower() in not_found_messages
+                    ):
+                        return None
                 raise PhpipamApiError(
                     f"phpIPAM answered HTTP {status} to {method} {template}",
                     http_status=status,
                     upstream_message=phpipam_message(response),
                 ) from exc
-            return body if isinstance(body, dict) else {}
+            del strict_envelope
+            if not isinstance(body, dict) or body.get("success") is not True:
+                # A 2xx answer without phpIPAM's success flag (an empty body,
+                # a proxy page, or ``success: false``) is not an answer MEHO
+                # can trust: an empty list read from it would look complete.
+                message = f"phpIPAM gave no successful answer to {method} {template}"
+                if is_change:
+                    message += (
+                        ". The change may or may not have been made: read the address "
+                        "before you try again"
+                    )
+                raise PhpipamApiError(
+                    message,
+                    http_status=502,
+                    upstream_message=body_message(body),
+                )
+            return body
         raise AssertionError("unreachable")  # pragma: no cover
 
     # ------------------------------------------------------------------
@@ -411,12 +456,14 @@ class PhpipamConnector(HttpConnector):
             config = resolve_target_config(target)
             path = api_path(config.base_path, _USER_PATH, {"app_id": config.app_id})
             client = await self._http_client(target)
-            response = await client.get(
+            response = await _read_capped_json_response(
+                client,
+                "GET",
                 path,
                 extensions=self._request_extensions(target),
             )
             body: Any = response.json()
-        except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
+        except (httpx.HTTPError, OSError, ValueError, RuntimeError, ResponseTooLargeError) as exc:
             return unreachable_fingerprint(
                 exc,
                 vendor="phpipam",
@@ -463,32 +510,11 @@ class PhpipamConnector(HttpConnector):
         op_id: str,
         params: dict[str, Any],
     ) -> OperationResult:
-        """Old entry point. Sends the call through the dispatcher.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        This path runs as MEHO's system identity, which cannot read the
-        target's secret, so a phpIPAM call through it fails on purpose.
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = Operator(
-            sub="system:phpipam-rest-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        return await dispatch(
-            operator=operator,
-            connector_id=f"{self.impl_id}-{self.version}",
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        return await dispatch_as_shim(self, target, op_id, params)
 
     # ------------------------------------------------------------------
     # Typed operations (bodies in reads.py and writes.py)
@@ -525,3 +551,16 @@ class PhpipamConnector(HttpConnector):
         from meho_backplane.connectors.phpipam.writes import release_impl
 
         return await release_impl(self, operator, target, params)
+
+    async def discover_topology(
+        self,
+        target: PhpipamTargetLike,
+        *,
+        operator: Operator | None = None,
+    ) -> TopologyHints:
+        """Discover phpIPAM subnets and allocated IP/hostname/MAC entries."""
+        from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
+        from meho_backplane.connectors.phpipam._topology import discover_phpipam_topology
+
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+        return await discover_phpipam_topology(self, eff_operator, target)

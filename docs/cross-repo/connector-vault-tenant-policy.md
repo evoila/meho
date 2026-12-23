@@ -207,9 +207,8 @@ vault policy write meho-tenant-admin     meho-tenant-admin.hcl
 
 `{{identity.entity.metadata.tenant_id}}` renders **only when the
 operator's Vault identity entity carries a `tenant_id` metadata key**. The
-JWT carries the claim (`tenant_id` by default,
-[`settings.py`](../../backend/src/meho_backplane/settings.py)
-`jwt_tenant_claim_name`, env `JWT_TENANT_CLAIM_NAME`;
+JWT carries the claim (always `tenant_id`,
+[`auth/claim_names.py`](../../backend/src/meho_backplane/auth/claim_names.py);
 [`auth/jwt.py`](../../backend/src/meho_backplane/auth/jwt.py)
 `_extract_tenant_id`), and MEHO materialises it on every
 [`Operator`](../../backend/src/meho_backplane/auth/operator.py)
@@ -371,7 +370,7 @@ policy and its groups), follow
   [`connectors/vault/ops_sys_policy.py`](../../backend/src/meho_backplane/connectors/vault/ops_sys_policy.py)
 - `tenant_id` JWT claim plumbing:
   [`auth/jwt.py`](../../backend/src/meho_backplane/auth/jwt.py) `_extract_tenant_id`,
-  [`settings.py`](../../backend/src/meho_backplane/settings.py) (`jwt_tenant_claim_name`)
+  [`auth/claim_names.py`](../../backend/src/meho_backplane/auth/claim_names.py) (`TENANT_CLAIM`)
 - Vault — [ACL policy templating tutorial](https://developer.hashicorp.com/vault/tutorials/policies/policy-templating)
 - Vault — [identity ACL policy templates](https://developer.hashicorp.com/vault/docs/secrets/identity/deduplication/acl-policy-templates)
 - Vault — [policy templating constraints](https://developer.hashicorp.com/vault/docs/concepts/policies)

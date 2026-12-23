@@ -719,10 +719,10 @@ def _wait_is_over(sensor: Sensor, now: datetime) -> bool:
     at = _as_utc(now)
     if sensor.next_fire_at is not None and at > _as_utc(sensor.next_fire_at) + grace:
         return True
+    from meho_backplane.checks import runner as checks_runner
+
     step = (
-        sensor.retry_backoff_seconds
-        + _RUN_TIME_LIMIT_SECONDS
-        + get_settings().sensor_runner_tick_interval_seconds
+        sensor.retry_backoff_seconds + _RUN_TIME_LIMIT_SECONDS + checks_runner.TICK_INTERVAL_SECONDS
     )
     window = timedelta(seconds=(sensor.retry_times + 1) * step)
     return at > _first_due_at(sensor) + window + grace
@@ -992,6 +992,10 @@ def _member_state(sensor: Sensor) -> MemberState:
         next_fire_at=sensor.next_fire_at,
         state_since=sensor.state_since,
         paused_after_refused_sign_in=sensor.status_reason == AUTH_PARK_REASON,
+        resumed_after_refused_sign_in=bool(
+            isinstance(sensor.last_evidence, dict)
+            and sensor.last_evidence.get("resumed_after_refused_sign_in")
+        ),
     )
 
 
@@ -1096,8 +1100,6 @@ async def _publish_dashboard_event(
     group). Never raises, so a failed publish cannot stop the investigator or
     the notifier that run beside it.
     """
-    if not get_settings().checks_agent_events:
-        return
     try:
         await publish_dashboard_changed(
             tenant_id=tenant_id,
@@ -1479,7 +1481,7 @@ async def _record_finding(
     swallows every failure, so the send cannot affect the write-back either
     way (#2721).
     """
-    await persist_finding(memory, operator, group_key, finding, run_id=run_id)
+    finding = await persist_finding(memory, operator, group_key, finding, run_id=run_id)
     _log().info(
         "checks_investigation_recorded",
         run_id=str(run_id),
@@ -1607,9 +1609,7 @@ async def _group_is_covered(tenant_id: uuid.UUID, work_ref: str) -> bool:
         )
         return True
     settings = get_settings()
-    if settings.checks_agent_events and await _trigger_owns_agent(
-        tenant_id, settings.checks_investigator_agent
-    ):
+    if await _trigger_owns_agent(tenant_id, settings.checks_investigator_agent):
         _log().info(
             "checks_investigation_skipped_trigger_owns",
             work_ref=work_ref,

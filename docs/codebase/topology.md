@@ -221,6 +221,24 @@ so does every person's call of these operations, with a token or in the
 web interface. The console graph pages do not call these operations; they
 call the topology services directly (see below).
 
+**A write that cannot succeed does not wait.** Before a call of
+`topology.delete_node`, `topology.unannotate`, `topology.annotate` or
+`topology.bulk_import` waits for approval, the operation runs the same
+read-only guard its handler runs (`connectors/topology/ops_checks.py`,
+turned on with `register_park_check`). A malformed id, a node or edge that
+is missing in the caller's tenant (a row of another tenant counts as
+missing), a probe-owned node, a node with live edges, an unknown endpoint
+and a bad bulk row are refused at once. The answer is the same
+`connector_error` the approved run would give (the MCP tools answer
+-32602 with the same text), no approval request is made, and one `denied`
+audit row is written. The checks read MEHO's database only and change
+nothing; `preview_operation` gives the same answer. `topology.create_node`
+has no check: it takes no id and makes a missing node
+(`tests/test_topology_writes_checked_before_wait.py`). The bulk check
+(`validate_bulk_import_rows`) checks only the kind and both endpoints of
+each row; it reads no edge, and it looks up each `(name, kind)` endpoint
+once per batch.
+
 `topology.delete_node` carries `hard_to_undo: deletes`. A node made again
 with the same kind and name gets a new id, and the edges of the old node do
 not come back (`tests/test_topology_delete_node_hard_to_undo.py`). Since release
@@ -258,9 +276,15 @@ the login is a person (`ensure_human_principal` in `auth/rbac.py`). So:
 - A service login with a read scope (see `service-principal-grants.md`)
   refreshes only the targets inside that scope. For any other target the
   REST route and the console route `POST /ui/topology/refresh/{target_name}`
-  answer 403 `read_scope_denied`. `refresh_target_topology` runs this check
-  first (`ensure_refresh_in_read_scope` in `topology/refresh_read_scope.py`),
-  so MEHO does not call the connector and does not change the graph.
+  answer 403 `read_scope_denied`. An agent needs a grant that lets it run
+  `topology.refresh` on the target at once; else it gets 403
+  `agent_no_grant` or `agent_grant_denied` (a `needs-approval` grant
+  refuses too: a refresh cannot wait for approval). In a hosted agent run
+  that a person started, the run's agent needs that grant. A revoked agent
+  login, or a runner login, gets 403 `policy_denied`. `refresh_target_topology`
+  runs these checks first (`ensure_live_read_allowed` in
+  `operations/live_read_gate.py`), so MEHO does not call the connector and
+  does not change the graph.
 
 **The console graph writes are for people too.** The console pages call
 the topology services as plain functions, so the REST gate does not run
@@ -379,7 +403,7 @@ the place to record where a name is unique, and changes no writer.
 - **Columns.** `graph_node.source_scope` (nullable text) and
   `graph_node.source_scope_provenance` (nullable text: what set the
   scope; the backfill writes `migration:0108`).
-- **Vocabulary** (`SOURCE_SCOPE_PATTERN` in `db/models.py`):
+- **Vocabulary** (`SOURCE_SCOPE_PATTERN` in `db/models/topology.py`):
   - `global` — the name means the same thing for the whole tenant.
   - `target:<uuid>` — the name is unique only inside one target
     (`targets.id`).
@@ -553,7 +577,7 @@ the `0111` downgrade refuses too (as does `0108`'s, on `target:` /
 `legacy:` values).
 
 **Schema after the cut-over** differs from the ORM declaration in
-`db/models.py`, which still declares the pre-cut-over shape (old unique
+`db/models/`, which still declares the pre-cut-over shape (old unique
 key, nullable `source_scope`). Fresh installs and the test database
 start `legacy`, so the ORM matches them. A later migration can require
 `scoped` and update the model.
@@ -763,7 +787,7 @@ shutdown before the DB/redis pools dispose). Each iteration:
   a `finally`. Success clears backoff; failure increments it
   (`2^n × interval`, capped at 4 h) and is swallowed so one bad target
   never stalls the sweep.
-- Sleep `TOPOLOGY_REFRESH_INTERVAL_SECONDS` (default 3600), repeat. A
+- Sleep 3600 s (`REFRESH_INTERVAL_SECONDS`), repeat. A
   sweep-level exception is logged and the loop continues — only
   `CancelledError` stops it.
 
@@ -782,10 +806,52 @@ logged-in operator runs `meho topology refresh <target>`. The same holds
 for a target whose credentials are in GCP Secret Manager when its
 connector guards its credential cache (the profiled, VCF, Keycloak and
 GitHub connectors): the guard refuses a call without a person's token
-before any store is read. Giving the scheduler a login of its own is
-out of scope until that is decided (see #4952 and the parent #4124).
+before any store is read. To keep the map of such a target fresh, give the
+target a background login (next section).
 
-Two failures are **expected outcomes**, not crashes (`_record_failure`):
+#### Background login of a target (#7447)
+
+A target with a `background_secret_ref` is refreshed by the timer with that
+login and nothing else (`_refresh` in `topology/scheduler.py`):
+
+- MEHO reads the secret with the check runner's service login
+  (`check_runner_jwt()`, `check_runner_dispatch=True`), so the Vault login
+  uses `VAULT_CHECK_RUNNER_ROLE` and each read must stay inside the tenant's
+  folder.
+- The refresh gets a **copy** of the target in which `secret_ref` is the
+  background path and `secret_field_map` is empty
+  (`targets/background_login.py`). The stored row never changes. So the
+  background secret must use the field names the connector reads.
+- The refresh uses a connector instance of its own and closes it afterwards.
+  Connectors keep logins, sessions and connections on the instance, and some
+  key them on the target only. So the timer never reuses a person's session,
+  and a person's call never reuses the timer's.
+- **No fallback.** When the background login cannot be used, the target is
+  skipped and `secret_ref` is not read. The safety rule for the main login is
+  unchanged: it is never read without a person's token.
+- The audit row of each refresh has `"login": "background"` for such a run
+  and `"login": "caller"` for every other refresh. It does not hold the path,
+  because agents may read audit rows and do not see store paths.
+
+What an operator sets up:
+
+1. A **read-only** account in the vendor system. MEHO cannot check that it is
+   read-only.
+2. Its login in the credential store, inside the tenant's folder, for example
+   `tenants/<tenant_id>/background/<target name>`, under the field names the
+   connector reads.
+3. The check runner's service login (`CHECK_RUNNER_CLIENT_ID`,
+   `CHECK_RUNNER_CLIENT_SECRET`). On a Vault install, also a Vault role of its
+   own (`VAULT_CHECK_RUNNER_ROLE`) with read access to that path. See
+   `docs/cross-repo/vault-provisioning.md`, "Bounding the check-runner
+   principal".
+4. `background_secret_ref` on the target
+   ([targets.md](targets.md#the-background-login-background_secret_ref-7447)).
+
+After a failed or skipped refresh, the timer waits up to 4 hours before it
+tries the target again. So the first refresh after step 4 can take that long.
+
+Three failures are **expected outcomes**, not crashes (`_record_failure`):
 
 - The target's sign-in needs a person → metric outcome
   `skipped_no_credentials`. This is `OperatorTokenRequiredError`: MEHO's
@@ -798,17 +864,24 @@ Two failures are **expected outcomes**, not crashes (`_record_failure`):
   for packages that still raise it, but only when the target's
   `secret_ref` points at Vault (an explicit `vault:` prefix, or no
   prefix on a deployment whose default store is Vault): a run without a
-  person's token can never read a Vault secret. The scheduler reads the
+  person's token can never read a Vault secret. A target with a background
+  login never counts as this case: its run has a token, so a refused read is
+  a real `error`. The scheduler reads the
   target record, never the error text. Every other credential failure
   stays an `error` with a stack trace: an unreachable Vault, a GCP
   Secret Manager outage, or the parent type for a secret in another
   store. A target with no `secret_ref` also stays an error: for a call
   without a person's token, the guards check the secret reference
   first.
+- The target has a background login that cannot be used
+  (`BackgroundLoginUnavailableError`) → metric outcome
+  `skipped_no_credentials`. The service login or its Vault role is not set,
+  the login server gave no token, or the path is the same stored secret as
+  `secret_ref`. The `detail` of the log line names what to fix.
 - `NoMatchingConnector` (no connector supports the target's product) →
   metric outcome `no_connector`. This is a problem in the target record.
 
-Both still go on backoff. Each refused refresh logs one
+All still go on backoff. Each refused refresh logs one
 `topology_refresh_target_skipped` **warning** without a stack trace
 (target id, target name, product, plain reason). A sweep that skips the
 target because it still waits for its retry delay logs nothing. Any
@@ -945,8 +1018,7 @@ the empty list conflated "tracked, nothing depends on me" with
 "anchor isn't in the graph at all," and the pre-destructive
 blast-radius use case mis-read the empty list as "safe to
 delete" — a SEV-3 false-negative for every registered non-k8s
-target (auto-discovery is k8s-only today; only
-`KubernetesConnector` overrides `discover_topology`). The REST
+target whose connector does not override `discover_topology`. The REST
 front maps the exception to `404 node_untracked`; the MCP front
 returns the typed `{kind, status: "node_untracked", name,
 nodes: []}` envelope, which also carries `direction`,
@@ -1056,6 +1128,157 @@ rows were excluded. `kind=edges` rows carry `relation_class` and
 `freshness`. The REST routes return the new model fields but keep their
 own shape; they do not take `direction` or `relation_class` yet.
 
+### Groups, parents and assets (`topology/grouping.py`)
+
+`load_topology_grouping(session, tenant_id)` reads the whole live graph of
+one tenant and answers three questions once, for every view. A view draws
+the result and does not work out groups or parents itself.
+
+| Question | Rule |
+|---|---|
+| Which group is a node in? | The one of its `target_id` (the UUID, never the name and never `source_scope`). The target's own `global` node is in that group and listed in `target_node_ids`. A node without a target of this tenant is in *Unassigned* (`target_id` is `None`). |
+| What is it inside of? | `belongs-to` (containment) gives a parent. `runs-on` (placement) gives a host, never a parent. `parent_ids` lists every parent. `parent_id` is set only when there is exactly one and the chain above it ends. |
+| How many real things are there? | Nodes joined by `same-as` share one `asset_id` and count once in `asset_count`. An asset that two targets report counts in both groups, so group counts can add up to more than the total. |
+
+`parent_state` says why `parent_id` is set or not: `one`, `none`, `many`,
+`loop` (the node is inside itself) or `missing` (an edge names a parent that
+is not in the live graph).
+
+Left out are `legacy:` nodes, nodes and edges the latest refresh no longer
+reported, edges with `superseded_by`, and, with `TOPOLOGY_ESTATE_GRAPH` off,
+the stitcher's edges. The result is never cut short, and a failed read
+raises.
+
+In `legacy` identity mode `target_id` names the last target that reported
+the node, so a node that two targets share is in the group of the last one.
+
+`load_tree_part` gives nodes their place in the tree without reading the whole
+graph. A node is under its `parent_id` when that parent is in the same group;
+every other node is at the top of its group. One recursive query reads the
+wanted nodes and everything above them, and the same functions apply the rules.
+
+The console map takes its target names from `load_target_labels` in this
+module. It does not use the groups yet: `topology-graph.js` still joins
+nodes by the target name.
+
+### Estate overview (`topology/overview.py`)
+
+The map draws at most 500 nodes. `read_topology_overview(operator)` counts
+the whole estate, and `GET /ui/topology/api/overview` (console sign-in, role
+`operator`) returns it as JSON:
+
+- **`totals`**: targets (without deleted ones), nodes and assets. Exact, and
+  the same on every page.
+- **`groups`**: one row per target with its node and asset count, also for a
+  target without nodes. A deleted target has a row (`removed: true`) while it
+  still has live nodes. Nodes without a target are in the row `unassigned`.
+- **`links`**: one row per pair of groups, whichever way the edges point.
+  `relations` counts the edges by relation class and direction.
+  `same_asset_count` counts `same-as` pairs; a pair stated both ways is one.
+
+**How complete a list is.** `groups` and `links` hold at most 500 rows each
+and carry the same fields: `as_of`, `complete`, `limit_reason` (`page_limit`
+or null), `total_count`, `returned_count` and `next_cursor`. Send
+`next_cursor` back as `groups_cursor` or `links_cursor` to get the next page.
+The rows are sorted by id, so a rename or a new count between two calls
+neither skips nor repeats a row. Each page is a new read with its own `as_of`.
+
+**Who sees what.** The bound view of the targets and the read scope of a
+service login both apply. A target the caller may not see is in no number, no
+row and no link. *Unassigned* is left out when the view hides targets, or when
+the read scope has no "no target" entry.
+
+**Errors.** When the database cannot answer, the route says 503 and gives no
+counts. A cursor that MEHO did not make gets 422.
+
+**The rules are the ones of `topology/grouping.py`**, but the database counts.
+On PostgreSQL 16 with 10,000 nodes and 30,000 edges per tenant one call takes
+about 32 ms, of which 25 ms is database time. Loading the graph with
+`load_topology_grouping` takes about 490 ms. Partial indexes for live nodes and
+edges were measured too. They saved about 5 ms, so there are none.
+`tests/integration/test_topology_overview_pg.py` checks that both ways give
+the same numbers.
+### Open a group or a node (`topology/expand.py`)
+
+`GET /ui/topology/api/expand` (console sign-in, role `operator`) lists what is
+directly inside one thing: `?group=<target id>`, `?group=unassigned` or
+`?parent=<node id>`. It is JSON for the console, not a public API. A caller
+that opens everything gets each live node exactly once.
+
+- **Nodes:** 150 on a page, or `?limit=` up to 250, in the order of their id.
+  Each has its `parent_state` and `child_count`.
+- **Is it all?** `total_count`, `returned_count`, `complete` and
+  `limit_reason`: `page_limit` (use `next_cursor`), `changed` (nodes came or
+  went on earlier pages, so start again) or `edge_limit`. `complete` is true
+  only when this page and the ones before it hold every node and edge.
+- **Cursor:** encrypted and signed with `UI_SESSION_ENCRYPTION_KEY`. It holds
+  for one tenant and one group or node. Any other cursor gets 400, never the
+  first page.
+- **Edges:** every live edge with an end on the page, at most 2000, with
+  `edges_total_count` and `edges_complete`. There is no second page of edges.
+  `crosses_boundary` is true when an end is not inside the opened group or
+  node. `other_nodes` names the ends that are not on the page and says where
+  they are. The `belongs-to` edges that the nesting shows are not listed.
+- **Fields:** only those of the models in `topology/expand.py`. `properties`
+  never leave.
+- **Who sees what:** the bound view of the targets and the read scope of a
+  service login both apply. A hidden target, a hidden *Unassigned* group, or a
+  node inside either gets 404 (same as missing or another tenant). Edges whose
+  other end is hidden are left out before counting and truncation, so hidden
+  groups never appear in `edges`, `edges_total_count`, or `other_nodes`.
+- **Errors:** 404 for a group or node that is not live or not visible in this
+  tenant (another tenant's looks the same), 422 for wrong parameters, 503 when
+  the database cannot answer or no target view is bound.
+
+All reads of one page see one database snapshot; two pages may not.
+
+**No new index.** On PostgreSQL 16 with two tenants of 10,000 nodes and 30,000
+edges, a page takes 55 to 105 ms, about 30 to 65 ms of it in the database. A
+partial index on `(tenant_id, target_id, kind, name, id)` of the live nodes made
+no clear difference: one of three shapes got faster, two got slower, all within
+the noise. `tests/integration/test_topology_expand_pg.py` fails when a page
+reads the whole edge table.
+
+### Find a node and open the tree to it (`topology/search.py`)
+
+An expand page lists at most 250 nodes, so nobody can page to machine 8,000 of
+10,000. Two JSON routes for the console (sign-in, role `operator`) go straight
+to it:
+
+- `GET /ui/topology/api/search?q=<text>` finds nodes in the whole estate. Each
+  match has its id, kind, name, group and `ancestors`: the nodes it is inside
+  of, outermost first.
+- `GET /ui/topology/api/branch?node=<node id>` gives the `branch` from the top
+  of the group down to one node. A view can draw it without the pages before
+  it, and then open any step with `/ui/topology/api/expand?parent=<id>`. The
+  nodes beside the branch are not counted, because there can be 10,000.
+
+**What matches,** best first (`matched_on`): `exact` is the whole name, node id
+or identity (IP, MAC, FQDN, BIOS UUID ..., however it is written), `name` is a
+name that contains the text, and `identity` an identity that contains it. `%`
+and `_` are plain characters. This is the order of `search_nodes`, with two
+differences: an exact identity does not hide the other matches, and the
+`properties` are not searched. They can hold a value that should not be there,
+and a match would tell the caller that it is.
+
+**The same name on many targets** gives one match for each. Tell them apart by
+`group`, and open the branch by id.
+
+**Is it all?** 25 matches on a page, or `?limit=` up to 100, with `total_count`,
+`returned_count`, `complete`, `limit_reason` and `next_cursor`. The cursor is
+the id of the last match. An id that does not match the text gets 400. A node
+under more than 50 others shows the nearest 50, and `ancestors_complete` or
+`branch_complete` is false.
+
+**Who sees what.** The bound view of the targets and the read scope of a
+service login both apply. A hidden node, a node of another tenant and one that
+is not live get the same 404. A database error gives 503, never an empty list.
+
+**No new index.** On PostgreSQL 16 with two tenants of 20,000 nodes and 30,000
+identities each, 95 of 100 searches take less than 170 ms, whatever the text
+(up to 280 ms while other tests use the machine), and a branch takes 3 ms. So
+there is no index for substrings.
+`tests/integration/test_topology_search_pg.py` fails when that goes over 500 ms.
 ### Cycle safety
 
 The `CYCLE` clause makes PostgreSQL track the visited-node set per
@@ -1232,6 +1455,117 @@ page that reaches `limit` is reported as `row_limit` (`incomplete`),
 because older rows may exist. When the rows are kept behind a handle,
 the handle's inline preview leaves out `snapshot` (`preview_omits`);
 the full rows, snapshots included, are read through `result_query`.
+
+### The graph around one node (`topology/focus.py`)
+
+`GET /ui/topology/api/focus?node=<node id>&mode=...` (console sign-in, role
+`operator`) answers two questions about one node. It is JSON for the console,
+not a public API, and the console does not call it yet. `mode=path` and
+`mode=unhealthy` are in the two sections below. A parameter that the mode does
+not use gets 422.
+
+| Side | What is on it | Asked with |
+|---|---|---|
+| `downstream` | What depends on the node. Its trouble can reach these. | `mode=blast_radius` |
+| `upstream` | What the node depends on. A cause of its trouble can be here. | `mode=dependencies` |
+
+`direction=upstream`, `downstream` or `both` names the side itself, whatever
+the mode. `hops` is 1 to 3 (2 if left out). `relation=<edge kind>` follows only
+edges of that kind; repeat it for more, up to 20.
+
+- **Start:** always a node id. Many targets have a node with the same name.
+- **Walk:** the direction of an edge is the one above. `same-as` is followed
+  both ways, as in `analyze_impact`; a test compares the two walks on random
+  graphs. Every other kind is followed too, also one that MEHO does not know,
+  and `relation_class` says what the edge means.
+- **Loops and both sides:** a side lists a node once, at its smallest number
+  of hops. The edge that closes a loop is listed. `root_in_loop` is true when
+  the walk came back to the start by an edge other than `same-as`. A node on
+  both sides is one node with `upstream` and `downstream` set.
+- **Why:** each node has the chain to the start as a sentence, such as
+  `vm "app-1" (vc-a) runs on host "esxi-1" (vc-a).` It says what the graph
+  holds. It does not say that something failed.
+- **Is it all?** Each side has `returned_count`, `complete` and
+  `limit_reason`. No nodes with `complete: true` means that there is nothing.
+  Every limit sets `complete: false`:
+
+| `limit_reason` | What it means |
+|---|---|
+| `hop_limit` | Every node within `hops` is there; more are behind them. |
+| `node_limit` | The side has more than 250 nodes. The nearest are there, by name within one hop. |
+| `edge_limit` | The side has more than 1000 edges. Nodes can be missing too. |
+| `time_limit` | The walks took more than 3 seconds. Only finished hops are there. |
+
+- **Edges:** those the walk followed. An edge between a node that is only
+  upstream and one that is only downstream is not listed.
+- **Left out:** the same rows as in `topology/grouping.py`, plus targets
+  hidden by the bound target view or a service login's read scope (and
+  unassigned nodes when the view or read scope hides them). Edges never cross
+  into a hidden target, and a hidden node gives 404 as the start.
+- **Fields:** only those of the models in `topology/focus.py`. `properties`
+  never leave.
+- **Errors:** 404 for a node that is not live and visible to the caller in
+  this tenant (another tenant's or a hidden target's looks the same), 422 for
+  wrong parameters, 503 when the database cannot answer or no target view is
+  bound.
+
+All hops of one answer see one database snapshot. Each hop is one statement
+that reads edges by index. On PostgreSQL 16 with two tenants of 10,000 nodes
+and 30,000 edges, an answer with both sides takes 15 to 32 ms at the median
+and took 159 ms at most.
+
+### The connection between two nodes (`topology/focus_path.py`)
+
+`GET /ui/topology/api/focus?mode=path&node=<node id>&to=<node id>` gives a
+shortest connection. An edge counts in both directions, whatever it means.
+`max_hops` is 1 to 16 (8 if left out). `relation` works as above.
+
+| `status` | What it means |
+|---|---|
+| `found` | `nodes` and `edges` are a shortest connection, in order from `node` to `to`. |
+| `no_path` | Everything around one of the two nodes was read, and the other one is not there. |
+| `limit_reached` | The search stopped before it could tell. There may be a connection. |
+
+`limit_reason` says why the search stopped: `hop_limit` (there is more of the
+graph behind `max_hops`), `frontier_limit` (see below) or `time_limit`
+(3 seconds).
+
+- **Search:** from both ends, one statement for each step, always at the end
+  with fewer nodes to go on from.
+- **Limit per step:** one step gives at most 1000 new nodes. An end that would
+  get more stops, and the other end goes on. A node where the two ends meet
+  comes first in the statement, so a connection through a very busy node is
+  still found. When both ends have stopped, the reason is `frontier_limit`.
+- **Live rows only:** both nodes, and every node and edge on the way, by the
+  same rules as above. `no_path` speaks for what the caller may see.
+- **Links by name:** `/ui/topology?view=graph&from=<name>&to=<name>` still
+  works (`ui/routes/topology/path_queries.py`). It finds the two nodes by name
+  and runs the same search with the same limits. It also walks rows that the
+  latest refresh no longer reported, as `find_path` does. The page says "not
+  connected" only for `no_path`.
+
+### Only what fails (`topology/focus_unhealthy.py`)
+
+`GET /ui/topology/api/focus?mode=unhealthy` takes no other parameter. It lists
+the nodes with a failure and what each of them is on.
+
+- **Which nodes:** `status` is `critical` or `warning` (a check calls this
+  `degraded`) from the node's own sensors, or `impact` is set because such a
+  failure reaches it from something it depends on. The rules are those of
+  `load_estate_health`.
+- **Context:** the edges from each listed node to what it is in, runs on or
+  depends on, one hop far. A node that is there only for this has
+  `context: true`.
+- **Can the sensors tell?** `sensor_health` is `available`, `partial` (some
+  nodes with a sensor have no answer) or `unavailable` (no sensor gives an
+  answer). An empty list with `unavailable` does not mean that all is well.
+- **Is it all?** `counts` is always exact. At most 250 nodes with a failure are
+  listed, own failures first, then the worst, then by name. `limit_reason` is
+  `node_limit`, `edge_limit` (1000) or `time_limit`.
+- **Who sees what:** a failure of a node that the caller may not see is not
+  counted, also not as `impact` on a node that the caller sees.
+- **Errors:** 503 `topology_health_unavailable` when the sensor health cannot
+  be read, `topology_focus_unavailable` for any other failed read.
 
 ## Annotation control flow (write half — G9.2-T3 #595)
 
@@ -1424,12 +1758,32 @@ reference it.
 
 ### Bulk import composition
 
-`bulk_import_edges` (G9.2-T8 #600) calls `annotate_edge_in_txn` once
-per row inside a shared `session.begin()` block — every per-row
-history emission lands inside the same batch transaction and rolls
-back atomically with the batch. No additional wiring was needed for
-G9.3-T2: the hook is on the call path the bulk importer already
-uses.
+`bulk_import_edges` (G9.2-T8 #600) annotates every row inside a
+shared `session.begin()` block — every per-row history row lands
+inside the same batch transaction and rolls back atomically with the
+batch. Each row writes what `annotate_edge_in_txn` writes: both call
+`record_annotate` and the same §6 marker helpers (`_stamp_superseded`,
+`_stamp_conflicts`).
+
+The batch does not run one annotate per row against the database.
+Each pass reads the endpoint nodes (`resolve_nodes`, one `IN` query
+per 500 names) and the edges the rows read or mark into memory
+(`_BatchGraph`). Those edges leave a `from` node of the batch and
+either go to a `to` node of the batch or are auto edges of a kind the
+batch writes, so a busy node's other edges are not loaded. The two
+kinds are read in separate queries, and every `IN` list (`from` ids,
+`to` ids, kinds) holds at most 500 values (`_IDS_PER_QUERY`). An auto
+edge to a `to` node matches both and is added once. An edge a row adds
+goes into that set so later rows see it. An auto edge that an earlier
+row made curated is never superseded by a later row, as in the
+single-edge annotate. Both reads use `populate_existing`: the apply pass sees what
+another writer changed after the validation pass, not the copy the
+session kept. The apply pass writes the edges and audit rows in one
+flush and the history rows in one `insert` (`edge_change_values`):
+`graph_edge_history` has a database-made key, so rows added one by one
+would be inserted one statement each. A batch runs a fixed number of
+statements, whatever its size (8 for 120 rows on SQLite, where it was
+1,640).
 
 ## Timeline query (read half — G9.3-T5 #861)
 
@@ -1688,7 +2042,11 @@ row.
 graph-level **net delta** between two timestamps -- the heavy temporal
 query that surfaces what changed between `ts1` (exclusive) and `ts2`
 (inclusive). Each entry folds one resource's in-window history rows
-into one of `created` / `updated` / `removed`:
+into one of `created` / `updated` / `removed`. The fold itself, and the
+one-line timeline summaries, live in `topology/_query_helpers.py`:
+plain functions that read no settings and open no session. `query.py`
+imports every one of them back under the same name.
+
 
 * First in-window row is `created` AND last is not `removed` ->
   `created`.
@@ -1751,6 +2109,47 @@ Surfaces:
   payload).
 * `query_topology(kind="diff", ts1=..., ts2=...)` -- the MCP facet on
   the parametric `query_topology` meta-tool.
+
+## Drift service
+
+`backend/src/meho_backplane/topology/drift.py` answers "what is different now
+from how it was at `since`" for one tenant. It returns plain values and knows
+nothing about a renderer. Nothing but the console graph view uses it today; it
+has no REST, CLI or MCP surface.
+
+* `compute_drift` returns a `DriftReport`: changed nodes and edges, newest first,
+  with counts. One SQL statement per side reads only the first and the last
+  history row of each asset, so many changes to one asset cost no more than one.
+* `removed_asset_detail` returns the last known state of a node that was removed
+  in the window. Secrets in its properties are hidden. It is read-only: the node
+  is not in the graph, so nothing can be run on it. The answer is `None` for a
+  live node, a node of another tenant and an unknown id alike.
+
+**Same rule as the diff query.** Both use `net_change_kind` in
+`_query_helpers.py`, leave out a change exactly at the start of the window, and
+hide stitched edges while `TOPOLOGY_ESTATE_GRAPH` is off. So `created` and
+`removed` name the same assets. Drift differs on purpose in four points:
+
+| Case | `query_diff(changed_only=True)` | Drift |
+| --- | --- | --- |
+| Asset is again as it was at `since` (came back, or changed and changed back) | `updated` | no change |
+| `updated` row without a readable state before or after | `updated` | left out |
+| Last row says `removed`, but the asset is live | `removed` | left out |
+| `legacy:` row, or an edge that ends on one | listed | left out |
+
+**How complete the window is.** `DriftReport.window_state` is one of:
+
+* `complete`: every change in the window is counted.
+* `capped`: more than `_MAX_CHANGED` (5000) nodes or edges changed. The newest
+  are kept. The limit applies before the filters, so a filter never turns a
+  capped report into a complete one.
+* `older_than_history`: the window starts before the point up to which
+  `TOPOLOGY_HISTORY_RETENTION_DAYS` keeps history. This reads the setting only.
+  After the retention is raised, rows deleted under the old value stay gone, and
+  the report cannot tell.
+
+When both limits apply, the state is `older_than_history`, and the two flags
+`capped` and `older_than_history` are both set.
 
 ## REST API surface (T5, #453 + G9.2-T5 #597 + G9.3-T5 #861 + G9.3-T4 #860 + G9.3-T3 #859)
 
@@ -1918,6 +2317,11 @@ shell loop.
 
 **Service entry point (async, write half):**
 
+- `validate_bulk_import_rows(session, tenant_id, rows) -> None` — raises
+  the `BulkImportValidationError` pass 1 would raise (bad kind, missing
+  or ambiguous endpoint), without the edge reads. Each `(name, kind)`
+  endpoint is looked up once per batch. The `topology.bulk_import` check
+  before approval uses it.
 - `bulk_import_edges(session, operator, rows, *, dry_run=False) -> BulkImportResult`
   — runs a two-pass batch annotation. Pass 1 (validation) resolves
   every row's endpoints + kind inside one `session.begin()` block;
@@ -2245,12 +2649,13 @@ shape.
   `test_scheduler_advisory_lock_skips_and_releases_on_real_pg` in
   `backend/tests/integration/test_topology_concurrency.py`.
 
-## Estate-graph switch (`TOPOLOGY_ESTATE_GRAPH`, default `false`)
+## Estate-graph switch (`TOPOLOGY_ESTATE_GRAPH`, default `true`)
 
 Migration `0205` adds `graph_node_identity` and nullable
 `sensor.graph_node_id`. All agent-facing and cross-target estate-graph
-behaviour is gated behind `Settings.topology_estate_graph`
-(`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `false`):
+behaviour is controlled by `Settings.topology_estate_graph`
+(`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `true`; set
+`TOPOLOGY_ESTATE_GRAPH=false` to turn off):
 
 - **Open node and edge kinds:** Both node and edge kinds follow the open
   lowercase slug pattern (`KIND_SLUG_PATTERN`); well-known enum sets are
@@ -2330,7 +2735,7 @@ behaviour is gated behind `Settings.topology_estate_graph`
   The approval review window always
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
-- **New populators (`keycloak`, `proxmox`):** Marked
+- **New populators (`keycloak`, `proxmox`, `phpipam`):** Marked
   `topology_requires_estate_graph_switch = True`. While the switch is off,
   a refresh or a scope repair of such a target makes no call to it, and the
   refresh changes nothing in the saved graph and records no removal. The
@@ -2357,6 +2762,92 @@ behaviour is gated behind `Settings.topology_estate_graph`
   without `node` or `name`, for example), a Keycloak identity provider
   with no `alias` and no `internalId`, or a Keycloak page that repeats the
   previous page.
+- **Wave C declarative passive coverage (12 in-tree connectors):**
+  `argocd`, `azure`, `freeipa`, `gcloud`, `harbor`, `mongodb`, `phpipam`,
+  `postgres`, `prometheus`, `rabbitmq`, `rke2`, and `vault` register
+  declarative `TOPOLOGY_RULES` in `<connector>/_topology.py` so standard
+  read operations passively enrich `graph_node`, `graph_edge`, and
+  `graph_node_identity` while `TOPOLOGY_ESTATE_GRAPH=true`.
+
+## Estate health and status (`topology/health.py`, `topology/estate_status.py`)
+
+**One way to read health.** `load_estate_health(session, tenant_id)` answers
+the console map, the node drawer, `query_topology` and the status route. It
+reads the tenant's sensors, starts at the nodes whose own sensors fail, and
+reads only the edges within 4 hops of them, one query per hop. It never loads
+the whole graph. A failure goes from a dependency to what depends on it, and
+both ways over `same-as`. Retired nodes, `legacy:` nodes, retired edges and
+replaced edges carry no failure.
+
+**Status of a node** (`NodeHealth.status`) is what its own sensors say:
+
+| Status | Meaning |
+| --- | --- |
+| `critical`, `warning`, `healthy` | The worst state its sensors report. |
+| `unknown` | It has a sensor, but none gives an answer: no result, late, skipped or paused. |
+| `unmonitored` | It has no sensor. |
+
+A sensor is late when its next run is overdue, the same rule as on a Dashboard
+(`checks/rollup.py`, `is_overdue`). An old `ok` then counts as `unknown`. An
+old failure stays a failure.
+
+**`GET /ui/topology/api/status`** (console sign-in, role `operator`) is for a
+view that polls. `?node=<id>` (at most 100) and `?group=<target id>` or
+`?group=unassigned` (at most 50) name what the view shows; more than that gets
+422. The answer has:
+
+- **Health counts** of the tenant and of each named group. The five states add
+  up to all live nodes. `impacted_critical` and `impacted_warning` count nodes
+  with no failure of their own that a failure reaches from a dependency. A
+  node is never in both.
+- **Discovery** per target: `fresh`, `stale` (no success for two refresh
+  cycles), `never`, `skipped` (the latest refresh asked the target nothing:
+  no discovery for the product, or the estate-graph switch holds it) or
+  `removed`. The source is the audit row of the refresh; its `target_read`
+  says whether MEHO asked the target. The newest row per target comes from the
+  partial index `audit_log_topology_refresh_idx` (migration `0217`).
+  `last_seen` cannot answer this, because a normal read moves it too. MEHO
+  does not store why a scheduled refresh failed: such a target turns `stale`.
+- **Sensor gaps:** sensors with no answer, late, skipped, paused, and
+  `not_on_map` (on no live node, so no node shows their state).
+- **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant.
+  An id of another tenant looks the same as one that never existed.
+
+All reads of one answer see one database snapshot. When the database cannot
+answer, the route says 503 and gives no counts.
+
+**No cache.** On PostgreSQL 16 with 10,000 nodes, 30,000 edges and 400 sensors
+per tenant and 400,000 audit rows, one status call takes about 60 ms, of which
+12 ms is database time. The health part went from about 640 ms to 28 ms.
+`tests/integration/test_topology_estate_status_pg.py` runs each statement under
+`EXPLAIN (ANALYZE)` and fails when an edge or audit read scans the whole table.
+
+## Operator Console graph view (Topology UI v2)
+
+`ui/routes/topology/drift.py`, `ui/routes/topology/graph.py`,
+`ui/templates/topology/graph.html`, and `ui/static/src/app/topology-graph.js`
+layer large-estate usability and visual drift onto `GET /ui/topology?view=graph`:
+
+- **Large-estate LOD (`topology-graph.js`):** Estates with `>= 60` nodes across
+  multiple targets auto-collapse targets into `.collapsed-group` summary cards
+  (distinguishing live asset counts from removed ghosts and aggregating
+  inter-target summary edges). Clicking a card expands it; double-clicking a
+  `.group-container` collapses it back.
+- **Quick-find, N-hop neighborhood, and PNG export (`topology-graph.js`):**
+  Canvas quick-find matches `name`, `kind`, and `group_label` (auto-expanding
+  collapsed targets on Enter and syncing `?selected=`); **Neighborhood**
+  isolates `1` / `2` / `3` / `All` hops and survives 30s HTMX polling
+  refreshes; **Export PNG** downloads `cy.png({full: true, scale: 2})`.
+- **Visual drift overlay (`drift.py`, `graph.py`):** Enabled when `?drift=`
+  matches `1h` / `24h` / `7d` / `30d` or a non-future ISO-8601 timestamp
+  (clamped to `_MAX_DRIFT_LOOKBACK = 30d`). The console module only draws; what
+  changed comes from [the drift service](#drift-service). The banner counts
+  every changed asset that matches `?kind=` / `?q=`, also those the 500-node page
+  leaves out. At most `_MAX_GHOST_NODES` (100) removed nodes and
+  `_MAX_GHOST_EDGES` (200) removed edges are drawn. The banner says which limit
+  applies: `(window capped)`, `(starts before kept history)`,
+  `(not all removed drawn)`, `(shown 500 nodes only)`. Changed edges that were
+  neither added nor removed are in the service report, not on the map.
 
 ## References
 

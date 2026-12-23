@@ -68,6 +68,7 @@ __all__ = [
     "SecondaryTargetWrite",
     "act_binding",
     "approved_agent_requester",
+    "approved_requester",
     "approved_requester_sub",
     "approved_requester_subject",
     "bind_approved_requester",
@@ -136,6 +137,9 @@ class _Requester(NamedTuple):
     kind: str | None = None
     #: The kind of session that asked (``proposed_effect["caller_kind"]``).
     caller_kind: str | None = None
+    #: The kind of session of the person who started the hosted agent run
+    #: that asked (``proposed_effect["starter_caller_kind"]``).
+    starter_kind: str | None = None
 
 
 #: The requester of the approved request a reviewer is running. Bound by
@@ -347,6 +351,7 @@ def _asker(tenant_id: Any, requester: ResumeRequester | None) -> Operator | None
             requester.subject,
             requester.kind,
             requester.caller_kind,
+            requester.starter_kind,
         )
     )
 
@@ -358,6 +363,13 @@ def _rebuilt_asker(requester: _Requester) -> Operator | None:
     console, a token, an agent) and the MCP profile of that session.
     ``None`` when the request has no readable record of who asked, of that
     kind of session or of that profile.
+
+    A person whose hosted agent run asked comes back with the kind of session
+    they started the run in (``starter_kind``), and the run's agent is bound
+    beside them, so the policy gate asks both rules. With no readable
+    ``starter_kind`` the person keeps the kind ``service_agent``, and the
+    policy gate asks both rules of a person
+    (:func:`~meho_backplane.operations.decide_call.decide_call`).
     """
     from meho_backplane.caller_kinds import CALLER_KINDS
 
@@ -367,7 +379,14 @@ def _rebuilt_asker(requester: _Requester) -> Operator | None:
         rebuilt = _requester_operator(requester, requester.subject)
     except (KeyError, TypeError, ValueError):
         return None
-    return rebuilt.model_copy(update={"in_code_kind": requester.caller_kind})
+    kind = requester.caller_kind
+    if (
+        bool(requester.act)
+        and rebuilt.principal_kind is PrincipalKind.USER
+        and requester.starter_kind in ("person", "personal_agent")
+    ):
+        kind = requester.starter_kind
+    return rebuilt.model_copy(update={"in_code_kind": kind})
 
 
 def run_step_caller(operator: Operator) -> tuple[Operator, str | None] | str:
@@ -476,6 +495,7 @@ def bind_approved_requester(request: ApprovalRequest) -> Iterator[None]:
         saved.subject,
         saved.kind,
         saved.caller_kind,
+        saved.starter_kind,
     )
     token = _approved_requester_var.set(requester)
     try:
@@ -507,6 +527,18 @@ def approved_agent_requester() -> tuple[Operator | None, str | None] | None:
     if requester is None:
         return None
     if requester.kind != PrincipalKind.AGENT.value and requester.act is None:
+        return None
+    return approved_requester()
+
+
+def approved_requester() -> tuple[Operator | None, str | None] | None:
+    """The bound requester of any kind (a person, a service login, an agent), else ``None``.
+
+    Returns ``(principal, act)`` as :func:`approved_agent_requester` does:
+    *principal* is ``None`` when the card has no readable record.
+    """
+    requester = _approved_requester_var.get()
+    if requester is None:
         return None
     return _rebuilt_asker(requester), requester.act
 

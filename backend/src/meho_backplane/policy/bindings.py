@@ -47,8 +47,9 @@ The rules (:func:`bind`):
 * No binding matches: the login keeps the kind MEHO works out today.
 * A tenant whose stored policy has no bindings (or that has no stored
   policy) uses the shipped bindings
-  (:func:`shipped_bindings`): the groups of the ``JWT_ROLE_GROUPS`` and
-  ``JWT_SELF_APPROVER_GROUP`` settings, as top-level full paths, with
+  (:func:`shipped_bindings`): the groups of the ``JWT_ROLE_GROUPS``
+  setting and the old group ``MEHO-SA-Operators``, as top-level full
+  paths, with
   every category. They count only for a login without a tenant list
   (``meho_tenants``). The ``groups`` claim is not per tenant, so for a
   login with a list the list entry of the tenant decides, as with the
@@ -80,6 +81,7 @@ from typing import Any, Final
 
 import structlog
 
+from meho_backplane.auth.jwt import OLD_SA_OPERATORS_GROUP
 from meho_backplane.auth.operator import (
     Operator,
     PrincipalKind,
@@ -213,11 +215,11 @@ def _kind_of_name(name: str) -> str | None:
 
 
 def shipped_binding_documents(settings: Settings) -> list[dict[str, Any]]:
-    """The shipped bindings in the stored form, from the two login settings.
+    """The shipped bindings in the stored form.
 
     Each group of ``JWT_ROLE_GROUPS`` whose name ends with a group kind
-    gets that kind; the group of ``JWT_SELF_APPROVER_GROUP`` gets
-    ``Operators`` (MEHO reads the old group as Operators). Each is matched by
+    gets that kind; the old group ``MEHO-SA-Operators`` gets
+    ``Operators``. Each is matched by
     its top-level full path and gets every category.
     """
     kinds: dict[str, str] = {}
@@ -225,9 +227,7 @@ def shipped_binding_documents(settings: Settings) -> list[dict[str, Any]]:
         kind = _kind_of_name(name.strip("/"))
         if kind is not None:
             kinds["/" + name.strip("/")] = kind
-    self_approver = settings.jwt_self_approver_group.strip("/")
-    if self_approver:
-        kinds["/" + self_approver] = RoleGroup.OPERATORS.value
+    kinds["/" + OLD_SA_OPERATORS_GROUP] = RoleGroup.OPERATORS.value
     return [
         {"match": {"group": path}, "kind": kind, "categories": [ALL_CATEGORIES]}
         for path, kind in kinds.items()

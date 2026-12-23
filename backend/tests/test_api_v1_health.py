@@ -85,12 +85,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin every env var :class:`Settings` reads, around every test."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.delenv("AGENT_DEFAULT_MODEL", raising=False)
     get_settings.cache_clear()
@@ -396,6 +393,7 @@ def test_happy_path_returns_full_federation_response(
         "approval_queue",
         "approval_custody",
         "vault_tenant_scope",
+        "gsm_allowed_projects",
         "mcp",
     ]
     assert all({"name", "configured", "missing_env"} == set(entry) for entry in features)
@@ -446,7 +444,7 @@ def test_happy_path_returns_full_federation_response(
         # #4830: the probe's revisions ride along so an upgrade can be
         # confirmed from ``meho status``.
         "db": {"migrated": True, "revision": head, "head": head, "detail": f"revision={head}"},
-        "mcp_session_id_capture": "when_negotiated",
+        "mcp_session_id_capture": "enforced",
         "mcp_protocol_version": PROTOCOL_VERSION,
         "yolo_mode": "off",
         # #5036: the plain image carries no connector packages.
@@ -468,6 +466,7 @@ def test_happy_path_returns_full_federation_response(
         # #4830: this TestClient never ran the lifespan, so no readiness
         # probe is registered and the snapshot fails closed with no checks.
         "readiness": {"ready": False, "checks": []},
+        "unsafe_target_names_count": None,
     }
 
     # Vault was hit with the configured role / mount and the operator's
@@ -718,52 +717,12 @@ def test_vault_malformed_payload_returns_200_with_read_failed_detail(
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_session_id_capture_default_when_negotiated(
+def test_mcp_session_id_capture_is_always_enforced(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Default deploy → ``mcp_session_id_capture == "when_negotiated"`` (#2700).
-
-    Unset ``MCP_REQUIRE_SESSION_ID`` → the field reports
-    ``"when_negotiated"``, **not** ``"always"``: a ``Mcp-Session-Id``
-    header is captured only when the client negotiated a session via the
-    handshake, while a header-less call is accepted and its row's
-    ``agent_session_id`` lands as NULL (invisible to session-lineage
-    replay). #2700 reported the old ``"always"`` label as a false
-    guarantee; the honest label is asserted here.
-    """
-    monkeypatch.delenv("MCP_REQUIRE_SESSION_ID", raising=False)
-    get_settings.cache_clear()
-
-    key = _make_rsa_keypair("kid-capture-negotiated")
-    token = _mint_token(key, sub="op-capture-negotiated")
-    _install_fake_vault(monkeypatch, version=1)
-
-    with respx.mock as mock_router:
-        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.get(
-            "/api/v1/health",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-    assert response.status_code == 200
-    capture = response.json()["mcp_session_id_capture"]
-    assert capture == "when_negotiated"
-    assert capture != "always"
-
-
-def test_mcp_session_id_capture_enforced_when_env_set(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``MCP_REQUIRE_SESSION_ID=true`` → ``"enforced"``.
-
-    Capture still works the same way (any present header is bound);
-    the field flips to ``"enforced"`` to signal that a missing header
-    is additionally a JSON-RPC ``-32600`` reject at the transport
-    boundary, which compliance deploys mandate.
-    """
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
+    """``mcp_session_id_capture`` is always ``"enforced"``, even with the old env var (#7380)."""
+    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "false")
     get_settings.cache_clear()
 
     key = _make_rsa_keypair("kid-capture-enforced")
@@ -946,17 +905,11 @@ def test_sensor_runner_facet_exposes_claim_staleness(
     assert facet["seconds_since_last_claim"] >= 300.0
 
 
-def test_sensor_runner_facet_absent_when_runner_disabled(
+def test_sensor_runner_facet_always_present_even_with_removed_env_var(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``SENSOR_RUNNER_ENABLED=false`` → ``sensor_runner: null``, never stalled.
-
-    Acceptance criterion (#2763): a deliberately disabled runner must not
-    read as stalled. The ancient stamp injected here would read as a
-    deep stall on an enabled runner; with the runner disabled the facet
-    is absent entirely.
-    """
+    """``SENSOR_RUNNER_ENABLED=false`` is ignored; ``sensor_runner`` is always populated."""
     from datetime import UTC, datetime, timedelta
 
     import meho_backplane.checks.watchdog as watchdog
@@ -980,4 +933,6 @@ def test_sensor_runner_facet_absent_when_runner_disabled(
         )
 
     assert response.status_code == 200
-    assert response.json()["sensor_runner"] is None
+    facet = response.json()["sensor_runner"]
+    assert facet is not None
+    assert facet["stalled"] is True

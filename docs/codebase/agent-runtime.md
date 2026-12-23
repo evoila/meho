@@ -238,11 +238,9 @@ JSON-shaped (so it can grow without a migration):
   - The list does not limit Memory, knowledge or the broadcast
     (`search_memory`, `search_knowledge`, `read_context_resource`,
     `broadcast_recent`, `broadcast_watch`). These are shared on purpose.
-  - With `AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST=true`
-    (`Settings.agent_topology_off_with_connector_list`, off by default),
-    `query_topology` is not registered for a spec with a list (disabled
+  - `query_topology` is not registered for a spec with a list (disabled
     reason `outside_connector_list`): the topology links objects of every
-    connector. With the setting off, the spec gets it when it names it.
+    connector. A call under a bound list is refused too.
   This keeps the "connector-ops ∩ identity permissions" intersection honest
   without putting vendor identifiers in tool names (postulate 5). Per-op RBAC
   + tenant scoping + audit + sanitization still fire unchanged inside
@@ -550,7 +548,7 @@ hosted tool also needs its role floor, and the docs tools need the tenant's
 | `meho_broadcast_announce` | yes | Default, named `broadcast_announce`. |
 | `meho_broadcast_recent` | yes | Default, named `broadcast_recent`. |
 | `meho_broadcast_watch` | yes | Default, named `broadcast_watch`. |
-| `query_topology` | yes | Opt-in. Not for a spec with a `connectors` list when `AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST` is on. |
+| `query_topology` | yes | Opt-in. Not for a spec with a `connectors` list. |
 | `search_memory` | yes | Opt-in. |
 | `search_knowledge` | yes | Opt-in. |
 | `add_to_memory` | yes | Opt-in. Writes with the agent's limits: only a `tenant_admin` writes `tenant` scope, and a direct run narrows a `tenant_admin` caller to `operator`. |
@@ -594,43 +592,26 @@ How the five added tools are wired (`agent/toolset_discovery.py`):
 
 ### Operation tools from the MCP tools (#4754)
 
-The three operation tools (`list_operation_groups`, `search_operations`,
-`call_operation`) have two forms. A setting picks one for every hosted run:
+`agent/toolset_operations.py` builds the three hosted operation tools
+(`list_operation_groups`, `search_operations`, `call_operation`) directly
+from the registered MCP tools. The input schema is the MCP wire schema,
+the text is the MCP text, and the role floor is the MCP floor. The
+handlers are the shared handlers, so the approval wait of `call_operation`
+stays the same.
 
-- **Off (the default):** the older hand-written copies in `agent/toolset.py`.
-  They have no exact-op mode (`op_id` on `search_operations`) and no
-  `preview_hash` or `idempotency_key` on `call_operation`.
-- **On (`AGENT_OPERATION_TOOLS_FROM_MCP=true`):** `agent/toolset_operations.py`
-  builds the three tools from the MCP tools. The input schema is the MCP wire
-  schema, the text is the MCP text, and the role floor is the MCP floor. The
-  handlers are the same shared handlers as before, so the approval wait of
-  `call_operation` does not change.
-
-The setting stays off until model tests show the new form helps. Tool names
-do not change, so a definition's `meta_tools` list works with both forms.
-
-Left out of the hosted `call_operation` when the setting is on
-(`LEFT_OUT_FIELDS` in `agent/toolset_operations.py`, with the reason next to
-it):
+Left out of the hosted `call_operation` (`LEFT_OUT_FIELDS` in
+`agent/toolset_operations.py`, with the reason next to it):
 
 | Field | Why a hosted run does not get it |
 |---|---|
 | `work_ref` | MEHO sets the run's change reference itself, from the trigger that started the run. The model must not replace it on the audit rows. The same rule holds for `work_ref` on `broadcast_announce`. |
 | `async`, `run_id`, `wait_seconds` | The hosted tool waits until each call ends, also while the call waits for an approval. A background call and its status check are not needed. |
 
-`list_operation_groups` and `search_operations` leave out nothing. Their
-`include_raw` input and its description line follow the `SEARCH_TYPED_FIRST`
-switch, as in `tools/list` (#4712). So the toolset builds the three tools
-for each run, not once at start. The hosted `call_operation` text is the MCP text without the part about `async`,
-plus one sentence that says each call waits until it ends.
-
-With the setting off, the hand-written `list_operation_groups` and
-`search_operations` follow the `SEARCH_TYPED_FIRST` switch too. While it is
-on, they get the `include_raw` input and the same description line
-(`with_include_raw_input` in `agent/toolset_operations.py`). The shared
-handlers then hide raw operations, and the note in the answer names
-`include_raw`, so the hosted run must be able to send it. While the switch
-is off, the catalog is the same as before.
+`list_operation_groups` and `search_operations` leave out nothing. Both
+always carry the `include_raw` input and its description line, as in
+`tools/list` (#4712). The hosted `call_operation` text is the MCP text
+without the part about `async`, plus one sentence that says each call
+waits until it ends.
 
 Two checks run before each handler:
 
@@ -640,24 +621,10 @@ Two checks run before each handler:
 - An unknown `op_id` in exact-op mode goes back to the model as a failed tool
   result with `reason: unknown_op` and the next step. The run goes on.
 
-With the setting off, the hand-written tools run the same schema check,
-against their own schema (`_with_argument_check` in `agent/toolset.py`).
-Each of these schemas has `additionalProperties: false`. So a field the
-schema does not name goes back to the model as a retry and never reaches
-the handler. For `call_operation` that covers `preview_hash`,
-`idempotency_key` and `work_ref`.
-
-Destructive operations: with the setting on, a hosted run can call a
-`destructive` operation the same way an MCP client can. It must first call
-`preview_operation` with the same arguments and pass the `preview_hash`.
-Then the call waits until a person approves it. With the setting off, the
-schema check above refuses a `preview_hash` on `call_operation`, so a
-hosted run cannot pass one. The dispatcher refuses a destructive call
-without a `preview_hash`, so with the setting off MEHO refuses every
-destructive call from a hosted run. Tests in
-`tests/test_agent_toolset_operations.py` check that, with the setting off,
-`preview_hash`, `idempotency_key` and `work_ref` do not reach the
-dispatcher.
+Destructive operations: a hosted run can call a `destructive` operation the
+same way an MCP client can. It must first call `preview_operation` with the
+same arguments and pass the `preview_hash`. Then the call waits until a
+person approves it.
 
 A test (`tests/test_agent_toolset_operations.py`) checks that each hosted
 schema is the MCP wire schema minus the fields above.
@@ -708,8 +675,8 @@ carry the child's run id (see [Lineage](#lineage--the-cascade-tree-is-reconstruc
   cannot use (`error_type` is `UnknownToolError`), 500 an error. Pydantic AI wraps
   a tool's `ModelRetry` in `ToolRetryError`; the hook reads the tool's own
   exception from `__cause__`.
-- **Event class.** `legacy_request` while `AUDIT_WRAPPER_ROWS_RETIRED` is
-  off. With it on, a refusal is `policy_decision` and any other call is
+- **Event class.** `legacy_request` while request counting
+  (`REQUEST_USAGE_RETENTION_DAYS`) is off. With it on, a refusal is `policy_decision` and any other call is
   `operation_execution`. An agent run has no request usage event, so its
   routine calls keep their audit row after the cutover.
 - **Fail-closed.** The row commits before the result goes back to the
@@ -738,7 +705,7 @@ persisted definition (T2 `AgentDefinitionService`), and the durable run row
   durable `agent_run` row (`create_run` → `start_run`, committed before the
   loop starts so the run is pollable immediately), and launches the loop as
   a background `asyncio.Task` anchored in the invoker's **run store**. Sync
-  awaits the run up to `agent_sync_timeout_seconds`; on timeout the loop
+  awaits the run up to `limits.SYNC_TIMEOUT_SECONDS` (30 s); on timeout the loop
   keeps running and the call returns the still-running handle with
   `converted_to_async=True`. Async returns the handle immediately.
 - **`poll(operator, run_id) -> AgentRunStatusView`** — reads the durable
@@ -749,8 +716,13 @@ persisted definition (T2 `AgentDefinitionService`), and the durable run row
   it: a direct run (and each child run under it) acts for the person who
   started it, so only that person reads them; other people in the tenant
   see the state and token usage. A scheduled or event run (and each child
-  run under it) acts as the agent's own login, so the whole tenant reads
-  it. For a child run, `poll` follows `parent_run_id` up to the first run
+  run under it) acts as the agent's own login. The people in the tenant
+  and that login itself read it. Another agent or service login, and
+  every hosted agent run that acts for a person (even one of the same
+  agent: its agent ID is not the same kind of ID as the login ID), see
+  only the state and token usage: the run can hold rights the reader
+  lacks. A run of another tenant is never visible. For a child run,
+  `poll` follows `parent_run_id` up to the first run
   to find which case applies. The REST poll, the MCP
   `meho_agents_run_status` tool and the console run page all use `poll`.
 - **`stream_events(operator, name, inputs)`** — drives the seam's
@@ -777,12 +749,23 @@ starts it, through `run_scheduled`). The two use identity like this:
 | Grants that limit each call | the person's **and** the agent's (stricter wins) | the agent's |
 | Role and flags of each tool call | the person's role, but at most `operator`; no `approver`, self-approval or `platform_admin` flag | the agent's (`operator`) |
 
-An agent login can also start a direct run, but only of its own definition:
-the one whose `identity_ref` is the agent's client id (the `azp` claim of its
-token). The check sits in the invoker's definition loader, so the run route,
-the event stream and the scheduled path all refuse the same case. REST
-answers 403 `agent_not_owned`, MCP a permission refusal with the same
-message. A person may start any definition of the tenant.
+A machine login (an agent, or a service account such as an agent client
+whose token has no `principal_kind` claim) can also start a direct run, but
+only of its own definition: the one whose `identity_ref` is the login's
+client id (the `azp` claim of its token). The check sits in the invoker's
+definition loader, so the run route, the event stream and the scheduled path
+all refuse the same case. REST answers 403 `agent_not_owned`, MCP a
+permission refusal with the same message. A person may start any definition
+of the tenant. `invoke_agent` uses the same owner rule for a child.
+
+Revoking an agent principal is its kill switch for hosted runs too. The
+definition loader refuses a definition whose agent login (`identity_ref`) is
+revoked in the tenant, also when a person starts the run, before a run row
+exists (`AgentRevokedError`, a kind of `AgentDisabledError`: REST 409
+`agent_disabled`, MCP the same message; the console shows that the agent
+login is revoked). `invoke_agent` does not resolve such a definition as a
+child. Each operation call checks the same switch at dispatch, for an agent
+token and for a service-account token of that client alike.
 
 A direct run works "on behalf of" the person: the person stays the subject
 and the agent is the actor (RFC 8693 `sub` + `act`). `run` and
@@ -802,6 +785,16 @@ agent never approves. A tenant-admin-only operation (for example
 started it. The run row, the budget check and `poll` / `cancel` still use the
 person's own `Operator`. A child run (`invoke_agent`) inherits the narrowed
 identity of its parent.
+
+The narrowed copy keeps the person's token, and Vault reads the role from
+the token, not from MEHO. So when the token gives Admin rights anywhere
+(`tenant_admin` in the current tenant or in any other tenant of the token,
+or a platform admin), `delegated_operator` sets `agent_role_capped`, and
+`auth/vault.py::vault_client_for_operator` refuses the Vault login before
+any network call. A direct run that such a person starts therefore
+cannot read secrets from Vault (each connector's credential read fails with
+`VaultRoleDeniedError`). A run that a person with no Admin rights in any
+tenant starts logs in to Vault as before.
 
 The narrowed copy also has no `role_from_platform_admin`, and the run starts
 without the role note of the person's request
@@ -859,6 +852,18 @@ The `final` event also carries the run's usage (`usage` and
 `request_usages`, with the requests of child runs), outside `data`. The
 invoker passes it to `_finalize_run`, so a streamed run gets its cost and
 is charged to the person's spend cap like a run that is not streamed.
+
+A stream that stops before its `final` or `error` event (the client went
+away, so the server cancelled or closed the stream) ends the run
+`cancelled`, never `succeeded`. The run's error says the stream closed
+before the run ended, the calls it made are charged, and its session record
+ends `unfinished` with the outcome `cancelled`. The invoker closes
+the seam's stream in its own task; the seam then ends the loop as a cancel
+and yields no further event. The REST events route does the same for the
+invoker's stream: Starlette stops reading a stream when the client goes away
+while an event is sent, but does not close it, so the route's response
+(`_ClosingStreamingResponse`) closes it in the request's task. The run is
+ended before the request returns, not later by the garbage collector.
 
 ### Fronts
 
@@ -984,46 +989,37 @@ Callers probe the refusal on the run outcome object
 
 ### Server-side sync timeout
 
-`agent_sync_timeout_seconds` (settings; default 30s, `AGENT_SYNC_TIMEOUT_SECONDS`)
+`SYNC_TIMEOUT_SECONDS` (30 s, fixed in `agent/limits.py`)
 bounds how long a sync run holds the HTTP connection. `run` awaits
 `asyncio.wait_for(asyncio.shield(task), timeout)` — the shield means the
 timeout abandons the *wait*, not the run, so a long run degrades to a
 pollable async run rather than being cancelled.
 
-### Output limit per answer (`AGENT_MAX_OUTPUT_TOKENS`)
+### Output limit per answer
 
 Each model request carries `max_tokens`: the most output tokens the
-model may write back in one answer. The setting
-`agent_max_output_tokens` (env `AGENT_MAX_OUTPUT_TOKENS`, Helm
-`agent.maxOutputTokens`) sets it.
+model may write back in one answer. The value is `MAX_OUTPUT_TOKENS`
+(4096, fixed in `agent/limits.py`).
 
-- Default 4096. This is the value MEHO has always sent, so an install
-  that does not set it sees no change.
-- Allowed range 1 to 128000. A value outside the range stops the
-  backplane at start with an error that names
-  `agent_max_output_tokens`. The chart schema checks the same range at
-  `helm template` time.
-- Both Anthropic builders read it: `anthropic_backend_builder`
+- Both Anthropic builders send it: `anthropic_backend_builder`
   (`agent/models.py`, used through the tier resolver) and
-  `default_model_factory` (`agent/run.py`). They send it as
+  `default_model_factory` (`agent/run.py`), as
   `AnthropicModelSettings(max_tokens=...)`.
 - The Bedrock and OpenAI-compatible backends do **not** use it. They
-  send no output limit, so the model's own default applies, as before.
-  Applying the setting there would change their requests on upgrade,
-  and this setting must not change anything by default.
+  send no output limit, so the model's own default applies.
 
 Why the builders always send a value: since pydantic-ai 2.52, an unset
 `max_tokens` means the model's maximum (128,000 for
 `claude-sonnet-5-5`), and pydantic-ai then sends the request as a
 stream.
 
-What a higher value costs:
+What a higher value would cost:
 
 - **Money.** A longer answer uses more output tokens, and output
   tokens are the most expensive part of a request.
 - **Time.** One answer can take much longer. A sync run still converts
-  to async at `AGENT_SYNC_TIMEOUT_SECONDS`, but the loop holds the
-  model call for the whole answer.
+  to async after 30 seconds, but the loop holds the model call for the
+  whole answer.
 - **Streaming.** The `anthropic` SDK refuses a non-streamed request it
   expects to take more than 10 minutes. With the SDK's default timeout
   that is any `max_tokens` above about 21,333. pydantic-ai then sends
@@ -1077,7 +1073,7 @@ whichever it hits first:
 - **Depth** — the *height* of the invocation tree. A per-task contextvar
   (`agent_invoke_depth_var`) tracks how many `invoke_agent` frames the current
   asyncio task is nested inside. The tool pre-increments + checks it against
-  `Settings.agent_invoke_max_depth` (default 4, env `AGENT_INVOKE_MAX_DEPTH`)
+  `INVOKE_MAX_DEPTH` (4, fixed in `agent/limits.py`)
   *before* the child run starts, so an over-depth invocation never spends. This
   mirrors the composite-recursion cap exactly (`composite_depth_var` +
   `Settings.composite_max_depth`).
@@ -1086,7 +1082,16 @@ whichever it hits first:
   the parent's `RunUsage` accumulator is shared with the child. The shared
   `UsageLimits(request_limit=...)` is enforced against the running total, so a
   deep-but-narrow cascade and a shallow-but-wide one both trip the same budget.
-  The framework raises `UsageLimitExceeded`, surfaced as `AgentRunError`.
+  The child's own limit is capped at its parent's, so a child with a larger
+  `turn_budget` cannot spend past the parent's. The framework raises
+  `UsageLimitExceeded`, surfaced as `AgentRunError`. The child's tokens are in
+  the parent's total, so the parent run pays for them.
+
+A child loop runs in its own task, and its lease heartbeat cancels that task
+when the lease is lost (a person cancelled the child run, or the reaper took
+it). The child makes no more model or tool calls, its row keeps the
+`cancelled` (or reaped) state, and the parent model gets a `ModelRetry` that
+says the child was cancelled.
 
 An over-depth invocation (and an unresolvable agent name, and a failed child
 run) surfaces to the model as a `ModelRetry` — a structured, agent-reasonable
@@ -1188,10 +1193,9 @@ agent sees is the dispatcher's own envelope: success, error, or an
 uncertain outcome. If the agent run is cancelled while it waits, the
 cancel propagates and nothing retries later.
 
-The wait cap is `Settings.agent_approval_wait_timeout_seconds` (default
-1800s = 30 min, env `AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS`). It bounds how
-long an agent loop ties up its turn budget on a forgotten review; pick a
-value long enough for human review across timezone-distant teams.
+The wait cap is `APPROVAL_WAIT_TIMEOUT_SECONDS` (1800 s = 30 min, fixed in
+`agent/limits.py`). It bounds how long an agent loop ties up its turn budget
+on a forgotten review.
 
 ### Operator / agent split
 
@@ -1309,7 +1313,19 @@ event-triggered runs, agents started by an agent, and the investigator.
 | `bedrock` | AWS Bedrock | `BEDROCK_DEFAULT_MODEL` |
 | `vcf-paif` | VCF Private AI Foundation | `VCF_PAIF_MODEL` |
 
-An unknown value stops the start. How a run gets its model:
+An unknown value stops the start.
+
+**Other features that follow the setting.** The two model steps of
+`ask_docs` (question expansion and answer writing) use the same setting,
+through `build_docs_answer_llm_client()` (`docs_search/answer_model.py`):
+
+| Feature | Follows `AGENT_MODEL_BACKEND` |
+|---|---|
+| Agent runs (all kinds above) | Yes |
+| `ask_docs` question expansion and answer writing | `anthropic` and `openai` only. `openai` needs `OPENAI_BASE_URL` and `OPENAI_API_KEY`, or `ask_docs` answers `model_unavailable` (`expand_failed` on the first step) with a sentence that names the setting. `bedrock` and `vcf-paif` stop `ask_docs` the same way; nothing falls back to Anthropic. |
+| Group summaries at connector ingest | No. They keep the Anthropic client (`build_anthropic_ingest_llm_client`). |
+
+How a run gets its model:
 
 1. **Risk level to tier.** A stored agent has a model tier: `fast`,
    `standard` or `deep`. `AgentInvoker._to_agent_definition` maps it
@@ -1750,10 +1766,10 @@ the architecture grounding it links back to.
   `test_agent_model_resolver.py` each send one real request through the
   `anthropic` SDK with only the HTTP transport replaced
   (`tests/_anthropic_request_capture.py`). They check that both
-  Anthropic builders send `max_tokens == 4096` by default, not
-  streamed, and that `AGENT_MAX_OUTPUT_TOKENS=8192` reaches the
-  request. `test_settings.py` checks the default, an override, and that
-  a value outside [1, 128000] stops the start.
+  Anthropic builders send `max_tokens == 4096`, not streamed, also with
+  an old `AGENT_MAX_OUTPUT_TOKENS` set.
+- Fixed limits — `test_timeouts_and_agent_limits_fixed.py`: an old
+  variable changes none of the values in `agent/limits.py`.
 - `backend/tests/test_agent_model_backend_setting.py` (#5850) — the live
   invoker with `AGENT_MODEL_BACKEND`: direct, scheduled and streamed
   runs finish on a fake OpenAI-compatible server that answers "model not

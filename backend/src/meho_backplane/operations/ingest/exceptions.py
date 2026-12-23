@@ -128,9 +128,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import UUID
 
+from meho_backplane.operations._cli_hint import format_meho_command
 from meho_backplane.operations.ingest.spec_address import existing_stored_form
+
+if TYPE_CHECKING:
+    from meho_backplane.operations.ingest.pipeline import IngestionPipelineResult
 
 __all__ = [
     "AmbiguousConnectorScopeError",
@@ -520,6 +525,7 @@ class LlmOutputInvalid(Exception):  # noqa: N818 -- Task #404 API contract pins 
     """
 
     _MESSAGE_PREVIEW_LIMIT = 8 * 1024
+    committed_result: IngestionPipelineResult | None = None
 
     def __init__(
         self,
@@ -815,12 +821,22 @@ class LegacyTenantConnectorCopyError(Exception):
         self.legacy_product = legacy_product
         self.product = product
         self.tenant_id = tenant_id
+        own_line, cmd = format_meho_command(
+            "connector delete",
+            value_label="connector id",
+            value=connector_id,
+        )
+        if cmd is not None:
+            delete_part = f"Review it with prefer=legacy, or delete it with {cmd} and retry. "
+        else:
+            delete_part = (
+                f"Review it with prefer=legacy, or delete it in the console and retry.{own_line}"
+            )
         self.message = (
             f"connector {connector_id!r} has an old copy in your tenant stored under "
             f"the former product name {legacy_product!r}. Calls use the product name "
             f"{product!r}, so this old copy is never used and cannot be enabled. "
-            f"Review it with prefer=legacy, or delete it with "
-            f"`meho connector delete {connector_id}` and retry. "
+            f"{delete_part}"
             f"See docs/codebase/spec-ingestion.md."
         )
         self.detail: dict[str, object] = {

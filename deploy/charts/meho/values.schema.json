@@ -368,14 +368,10 @@
       "required": [
         "keycloakIssuerUrl",
         "keycloakAudience",
-        "keycloakJwksCacheTtlSeconds",
-        "keycloakJwtLeewaySeconds",
         "vaultOidcRole",
         "vaultOidcMountPath",
-        "vaultTimeoutSeconds",
         "credentialBackend",
         "databasePoolSize",
-        "databasePoolTimeout",
         "retrievalEmbeddingModel",
         "retrievalModelCacheDir",
         "kbIngestRoot",
@@ -384,11 +380,11 @@
       "properties": {
         "keycloakIssuerUrl": {
           "type": "string",
-          "description": "Keycloak issuer URL. Required (non-empty) unless `coreKeycloak.enabled` is true; then the chart derives it and this key must stay empty (allOf below)."
+          "description": "Keycloak issuer URL. Optional: when empty the chart uses `keycloak.issuer`; when set it wins over `keycloak.issuer`. A bring-your-own Keycloak needs one of the two. With `coreKeycloak.enabled` the chart derives the issuer and this key must stay empty (allOf below)."
         },
         "keycloakAudience": {
           "type": "string",
-          "description": "Token audience. Required (non-empty) unless `coreKeycloak.enabled` is true; then the chart uses `meho-backplane`, the audience of the built-in realm."
+          "description": "Token audience. Optional: when empty the chart uses `keycloak.audience` (default `meho-backplane`); when set it wins over `keycloak.audience`. With `coreKeycloak.enabled` the chart uses `meho-backplane`, the audience of the built-in realm."
         },
         "keycloakCliClientId": {
           "type": "string",
@@ -398,15 +394,12 @@
           "type": "string",
           "description": "Public OAuth client_id of the fresh browser sign-in of `meho approvals approve` (#5515). Rendered into `KEYCLOAK_CLI_APPROVE_CLIENT_ID` and surfaced via `GET /api/v1/auth-config` as `cli_approve_client_id`. Only a token made for this client can approve on the command line or REST. Default `\"meho-cli-approve\"`. Empty: no token can approve. Ignored when `coreKeycloak.enabled` is true."
         },
-        "keycloakJwksCacheTtlSeconds": { "type": "string", "pattern": "^[0-9]+$" },
-        "keycloakJwtLeewaySeconds": { "type": "string", "pattern": "^[0-9]+$" },
         "vaultAddr": {
           "type": "string",
           "description": "Vault address rendered as `VAULT_ADDR`. Required (non-empty, `uri`) when `config.credentialBackend: vault` — enforced by the root-level `allOf` — so a `gsm` install may leave it blank (the field still renders, harmlessly empty, until the backplane makes VAULT_ADDR optional in #2232)."
         },
         "vaultOidcRole": { "type": "string", "minLength": 1 },
         "vaultOidcMountPath": { "type": "string", "minLength": 1 },
-        "vaultTimeoutSeconds": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
         "credentialBackend": {
           "type": "string",
           "enum": ["vault", "gsm"],
@@ -414,14 +407,14 @@
         },
         "gsmProject": {
           "type": "string",
-          "description": "GCP project id the GSM credential backend + health federation proof read secrets under (Initiative #2227), rendered as `GSM_PROJECT`. Empty is correct for every Vault install (the field is harmless and unused). Required-in-practice for a `gsm` install; the operator-facing top-level `gsm.project` carries the schema-required declaration, this is the value the backplane actually reads at runtime (typically identical)."
+          "pattern": "^[^,\\s]*$",
+          "description": "GCP project id the GSM credential backend + health federation proof read secrets under (Initiative #2227), rendered as `GSM_PROJECT`. Empty is correct for every Vault install (the field is harmless and unused). Optional: with `gsm.enabled` an empty value renders `gsm.project`, and a set value wins over `gsm.project`."
         },
         "gsmImpersonateSa": {
           "type": "string",
           "description": "Optional service account email the GSM backend impersonates when reading Secret Manager (Initiative #2227), rendered as `GSM_IMPERSONATE_SA`. Empty (default) reads directly under the pod's GKE Workload Identity ADC; a non-empty value wraps that ADC source in impersonated credentials (the GcloudConnector chain). No service-account JSON key is ever used. Harmless empty on a Vault install."
         },
         "databasePoolSize": { "type": "string", "pattern": "^[0-9]+$" },
-        "databasePoolTimeout": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
         "retrievalEmbeddingModel": {
           "type": "string",
           "minLength": 1,
@@ -442,12 +435,7 @@
         "backplaneUrl": {
           "type": "string",
           "pattern": "^(|https?://.+)$",
-          "description": "MCP audience binding (G0.8-T4 #633). Public base URL of the backplane, no trailing slash. Leave blank for the common ingress-fronted deploy: the chart derives `https://<ingress.host>` (scheme follows `ingress.tls.enabled`). Set explicitly when the public URL differs from the Ingress host. Must be empty or an `http(s)://` URL."
-        },
-        "mcpResourceUri": {
-          "type": "string",
-          "pattern": "^(|https?://.+)$",
-          "description": "MCP audience binding (G0.8-T4 #633). Canonical MCP resource URI, no trailing slash. Leave blank to derive `${BACKPLANE_URL}/mcp` (the documented default). Set explicitly only for a non-default MCP mount point. Must match the Keycloak oidc-audience-mapper value — see `docs/cross-repo/mcp-client-setup.md` Step 1. Must be empty or an `http(s)://` URL."
+          "description": "Public base URL of the backplane, no trailing slash. The MCP audience is always this URL + `/mcp`; the Keycloak oidc-audience-mapper must carry it (see `docs/cross-repo/mcp-client-setup.md` Step 1). Leave blank for the common ingress-fronted deploy: the chart derives `https://<ingress.host>` (scheme follows `ingress.tls.enabled`). Set explicitly when the public URL differs from the Ingress host. Must be empty or an `http(s)://` URL."
         },
         "forwardedAllowIps": {
           "type": "string",
@@ -566,11 +554,6 @@
           "type": "string",
           "description": "Extra MCP tool profiles as one JSON object, each with a base tool list and a connector list. Rendered into `MCP_CONNECTOR_PROFILES`. Empty means none; a bad value stops the start. Read only when `mcpProfileConnectorLists` is `\"true\"`. See `docs/codebase/mcp.md`."
         },
-        "mcpClientPerToolKind": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "Claude Code and Claude Desktop sign in with their own login client (`meho-mcp-code`, `meho-mcp-desktop`). MEHO lists a client only when it finds it in Keycloak, through the admin client. Rendered into `MCP_CLIENT_PER_TOOL_KIND`. Default `\"false\"`: both tools keep the shared `meho-mcp` client. See `docs-site/install/keycloak-realm.md`."
-        },
         "sessionStore": {
           "type": "object",
           "additionalProperties": false,
@@ -598,21 +581,6 @@
               "pattern": "^(|[1-9][0-9]*)$",
               "description": "Days a tenant's sessions are kept when the tenant set no period; a whole number of at least 1. Rendered into `SESSION_STORE_RETENTION_DAYS_DEFAULT`. Empty: 90."
             },
-            "maxUploadBytes": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Largest compressed archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UPLOAD_BYTES`. Empty: 25 MiB."
-            },
-            "maxUnpackedBytes": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Largest unpacked archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UNPACKED_BYTES`. Empty: 256 MiB."
-            },
-            "maxFiles": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Most entries (files and folders) in one archive; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_FILES`. Empty: 2000."
-            },
             "cleanupEnabled": {
               "type": "string",
               "enum": ["", "true", "false"],
@@ -634,12 +602,6 @@
           "type": "string",
           "enum": ["true", "false"],
           "description": "Start the weekly knowledge upkeep job: it merges duplicate entries, retires expired ones and writes one report per tenant. Rendered into `KNOWLEDGE_UPKEEP_ENABLED`. Default `\"false\"`: the job changes which entries knowledge search returns, so an operator turns it on. See `docs/codebase/kb.md`."
-        },
-        "knowledgeUpkeepIntervalSeconds": {
-          "type": "integer",
-          "minimum": 60,
-          "maximum": 604800,
-          "description": "How often the knowledge upkeep job runs, in seconds. Rendered into `KNOWLEDGE_UPKEEP_INTERVAL_SECONDS`. Range [60, 604800]; default 604800 (one week), the same range the backplane accepts."
         }
       }
     },
@@ -736,7 +698,14 @@
         },
         "project": {
           "type": "string",
-          "description": "GCP project id hosting the MEHO target credentials and the `meho-test-federation` health-probe secret. Required (non-empty) when `config.credentialBackend: gsm`. Typically identical to `config.gsmProject` (the value the backplane reads at runtime)."
+          "pattern": "^[^,\\s]*$",
+          "description": "GCP project id hosting the MEHO target credentials and the `meho-test-federation` health-probe secret. Required (non-empty) when `config.credentialBackend: gsm`. Rendered as `GSM_PROJECT` unless `config.gsmProject` is set (that key wins), and the default of `allowedProjects`."
+        },
+        "allowedProjects": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "pattern": "^[^,\\s]+$" },
+          "uniqueItems": true,
+          "description": "Google Cloud projects whose `gsm:` secrets MEHO may read (a target's own login and a ref named in an operation parameter), rendered comma-separated as `GSM_PARAM_ALLOWED_PROJECTS`. Empty (the default) with `gsm.enabled` renders the project MEHO reads (`config.gsmProject`, else `gsm.project`). Empty without `gsm.enabled` renders nothing, so no project is allowed. A `GSM_PARAM_ALLOWED_PROJECTS` entry in `extraEnv` still wins."
         },
         "workloadIdentityFederation": {
           "type": "object",
@@ -803,9 +772,13 @@
       "properties": {
         "issuer": {
           "type": "string",
-          "description": "Keycloak issuer URL. Required (a non-empty URI) unless `coreKeycloak.enabled` is true; then it must stay empty (allOf below)."
+          "description": "Keycloak issuer URL of a bring-your-own Keycloak, rendered as `KEYCLOAK_ISSUER_URL` unless `config.keycloakIssuerUrl` is set (that key wins). One of the two is required (a non-empty URI here) unless `coreKeycloak.enabled` is true; then both must stay empty (allOf below)."
         },
-        "audience": { "type": "string", "minLength": 1 },
+        "audience": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Token audience of a bring-your-own Keycloak, rendered as `KEYCLOAK_AUDIENCE` unless `config.keycloakAudience` is set (that key wins)."
+        },
         "clientSecretSyncFromVault": { "type": "string", "minLength": 1 }
       }
     },
@@ -824,12 +797,6 @@
           "type": "string",
           "minLength": 1,
           "description": "Key within `secretName` whose value is the API key. Defaults to `api_key`, matching the ESO target."
-        },
-        "maxOutputTokens": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 128000,
-          "description": "Most output tokens the agent asks the model for in one answer. Rendered as `AGENT_MAX_OUTPUT_TOKENS`. Used by the Anthropic backend only. Range [1, 128000], the same bounds the backplane checks at start. Default 4096."
         },
         "modelBackend": {
           "type": "string",
@@ -2051,7 +2018,7 @@
       }
     },
     {
-      "description": "A bring-your-own Keycloak (`coreKeycloak.enabled` not true) needs its issuer and audience, and with the NetworkPolicy on its egress CIDR. With the built-in Keycloak the chart derives the issuer and audience (#4591), the render fails if an issuer is set by hand, and the NetworkPolicy reaches the Keycloak pod by podSelector.",
+      "description": "A bring-your-own Keycloak (`coreKeycloak.enabled` not true) needs its issuer and audience, each set once in `keycloak.*` or in the `config.keycloak*` key (which wins when both are set), and with the NetworkPolicy on its egress CIDR. With the built-in Keycloak the chart derives the issuer and audience (#4591), the render fails if an issuer is set by hand, and the NetworkPolicy reaches the Keycloak pod by podSelector.",
       "if": {
         "properties": {
           "coreKeycloak": {
@@ -2062,18 +2029,27 @@
         "required": ["coreKeycloak"]
       },
       "else": {
+        "anyOf": [
+          {
+            "required": ["config"],
+            "properties": {
+              "config": {
+                "required": ["keycloakIssuerUrl"],
+                "properties": { "keycloakIssuerUrl": { "type": "string", "minLength": 1, "format": "uri" } }
+              }
+            }
+          },
+          {
+            "required": ["keycloak"],
+            "properties": {
+              "keycloak": {
+                "required": ["issuer"],
+                "properties": { "issuer": { "minLength": 1, "format": "uri" } }
+              }
+            }
+          }
+        ],
         "properties": {
-          "keycloak": {
-            "properties": {
-              "issuer": { "minLength": 1, "format": "uri" }
-            }
-          },
-          "config": {
-            "properties": {
-              "keycloakIssuerUrl": { "minLength": 1 },
-              "keycloakAudience": { "minLength": 1 }
-            }
-          },
           "networkPolicy": {
             "if": {
               "properties": { "enabled": { "const": true } },
@@ -2092,6 +2068,42 @@
           }
         },
         "allOf": [
+          {
+            "if": {
+              "required": ["config"],
+              "properties": {
+                "config": {
+                  "required": ["keycloakIssuerUrl"],
+                  "properties": { "keycloakIssuerUrl": { "type": "string", "minLength": 1 } }
+                }
+              }
+            },
+            "then": {
+              "properties": { "config": { "properties": { "keycloakIssuerUrl": { "format": "uri" } } } }
+            }
+          },
+          {
+            "anyOf": [
+              {
+                "required": ["config"],
+                "properties": {
+                  "config": {
+                    "required": ["keycloakAudience"],
+                    "properties": { "keycloakAudience": { "type": "string", "minLength": 1 } }
+                  }
+                }
+              },
+              {
+                "required": ["keycloak"],
+                "properties": {
+                  "keycloak": {
+                    "required": ["audience"],
+                    "properties": { "audience": { "type": "string", "minLength": 1 } }
+                  }
+                }
+              }
+            ]
+          },
             {
               "if": {
                 "properties": {

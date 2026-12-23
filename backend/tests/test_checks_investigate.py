@@ -92,12 +92,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin the env :class:`Settings` requires so ``get_settings()`` constructs."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://kc.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho")
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
@@ -806,17 +803,6 @@ async def test_trigger_in_another_tenant_does_not_stop_the_old_path(
         await session.commit()
     await _seed_definition(tenant_id=other)
     await _seed_event_trigger("checks-investigator", tenant_id=other)
-
-    stub, _ = await _fire_one_group(monkeypatch)
-
-    assert len(stub.calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_switch_off_ignores_the_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch off the old path runs as today, even with a trigger."""
-    await _seed_definition()
-    await _seed_event_trigger("checks-investigator")
 
     stub, _ = await _fire_one_group(monkeypatch)
 

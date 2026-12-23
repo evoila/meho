@@ -38,8 +38,8 @@ reads the same rows.
 
 | Type | Where | Role |
 |---|---|---|
-| `IdentityBudget` (ORM) | `db/models.py` | The durable bucket row |
-| `BudgetWindowKind` | `db/models.py` | Closed enum (`daily` / `weekly` / `monthly`) backed by a DB-level CHECK |
+| `IdentityBudget` (ORM) | `db/models/principals.py` | The durable bucket row |
+| `BudgetWindowKind` | `db/models/principals.py` | Closed enum (`daily` / `weekly` / `monthly`) backed by a DB-level CHECK |
 | `PerMillionPricing` | `operations/identity_budget.py` | Per-1M-token published rates for one model |
 | `MODEL_PRICING` | `operations/identity_budget.py` | The pinned `provider:model -> PerMillionPricing` map |
 | `TokenUsage` | `operations/identity_budget.py` | Framework-free token-stream record (uncached input / output / cache-read / cache-write) |
@@ -199,9 +199,11 @@ runs itself.
   `operations/tenant_model_prices.py`.
 - **How to set them.** `GET` and `PATCH /api/v1/tenants/model-prices`, or
   `meho tenants model-prices list|set|remove`. Only a `tenant_admin` of the
-  tenant may call them; an agent token is never `tenant_admin`. A change is
-  named in the request's audit row (`agent_model_price_*`). Prices are 0 to
-  100,000 with at most six decimals; a tenant can price at most 200 models.
+  tenant may call them; an agent token is never `tenant_admin`. Only a person
+  may change a price: a service login gets 403 `human_principal_required`. A
+  change is named in the request's audit row (`agent_model_price_*`). Prices
+  are 0 to 100,000 with at most six decimals; a tenant can price at most 200
+  models.
 - **Which price a run uses.** `MODEL_PRICING` first: a model there always
   keeps MEHO's price, and `PATCH` refuses to price it. Else the tenant price
   for the full id (`openai:my-model`), then for the model name alone
@@ -308,9 +310,11 @@ pre-check) that produces a `BudgetDecision`:
 
 ### Knobs
 
+The ratio at which a window flips to "downgrade tier" is 0.8
+(`BUDGET_DEGRADE_THRESHOLD` in `agent/limits.py`). It has no setting.
+
 | Setting | Default | Role |
 |---|---|---|
-| `AGENT_BUDGET_DEGRADE_THRESHOLD` | `0.8` | Ratio at which a window flips to "downgrade tier" |
 | `AGENT_RUNS_DISABLED_GLOBAL` | `false` | Hard global kill switch (refuse every run) |
 | `AGENT_RUNS_DISABLED_TENANTS` | `""` | Comma-separated tenant UUIDs refused |
 
@@ -403,7 +407,7 @@ fires only at the hard refusal.
 
 - Migration: `backend/alembic/versions/0031_create_identity_budget.py`
 - ORM: `IdentityBudget` + `BudgetWindowKind` in
-  `backend/src/meho_backplane/db/models.py`
+  `backend/src/meho_backplane/db/models/principals.py`
 - Service: `backend/src/meho_backplane/operations/identity_budget.py`
 - Runtime wiring: `_finalize_run` + `_full_model_id` in
   `backend/src/meho_backplane/agent/invocation.py`

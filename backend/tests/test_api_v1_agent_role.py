@@ -57,6 +57,18 @@ _CONVENTION: dict[str, Any] = {
 
 #: One or more tenant-admin write routes per route family:
 #: (case id, method, path, JSON body or None).
+#: Sensor, dashboard, check assignment, runbook, convention, event-source and
+#: broadcast-override writes check for a person before the role, so an agent
+#: login gets ``human_principal_required`` there.
+_PERSON_FIRST_PREFIXES: tuple[str, ...] = (
+    "/api/v1/sensors",
+    "/api/v1/checks/",
+    "/api/v1/runbooks/",
+    "/api/v1/conventions",
+    "/api/v1/event-sources",
+    "/api/v1/broadcast/overrides",
+)
+
 _ADMIN_WRITES: list[tuple[str, str, str, dict[str, Any] | None]] = [
     (
         "operation-edit",
@@ -96,8 +108,6 @@ _ADMIN_WRITES: list[tuple[str, str, str, dict[str, Any] | None]] = [
     ("convention-edit", "PATCH", "/api/v1/conventions/demo", {"priority": 32767}),
     ("convention-delete", "DELETE", "/api/v1/conventions/demo", None),
     ("checks-assignment-put", "PUT", "/api/v1/checks/assignment/demo", {"items": []}),
-    ("addon-pairing-create", "POST", "/api/v1/addons/pairings", {}),
-    ("addon-pairing-delete", "DELETE", "/api/v1/addons/pairings/demo", None),
     ("broadcast-override-create", "POST", "/api/v1/broadcast/overrides", {}),
     ("broadcast-override-delete", "DELETE", f"/api/v1/broadcast/overrides/{uuid.uuid4()}", None),
     ("check-dashboard-create", "POST", "/api/v1/checks/dashboards", {}),
@@ -125,12 +135,23 @@ _ADMIN_WRITES: list[tuple[str, str, str, dict[str, Any] | None]] = [
     ("principal-unblock", "DELETE", "/api/v1/principals/blocked/demo", None),
 ]
 
+# Only a person may make these changes. That check runs before the role check,
+# so an agent login gets human_principal_required, not insufficient_role.
+_PERSON_ONLY_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/v1/runner-principals/demo/write-allowlist",
+        "/api/v1/agent-principals/demo/revoke",
+        "/api/v1/checks/assignment/demo",
+        "/api/v1/tenants/flight-recorder-policy",
+        "/api/v1/tenants/mail-recipient-policy",
+    }
+)
+
 
 @pytest.fixture(autouse=True)
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     yield
@@ -213,6 +234,9 @@ async def test_new_agent_is_registered_with_the_operator_role(
         return f"secret/data/agents/{identity_ref}/credentials"
 
     monkeypatch.setattr("meho_backplane.auth.agent_principals.write_agent_secret", _no_vault_write)
+    monkeypatch.setattr(
+        "meho_backplane.auth.agent_principals.scheduler_vault_configured", lambda: True
+    )
     with patch(
         "meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settings",
         MagicMock(return_value=keycloak),
@@ -247,7 +271,11 @@ async def test_agent_token_is_refused_on_tenant_admin_writes(
     response = await _send(ac, method, path, body, _admin_token(key, principal_kind="agent"))
 
     assert response.status_code == 403, response.text
-    assert response.json()["detail"] == "insufficient_role"
+    if path.startswith(_PERSON_FIRST_PREFIXES) or path in _PERSON_ONLY_PATHS:
+        # Only a person may do these writes; that check runs before the role check.
+        assert response.json()["detail"].startswith("human_principal_required")
+    else:
+        assert response.json()["detail"] == "insufficient_role"
 
 
 @pytest.mark.asyncio

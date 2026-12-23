@@ -181,7 +181,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP)
+    monkeypatch.setenv("BACKPLANE_URL", "https://testserver")
     monkeypatch.setattr(_LOGIN_REALMS, lambda: {_OWN})
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -302,6 +302,22 @@ async def _call(
         response = await ac.post("/api/v1/operations/call", json=body, headers=headers)
         assert response.status_code == 200, response.text
         return str(response.json()["status"])
+    init = await ac.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+        headers=headers,
+    )
+    assert init.status_code == 200, init.text
+    headers = {**headers, "Mcp-Session-Id": init.headers["mcp-session-id"]}
     response = await ac.post(
         "/mcp",
         json={
@@ -317,9 +333,13 @@ async def _call(
     return str(answer["result"]["structuredContent"]["status"])
 
 
-def _expected(policy: str, lowered: bool, protected: bool, caller: str) -> str:
+def _expected(op_id: str, policy: str, lowered: bool, protected: bool, caller: str) -> str:
     """``run`` or ``wait`` for one cell."""
     if protected or not lowered or policy == _DEFAULT:
+        return "wait"
+    if op_id == "keycloak.user.check_login":
+        # Its password_secret_ref names a secret MEHO reads, so every call
+        # waits (meho_backplane.operations.secret_ref).
         return "wait"
     # A person waits at ``dangerous``; an agent login gets the role limit of an agent.
     return "wait" if caller in ("person_console", "agent_login") else "run"
@@ -371,7 +391,7 @@ async def test_a_keycloak_write_in_a_protected_realm_waits_for_a_person(
             if call.request.method != "GET" and not call.request.url.path.endswith("/token")
         ]
     expected = {
-        f"{caller}/{door}": _expected(policy, lowered, protected, caller)
+        f"{caller}/{door}": _expected(op_id, policy, lowered, protected, caller)
         for caller, door in _CALLERS
     }
     assert got == expected
@@ -418,7 +438,8 @@ async def test_an_unreadable_policy_keeps_its_rule_for_a_write_in_a_protected_re
     assert request is not None and request.policy_rule is not None
     assert request.policy_rule["rule_id"] == "policy_not_readable_waits"
     assert "cannot be read" in request.policy_rule["text"]
-    assert "a Keycloak write in a protected realm" in request.policy_rule["text"]
+    assert "writes a sign-in realm that MEHO protects" in request.policy_rule["text"]
+    assert "or MEHO could not read the realm" in request.policy_rule["text"]
     writes = [
         call.request.url.path
         for call in route.calls
@@ -791,3 +812,84 @@ async def test_a_write_that_names_another_realm_asks_keycloak_nothing_before_a_p
     assert refusal == GRANT_COVER_REFUSAL
     assert refusal.endswith("a person approves it")
     assert route.calls.call_count == 0
+
+
+async def _store_unreadable_policy() -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(
+                tenant_id=TENANT,
+                document={"approvals": {"levels": {"dangerous": 42}}},
+                set_by_sub="fixture",
+            )
+        )
+
+
+async def _stored_rule_text(answer: dict[str, Any]) -> str:
+    async with get_sessionmaker()() as session:
+        request = await session.get(
+            ApprovalRequest, uuid.UUID(answer["extras"]["approval_request_id"])
+        )
+    assert request is not None and request.policy_rule is not None
+    assert request.policy_rule["rule_id"] == "policy_not_readable_waits"
+    return str(request.policy_rule["text"])
+
+
+@pytest.mark.asyncio
+async def test_the_caller_reads_both_reasons_when_an_unreadable_policy_and_the_realm_make_it_wait(
+    keycloak: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The platform-admin note of a protected realm also names the unreadable policy."""
+    del keycloak
+    from meho_backplane.auth import tenant_admins
+
+    monkeypatch.setattr(tenant_admins, "_kept", {})
+
+    async def _no_platform_admin(*_args: object) -> tenant_admins._Admins:
+        return tenant_admins._Admins(frozenset({"person-admin"}), frozenset())
+
+    monkeypatch.setattr(tenant_admins, "_read", _no_platform_admin)
+    await _seed_target("kc-both-reasons", _REALMS["master"][0], lowered=True)
+    await _store_unreadable_policy()
+    op_id = "keycloak.group.member.remove"
+    body = {
+        "connector_id": _CONNECTOR,
+        "op_id": op_id,
+        "target": "kc-both-reasons",
+        "params": dict(_WRITES[op_id]),
+    }
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host=_HOST).mock(side_effect=_keycloak)
+        answer = await call_operation(_person(web=True), body)
+
+    assert answer["status"] == "awaiting_approval", answer
+    note = answer["extras"]["approval_note"]
+    assert note.startswith(tenant_admins.LOGIN_REALM_APPROVER_BASE)
+    assert f"The call also waits because {await _stored_rule_text(answer)}." in note
+    assert "cannot be read, so every call waits" in answer["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_realm_lookup_that_times_out_is_not_called_a_protected_realm(
+    keycloak: None,
+) -> None:
+    """Ordinary realm, Keycloak does not answer, unreadable policy: the note covers both cases."""
+    del keycloak
+    await _seed_target("kc-timeout", _REALMS["normal_realm"][0], lowered=True)
+    await _store_unreadable_policy()
+    op_id = "keycloak.group.create"
+    body = {
+        "connector_id": _CONNECTOR,
+        "op_id": op_id,
+        "target": "kc-timeout",
+        "params": dict(_WRITES[op_id]),
+    }
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host=_HOST).mock(side_effect=httpx.ReadTimeout("no answer"))
+        answer = await call_operation(_person(web=True), body)
+
+    assert answer["status"] == "awaiting_approval", answer
+    text = await _stored_rule_text(answer)
+    assert "cannot be read" in text
+    assert "or MEHO could not read the realm" in text
+    assert "is also a Keycloak write in a protected realm" not in text

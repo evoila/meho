@@ -573,3 +573,71 @@ def test_web_push_without_core_needs_a_named_secret() -> None:
     )
     ref = env["WEB_PUSH_VAPID_PRIVATE_KEY"]["valueFrom"]["secretKeyRef"]
     assert (ref["name"], ref["key"]) == ("my-push", "vapid_private_key")
+
+
+def _meho_deployment(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    return next(
+        d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == f"{_RELEASE}-meho"
+    )
+
+
+def test_core_ca_is_mounted_and_console_ca_file_set_when_chart_makes_tls() -> None:
+    """Form 3 installs with chart-made TLS mount `<release>-core-ca` into backplane (#8181)."""
+    docs = _render(*_CORE_ON, *_MADE_TLS)
+    deployment = _meho_deployment(docs)
+    pod_spec = deployment["spec"]["template"]["spec"]
+    backplane = pod_spec["containers"][0]
+
+    env = {entry["name"]: entry for entry in backplane.get("env", [])}
+    assert env["CONSOLE_CA_FILE"]["value"] == "/var/run/meho/core-ca/ca.crt"
+
+    mounts = {m["name"]: m for m in backplane.get("volumeMounts", [])}
+    assert mounts["core-ca"] == {
+        "name": "core-ca",
+        "mountPath": "/var/run/meho/core-ca",
+        "readOnly": True,
+    }
+    assert "subPath" not in mounts["core-ca"]
+
+    volumes = {v["name"]: v for v in pod_spec.get("volumes", [])}
+    assert volumes["core-ca"] == {
+        "name": "core-ca",
+        "configMap": {"name": _CA_MAP, "optional": True},
+    }
+
+    # The migrate init container does not need CONSOLE_CA_FILE or core-ca.
+    for init_c in pod_spec.get("initContainers", []):
+        assert all(e["name"] != "CONSOLE_CA_FILE" for e in init_c.get("env", []))
+        assert all(m["name"] != "core-ca" for m in init_c.get("volumeMounts", []))
+
+
+def test_core_ca_is_skipped_when_extra_env_sets_console_ca_file() -> None:
+    """Operator or Form 2 `extraEnv` CONSOLE_CA_FILE wins without duplicate entries (#8181)."""
+    docs = _render(
+        *_CORE_ON,
+        *_MADE_TLS,
+        "--set",
+        "extraEnv[0].name=CONSOLE_CA_FILE",
+        "--set",
+        "extraEnv[0].value=/var/run/meho/console-trust/ca.crt",
+    )
+    deployment = _meho_deployment(docs)
+    pod_spec = deployment["spec"]["template"]["spec"]
+    backplane = pod_spec["containers"][0]
+
+    ca_envs = [e for e in backplane.get("env", []) if e["name"] == "CONSOLE_CA_FILE"]
+    assert ca_envs == [{"name": "CONSOLE_CA_FILE", "value": "/var/run/meho/console-trust/ca.crt"}]
+    assert all(m["name"] != "core-ca" for m in backplane.get("volumeMounts", []))
+    assert all(v["name"] != "core-ca" for v in pod_spec.get("volumes", []))
+
+
+def test_core_ca_is_not_mounted_when_chart_does_not_make_tls() -> None:
+    """Bring-your-own TLS or no built-in core does not mount core-ca (#8181)."""
+    for extra in (_CORE_ON, ()):
+        docs = _render(*extra)
+        deployment = _meho_deployment(docs)
+        pod_spec = deployment["spec"]["template"]["spec"]
+        backplane = pod_spec["containers"][0]
+        assert all(e["name"] != "CONSOLE_CA_FILE" for e in backplane.get("env", []))
+        assert all(m["name"] != "core-ca" for m in backplane.get("volumeMounts", []))
+        assert all(v["name"] != "core-ca" for v in pod_spec.get("volumes", []))

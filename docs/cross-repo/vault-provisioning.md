@@ -407,8 +407,15 @@ vault token create -policy=meho-scheduler -period=768h -field=token
 Substitute the path prefix if you set a non-default
 `SCHEDULER_AGENT_VAULT_PATH_PATTERN`. Unset `VAULT_SCHEDULER_TOKEN`
 disables the Vault path entirely — the scheduler then falls back to the
-`SCHEDULER_AGENT_SECRET_ENV_PATTERN` env-var convention (an *unset*
-token is not an error; an *under-scoped* one is).
+fixed `MEHO_AGENT_SECRET_{tenant_id}_{client_id}` env-var convention (an *unset*
+token is not an error for the scheduler; an *under-scoped* one is).
+The register of a new agent login needs the token: without it the
+register answers `503 agent_secret_store_not_set` (REST and console;
+the same text over MCP) and makes nothing in Keycloak, because a login
+whose secret is stored nowhere could never sign in. Its audit row says
+`secret_stored: false`; a register that worked says `secret_stored: true`.
+It also says `true` when the secret reached Vault and a later step failed
+(for example the database insert), because the secret is then in Vault.
 
 #### Token renewal — the periodic-token fuse (#2328)
 
@@ -554,6 +561,11 @@ the policy needs `read` on `secret/data/tenants/+/event-sources/*` (and
 the matching `secret/metadata/...` path). Without it, every event source
 with a secret answers 503 and the sender keeps retrying.
 
+**The hourly topology refresh uses the same role** for a target with a
+`background_secret_ref`. Give the runner's policy `read` on those paths only,
+for example `secret/data/tenants/+/background/*`. Do not give it the paths of
+the targets' main logins for this.
+
 Role `meho-mcp` above accepts a token that carries
 `aud=<keycloak-audience>` from the addresses MEHO uses, and its policy is
 the per-tenant policy of surface 3. `check_runner_jwt()` mints the
@@ -610,7 +622,8 @@ set `VAULT_CHECK_RUNNER_ROLE=meho-check-runner` on the backplane (the runner
 already stores its service-account `sub` next to its secret, ready for the
 `bound_subject` line above). The backplane resolves this role **only** for
 the logins that present the runner's token: the in-process check-runner's
-background dispatch (#2757) and the inbound event intake's secret read.
+background dispatch (#2757), the inbound event intake's secret read, and the
+topology refresh of a target with a background login (#7447).
 Interactive and operator logins keep `VAULT_OIDC_ROLE` (`meho-mcp`)
 untouched. That removes
 the old single-role tradeoff — the shared role never sees the runner, and the
@@ -851,8 +864,8 @@ vault write auth/jwt-meho/role/meho-teardown - <<'JSON'
 JSON
 ```
 
-`tenant_id` is the claim MEHO reads the tenant from
-(`JWT_TENANT_CLAIM_NAME`, default `tenant_id`). A role with
+`tenant_id` is the claim MEHO reads the tenant from.
+A role with
 `bound_audiences` only accepts every MEHO login token, from any tenant.
 Check first that every login that uses the role carries `tenant_id`, also
 the service logins.

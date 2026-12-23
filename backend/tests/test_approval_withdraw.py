@@ -78,12 +78,9 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin every env var :class:`Settings` requires."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -365,6 +362,12 @@ _MAIN_ANSWER: dict[str, Any] = {
     "proposed_effect": {
         "safety_level": "caution",
         "registered_level": "caution",
+        "client": {
+            "azp": None,
+            "channel": "token",
+            "principal_kind": "service",
+            "sid_hash": None,
+        },
         "caller_kind": "service_agent",
         "call_target": {"fqdn": None},
     },

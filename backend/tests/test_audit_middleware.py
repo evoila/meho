@@ -99,12 +99,9 @@ def _settings_env(
     monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -277,8 +274,14 @@ async def test_authenticated_request_writes_one_audit_row(
     assert row.payload == {
         "broadcast_detail_origin": "default",
         "broadcast_detail_effective": "full",
-        # The caller block of a person's token call, with no switch.
+        # The caller and client blocks of a person's token call, always recorded.
         "caller": {"azp": None, "tool": None},
+        "client": {
+            "azp": None,
+            "channel": "token",
+            "principal_kind": "user",
+            "sid_hash": None,
+        },
     }
     # G0.1-T3: tenant_id from the JWT claim lands on the audit row.
     # The default helper-minted token carries DEFAULT_TENANT_ID, which

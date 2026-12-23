@@ -117,7 +117,7 @@ def _ui_operator_role(monkeypatch: pytest.MonkeyPatch) -> None:
 
 _ASK_SEAM = "meho_backplane.docs_search.backends.corpus_http.ask_corpus"
 _SEARCH_SEAM = "meho_backplane.docs_search.backends.corpus_http.search_corpus"
-_RESOLVE_OPERATOR = "meho_backplane.ui.routes.corpus.routes._resolve_operator"
+_RESOLVE_OPERATOR = "meho_backplane.ui.roles.lift_ui_operator"
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "docs" / "upstream_ask_include_hits.json"
 _ENTITLED = frozenset({"meho-docs", "meho-docs:vmware"})
@@ -188,8 +188,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     )
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -373,6 +371,12 @@ def _ui_post(**extra: str) -> str:
                 access_token="access-token-plaintext",
                 refresh_token="refresh-token-plaintext",
                 lifetime=timedelta(hours=1),
+                client_block={
+                    "azp": "meho-web",
+                    "channel": "web",
+                    "principal_kind": "user",
+                    "sid_hash": None,
+                },
             )
             return decrypted.id
 

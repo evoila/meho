@@ -27,7 +27,7 @@ class it knows. Nothing is guessed from `method` / `path`.
 | `policy_decision` | Dispatch rows a gate refused (`denied`, rate limit, unqualified target version), a call of an ingested licence read that MEHO keeps off (`denied`, `payload["error"]["error_code"] = license_read_off`, #5791), the `approval.request` park row, the `approval.reuse` row (a call that gets an existing request writes it instead of a second `approval.request` row: the call that gets the waiting request of the same call with `APPROVAL_SAME_CALL_REUSE` on, and a retry with the same key with `APPROVAL_RETRY_OWN_AUDIT_ROW` on; both are off by default; its payload names `approval_request_id` and `params_hash`, and for a retry also `request_state`), the `denied` row of a step inside a multi-step operation, and the `approval.status` row: the row of a refused read of your own approval request over MCP. That row has `method = APPROVAL`, a payload `outcome` of `approval_request_not_found`, `connector_not_allowed`, `request_wrong_operation` or `approval_result_unreadable`, and status code 404, 409 or 422. The `approval_request_not_found` row is in the caller's tenant, holds only the id the caller sent (`asked_request_id`), and is linked to no request. The other rows carry `approval_request_id`, `op_id` and `connector_id`, and their parent is the request's `approval.request` row. |
 | `config_change` | Two settings rows (`method = SERVICE`). The `meho_connector_edit_op` row: an operator turned one operation on or off, or changed or removed its risk level, approval rule, description or guidance (#5791). The `meho_connector_tenant_setting` row: a tenant turned one built-in operation or a whole group on or off for itself, or set it back to the install default (#5864). `payload["op_id"]` names the edited operation (a group switch names `payload["group_key"]`), so a search by op id finds the edit. No operation ran, so a filter on `operation_execution` does not return these rows. The other connector review rows (enable, disable, group edits) stay `operation_execution`. Edit rows written before migration `0137` keep `operation_execution`; no row is changed. |
 | `approval_decision` | `approval.decision` rows (approve, reject, expire; an approve row's payload names the `approval_rule` that allowed it), the `approval.withdraw` row (the sender took its request back, #5717), and the standing-grant auto-approval row. |
-| `security_event` | Refresh-token replay, broken satellite effect chain, un-reported gateway mint alarm, the `mcp.session_open` row of a new MCP session (with `AUDIT_CLIENT_IDENTITY` on), and the `secret_value.web_console` row of each try to show a secret value in the web console (see "The row of a secret value in the web console" below). A filter on `security_event` therefore also returns session starts and these tries. |
+| `security_event` | Refresh-token replay, broken satellite effect chain, un-reported gateway mint alarm, the `mcp.session_open` row of a new MCP session, and the `secret_value.web_console` row of each try to show a secret value in the web console (see "The row of a secret value in the web console" below). A filter on `security_event` therefore also returns session starts and these tries. |
 | `legacy_request` | Every row written before `0106` (server default; old rows are not reclassified), the REST and MCP request wrapper rows, and the `approval.result` read row. |
 
 An import also writes a `config_change` row: the
@@ -38,7 +38,14 @@ loses that person's mark (cleared, or replaced by the pack's mark).
 `payload["group_key"]` names the group, `payload["cleared_confirmed_by"]`
 the person, `payload["mark_cleared"]` is `true`, and `payload["changes"]`
 lists each changed answer with its value before and after (an operation
-that joined the group has `value_before: null`).
+that joined the group has `value_before: null`). Two entries name an
+operation and not an answer: `fact: "operation_changed"` (its method, path or
+parameters changed) and `fact: "differs_from_pack"` (its answer is not the
+one the connector package declares).
+
+An import with a setup file also writes one `config_change` row,
+`meho_connector_import_setup_file`: which file (its checksum), and how many
+proposals, groups and stricter levels it stored.
 
 A call of an ingested op on a connector class that does not accept
 ingested operations also writes a `policy_decision` row (`denied`, code
@@ -123,7 +130,7 @@ row says what MEHO did. It never holds a value or a field name.
 | `target`, `target_id` | The name and the id of the target, or `null`. |
 | `approval_request_id` | The approval request of the value, or `null` for a direct run on the Vault or Operations page. |
 | `try_id` | One id for each try. The two rows of one try share it. |
-| `client` | The login client block, with `AUDIT_CLIENT_IDENTITY` on (see "The `client` block" below). |
+| `client` | The login client block (see "The `client` block" below). |
 
 **Outcomes**
 
@@ -493,9 +500,9 @@ Field-to-source mapping:
 | `sandbox_mode` | `audit_log.sandbox_mode` — for a row written since release 0.50: `true` when test mode (`YOLO_MODE`, see [test-mode.md](test-mode.md)) was on when MEHO wrote the row. For a row written by an older release: `true` when the old sandbox mode was on; the upgrade changes no stored row, so such a row says nothing about test mode. The column keeps its old name. Rows from before the column existed read `false`. Every audit answer carries it. Not a filter: one database has one mode. The CLI table shows no column for it; `--json` shows it. |
 | `actor_sub` | `audit_log.actor_sub` (#5773) — the agent that acted for the person in `principal_sub`, in an agent run the person started (`agent:<name>`). `None` when nobody acted for another login, for example a person's own call or an agent that runs on its own login. |
 | `actor_name` | The agent's name, read from `actor_sub` (the part after `agent:`). `None` when `actor_sub` is `None` or has another form. The CLI shows the actor in `audit show`, in the PRINCIPAL column of `audit query` (`<principal> via <actor>`) and at the end of each `audit replay` line. |
-| `secret_read_as` | `audit_log.secret_read_as` (migration `0185`) — the id (`sub`) of a login. The field names the login under which the secret this call used was read from the store, in this call or in an earlier call of the same caller. Empty means: no login read a secret from a store for this call. That is so when the call used no secret, when the store refused the read, or when the secret came with a single-use handoff token (`secret.handoff.import`), which is read with that token and not with a login. A call that reads the secret itself names that login. A call that uses a login MEHO kept in memory names the login that read it when it was kept, or the fixed text `kept-login:reader-unknown`. A direct call: the caller's own id. An approved call: the approver's id, because MEHO runs the approved call with the approver's login (the person who asked stays on the approval request). An agent that resumes its own call: the agent's login id. A hosted agent run that a person started: the person's id. A check runner call: the runner's own login id, not the sensor owner in `principal_sub`, and the fixed text `check-runner` when the runner's token has no `sub`. Google Secret Manager: the caller's id with federation, and the fixed text `meho` when the store saw MEHO's own identity. `None` in those empty cases. Never a token, a store path or a store address. One call has one value; a step inside a multi-step call has its own value and the parent row does not take it. MEHO writes the column on every install, but an answer carries the field only while `AUDIT_SECRET_READ_AS` is on (on by default). `meho audit show` prints it when present. |
+| `secret_read_as` | `audit_log.secret_read_as` (migration `0185`) — the id (`sub`) of a login. The field names the login under which the secret this call used was read from the store, in this call or in an earlier call of the same caller. Empty means: no login read a secret from a store for this call. That is so when the call used no secret, when the store refused the read, or when the secret came with a single-use handoff token (`secret.handoff.import`), which is read with that token and not with a login. A call that reads the secret itself names that login. A call that uses a login MEHO kept in memory names the login that read it when it was kept, or the fixed text `kept-login:reader-unknown`. A direct call: the caller's own id. An approved call: the approver's id, because MEHO runs the approved call with the approver's login (the person who asked stays on the approval request). An agent that resumes its own call: the agent's login id. A hosted agent run that a person started: the person's id. A check runner call: the runner's own login id, not the sensor owner in `principal_sub`, and the fixed text `check-runner` when the runner's token has no `sub`. Google Secret Manager: the caller's id with federation, and the fixed text `meho` when the store saw MEHO's own identity. `None` in those empty cases. Never a token, a store path or a store address. One call has one value; a step inside a multi-step call has its own value and the parent row does not take it. Every audit read (REST, CLI, MCP, web console) always includes the field. `meho audit show` prints it when present. |
 | `broadcast_event_id` | **None in v0.2** — FK direction is reversed: `BroadcastEvent.audit_id` points at the audit row. |
-| `stored_session_id` | Only in the answer of `GET /api/v1/audit/show/{audit_id}` (`AuditEntryDetail`, #4904); the list, query and replay answers and the MCP audit tools do not have the field. The stored agent session the row belongs to: a hosted run, an uploaded session whose MCP calls MEHO matched to this row's `agent_session_id`, or an uploaded session whose `meho` command wrote this CLI row. Sent only with the switch `AUDIT_SESSION_LINKS` on (off by default), to a person who may read sessions, for a row with a stored session; otherwise the answer has no such field. `meho audit show` prints it as `stored_session:`. See [session-store.md](session-store.md#links-from-audit-rows). |
+| `stored_session_id` | Only in the answer of `GET /api/v1/audit/show/{audit_id}` (`AuditEntryDetail`, #4904); the list, query and replay answers and the MCP audit tools do not have the field. The stored agent session the row belongs to: a hosted run, an uploaded session whose MCP calls MEHO matched to this row's `agent_session_id`, or an uploaded session whose `meho` command wrote this CLI row. Sent only to a person who may read sessions, for a row with a stored session; otherwise the answer has no such field. `meho audit show` prints it as `stored_session:`. See [session-store.md](session-store.md#links-from-audit-rows). |
 
 The three computed fields use the same rules the audit writers apply when
 they store the row, so a row returned by the query API and the stored row
@@ -547,12 +554,9 @@ same call (switch `APPROVAL_SAME_CALL_REUSE`), and for a retry with the same
 `idempotency_key` (switch `APPROVAL_RETRY_OWN_AUDIT_ROW`). With both switches
 off, MEHO writes no `approval.reuse` row.
 
-Switch: `AUDIT_SECRET_READ_AS` (`Settings.audit_secret_read_as`), on by
-default since release 0.50. MEHO writes the column
-`audit_log.secret_read_as` on every install. With the switch on, each row
-in an answer carries the field. With the switch off, no audit read (REST,
-CLI, MCP, web console) shows the field, and every answer is the same as
-without it.
+MEHO writes the column `audit_log.secret_read_as` on every install, and every
+audit read (REST, CLI, MCP, web console) always includes `secret_read_as` (the
+former `AUDIT_SECRET_READ_AS` switch is retired).
 
 How the value gets to the row: the dispatcher opens one scope for each call
 (`auth/secret_read_as.py`), at the start of `dispatch()`, before the first
@@ -580,10 +584,9 @@ the row today: a service login reads only the rows of its own calls.
 
 ### The `client` block: which login client made the call
 
-Switch: `AUDIT_CLIENT_IDENTITY` (`Settings.audit_client_identity`), off by
-default. With it off, no row gets the block and every row stays as before.
-
-With it on, every audit row gets one payload block `client`:
+Every audit row gets one payload block `client` (the former
+`AUDIT_CLIENT_IDENTITY` switch is retired; older rows without the block still
+read cleanly):
 
 ```json
 {"azp": "meho-cli", "channel": "token", "principal_kind": "user", "sid_hash": "3f1c0a9b2d4e5f60"}
@@ -686,7 +689,8 @@ raw answer of a call and can be many megabytes; no `AuditEntry` field uses
 it. The query sets `defer(AuditLog.raw_payload, raiseload=True)`, so code
 that reads it on a listed row fails in tests instead of running one more
 query per row. The two console cards of recent operations on a target
-(topology drawer, target page) skip it the same way. The policy replay
+(topology drawer, target page), the session replay (`replay.py`) and the
+loose-row list (`loose_rows.py`) skip it the same way. The policy replay
 (`policy_replay.py`) reads it with its own `SELECT` of one row, and that
 `SELECT` loads it also when the same session listed the row first.
 
@@ -900,7 +904,9 @@ client).
   `Meho-Session-Id` header. When no agent run or MCP session is bound,
   the rows of that request carry it as `agent_session_id`, and their
   payload has `session_from_client: true`. That key tells a CLI login
-  session apart from an agent run or an MCP session.
+  session apart from an agent run or an MCP session. The header is not
+  read on `/mcp`, and a version-8 id in it is ignored (B-031), so it
+  cannot put rows in a signed MCP session.
 - A call without either header (a plain REST call, an MCP client that
   sends none) still lands with a NULL `agent_session_id`.
 
@@ -1025,8 +1031,11 @@ trace route give the same 404, a list gives no row.
 The `shape="tree"` path of `query_audit` passes the caller's own `sub` as
 `owner_sub` for every caller, a person too. Each stored row names the login
 of the checked token. So a session id the client sends, also in the
-`Mcp-Session-Id` header, shows no row of another login, even when the
-caller wrote rows of its own into that session. A runner never reaches these routes
+`Mcp-Session-Id` header, shows no row of another login. The MCP endpoint
+also refuses a `Mcp-Session-Id` that MEHO did not give to the calling login
+in its tenant (HTTP 404, B-031, `mcp/session_binding.py`), so a caller cannot write rows
+of its own into the session of another login, and the tenant_admin replay
+of a session holds only the rows of its owner. A runner never reaches these routes
 (`runner_scope_violation`), and an agent acts with at most the operator
 role, so it never reaches the tenant_admin replay paths. The rows of a
 call that a person approved and ran are the person's rows: the agent that
@@ -1274,7 +1283,7 @@ UI page views in their forensic timeline query
 out — and a retention policy can drop them independently of the
 governance-load-bearing agent dispatch trail.
 
-Target-scoped page views (e.g. ``/ui/connectors/<name>``) also populate
+Target-scoped page views (e.g. ``/ui/connectors/target/<name>``) also populate
 the typed ``audit_log.target_id`` column. That binding is unchanged
 from G0.3-T4 — :func:`meho_backplane.targets.resolver.resolve_target`
 binds ``target_id`` into structlog at its single exit point, and the
@@ -1389,8 +1398,8 @@ parity with the ``/api/v1/*`` chassis path and the MCP transport path.
   `backend/src/meho_backplane/mcp/audit.py`.
 * Op-class classifier: `backend/src/meho_backplane/broadcast/events.py`
   (`classify_op`).
-* Schema: `backend/src/meho_backplane/db/models.py` (`AuditLog`,
-  `Target`).
+* Schema: `backend/src/meho_backplane/db/models/audit.py` (`AuditLog`)
+  and `backend/src/meho_backplane/db/models/tenancy.py` (`Target`).
 * Migrations: `backend/alembic/versions/0001_create_audit_log.py`,
   `backend/alembic/versions/0002_create_tenant_and_audit_tenant_id.py`,
   `backend/alembic/versions/0004_*` (target_id on audit_log).

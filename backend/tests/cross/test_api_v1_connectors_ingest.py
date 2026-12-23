@@ -121,12 +121,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin every env var :class:`Settings` reads."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -290,7 +287,7 @@ def stub_embedding_service() -> AsyncMock:
     """
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
 
@@ -2455,8 +2452,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -2525,8 +2522,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -2746,8 +2743,8 @@ def dry_run_harness(client: TestClient, tmp_path: Path) -> Iterator[_DryRunHarne
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3012,7 +3009,7 @@ def test_ingest_happy_path_runs_full_pipeline(
     The LLM client is stubbed via :func:`set_llm_client_factory` so
     the grouping pass doesn't need a real Anthropic key; the
     embedding pipeline is patched at the leaf
-    :func:`encode_endpoint_text` site so the test doesn't pull
+    :func:`encode_endpoint_texts` site so the test doesn't pull
     fastembed from the network.
     """
     spec_path = tmp_path / "spec.yaml"
@@ -3058,8 +3055,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3142,8 +3139,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3263,8 +3260,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3362,8 +3359,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3420,8 +3417,8 @@ async def test_ingest_yaml_timestamp_examples_persist_as_strings(
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3978,8 +3975,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -4130,8 +4127,8 @@ def test_ingest_manual_spec_info_versions_compatible_accepts_self_versioned_spec
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -4986,8 +4983,8 @@ def test_ingest_catalog_entry_shipped_spec_reingest_is_idempotent(
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -5902,8 +5899,8 @@ async def test_ingest_async_default_returns_202_with_job_handle(
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -6047,8 +6044,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         # Both keys in one JWKS so the chassis JWT validator can

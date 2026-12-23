@@ -46,7 +46,7 @@ systems.
 |---|---|
 | **Kubernetes cluster** | Kubernetes 1.28 or newer, with an ingress controller (the examples use ingress-nginx) and a default storage class (the built-in parts keep their data on disks the cluster makes). [Helm](https://helm.sh/) 3.8 or newer on your workstation, so it can install from an OCI registry. The chart is tested with Helm 3.16.4. Helm 4 recommended — the [upgrades](upgrades.md) page's server-side-apply guidance assumes it. |
 | **A DNS name + TLS story** | A hostname for the backplane (e.g. `meho.example.com`) and a certificate for it — public CA or internal CA both work; [TLS and ingress](tls-ingress.md) covers the differences. With the built-in parts, the chart can also make a self-signed certificate for you. |
-| **A second platform admin** | Plan for a second platform admin. An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). |
+| **A second platform admin** | Plan for a second platform admin. One platform admin is enough: as a platform admin you approve your own changes of rights, also in MEHO's own login realm. A second platform admin is good practice, in case the first one loses access, and for the one change only another person approves: a new password for your own login. MEHO refuses some changes in its own login realm completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). |
 
 Everything else — the activity-feed store (Valkey), database
 migrations, the operations catalog — ships inside the Helm release.
@@ -193,12 +193,18 @@ show what you type:
 
 ```bash
 kubectl get namespace meho >/dev/null 2>&1 || kubectl create namespace meho
-printf 'Temporary password of admin (16 or more characters): '; IFS= read -rs ADMIN_PASSWORD; echo
-printf '%s' "$ADMIN_PASSWORD" \
-  | kubectl -n meho create secret generic meho-core-first-login \
-      --from-literal=admin_username=admin --from-file=admin_password=/dev/stdin
-unset ADMIN_PASSWORD
-kubectl -n meho label secret meho-core-first-login meho.evoila.com/managed-by=core-bootstrap
+{
+  printf 'Temporary password of admin (16 or more characters): '; IFS= read -rs ADMIN_PASSWORD; echo
+  if [ -n "$ADMIN_PASSWORD" ]; then
+    printf '%s' "$ADMIN_PASSWORD" \
+      | kubectl -n meho create secret generic meho-core-first-login \
+          --from-literal=admin_username=admin --from-file=admin_password=/dev/stdin \
+      && kubectl -n meho label secret meho-core-first-login meho.evoila.com/managed-by=core-bootstrap
+  else
+    echo 'No password was typed. Nothing was made.'
+  fi
+  unset ADMIN_PASSWORD
+}
 ```
 
 The install keeps this Secret. At the first sign-in, the login system
@@ -263,10 +269,13 @@ listening. The chart's startup probe allows 15 minutes for this, so a
 Pod that is `Running` but not `Ready` for several minutes on the first
 start is normal. Later starts take about 20 seconds.
 
-The install notes (`helm status meho -n meho`) also print OpenBao's
-unseal key Secret, `meho-core-vault-unseal`. Copy the key to your own
-key store now; see
-[OpenBao unseal key](openbao-unseal-key.md).
+OpenBao keeps its unseal key in the Secret `meho-core-vault-unseal` and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy).
 
 ### Step 4 — Verify the backplane
 
@@ -417,7 +426,8 @@ out.
 This runs the OAuth device-code flow. The CLI prints an address and a
 short code. Open the address on any device with a browser, enter the
 code, and sign in with the admin's user name, the new password and a
-code from the app. No browser opens on the machine where the CLI runs,
+code from the app.
+If the page asks you to grant access, click Yes. No browser opens on the machine where the CLI runs,
 and nothing comes back to it. The CLI then stores the resulting token in
 your OS keyring. The code of the CLI is valid for 10 minutes. If it runs
 out, run the whole command again, with the address:
@@ -444,7 +454,8 @@ misconfiguration in the realm —
 has the symptom-to-fix table.
 
 **You now have a running, governed backplane and an authenticated
-operator.**
+operator.** Next:
+[add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Part B — Bring your own parts (expert path)
 
@@ -457,6 +468,9 @@ you install. Then follow [Part A](#part-a-standard-install) from Step 1.
 In Part A, Step 2, use the
 [values file for your own parts](#values-file-for-your-own-parts)
 instead of the standard one.
+
+[What you give at install](what-you-give.md) lists every variable that
+your own parts need, with its chart value and what happens without it.
 
 ### Which parts you can bring
 
@@ -907,9 +921,11 @@ ingress:
     enabled: true
     secretName: meho-tls
 
+keycloak:
+  issuer: "https://keycloak.example.com/realms/<realm>"
+  audience: meho-backplane
+
 config:
-  keycloakIssuerUrl: "https://keycloak.example.com/realms/<realm>"
-  keycloakAudience: meho-backplane
   keycloakCliClientId: meho-cli   # the public client from the realm setup
   vaultAddr: https://vault.example.com
 
@@ -996,9 +1012,11 @@ not the load balancer address.
 
 Notes for your own parts:
 
-- `config.keycloakIssuerUrl` / `config.vaultAddr` mirror
-  `keycloak.issuer` / `vault.address` — the config block is what the
-  backplane process reads; the two must agree.
+- Set the Keycloak issuer and audience once, in `keycloak.issuer` and
+  `keycloak.audience`. `config.keycloakIssuerUrl` and
+  `config.keycloakAudience` are optional overrides that win when set.
+- `config.vaultAddr` mirrors `vault.address` — the config block is what
+  the backplane process reads; the two must agree.
 - If your Vault, Keycloak, or PostgreSQL use internal-CA certificates,
   add the trust-bundle `extraVolumes` / `extraEnv` block from
   [TLS and ingress](tls-ingress.md#the-backplanes-own-trust-internal-ca-bundle).

@@ -105,6 +105,7 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.usage import RunUsage
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
 from meho_backplane.agent.hosted_context import (
     ContextOmission,
@@ -137,6 +138,7 @@ from meho_backplane.agent.toolset import (
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations.identity_budget import TokenUsage
 from meho_backplane.operations.meta_tools import call_operation, list_operation_groups
+from meho_backplane.operations.untrusted_fields import wrapped_answer
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
@@ -938,7 +940,7 @@ def default_model_factory() -> Model:
     from .invocation import _split_model_id
 
     settings = get_settings()
-    api_key = settings.anthropic_api_key
+    api_key = settings.anthropic_api_key.get_secret_value()
     if not api_key:
         raise AgentRunError(
             "no ANTHROPIC_API_KEY configured for the agent runtime; "
@@ -953,7 +955,7 @@ def default_model_factory() -> Model:
     return AnthropicModel(
         model_name,
         provider=provider,
-        settings=AnthropicModelSettings(max_tokens=settings.agent_max_output_tokens),
+        settings=AnthropicModelSettings(max_tokens=limits.MAX_OUTPUT_TOKENS),
     )
 
 
@@ -1008,14 +1010,13 @@ def _register_default_meta_tools(agent: Agent[Operator, Any]) -> None:
             # :mod:`meho_backplane.agent.toolset`); duplicated here because
             # this code path is the T1 default surface used by definitions
             # that didn't declare a toolset.
-            settings = get_settings()
-            return await resume_or_surface_awaiting_approval(
+            result = await resume_or_surface_awaiting_approval(
                 operator=ctx.deps,
                 call_arguments=call_arguments,
                 awaiting_envelope=result,
-                timeout_seconds=settings.agent_approval_wait_timeout_seconds,
+                timeout_seconds=limits.APPROVAL_WAIT_TIMEOUT_SECONDS,
             )
-        return result
+        return wrapped_answer(result)
 
     @agent.tool
     async def list_operation_groups_tool(
@@ -1336,14 +1337,17 @@ class PydanticAgentRun:
         The tool is built when a :attr:`child_agent_resolver` is injected and
         *parent*'s toolset spec names ``invoke_agent``. Its
         :class:`~meho_backplane.agent.invoke.ChildRunner` gives each child the
-        toolset spec both specs allow, then calls :meth:`run_child`, so the
-        child loop shares the parent's usage budget and the framework stays
-        confined here. The child's own ``invoke_agent`` tool is built from the
-        limited spec, so a grandchild is limited by it in turn.
+        toolset spec both specs allow and the smaller of the two turn limits,
+        then calls :meth:`run_child`, so the child loop shares the parent's
+        usage budget and cannot spend past the parent's limit, and the
+        framework stays confined here. The child's own ``invoke_agent`` tool
+        is built from the limited definition, so a grandchild is limited by
+        it in turn.
         """
         if self.child_agent_resolver is None or not toolset_admits_invoke_agent(parent.toolset):
             return None
         parent_toolset = parent.toolset
+        parent_limit = parent.request_limit
 
         async def _run_limited_child(
             *,
@@ -1353,7 +1357,10 @@ class PydanticAgentRun:
             usage: RunUsage,
         ) -> ChildRunResult:
             limited = definition.model_copy(
-                update={"toolset": narrow_child_toolset(parent_toolset, definition.toolset)},
+                update={
+                    "toolset": narrow_child_toolset(parent_toolset, definition.toolset),
+                    "request_limit": min(definition.request_limit, parent_limit),
+                },
             )
             return await self.run_child(
                 definition=limited, operator=operator, inputs=inputs, usage=usage
@@ -1468,8 +1475,8 @@ class PydanticAgentRun:
         :class:`~pydantic_ai.usage.RunUsage` accumulator -- so the child's turns
         count against the parent's running total. The shared
         ``UsageLimits(request_limit=...)`` (the child's own
-        :attr:`AgentDefinition.request_limit`) is enforced against that shared
-        total, so a cascade that would exceed the budget trips
+        :attr:`AgentDefinition.request_limit`, never above the parent's) is
+        enforced against that shared total, so a cascade that would exceed the budget trips
         :class:`~pydantic_ai.exceptions.UsageLimitExceeded` -- surfaced here as
         :class:`AgentRunError`, the seam's uniform failure type.
 
@@ -1668,6 +1675,10 @@ class PydanticAgentRun:
         request_usages: list[TokenUsage] = []
         sink = usage_sink if usage_sink is not None else []
         usages_token = _run_request_usages_var.set(request_usages)
+        # Set when the consumer closes the stream mid-run. The loop is then
+        # ended as a cancel (the framework ends a run cleanly on a cancel, not
+        # on a GeneratorExit), and the stream ends without another event.
+        closed = False
         try:
             agent = self._build_agent(definition, operator, run_id, model=model)
             limits = UsageLimits(request_limit=definition.request_limit)
@@ -1677,7 +1688,11 @@ class PydanticAgentRun:
                         sink[:] = _usages_so_far(run, request_usages)
                         events, emitted_tool_returns = _node_events(node, run, emitted_tool_returns)
                         for event in events:
-                            yield event
+                            try:
+                                yield event
+                            except GeneratorExit:
+                                closed = True
+                                raise asyncio.CancelledError from None
                 finally:
                     sink[:] = _usages_so_far(run, request_usages)
                 result = run.result
@@ -1701,6 +1716,10 @@ class PydanticAgentRun:
                 kind=AgentRunEventKind.ERROR,
                 data={"error": f"turn budget exhausted: {exc}"},
             )
+        except asyncio.CancelledError:
+            if closed:
+                return
+            raise
         except Exception as exc:
             _log.warning(
                 "agent_run_stream_failed",

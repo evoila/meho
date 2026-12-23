@@ -36,8 +36,7 @@ operator (or an agent, before recommending a destructive op) can ask
   mid-reconcile crash never leaves the graph half-applied). The
   scheduled loop is `start_topology_refresh_scheduler()`
   (`topology/scheduler.py`), a lifespan-owned `asyncio` task that
-  sweeps every tenant's targets on the
-  `TOPOLOGY_REFRESH_INTERVAL_SECONDS` cadence (default 3600), per-target
+  sweeps every tenant's targets on a fixed 3600 s cadence, per-target
   guarded by a PG advisory lock so two replicas don't stampede the same
   target, with per-target exponential backoff on failure.
   **The scheduled loop does not update Kubernetes targets whose
@@ -116,7 +115,7 @@ Enforcement layers:
 
 - **Python (authoritative)** — the full slug pattern is validated at
   every write boundary, single-sourced from
-  [`KIND_SLUG_PATTERN`](../../backend/src/meho_backplane/db/models.py)
+  [`KIND_SLUG_PATTERN`](../../backend/src/meho_backplane/db/models/topology.py)
   (`is_valid_kind_slug`): the service primitives
   (`topology/nodes.py`, `topology/annotate.py`), the REST body
   models (Pydantic `StringConstraints`), and the MCP inputSchemas
@@ -131,11 +130,11 @@ Enforcement layers:
 
 The old members survive as the **well-known set** — a documentation
 convention, not a gate.
-[`WELL_KNOWN_NODE_KINDS`](../../backend/src/meho_backplane/db/models.py)
+[`WELL_KNOWN_NODE_KINDS`](../../backend/src/meho_backplane/db/models/topology.py)
 carries the 14 node kinds (`target`, `vm`, `host`, `network`,
 `datastore`, `namespace`, `pod`, `service`, `ingress`, `node`,
 `principal`, `vault-role`, `vault-mount`, `volume`);
-[`GraphEdgeKind`](../../backend/src/meho_backplane/db/models.py)
+[`GraphEdgeKind`](../../backend/src/meho_backplane/db/models/topology.py)
 carries the ten edge kinds tabulated below. **Prefer a well-known
 kind when one fits** — shared vocabulary keeps traversal answers and
 cross-operator conventions legible; reach for a novel slug when no
@@ -179,7 +178,7 @@ the verb is supposed to make safer.
 | `runs-on` | execution placement | VM `runs-on` ESXi host; pod `runs-on` node |
 | `mounts` | storage attachment | VM `mounts` datastore; pod `mounts` PV |
 | `routes-through` | network path | VM `routes-through` portgroup; service `routes-through` to pod |
-| `belongs-to` | containment / ownership | cluster `belongs-to` member host; namespace `belongs-to` pod |
+| `belongs-to` | containment / ownership (from the inner thing to the outer one) | pod `belongs-to` namespace; namespace `belongs-to` cluster |
 
 **Six curated-only kinds** — operator-asserted via
 `meho topology annotate` (CLI), `POST /api/v1/topology/edges` (REST),

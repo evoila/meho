@@ -264,7 +264,7 @@ func renderHTTPStatus(
 			)
 		}
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(decodeDetailString(bodyStr)),
+			output.InsufficientRole(decodeDetailString(bodyStr)).WithRefusal(http.StatusForbidden, bodyStr),
 			jsonOut,
 		)
 	case http.StatusUnprocessableEntity:
@@ -355,10 +355,14 @@ func detailErrorMarker(body string) string {
 // truncate cuts s to maxLen runes, appending an ellipsis when
 // truncation happened. Rune-aware so multi-byte UTF-8 survives the
 // cut. Same shape as the sibling-package helpers.
+// It first escapes characters a terminal does not print as text
+// (output.SafeText), so a server value in a table cell cannot move the
+// cursor or change the reading order.
 func truncate(s string, maxLen int) string {
 	if maxLen < 1 {
 		return ""
 	}
+	s = output.SafeText(s)
 	runes := []rune(s)
 	if len(runes) <= maxLen {
 		return s

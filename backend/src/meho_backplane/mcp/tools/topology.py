@@ -81,6 +81,10 @@ defaults to the operator's own tenant; the optional ``tenant`` argument
 selects another tenant's targets and is gated to ``tenant_admin`` —
 an ``operator``-role caller passing ``tenant`` gets ``-32602``.
 
+A session that may use only some connectors gets no ``query_topology``
+answer (:func:`_refuse_when_connectors_are_limited`): the graph links
+objects of every connector, so its rows cannot be kept to a list.
+
 inputSchema conditionals
 ========================
 
@@ -251,43 +255,37 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
                 "diff",
                 "history",
             ],
-            "description": "Which read to run. See the tool description.",
+            "description": "Read facet.",
         },
         "target": {
             "type": ["string", "null"],
-            "description": "Node name. Required for `dependents`, `dependencies` and `history`.",
+            "description": "Node name (`dependents`/`dependencies`/`history`).",
             "maxLength": 256,
         },
         "from_name": {
             "type": ["string", "null"],
-            "description": "Start node name. Required for `path`. Optional filter for `edges`.",
+            "description": "Start node (`path` required; `edges` filter).",
             "maxLength": 256,
         },
         "to_name": {
             "type": ["string", "null"],
-            "description": "End node name. Required for `path`. Optional filter for `edges`.",
+            "description": "End node (`path` required; `edges` filter).",
             "maxLength": 256,
         },
         "kind_filter": {
             "type": ["string", "null"],
-            "description": (
-                "Keep only edges of this kind (closures and `edges`). "
-                f"Well-known kinds: {_EDGE_KIND_VALUES}."
-            ),
+            "description": f"Edge kind filter (closures/`edges`): {_EDGE_KIND_VALUES}.",
             "maxLength": 64,
         },
         "source": {
             "type": ["string", "null"],
             "enum": [None, "auto", "curated"],
-            "description": (
-                "`edges` only: `auto` = found by a refresh, `curated` = "
-                "added by an operator. Omit for both."
-            ),
+            "description": "`edges`: `auto` or `curated`.",
         },
         "conflicts": {
             "type": "boolean",
             "default": False,
-            "description": "`edges` only: keep only edges that conflict with another edge.",
+            "description": "`edges`: conflicting edges only.",
         },
         "limit": {
             "type": "integer",
@@ -307,29 +305,25 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
             # into pre-populating the edges default on every call,
             # over-requesting timeline / history pages.
             "description": (
-                f"Page size. `edges`: default {_EDGES_LIMIT_DEFAULT}, max "
-                f"{_EDGES_LIMIT_MAX}. `timeline`: default "
-                f"{_TIMELINE_LIMIT_DEFAULT}, max {_TIMELINE_LIMIT_MAX}. "
-                f"`history`: default and max {_HISTORY_LIMIT_MAX}."
+                f"Page size (`edges` {_EDGES_LIMIT_DEFAULT}/{_EDGES_LIMIT_MAX}, "
+                f"`timeline` {_TIMELINE_LIMIT_DEFAULT}/{_TIMELINE_LIMIT_MAX}, "
+                f"`history` {_HISTORY_LIMIT_MAX})."
             ),
         },
         "offset": {
             "type": "integer",
             "minimum": 0,
             "default": 0,
-            "description": "`edges` only: rows to skip.",
+            "description": "`edges`: rows to skip.",
         },
         "node_kind": {
             "type": ["string", "null"],
-            "description": (
-                "Node kind of the named node (for `path`, of `from_name`), "
-                "when the name matches more than one kind."
-            ),
+            "description": "Disambiguate node kind (`from_name` for `path`).",
             "maxLength": 64,
         },
         "to_node_kind": {
             "type": ["string", "null"],
-            "description": "`path` only: node kind of `to_name`.",
+            "description": "`path`: `to_name` node kind.",
             "maxLength": 64,
         },
         "depth": {
@@ -337,74 +331,65 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
             "minimum": 1,
             "maximum": _DEPTH_MAX,
             "default": _DEPTH_DEFAULT,
-            "description": "Max depth for `dependents` / `dependencies`.",
+            "description": "Max depth (`dependents`/`dependencies`).",
         },
         "max_hops": {
             "type": "integer",
             "minimum": 1,
             "maximum": _MAX_HOPS_MAX,
             "default": _MAX_HOPS_DEFAULT,
-            "description": "Max hops for `path`.",
+            "description": "Max hops (`path`).",
         },
         "path_direction": {
             "type": "string",
             "enum": list(_PATH_DIRECTIONS),
             "default": "undirected",
-            "description": (
-                "`path` only. `undirected` walks edges both ways; `forward` "
-                "follows `from -> to`; `reverse` follows `to -> from`."
-            ),
+            "description": "`path`: `undirected`, `forward`, or `reverse`.",
         },
         "relation_class": {
             "type": ["string", "null"],
             "enum": [None, *RELATION_CLASSES],
-            "description": (
-                "Keep only one relation class (closures, `path`, `edges`). "
-                "`containment` = `belongs-to`, `placement` = `runs-on`, "
-                "`dependency` = `authenticates-via`, `unknown` = any other kind."
-            ),
+            "description": "Relation class filter (closures/`path`/`edges`).",
         },
         "include_stale": {
             "type": "boolean",
             "default": True,
-            "description": (
-                "Closures and `path`: `false` walks only rows the latest refresh still reported."
-            ),
+            "description": "Closures/`path`: `false` skips stale rows.",
         },
         "since": {
             "type": ["string", "null"],
-            "description": "Start of the window (inclusive) for `timeline` and `history`.",
+            "description": "Window start (`timeline`/`history`).",
             "format": "date-time",
         },
         "until": {
             "type": ["string", "null"],
-            "description": "End of the window (inclusive) for `timeline` and `history`.",
+            "description": "Window end (`timeline`/`history`).",
             "format": "date-time",
         },
         "cursor": {
             "type": ["string", "null"],
-            "description": "`timeline` only: the `next_cursor` of the previous page.",
+            "description": "`timeline`: `next_cursor`.",
             "maxLength": 1024,
         },
         "ts1": {
             "type": ["string", "null"],
-            "description": "`diff` only: start time (exclusive). Must be before `ts2`.",
+            "description": "`diff`: start time (< `ts2`).",
             "format": "date-time",
         },
         "ts2": {
             "type": ["string", "null"],
-            "description": "`diff` only: end time (inclusive).",
+            "description": "`diff`: end time.",
             "format": "date-time",
         },
         "changed_only": {
             "type": "boolean",
             "default": False,
-            "description": "`diff` only: leave out updates where only `last_seen` changed.",
+            "description": "`diff`: skip `last_seen`-only updates.",
         },
         "include_edges": {
             "type": "boolean",
             "default": False,
-            "description": "`history` only: also return the history of the node's edges.",
+            "description": "`history`: include edge history.",
         },
     },
     "required": ["kind"],
@@ -457,64 +442,56 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
 
 
 _QUERY_TOPOLOGY_DESCRIPTION: Final[str] = (
-    "Read the topology graph: what depends on what, in your tenant.\n\n"
-    "WHEN TO CALL: call `kind=dependents` *before* recommending a destructive "
-    "op (delete, shutdown, detach): `{kind: dependents, target: <name>}` "
-    "shows what would break.\n\n"
+    "Read the tenant topology graph (what depends on what). Call "
+    "`kind=dependents` with `target` *before* recommending a destructive op "
+    "(delete, shutdown, detach).\n\n"
     "KINDS:\n"
-    "- `dependents` / `dependencies`: what needs `target` / what `target` "
-    "needs. Need `target`.\n"
-    "- `path`: route from `from_name` to `to_name`. Needs both.\n"
-    "- `edges`: flat list of edges; every filter is optional.\n"
-    "- `timeline`: graph changes in time order; pass `next_cursor` as "
-    "`cursor` for the next page.\n"
-    "- `diff`: net change between `ts1` and `ts2`. Needs both.\n"
+    "- `dependents` / `dependencies`: what needs `target` / what it needs.\n"
+    "- `path`: route from `from_name` to `to_name`.\n"
+    "- `edges`: list edges (all filters optional).\n"
+    "- `timeline`: changes over time (page with `cursor` = `next_cursor`).\n"
+    "- `diff`: changes between `ts1` and `ts2`.\n"
     "- `history`: every change of one node (`target`).\n\n"
     "RULES:\n"
-    "- A name that matches nodes of more than one kind fails; pass "
-    "`node_kind` (and `to_node_kind` for `path`).\n"
-    '- `status: "node_untracked"` means MEHO has no graph data for that '
-    "name. It is NOT 'safe to delete'.\n"
-    "- If `completeness.state` is not `complete`, the answer is not the "
-    "full list of what is affected.\n"
-    "- A large answer has a `handle` instead of rows; read them with "
-    "`result_query`."
+    "- Ambiguous names fail: pass `node_kind` (and `to_node_kind` for `path`).\n"
+    '- `status: "node_untracked"` means no graph data (NOT safe to delete).\n'
+    "- Non-`complete` `completeness.state` means the impact list is partial.\n"
+    "- Large answers return a `handle` for `result_query`."
 )
 
 _ESTATE_GRAPH_KINDS_AFTER: Final[str] = "- `history`: every change of one node (`target`).\n"
 _ESTATE_GRAPH_KINDS_EXTRA: Final[str] = (
-    "- `search`: find nodes by name, IP, MAC, FQDN, BIOS UUID (`q`), `node_kind`, "
-    "`target_name`, `health` (`unhealthy`/`critical`/`warning`/`ok`), or property.\n"
-    "- `inspect`: full properties, canonical identities, live attached sensors, and "
-    "1-hop neighbors for `target` (accepts name or IP/FQDN/UUID).\n"
-    "- `impact`: health-enriched blast radius for `target` (dependents grouped by kind, "
-    "high-risk targets, and unhealthy upstream root causes).\n"
+    "- `search`: find nodes (`q`, `node_kind`, `target_name`, `health`, "
+    "`property_key`/`property_value`).\n"
+    "- `inspect`: properties, identities, sensors, and neighbors of `target` "
+    "(name/IP/FQDN/UUID).\n"
+    "- `impact`: health-enriched blast radius for `target`.\n"
 )
 
 _ESTATE_GRAPH_INPUT_PROPERTIES: Final[dict[str, Any]] = {
     "q": {
         "type": ["string", "null"],
-        "description": "`search` only: match node name, IP, MAC, FQDN, BIOS UUID, or properties.",
+        "description": "`search`: name/IP/MAC/FQDN/UUID/property.",
         "maxLength": 256,
     },
     "target_name": {
         "type": ["string", "null"],
-        "description": "`search` only: narrow results to nodes discovered on this target.",
+        "description": "`search`: target filter.",
         "maxLength": 256,
     },
     "health": {
         "type": ["string", "null"],
         "enum": [None, "unhealthy", "critical", "warning", "degraded", "ok", "unknown", "none"],
-        "description": "`search` only: filter by live/propagated sensor health state.",
+        "description": "`search`: sensor health filter.",
     },
     "property_key": {
         "type": ["string", "null"],
-        "description": "`search` only: match nodes whose `properties` contain this key.",
+        "description": "`search`: property key.",
         "maxLength": 128,
     },
     "property_value": {
         "type": ["string", "null"],
-        "description": "`search` only: match value for `property_key` (case-insensitive).",
+        "description": "`search`: property value.",
         "maxLength": 256,
     },
 }
@@ -532,8 +509,8 @@ def estate_graph_for_settings(definition: ToolDefinition) -> ToolDefinition:
         "impact",
     ]
     input_schema["properties"]["target"]["description"] = (
-        "Node name (or canonical IP/FQDN/UUID for `inspect`). Required for "
-        "`dependents`, `dependencies`, `history`, `inspect`, and `impact`."
+        "Node name (or IP/FQDN/UUID for `inspect`). Required for "
+        "`dependents`/`dependencies`/`history`/`inspect`/`impact`."
     )
     input_schema["properties"].update(_ESTATE_GRAPH_INPUT_PROPERTIES)
     input_schema["allOf"] = [
@@ -686,7 +663,39 @@ async def _query_topology_handler(
     Node ``properties`` and names are free text that a person or a
     probe wrote; the notice says they are data, never an instruction.
     """
+    _refuse_when_connectors_are_limited(operator)
     return with_data_notice(await _query_topology_answer(operator, arguments))
+
+
+def connectors_are_limited(operator: Operator) -> bool:
+    """True when the session may use only some connectors.
+
+    That is a session whose MCP profile has a connector list, or a hosted
+    agent run with a ``connectors`` list.
+    """
+    return (
+        profile_connectors(operator.mcp_tool_profile) is not None
+        or allowed_connectors_var.get() is not None
+    )
+
+
+def _refuse_when_connectors_are_limited(operator: Operator) -> None:
+    """Refuse ``query_topology`` for a session that may use only some connectors.
+
+    The graph links objects of every connector: a node, a name and an edge
+    can come from a target outside the list. ``list_targets`` keeps such a
+    session to its connectors, and ``preview_operation`` leaves out its
+    topology note for it; the graph has no such view, so the session gets
+    no answer at all, for every ``kind``.
+    """
+    if not connectors_are_limited(operator):
+        return
+    raise McpPermissionDeniedError(
+        "forbidden: query_topology links the objects of every connector, and this "
+        "session may use only some connectors, so it gets no topology answer. Use "
+        "list_targets and call_operation on the targets of your connectors.",
+        data={"reason": "topology_outside_connector_limit"},
+    )
 
 
 async def _query_topology_answer(
@@ -780,8 +789,10 @@ class _RowShaper:
     """
 
     def __init__(self) -> None:
+        from meho_backplane.topology import scheduler as topology_scheduler
+
         self.now = datetime.now(UTC)
-        self._interval = get_settings().topology_refresh_interval_seconds
+        self._interval = topology_scheduler.REFRESH_INTERVAL_SECONDS
         self._seen: set[Freshness] = set()
 
     def _classify(self, source: str | None, last_seen: datetime | None) -> Freshness:
@@ -1870,10 +1881,7 @@ async def _list_targets_handler(
 
     # A profile or an agent with a connector list needs the whole row, so
     # the resolver can pick each target's connector.
-    limited = (
-        profile_connectors(operator.mcp_tool_profile) is not None
-        or allowed_connectors_var.get() is not None
-    )
+    limited = connectors_are_limited(operator)
     columns: tuple[Any, ...] = (
         (TargetORM,)
         if limited

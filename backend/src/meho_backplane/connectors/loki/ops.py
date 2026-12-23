@@ -43,6 +43,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations import register_untrusted_text_fields
 from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = ["LOKI_OPS", "LOKI_WHEN_TO_USE_BY_GROUP", "LokiOp"]
@@ -151,6 +152,7 @@ _DIRECTION_PROPERTY: dict[str, Any] = {
 _LIMIT_PROPERTY: dict[str, Any] = {
     "type": "integer",
     "minimum": 1,
+    "maximum": 5000,
     "description": "Max entries to return (Loki default 100).",
 }
 
@@ -160,6 +162,7 @@ _QUERY_RESPONSE_SCHEMA: dict[str, Any] = {
     "properties": {
         "status": {"type": "string"},
         "data": {"type": "object"},
+        "complete": {"type": "boolean"},
     },
     "additionalProperties": True,
 }
@@ -229,8 +232,10 @@ _QUERY = LokiOp(
             "tenant": "Tenant id for X-Scope-OrgID; required on multi-tenant Loki.",
         },
         "output_shape": (
-            "{status:'success', data:{resultType, result:[...]}}. resultType is "
-            "'streams' for a log query or 'vector'/'matrix' for a metric query."
+            "{status:'success', data:{resultType, result:[...]}, complete}. "
+            "resultType is 'streams' for a log query or 'vector'/'matrix' for a "
+            "metric query. complete is false when the log lines reach 'limit': "
+            "more lines may exist."
         ),
     },
 )
@@ -310,9 +315,10 @@ _QUERY_RANGE = LokiOp(
             "tenant": "Tenant id for X-Scope-OrgID; required on multi-tenant Loki.",
         },
         "output_shape": (
-            "{status:'success', data:{resultType, result:[...]}}. For a log "
+            "{status:'success', data:{resultType, result:[...]}, complete}. For a log "
             "query each result entry carries 'stream' (labels) and 'values' "
-            "([[ts, line], ...])."
+            "([[ts, line], ...]). complete is false when the log lines reach "
+            "'limit': more lines may exist, so page on."
         ),
         "pagination_hint": {
             "params": {
@@ -603,6 +609,15 @@ _GET = LokiOp(
         "output_shape": "The endpoint's raw JSON body.",
     },
 )
+
+
+# ``values`` holds the ``[time, line]`` pairs of each stream. The times are
+# numbers, so they stay plain and page on. The labels under ``stream`` stay
+# plain too: they are the input of the next selector. The passthrough can reach
+# the same query paths and ``/patterns``, whose ``pattern`` is cut from lines.
+for _op in (_QUERY, _QUERY_RANGE):
+    register_untrusted_text_fields(_op.op_id, ("values",))
+register_untrusted_text_fields(_GET.op_id, ("values", "pattern"))
 
 
 #: The ops :class:`LokiConnector` registers at lifespan startup. Ordered

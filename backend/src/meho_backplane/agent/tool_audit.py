@@ -39,8 +39,9 @@ row unless the call already wrote its own record:
   response (400, ``UnknownToolError``). The tool is not enabled; the model
   still gets the framework's retry message.
 
-Event class: ``legacy_request`` while ``AUDIT_WRAPPER_ROWS_RETIRED`` is
-off, like every other wrapper row. With it on, a refused call is a
+Event class: ``legacy_request`` while request counting is off
+(``REQUEST_USAGE_RETENTION_DAYS`` unset), like every other wrapper row.
+With it on, a refused call is a
 ``policy_decision`` and any other call is an ``operation_execution``. An
 agent run has no request usage event to fall back on, so routine agent
 calls keep their row after the cutover.
@@ -230,6 +231,7 @@ async def write_agent_tool_row(
             AuditLog(
                 id=audit_id,
                 event_class=_row_class(status_code),
+                audit_query=False,
                 occurred_at=datetime.now(UTC),
                 operator_sub=operator.sub,
                 actor_sub=resolve_actor_sub(),

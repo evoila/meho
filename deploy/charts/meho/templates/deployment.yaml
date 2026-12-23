@@ -9,6 +9,11 @@
 {{- $drain := 60 }}
 {{- if hasKey $sd "drainSeconds" }}{{ $drain = $sd.drainSeconds }}{{ end }}
 {{- $strategy := .Values.updateStrategy | default (dict "type" "Recreate") }}
+{{- $hasConsoleCaEnv := false }}
+{{- range .Values.extraEnv }}
+  {{- if eq .name "CONSOLE_CA_FILE" }}{{- $hasConsoleCaEnv = true }}{{- end }}
+{{- end }}
+{{- $mountCoreCa := and (include "meho.core.publishesCa" .) (not $hasConsoleCaEnv) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -53,6 +58,7 @@ spec:
         {{- end }}
       labels:
         {{- include "meho.selectorLabels" . | nindent 8 }}
+        {{- include "meho.imagePodLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -87,9 +93,9 @@ spec:
         # The pre-install hook Job (templates/migration-job.yaml) would run
         # before Helm creates the database, so in this mode the Job is not
         # rendered and every backplane pod migrates before it starts. The
-        # runner waits for the database (`MIGRATION_DB_WAIT_SECONDS`,
-        # default 300 s) and holds a PostgreSQL advisory lock while it
-        # migrates, so a second replica waits and then changes nothing. A
+        # runner waits for the database (up to 300 s) and holds a PostgreSQL
+        # advisory lock while it migrates, so a second replica waits and then
+        # changes nothing. A
         # failed migration keeps the pod out of Ready: `helm --wait` fails.
         # With the default Recreate strategy the old pod has already stopped,
         # so MEHO is down until `helm rollback` (docs/acceptance/rollback.md).
@@ -104,7 +110,7 @@ spec:
           command: ["python", "-m", "meho_backplane.db.migrate"]
           envFrom:
             - configMapRef:
-                name: {{ include "meho.fullname" . }}-config
+                name: {{ include "meho.fullname" . }}-settings
           env:
             - name: DATABASE_URL
               valueFrom:
@@ -153,7 +159,7 @@ spec:
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: {{ include "meho.fullname" . }}-config
+                name: {{ include "meho.fullname" . }}-settings
           env:
             # Surfaces the deployed chart's version to the backplane so
             # GET /version reports a real `chart_version` (#631). chart.yml
@@ -188,6 +194,12 @@ spec:
                 secretKeyRef:
                   name: {{ include "meho.metricsAuthSecretName" . | quote }}
                   key: {{ .Values.metricsAuth.secretKey | quote }}
+            {{- else }}
+            # No metrics token: the backplane would refuse `/metrics` and
+            # the `features` block of `/ready` to every caller, so open them
+            # as `metricsAuth.enabled: false` says.
+            - name: METRICS_ALLOW_UNAUTHENTICATED
+              value: "true"
             {{- end }}
             {{- if .Values.broadcast.enabled }}
             # BROADCAST_REDIS_URL points the backplane at the in-cluster
@@ -369,6 +381,15 @@ spec:
                   name: {{ $kc.checkRunnerSecretName | quote }}
                   key: {{ .Values.checkRunner.clientSecret.secretKey | quote }}
             {{- end }}
+            {{- if $mountCoreCa }}
+            # The install CA of the TLS Secret the chart made (#8181). Added
+            # to Python's system trust bundle (never replaces it) so first-start
+            # checks trust the chart's own certificate without losing public
+            # CAs. Skipped when extraEnv already sets CONSOLE_CA_FILE (for
+            # example Form 2's meho-console-trust).
+            - name: CONSOLE_CA_FILE
+              value: /var/run/meho/core-ca/ca.crt
+            {{- end }}
             {{- with .Values.extraEnv }}
             # Operator-supplied extra env vars (full EnvVar shape — accepts
             # `value` or `valueFrom`). Most common use: pointing
@@ -445,6 +466,14 @@ spec:
               mountPath: /var/run/meho/vault-scheduler
               readOnly: true
             {{- end }}
+            {{- if $mountCoreCa }}
+            # The install CA ConfigMap `<release>-core-ca` (#8181). No subPath:
+            # a subPath mount never sees the `ca.crt` that the post-install
+            # `ca-publish` Job writes after the pod starts.
+            - name: core-ca
+              mountPath: /var/run/meho/core-ca
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             # Operator-supplied extra VolumeMounts. Paired with
             # `extraVolumes` below — see Issue #209 for the trust-bundle
@@ -473,6 +502,14 @@ spec:
             items:
               - key: token
                 path: token
+        {{- end }}
+        {{- if $mountCoreCa }}
+        # Filled by the post-install `ca-publish` Job; `optional` lets the pod
+        # start before the Job writes `ca.crt` (#8181).
+        - name: core-ca
+          configMap:
+            name: {{ include "meho.core.caConfigMap" . | quote }}
+            optional: true
         {{- end }}
         {{- with .Values.extraVolumes }}
         # Operator-supplied extra Volumes (full Volume shape). Most common

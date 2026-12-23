@@ -5,11 +5,13 @@
 # PostgreSQL, Keycloak and OpenBao (on by default). Tested on 2026-11-04 on
 # a single-node OpenShift 4.22: installed by an admin of one project, every
 # pod under the default security rule `restricted-v2`, no extra rights
-# (#4102).
+# (#4102). Tested again in December 2026 with every network rule on (#4050).
 #
 # Pass it before your own values file, which sets at least `image.tag`,
-# `ingress.host`, `coreKeycloak.hostname` (the same name) and
-# `coreKeycloak.firstTenantId` (a UUID you pick once and keep):
+# `ingress.host`, `coreKeycloak.hostname` (the same name),
+# `coreKeycloak.firstTenantId` (a UUID you pick once and keep) and
+# `networkPolicy.extraEgress` (MEHO's own address and the systems it
+# manages):
 #
 #   helm install meho oci://ghcr.io/evoila/meho-chart --version <version> \
 #     -n <project> -f values-openshift.yaml -f values-site.yaml \
@@ -25,7 +27,12 @@ ingress:
     # your own Secret here for a certificate your users already trust.
     secretName: meho-core-tls
 networkPolicy:
-  # Off until the chart lets OpenShift's router in (#4050). In a data center
-  # the router runs on the host network, so its traffic does not come from
-  # the `openshift-ingress` namespace that the rule names.
-  enabled: false
+  # Every network rule is on: MEHO's here, and the ones of the built-in
+  # Keycloak and OpenBao by default. `global.openshift: true` lets the
+  # router reach MEHO and Keycloak by the label OpenShift sets for it, also
+  # when it runs on the host network. MEHO itself may reach only its own
+  # parts and DNS: your own values file lists the systems MEHO manages in
+  # `networkPolicy.extraEgress`. Add the router's address on port 443 there
+  # too: the first-start `certificate` check connects to MEHO's own address,
+  # and `ingressControllerEgress` cannot match a router on the host network.
+  enabled: true

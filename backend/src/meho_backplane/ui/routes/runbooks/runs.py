@@ -74,7 +74,7 @@ CSRF
 Double-submit per :mod:`meho_backplane.ui.csrf`. The modal render mints a
 token, echoes it on the form via ``hx-headers``, and -- on the **same
 response** -- refreshes the ``meho_csrf`` cookie via
-:func:`~meho_backplane.ui.routes.runbooks.editor.set_csrf_cookie`. Skipping
+:func:`~meho_backplane.ui.csrf.set_csrf_cookie`. Skipping
 the cookie refresh is the desync footgun the memory create modal (#1693)
 and the runbooks list fragment fixed: the inherited page-level token goes
 stale the moment a fragment render rotates the cookie, and the chassis
@@ -122,13 +122,13 @@ from meho_backplane.runbooks.service import (
     RunbookTemplateService,
     TemplateNotFoundError,
 )
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
 )
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.query_filters import EMPTY_STR_TO_NONE
-from meho_backplane.ui.routes.runbooks.editor import set_csrf_cookie
 from meho_backplane.ui.routes.work_ref_form import form_work_ref
 from meho_backplane.ui.templating import get_templates
 
@@ -237,9 +237,7 @@ async def _render_runs(
     fails soft to operator privileges, so the ``assignee`` filter is only
     honoured for a real ``tenant_admin`` (the service ignores it otherwise).
     """
-    from meho_backplane.ui.routes.runbooks.routes import _is_admin
-
-    is_admin = await _is_admin(session)
+    is_admin = await ui_roles.is_ui_tenant_admin(session)
     # The assignee control is admin-only; an operator never renders it, and
     # the service would ignore a forged value anyway. Drop it pre-call so an
     # operator's run list is never even filter-shaped by a stray query param.
@@ -404,6 +402,7 @@ async def _start_run(
         tenant_id=str(session.tenant_id),
         audit_op_id="runbook.start_run",
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     try:
         result = await RunbookRunService().start_run(session.tenant_id, session.operator_sub, built)

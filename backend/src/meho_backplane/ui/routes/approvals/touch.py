@@ -18,8 +18,11 @@ The steps:
   the "Touch to approve" button. The reason the person typed comes in the
   form body, and the card carries it on in a hidden form field.
 * ``GET /ui/approvals/{id}/touch`` shows the result page
-  (:mod:`.touch_result`). It makes no challenge and takes nothing from the
-  address.
+  (:mod:`.touch_result`). It makes no challenge and takes nothing else
+  from the address. With ``?challenge=<id>``, the link the command line
+  got from ``POST /api/v1/approvals/{id}/touch-link`` (#6217), it shows
+  the touch card of that challenge as a page, to the person who made the
+  link only, while the challenge can still be used.
 * ``POST /ui/approvals/{id}/touch/start`` (session and CSRF checked, like
   every console POST) sends the browser to Keycloak with the console
   client: ``acr_values=meho-touch`` and ``nonce`` = the binding hash of
@@ -41,6 +44,15 @@ The steps:
   nothing. ``GET /ui/approvals/{id}/touch/finish`` then saves the
   decision, for the console session that started the touch
   (:mod:`.touch_return` has both steps and says why there are two).
+
+A person with a MEHO passkey (added on ``/ui/account``) takes none of
+these steps: **Approve** in the approval window asks the browser for the
+passkey at once, and so does the card of a command-line link
+(:mod:`.passkey_touch`).
+
+With ``APPROVAL_PRESENCE_TOUCH=required`` (#6216) the touch decides: the
+card offers no approve without a passkey, and the approve service refuses
+every approve of such a request that carries no good touch for it.
 
 The reason of the approve is a text a person typed. Every step takes it
 from the form body or from the flow kept on the server, never from the
@@ -68,8 +80,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from meho_backplane.auth.approval_sign_in import TOUCH_LEVEL_ACR
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.webauthn_service import PasskeyError, list_passkeys
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalPresenceChallenge, ApprovalRequest
+from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
+    ReviewerContext,
+)
 from meho_backplane.operations.approval_presence import open_touch, start_touch, touch_applies
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
@@ -80,21 +97,25 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.approved_reveal import runs_when_called_again, waits_for_requester
+from meho_backplane.operations.op_policy import SAFETY_RANK
 from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.flow import OAuthFlowConfigurationError, prepare_authorization_request
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.auth.routes import compute_redirect_uri, set_login_binding_cookie
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.verifier_store import TouchFlow
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.routes.account_passkeys import passkeys_ready
 from meho_backplane.ui.routes.approvals import routes as _routes
-from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.routes.approvals.render import asked_by_name
 from meho_backplane.ui.routes.approvals.sign_in import approve_sign_in_state
 from meho_backplane.ui.routes.approvals.step_limit import (
     StepRefusal,
     mark_refused,
     refuse_touch_start,
     refused_step_page,
+    refused_step_window,
 )
 from meho_backplane.ui.routes.approvals.touch_attempts import (
     NOT_STARTED_NOT_CONFIGURED,
@@ -120,13 +141,21 @@ _SESSION_KIND: Final[str] = "console"
 
 #: What the card says when the touch could not start, by the reason kept for the audit row.
 _NOT_STARTED_NOTICE: Final[dict[str, str]] = {
-    NOT_STARTED_UNAVAILABLE: (
-        "MEHO could not reach Keycloak for the passkey touch. You can approve without it below."
-    ),
-    NOT_STARTED_NOT_CONFIGURED: (
-        "MEHO is not set up for the passkey touch. You can approve without it below."
-    ),
+    NOT_STARTED_UNAVAILABLE: "MEHO could not reach Keycloak for the passkey touch.",
+    NOT_STARTED_NOT_CONFIGURED: "MEHO is not set up for the passkey touch.",
 }
+
+
+def _touch_required() -> bool:
+    """Whether only a good touch approves (``APPROVAL_PRESENCE_TOUCH=required``, #6216)."""
+    return get_settings().approval_presence_touch == "required"
+
+
+def _not_started_notice(not_started: str) -> str:
+    """The sentence of a touch that could not start, and what the person can do now."""
+    if _touch_required():
+        return f"{_NOT_STARTED_NOTICE[not_started]} Try again in a moment."
+    return f"{_NOT_STARTED_NOTICE[not_started]} You can approve without it below."
 
 
 def _state_ref(state: str) -> str:
@@ -162,6 +191,47 @@ async def _make_challenge(
         return challenge
 
 
+async def may_start_touch(operator: Operator, approval: ApprovalRequest) -> bool:
+    """Whether *operator* can approve *approval* with a passkey touch now."""
+    if not touch_applies(approval):
+        return False
+    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
+    needs_sign_in, _sign_in_url = approve_sign_in_state(operator, approval, _routes._APPROVALS_PATH)
+    return right.may_approve and not needs_sign_in
+
+
+async def touch_from_window(session: UISessionContext) -> bool:
+    """Whether Approve in the approval window asks for the passkey at once.
+
+    True when the person has a MEHO passkey in this tenant. When MEHO
+    cannot tell, the window offers the touch card, which looks again and
+    fails closed.
+    """
+    if not passkeys_ready():
+        return False
+    try:
+        return await _has_passkey(session)
+    except PasskeyError:
+        return False
+
+
+def _composite_risk_unavailable(
+    request: Request,
+    exc: CompositeRiskLookupError,
+    *,
+    reason: str = "",
+    as_page: bool = False,
+) -> HTMLResponse:
+    """Fail closed with 503 and no approval button when composite risk lookup fails."""
+    refusal = StepRefusal(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        text=str(exc),
+    )
+    if as_page or not _routes._is_htmx(request):
+        return refused_step_page(request, refusal, reason=reason)
+    return refused_step_window(request, refusal, reason=reason)
+
+
 async def _render_card(
     request: Request,
     session: UISessionContext,
@@ -178,71 +248,172 @@ async def _render_card(
     decided in the meantime, the person may not approve it, or the sign-in
     is too old.
     """
-    operator = await _routes._resolve_operator(session)
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
-    if not touch_applies(approval):
-        return await _routes._render_detail_modal(request, session, request_id)
-    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
-    needs_sign_in, _sign_in_url = approve_sign_in_state(operator, approval, _routes._APPROVALS_PATH)
-    if not right.may_approve or needs_sign_in:
+    operator = await ui_roles.lift_ui_operator(session)
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, reason=reason)
+    if not await may_start_touch(operator, approval):
         return await _routes._render_detail_modal(request, session, request_id)
     challenge = await _make_challenge(operator, request_id)
     if challenge is None:
         return await _routes._render_detail_modal(request, session, request_id)
-    return _card(
+    return await _card(
         request,
         session,
         approval,
         challenge,
-        target_name=reviewer_context.target_name,
+        reviewer_context,
         reason=reason,
         notice=notice,
     )
 
 
-def _card(
+async def _link_card(
+    request: Request,
+    session: UISessionContext,
+    request_id: uuid.UUID,
+    challenge_id: uuid.UUID,
+) -> HTMLResponse | None:
+    """The touch card of a link from the command line (#6217), as a page.
+
+    ``POST /api/v1/approvals/{id}/touch-link`` made the challenge, so the
+    page shows the match code the command line shows. Opening the page
+    starts nothing: the touch starts when the person clicks "Touch to
+    approve". The person types the reason on the card. ``None`` (the
+    result page is shown) when the switch is off, the request no longer
+    needs a touch, or the challenge is not this person's, names another
+    request, was used or has ended.
+    """
+    if get_settings().approval_presence_touch == "off":
+        return None
+    operator = await ui_roles.lift_ui_operator(session)
+    async with get_sessionmaker()() as db_session:
+        challenge = await open_touch(
+            db_session, challenge_id, operator=operator, request_id=request_id
+        )
+    if challenge is None:
+        return None
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, as_page=True)
+    if not touch_applies(approval):
+        return None
+    return await _card(
+        request,
+        session,
+        approval,
+        challenge,
+        reviewer_context,
+        reason="",
+        as_page=True,
+    )
+
+
+async def _has_passkey(session: UISessionContext) -> bool:
+    """Whether the person has a MEHO passkey in this tenant.
+
+    Raises :class:`PasskeyError` when MEHO cannot tell: a failed lookup is
+    never read as "no passkey".
+    """
+    async with get_sessionmaker()() as db_session:
+        rows = await list_passkeys(
+            db_session, tenant_id=session.tenant_id, user_sub=session.operator_sub
+        )
+    return bool(rows)
+
+
+async def _card(
     request: Request,
     session: UISessionContext,
     approval: ApprovalRequest,
     challenge: ApprovalPresenceChallenge,
+    reviewer_context: ReviewerContext,
     *,
-    target_name: str | None,
     reason: str,
     notice: str | None = None,
     refused: StepRefusal | None = None,
+    as_page: bool = False,
 ) -> HTMLResponse:
     """The touch card of *challenge*, with the reason the person typed in both forms.
 
     *refused* is the refusal of a start that was not allowed: the card
-    shows its sentence.
+    shows its sentence. *as_page* renders the card as a whole page, open,
+    with a field for the reason: the page of a link from the command line.
+    A request that is one step of a composite operation shows that
+    operation, and the higher of the two risk levels.
+
+    A person with a MEHO passkey touches it right on the card
+    (:mod:`.passkey_touch`); the way through Keycloak shows only when the
+    browser cannot ask for a passkey. Everyone else gets the way through
+    Keycloak and a link to the account page, where they add a passkey.
+
+    When MEHO cannot tell whether the person has a passkey, the card comes
+    back with status 503 and one sentence, and offers no way to approve:
+    neither the touch here, nor the sign-in page, nor the approve without
+    a passkey. Nothing switches to another way without the person seeing it.
     """
+    ready = passkeys_ready()
+    inline_touch = False
+    lookup_failed: StepRefusal | None = None
+    if ready:
+        try:
+            inline_touch = await _has_passkey(session)
+        except PasskeyError as exc:
+            lookup_failed = StepRefusal(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, text=exc.message
+            )
     csrf_token = mint_csrf_token(str(session.session_id))
     context: dict[str, object] = {
         "approval": approval,
-        "risk_level": approval_risk_level(approval),
-        "target_name": target_name,
+        "asked_by": asked_by_name(approval),
+        "part_of": reviewer_context.parent_composite_op_id,
+        "composite_level": reviewer_context.parent_composite_level,
+        "passkeys_ready": ready,
+        "inline_touch": inline_touch,
+        "no_way_to_approve": lookup_failed is not None,
+        "risk_level": max(
+            approval_risk_level(approval),
+            reviewer_context.parent_composite_level or "safe",
+            key=lambda level: SAFETY_RANK.get(level, 0),
+        ),
+        "target_name": reviewer_context.target_name,
         "match_code": challenge.match_code,
         "challenge_id": str(challenge.id),
         "valid_seconds": get_settings().approval_presence_touch_valid_seconds,
         "reason": reason,
         "notice": notice,
-        "refused": refused,
+        "refused": lookup_failed or refused,
         # Approving such a request runs nothing: the one who asked runs it once.
         "waits_for_requester": waits_for_requester(approval),
         # Of those, a call whose answer has a field only the caller gets:
         # the one who asked sends the call again with the approval id.
         "calls_again": runs_when_called_again(approval),
         "account_url": _account_url(),
+        # With ``required`` the card offers no approve without the passkey.
+        "touch_required": _touch_required(),
         "csrf_token": csrf_token,
+        "as_page": as_page,
+        "active_surface": "approvals",
     }
-    response = get_templates().TemplateResponse(request, "approvals/_touch.html", context)
+    template = "approvals/touch_link.html" if as_page else "approvals/_touch.html"
+    response = get_templates().TemplateResponse(request, template, context)
     set_csrf_cookie(response, csrf_token)
+    if lookup_failed is not None:
+        return mark_refused(response, lookup_failed)
     return response
 
 
@@ -288,7 +459,7 @@ async def _start(
     """
     if get_settings().approval_presence_touch == "off":
         return await _routes._render_detail_modal(request, session, request_id)
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     async with get_sessionmaker()() as db_session:
         challenge = await open_touch(
             db_session, challenge_id, operator=operator, request_id=request_id
@@ -336,7 +507,7 @@ async def _start(
             reason=not_started,
         )
         return await _render_card(
-            request, session, request_id, reason=reason, notice=_NOT_STARTED_NOTICE[not_started]
+            request, session, request_id, reason=reason, notice=_not_started_notice(not_started)
         )
     # The prompt is ready to go out: count this start for the person. Over
     # the limit, or when MEHO cannot count, the browser is not sent to
@@ -391,22 +562,28 @@ async def _refused_start(
     )
     if not _routes._is_htmx(request):
         return refused_step_page(request, refusal, reason=reason)
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
-    card = _card(
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, reason=reason)
+    card = await _card(
         request,
         session,
         approval,
         challenge,
-        target_name=reviewer_context.target_name,
+        reviewer_context,
         reason=reason,
         refused=refusal,
     )
+    if card.status_code >= status.HTTP_400_BAD_REQUEST:
+        # The card itself failed closed (MEHO cannot tell about passkeys).
+        return card
     return mark_refused(card, refusal)
 
 
@@ -429,8 +606,13 @@ def build_touch_router() -> APIRouter:
         request: Request,
         request_id: uuid.UUID,
         session: UISessionContext = _require_operator,
+        challenge: Annotated[uuid.UUID | None, Query()] = None,
     ) -> HTMLResponse:
-        """The result page of the touch."""
+        """The touch card of a link from the command line, else the result page."""
+        if challenge is not None:
+            card = await _link_card(request, session, request_id, challenge)
+            if card is not None:
+                return card
         return await render_touch_page(request, session, request_id)
 
     @router.post("/ui/approvals/{request_id}/touch/start")

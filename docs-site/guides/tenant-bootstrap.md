@@ -26,8 +26,8 @@ first people log in.
     - **Create a user** (Step 4) and **add a person to a group**
       (Step 5): these are changes of rights. An admin approves them with
       a click in the web console. In MEHO's own login realm only a
-      platform admin approves them, and the person who asked approves
-      only a request they asked in the web console. Outside it a tenant
+      platform admin approves them, and that may be the platform admin
+      who asked, whatever way they asked. Outside it a tenant
       admin or a platform admin approves them, and may be the person who
       asked. An Operator cannot approve them.
       See [Changes of rights](approvals-and-break-glass.md#changes-of-rights).
@@ -98,9 +98,11 @@ each change is approved and stored in the audit log.
 
 !!! note "On a Linux server (install form 2)"
 
-    You cannot follow this guide yourself yet. The Keycloak target needs
-    a Keycloak admin login, and on this form that login is inside the
-    built-in Kubernetes. See
+    This guide works through a Keycloak target: MEHO's own Keycloak,
+    registered in MEHO with a Keycloak admin login. The install of this
+    form registers no such target. To add people to your tenant, open the
+    Keycloak admin console with `sudo meho-host keycloak-console on`, and
+    follow
     [Add more people](../install/form-2-linux-server.md#add-more-people).
 
 ## Step 1: Make the tenant UUID
@@ -408,7 +410,7 @@ meho approvals approve <approval-id>
 
 | What you see | Cause | Fix |
 |---|---|---|
-| `missing_tenant_claim` | The person is in no role group. Or the role group has no `tenant_id` attribute, or the client has no `tenant-id` mapper. | Step 5 (add the person to one group), Step 2 (check the attributes), or [Keycloak realm setup, Step 3](../install/keycloak-realm.md#step-3-add-the-protocol-mappers). Then log in again. |
+| `missing_tenant_claim` | The person is in no role group. Or the role group has no `tenant_id` attribute, or the client has no `tenant-id` mapper. | Step 5 (add the person to one group), Step 2 (check the attributes), or [Keycloak realm setup, Step 3](../install/keycloak-realm.md#step-3-add-the-protocol-mappers). Then log in again. To see what is missing, [look at the token in Keycloak](../install/keycloak-realm.md#look-at-a-login-token-in-keycloak). |
 | `multiple_role_groups` | The person is in two role groups. | Remove the person from one group (`meho keycloak group member remove`). |
 | `malformed_tenant_claim` | `tenant_id` on the group is not a UUID. | Fix it with `meho keycloak group update-attributes`. |
 | `unknown_tenant_role` | `tenant_role` on the group is not `read_only`, `operator` or `tenant_admin`. | Fix it with `meho keycloak group update-attributes`. |

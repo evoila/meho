@@ -36,23 +36,25 @@ The locked decision (#7 in [locked-decisions.md](../decisions/locked-decisions.m
 
 Per the spec's *Session Management* section, a server MAY assign a session id at `initialize` by returning it in an `Mcp-Session-Id` **response header** on the `InitializeResult`; the client MUST then include the header on every subsequent HTTP POST to the MCP endpoint. The handshake is strictly **server-driven** — clients do not invent session ids, they only relay what the server gave them. MEHO runs **no** stateful session store in v0.2 — the id exists purely for **audit correlation** so per-session replay (`meho audit replay <session-id>`, G8.2) can reconstruct one agent's full operation trace.
 
-**Issuance side (G0.15-T4 #1213).** On a successful `initialize` reply, [`_maybe_issue_initialize_session_id`](../../backend/src/meho_backplane/mcp/server.py) stamps a fresh `uuid4()` onto the response's `Mcp-Session-Id` header (and binds the same id into a structlog `mcp_session_id` contextvar so any post-issue log line carries the same correlation key). The issuance is gated on:
+**Issuance side (G0.15-T4 #1213).** On a successful `initialize` reply, [`_maybe_issue_initialize_session_id`](../../backend/src/meho_backplane/mcp/server.py) stamps a new session id signed for the calling login and tenant onto the response's `Mcp-Session-Id` header (see *Session id bound to the login* below) (and binds the same id into a structlog `mcp_session_id` contextvar so any post-issue log line carries the same correlation key). The issuance is gated on:
 
 - Method is `initialize` and it's a *request*, not a notification.
 - The dispatched response is HTTP 2xx **and** the JSON-RPC envelope has no `error` member — a failed initialize must not seed a session id.
-- The client did not already send an `Mcp-Session-Id` header inbound (a resume / replay attempt where the client carries an id is accepted lenient; MEHO does not overwrite the client's correlation key).
+- The client did not already send an `Mcp-Session-Id` header inbound (a resume where the client carries an id it was given before is accepted; MEHO does not overwrite the client's correlation key).
 
 Before G0.15-T4 #1213, MEHO captured the header end of the chain but never issued one. The visible symptom was every Claude Code MCP audit row landing with `agent_session_id: null` despite [`meho_status`](../../backend/src/meho_backplane/api/v1/health.py) / [`/ready.features.audit_replay.capture_mode`](../../backend/src/meho_backplane/api/v1/health.py) advertising `"when_negotiated"` — both surfaces correctly reported the **capture** config; nothing populated the column because no client had a server-assigned session id to send back.
 
 **Capture side.** On every `POST /mcp`, [`_bind_mcp_session_id`](../../backend/src/meho_backplane/mcp/server.py) binds an `mcp_session_id` structlog contextvar (G8.2-T2 #1010):
 
-- Header present and a parseable UUID → bind it.
-- Header present but malformed (non-UUID) → treated as absent (a malformed *client* header never 500s the call; a non-UUID can't go in a `uuid` column). The audit row's `agent_session_id` lands as NULL.
-- Header absent/empty → contextvar stays unbound. The audit row's `agent_session_id` lands as NULL; the G8.2 replay route's session walk treats NULLs as "not part of any session," which is correct for a stateless-client call.
+- Header present, a parseable UUID, and given to this login in this tenant → bind it.
+- Header present and a parseable UUID, but not given to this login in this tenant → HTTP 404 with a JSON-RPC `-32600` body, before dispatch and before any audit row. The client starts a new session with `initialize` (spec *Session Management* rule 3).
+- Header absent, empty, or malformed (non-UUID) on any non-`initialize` request → HTTP 200 with a JSON-RPC `-32600` Invalid Request **before** dispatch — no audit row is written for the rejected call. The error names the `Mcp-Session-Id` header and `initialize`. (`initialize` is exempt when absent so the client can obtain its session id.)
 
 [`write_mcp_audit_row`](../../backend/src/meho_backplane/mcp/audit.py) reads the contextvar via [`_resolve_uuid_contextvar`](../../backend/src/meho_backplane/mcp/audit.py) and writes `audit_log.agent_session_id`. The structlog contextvar propagates down the async call chain inside one request, so the write picks up the binding without threading the value through every handler signature.
 
-`MCP_REQUIRE_SESSION_ID=true` ([`Settings.mcp_require_session_id`](../../backend/src/meho_backplane/settings.py), default `false`) turns a missing/empty header into a JSON-RPC `-32600` Invalid Request **before** dispatch — no audit row is written for the rejected call. A present-but-malformed header is not a rejection in require-mode (the client did send an id, just an unparseable one); the audit row lands NULL and a structured `mcp_malformed_session_id` warning surfaces the misbehaving client without breaking client retry logic.
+**Session id bound to the login (B-031).** MEHO keeps no table of open sessions, so it signs each id instead: the id is a version-8 UUID whose first 8 bytes are random and whose last 8 bytes are an HMAC-SHA256 of those bytes, the tenant the caller works in, and the login (`Operator.sub`), under a server key made from `PARAMS_HASH_KEY` ([`mcp/session_binding.py`](../../backend/src/meho_backplane/mcp/session_binding.py)). On every request MEHO computes the HMAC again for the calling login and tenant. So a caller that sends the session id of another person — same tenant or another tenant — its own id from another tenant, or an id MEHO never gave out is refused, and none of its calls show up in that person's audit replay. The CLI's `Meho-Session-Id` header is not signed, so the audit middleware does not read it on `/mcp` and ignores a version-8 id in it on every route.
+
+Session ID enforcement is always on (`mcp_session_id_capture_mode()` always returns `"enforced"`). The former `MCP_REQUIRE_SESSION_ID` switch was retired in v0.53.0 (#7380).
 
 ### `initialize.instructions` — session preamble
 
@@ -95,7 +97,7 @@ Response shapes per the spec's *Sending Messages to the Server* section:
 | Parse error | HTTP 200 + `error: { code: -32700, ... }` |
 | Invalid request | HTTP 200 + `error: { code: -32600, ... }` |
 | Unsupported `MCP-Protocol-Version` | **HTTP 400** + JSON-RPC error envelope (spec MUST) |
-| Missing `Mcp-Session-Id` **and** `MCP_REQUIRE_SESSION_ID=true` | HTTP 200 + `error: { code: -32600, ... }` (no audit row written) |
+| Missing, empty, or malformed `Mcp-Session-Id` (non-`initialize`) | HTTP 200 + `error: { code: -32600, ... }` (no audit row written) |
 | Missing/invalid Bearer token | HTTP 401 + `WWW-Authenticate: Bearer resource_metadata="...", scope="mcp:read mcp:execute offline_access"` |
 | Insufficient scope/role | HTTP 403 |
 | GET on `/mcp` | HTTP 405 (FastAPI default; SSE-on-GET unimplemented in v0.2) |
@@ -107,7 +109,7 @@ MEHO acts as an **OAuth 2.1 resource server** per [RFC 9728 (Protected Resource 
 1. Client sends request without token → server returns **401** + `WWW-Authenticate: Bearer resource_metadata="<backplane>/.well-known/oauth-protected-resource", scope="mcp:read mcp:execute offline_access"`.
 2. Client fetches PR metadata at the URL in step 1.
 3. Client follows OAuth 2.1 (PKCE + `resource` parameter) against the discovered Keycloak authorization server.
-4. Client retries with `Authorization: Bearer <token>`. Server validates `aud` matches `MCP_RESOURCE_URI`.
+4. Client retries with `Authorization: Bearer <token>`. Server validates `aud` matches `BACKPLANE_URL` + `/mcp`.
 
 **PR metadata document** at [`/.well-known/oauth-protected-resource`](../../backend/src/meho_backplane/api/well_known.py) returns:
 
@@ -302,7 +304,7 @@ The automated proof lives in [`backend/tests/integration/test_mcp_inspector.py`]
 
 ```bash
 # Mint a token against the realm with `resource=https://<backplane>/mcp` so
-# the issued `aud` claim matches MCP_RESOURCE_URI. The exact flow depends on
+# the issued `aud` claim matches BACKPLANE_URL + /mcp. The exact flow depends on
 # how the operator registered the MCP client in Keycloak — see
 # `docs/cross-repo/mcp-client-setup.md` for the recipe.
 TOKEN=$(meho login --print-token)  # or the device-code flow against Keycloak
@@ -323,7 +325,7 @@ npx @modelcontextprotocol/inspector --cli \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-Expected output: `tools/list` shows `meho_status`; `tools/call meho_status` returns the operator-identity bundle from the chassis `/api/v1/health`. A 401 with `WWW-Authenticate: Bearer resource_metadata=...` means the token's `aud` doesn't match `MCP_RESOURCE_URI` — re-check the Keycloak client's `resource` parameter.
+Expected output: `tools/list` shows `meho_status`; `tools/call meho_status` returns the operator-identity bundle from the chassis `/api/v1/health`. A 401 with `WWW-Authenticate: Bearer resource_metadata=...` means the token's `aud` doesn't match `BACKPLANE_URL` + `/mcp` — re-check the Keycloak client's `resource` parameter.
 
 ### Claude.ai Custom Connector (the dogfooding path)
 
@@ -335,7 +337,7 @@ Verification checklist after the connector is wired:
 
 - The connector card shows MEHO's working-surface tools (`meho_status`, `call_operation`, `search_operations`, ...).
 - A chat that prompts "check that MEHO is reachable" should result in Claude calling `meho_status` and surfacing the bundle.
-- The audit_log table on the backplane should grow by one row per `tools/call` and `resources/read` (with `AUDIT_WRAPPER_ROWS_RETIRED=true`, routine reads leave a request usage event instead; see [audit.md](audit.md#audit-row-channel-convention-http--mcp--agent--internal)) — verify with a quick `SELECT method, path, operator_sub, status_code FROM audit_log ORDER BY occurred_at DESC LIMIT 10`.
+- The audit_log table on the backplane should grow by one row per `tools/call` and `resources/read` (with request counting on, `REQUEST_USAGE_RETENTION_DAYS` set, routine reads leave a request usage event instead; see [audit.md](audit.md#audit-row-channel-convention-http--mcp--agent--internal)) — verify with a quick `SELECT method, path, operator_sub, status_code FROM audit_log ORDER BY occurred_at DESC LIMIT 10`.
 
 If Claude renders a connector error rather than the tools, the OAuth handshake failed — the most common cause is the realm's MCP client missing the `resource_metadata` parameter; the second is `BACKPLANE_URL` resolving to a host the Custom Connector backend can't reach (firewall / private DNS). See [`docs/cross-repo/mcp-client-setup.md`](../cross-repo/mcp-client-setup.md) for the Keycloak-side wiring.
 

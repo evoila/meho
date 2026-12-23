@@ -74,7 +74,7 @@ Out of scope here
   ``target_id`` into structlog contextvars on success, and the
   audit middleware reads it into the typed
   :attr:`~meho_backplane.db.models.AuditLog.target_id` column.
-  No additional plumbing required here for ``/ui/connectors/<name>``.
+  No additional plumbing required here for ``/ui/connectors/target/<name>``.
 
 References
 ----------
@@ -181,7 +181,7 @@ def bind_ui_view_audit(
       remainder into the row's ``payload['op_id']``.
     * ``audit_op_class`` -- :data:`UI_AUDIT_OP_CLASS` (``"ui_view"``).
 
-    Routes that resolve a specific target by name (``/ui/connectors/<name>``)
+    Routes that resolve a specific target by name (``/ui/connectors/target/<name>``)
     have ``target_id`` bound separately by
     :func:`~meho_backplane.targets.resolver.resolve_target` at its
     single exit point (G0.3-T4 contract); the audit middleware reads
@@ -219,4 +219,5 @@ def bind_ui_view_audit(
         tenant_id=tenant_id,
         audit_op_id=f"ui.view.{surface}",
         audit_op_class=UI_AUDIT_OP_CLASS,
+        row_is_audit_query=False,
     )

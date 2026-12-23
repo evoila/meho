@@ -42,11 +42,11 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, RunApproval, ServicePrincipalGrant, TenantPolicy
+from meho_backplane.db.models import AuditLog, RunApproval, TenantPolicy
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
-from tests._grant_rows import seed_grant_row
+from tests._grant_rows import seed_grant_on_each_target
 from tests._hard_to_undo_helpers import (
     TENANT,
     add_connector,
@@ -69,7 +69,7 @@ from tests.test_policy_switch_cells import (
 
 _TARGET = "cell-box-01"
 #: The audience of a token for the MCP route.
-_MCP_RESOURCE = "https://testserver/mcp"
+_MCP_RESOURCE = "https://meho.test/mcp"
 _RUN = "run-cells"
 #: The login of an agent.
 _AGENT = "agent:cell-agent"
@@ -92,7 +92,7 @@ _TENANT_FILE = (
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     start(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     get_settings.cache_clear()
     add_connector(_PRODUCT["product"], _PRODUCT["version"], _PRODUCT["impl_id"])
     yield
@@ -170,17 +170,35 @@ async def _post(client: tuple[Any, Any], path: str, token: str, body: dict[str, 
 
 
 async def _mcp(client: tuple[Any, Any], token: str, tool: str, arguments: dict[str, Any]) -> Any:
-    answer = await _post(
-        client,
+    ac, _ = client
+    auth_headers = {"Authorization": f"Bearer {token}"}
+    init = await ac.post(
         "/mcp",
-        token,
-        {
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+        headers=auth_headers,
+    )
+    assert init.status_code == 200, init.text
+    response = await ac.post(
+        "/mcp",
+        json={
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
         },
+        headers={**auth_headers, "Mcp-Session-Id": init.headers["mcp-session-id"]},
     )
+    assert response.status_code == 200, response.text
+    answer = response.json()
     assert "error" not in answer, answer
     return answer["result"]["structuredContent"]
 
@@ -300,13 +318,13 @@ async def test_each_cell_of_a_click_in_the_web_console(
 
 
 async def _grant(op_id: str) -> None:
-    await seed_grant_row(
-        model=ServicePrincipalGrant,
+    """A standing grant of the service login on each cellbox target, named by id."""
+    await seed_grant_on_each_target(
         tenant_id=TENANT,
+        product="cellbox",
         principal_sub=_SERVICE,
         op_id=op_id,
         connector_id=_CONNECTOR,
-        target_product="cellbox",
     )
 
 

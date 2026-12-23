@@ -430,20 +430,10 @@ def _runners_page_with_set_aside(monkeypatch: pytest.MonkeyPatch, *, switch: str
     return response.text
 
 
-def test_list_has_no_set_aside_column_with_runner_checks_off(
+def test_list_always_shows_the_set_aside_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the switch off MEHO keeps no count, so the page shows no "Set aside" column."""
+    """The page always shows the "Set aside" column and the count."""
     body = _runners_page_with_set_aside(monkeypatch, switch="false")
-    assert "edge-runner" in body
-    assert "Set aside" not in body
-    assert "set aside" not in body
-
-
-def test_list_shows_the_set_aside_count_with_runner_checks_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With the switch on the page shows the "Set aside" column and the count."""
-    body = _runners_page_with_set_aside(monkeypatch, switch="true")
     assert "<th>Set aside</th>" in body
     assert "3 set aside" in body

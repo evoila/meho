@@ -65,6 +65,10 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi import status as http_status
 from fastapi.responses import Response
 
+from meho_backplane.api.v1._person_writes import (
+    MACHINE_DASHBOARD_WRITE_REMEDIATION,
+    require_admin_person,
+)
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
 from meho_backplane.checks.dashboard_edit import (
@@ -91,7 +95,7 @@ router = APIRouter(prefix="/api/v1/checks/dashboards", tags=["checks-dashboards"
 #: default argument positions are disallowed). Same shape as
 #: :mod:`meho_backplane.api.v1.sensors`.
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
-_require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+_require_admin_person = require_admin_person(MACHINE_DASHBOARD_WRITE_REMEDIATION)
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per route.
 _DASHBOARD_OP_IDS: Final[dict[str, str]] = {
@@ -132,6 +136,7 @@ async def list_dashboards(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DASHBOARD_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     _bind_tenant_scope_contextvar(
         operator_tenant_id=operator.tenant_id,
@@ -150,7 +155,7 @@ async def list_dashboards(
 )
 async def create_dashboard(
     body: DashboardCreate,
-    operator: Annotated[Operator, _require_admin],
+    operator: Annotated[Operator, _require_admin_person],
 ) -> DashboardDetail:
     """Create one Dashboard under the operator's tenant.
 
@@ -170,6 +175,7 @@ async def create_dashboard(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DASHBOARD_OP_IDS["create"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_dashboard_member_count=len(set(body.sensor_ids)),
     )
     _bind_tenant_scope_contextvar(
@@ -215,6 +221,7 @@ async def get_dashboard(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DASHBOARD_OP_IDS["get"],
         audit_op_class="read",
+        row_is_audit_query=False,
         audit_dashboard_id=str(dashboard_id),
     )
     _bind_tenant_scope_contextvar(
@@ -238,7 +245,7 @@ async def get_dashboard(
 )
 async def delete_dashboard(
     dashboard_id: Annotated[uuid.UUID, Path()],
-    operator: Annotated[Operator, _require_admin],
+    operator: Annotated[Operator, _require_admin_person],
     tenant_filter: UUID | None = Query(default=None),
 ) -> Response:
     """Hard-delete one Dashboard by id (memberships go with it).
@@ -250,6 +257,7 @@ async def delete_dashboard(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DASHBOARD_OP_IDS["delete"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_dashboard_id=str(dashboard_id),
     )
     _bind_tenant_scope_contextvar(
@@ -270,7 +278,7 @@ async def delete_dashboard(
 async def edit_dashboard(
     dashboard_id: Annotated[uuid.UUID, Path()],
     body: DashboardUpdate,
-    operator: Annotated[Operator, _require_admin],
+    operator: Annotated[Operator, _require_admin_person],
     tenant_filter: UUID | None = Query(default=None),
 ) -> DashboardDetail:
     """Change members, name or mail settings of one Dashboard; keep its id.
@@ -286,6 +294,7 @@ async def edit_dashboard(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DASHBOARD_OP_IDS["edit"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_dashboard_id=str(dashboard_id),
     )
     _bind_tenant_scope_contextvar(

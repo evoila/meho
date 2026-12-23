@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -44,6 +43,7 @@ from meho_backplane.db.models import Tenant
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.schemas import PROTOCOL_VERSION
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.operations.caller_gone import caller_gone_at
 from meho_backplane.settings import get_settings
 from tests.mcp_live_server import (
@@ -261,8 +261,6 @@ def session_open_row(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, as
         started.set()
         await release.wait()
 
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true")
-    get_settings.cache_clear()
     monkeypatch.setattr(mcp_server, "write_mcp_session_open_row", _write)
     return started, release
 
@@ -366,7 +364,7 @@ async def test_cancelled_call_writes_the_log_line_and_the_cancel_goes_up(
     """A cancel in the handler, after it, or during the send: one line, and it goes up."""
     started, _release = session_open_row
     body = tool_call("list_targets")
-    session_id: str | None = str(uuid.uuid4())
+    session_id: str | None = str(issue_session_id(build_operator(TenantRole.OPERATOR)))
 
     async def _hangs(*_args: Any) -> dict[str, Any]:
         started.set()
@@ -423,16 +421,17 @@ async def test_client_that_leaves_during_the_send_leaves_the_log_line(
         asyncio.get_running_loop().call_soon(gone.set)
         return {"type": "http.disconnect"}
 
+    session_id = str(issue_session_id(build_operator(TenantRole.OPERATOR)))
     monkeypatch.setitem(mcp_server._DISPATCH, "tools/call", _answers)
     with capture_logs(processors=[merge_contextvars]) as logs:
         await asyncio.wait_for(
-            _post_to_app(tool_call("list_targets"), _send, _disconnect, None), 10
+            _post_to_app(tool_call("list_targets"), _send, _disconnect, session_id), 10
         )
 
     [line] = _lines(logs)
     assert line["reason"] == "caller_gone"
     assert line["tool"] == "list_targets"
-    assert line["session"] is None
+    assert line["session"] == session_id[:8]
 
 
 def _after_turns(turns: int, callback: Callable[[], None]) -> None:
@@ -473,10 +472,11 @@ async def test_client_gone_when_the_handler_returns_leaves_the_log_line(
         await gone.wait()
         return {"type": "http.disconnect"}
 
+    session_id = str(issue_session_id(build_operator(TenantRole.OPERATOR)))
     monkeypatch.setitem(mcp_server._DISPATCH, "tools/call", _answers)
     with capture_logs(processors=[merge_contextvars]) as logs:
         await asyncio.wait_for(
-            _post_to_app(tool_call("list_targets"), _send, _disconnect, None), 10
+            _post_to_app(tool_call("list_targets"), _send, _disconnect, session_id), 10
         )
 
     assert written == []
@@ -486,12 +486,8 @@ async def test_client_gone_when_the_handler_returns_leaves_the_log_line(
 
 
 @pytest.mark.usefixtures("_login")
-async def test_cancel_while_a_refusal_is_sent_writes_the_log_line(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_cancel_while_a_refusal_is_sent_writes_the_log_line() -> None:
     """A refusal for a missing session id is an answer too; a cancel during its send is logged."""
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
-    get_settings.cache_clear()
     sending = asyncio.Event()
 
     async def _send(message: Any) -> None:
@@ -507,7 +503,6 @@ async def test_cancel_while_a_refusal_is_sent_writes_the_log_line(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-    get_settings.cache_clear()
 
     [line] = _lines(logs)
     assert line["reason"] == "cancelled"
@@ -520,7 +515,7 @@ async def test_caller_gone_line_keeps_the_session_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The line the watcher writes when the client leaves carries the session id."""
-    session_id = str(uuid.uuid4())
+    session_id = str(issue_session_id(build_operator(TenantRole.OPERATOR)))
     started, gone = asyncio.Event(), asyncio.Event()
 
     async def _slow(*_args: Any) -> dict[str, Any]:

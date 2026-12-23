@@ -83,12 +83,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin every env var :class:`Settings` requires for this module."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -788,7 +785,14 @@ async def test_show_cross_tenant_returns_404(client: TestClient) -> None:
             "keys": [public_jwks(key_a)["keys"][0], public_jwks(key_b)["keys"][0]],
         }
         mock_discovery_and_jwks(r, combined_jwks)
-        _post_convention(client, token_a, slug="cross-tenant-secret")
+        created = _post_convention(client, token_a, slug="cross-tenant-secret")
+        assert created.status_code == 201, created.text
+        # The owner reads its own row, so tenant B's 404 is the tenant check.
+        own = client.get(
+            "/api/v1/conventions/cross-tenant-secret",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        assert own.status_code == 200, own.text
         resp = client.get(
             "/api/v1/conventions/cross-tenant-secret",
             headers={"Authorization": f"Bearer {token_b}"},
@@ -869,7 +873,14 @@ async def test_history_cross_tenant_returns_404(client: TestClient) -> None:
             "keys": [public_jwks(key_a)["keys"][0], public_jwks(key_b)["keys"][0]],
         }
         mock_discovery_and_jwks(r, combined_jwks)
-        _post_convention(client, token_a, slug="cross-hist")
+        created = _post_convention(client, token_a, slug="cross-hist")
+        assert created.status_code == 201, created.text
+        # The owner reads its own row, so tenant B's 404 is the tenant check.
+        own = client.get(
+            "/api/v1/conventions/cross-hist/history",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        assert own.status_code == 200, own.text
         resp = client.get(
             "/api/v1/conventions/cross-hist/history",
             headers={"Authorization": f"Bearer {token_b}"},

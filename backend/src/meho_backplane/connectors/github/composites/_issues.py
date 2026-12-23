@@ -44,6 +44,13 @@ from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
+from meho_backplane.connectors.github.answer import (
+    GitHubAnswerError,
+    checked_count,
+    checked_flag,
+    checked_object,
+    checked_rows,
+)
 from meho_backplane.connectors.github.composites._git import GitRepo
 from meho_backplane.connectors.github.composites._scope import require_target_repo
 
@@ -191,10 +198,6 @@ def _linked(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _rows(payload: object) -> list[dict[str, Any]]:
-    return [row for row in payload if isinstance(row, dict)] if isinstance(payload, list) else []
-
-
 def _repo(
     connector: GitHubRestConnector, target: Any, operator: Operator, params: dict[str, Any]
 ) -> GitRepo:
@@ -230,7 +233,9 @@ async def _list_issues(
     hits: list[dict[str, Any]] = []
     page = 1
     while True:
-        rows = _rows(await repo.get(_ISSUES_PATH, params={**query, "page": page}))
+        rows = checked_rows(
+            await repo.get(_ISSUES_PATH, params={**query, "page": page}), "the issue list"
+        )
         hits.extend(
             _hit(row, suggestion=False)
             for row in rows
@@ -261,10 +266,14 @@ async def _search(repo: GitRepo, q: str, *, mode: str, limit: int | None) -> dic
     total_count = 0
     incomplete = False
     for page in range(1, SEARCH_RESULT_LIMIT // page_size + 1):
-        payload = await repo.get(_SEARCH_PATH, params={**query, "page": page})
-        rows = _rows(payload.get("items"))
-        total_count = int(payload.get("total_count") or 0)
-        incomplete = incomplete or bool(payload.get("incomplete_results"))
+        payload = checked_object(
+            await repo.get(_SEARCH_PATH, params={**query, "page": page}), "the issue search"
+        )
+        rows = checked_rows(payload.get("items"), "the search hits")
+        total_count = checked_count(payload.get("total_count"), "the search total_count")
+        incomplete = incomplete or checked_flag(
+            payload.get("incomplete_results"), "the search incomplete_results"
+        )
         hits.extend(_hit(row, suggestion=ranked) for row in rows)
         if ranked or len(rows) < page_size or len(hits) >= total_count:
             break
@@ -341,36 +350,65 @@ async def issue_search_composite(
     return await _search(repo, q, mode=mode, limit=params.get("limit", 30))
 
 
-async def _get_or_none(
+#: What :func:`_get_or_not_found` answers for a 404.
+_NOT_FOUND: Final = object()
+
+
+async def _get_or_not_found(
     repo: GitRepo, template: str, number: str, params: dict[str, Any] | None = None
 ) -> Any:
-    """GET ``template``; a 404 (no parent, or a pull request) answers ``None``."""
+    """GET ``template``; a 404 (no parent, or a pull request) answers :data:`_NOT_FOUND`.
+
+    Any 200 answer, ``null`` too, is passed on for the caller to check.
+    """
     try:
         return await repo.get(template, params=params, number=number)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
-            return None
+            return _NOT_FOUND
         raise
 
 
 async def current_parent(repo: GitRepo, number: str) -> dict[str, Any] | None:
-    """The parent of issue ``number`` (number, repository, ...), or ``None``."""
-    payload = await _get_or_none(repo, _PARENT_PATH, number)
-    return _linked(payload) if isinstance(payload, dict) and payload else None
+    """The parent of issue ``number`` (number, repository, ...), or ``None``.
+
+    A 404 means no parent. A 200 answer must be an object with a whole
+    ``number``, else :class:`GitHubAnswerError` is raised.
+    """
+    payload = await _get_or_not_found(repo, _PARENT_PATH, number)
+    if payload is _NOT_FOUND:
+        return None
+    parent = checked_object(payload, "the parent issue")
+    checked_count(parent.get("number"), "the parent issue number")
+    return _linked(parent)
 
 
 async def _sub_issues(repo: GitRepo, number: str) -> list[dict[str, Any]]:
+    """Every sub-issue of issue ``number``.
+
+    A 404 on page 1 means none (the number is a pull request). A 404 on a
+    later page, an answer that is not a list of objects, or more pages than
+    :data:`_MAX_SUB_ISSUE_PAGES` raises :class:`GitHubAnswerError`, so the
+    list is never cut short without saying so.
+    """
     found: list[dict[str, Any]] = []
     for page in range(1, _MAX_SUB_ISSUE_PAGES + 1):
-        rows = _rows(
-            await _get_or_none(
-                repo, _SUB_ISSUES_PATH, number, {"per_page": _PAGE_SIZE, "page": page}
-            )
+        payload = await _get_or_not_found(
+            repo, _SUB_ISSUES_PATH, number, {"per_page": _PAGE_SIZE, "page": page}
         )
+        if payload is _NOT_FOUND:
+            if page == 1:
+                return []
+            raise GitHubAnswerError(
+                "GitHub answered 404 for a later page of the sub-issue list; the list is not used"
+            )
+        rows = checked_rows(payload, "the sub-issue list")
         found.extend(_linked(row) for row in rows)
         if len(rows) < _PAGE_SIZE:
-            break
-    return found
+            return found
+    raise GitHubAnswerError(
+        "GitHub answered more sub-issue pages than MEHO reads; the list is not used"
+    )
 
 
 async def _newest_comments(repo: GitRepo, number: str, count: int, limit: int) -> list[Any]:
@@ -386,10 +424,11 @@ async def _newest_comments(repo: GitRepo, number: str, count: int, limit: int) -
     for page in (last_page, last_page - 1):
         if page < 1 or len(rows) >= limit:
             break
-        page_rows = _rows(
+        page_rows = checked_rows(
             await repo.get(
                 _COMMENTS_PATH, params={"per_page": _PAGE_SIZE, "page": page}, number=number
-            )
+            ),
+            "the comment list",
         )
         rows = page_rows + rows
     return [
@@ -418,8 +457,8 @@ async def issue_view_composite(
     """
     repo = _repo(connector, target, operator, params)
     number = str(int(params["issue_number"]))
-    issue = await repo.get(_ISSUE_PATH, number=number)
-    comment_count = int(issue.get("comments") or 0)
+    issue = checked_object(await repo.get(_ISSUE_PATH, number=number), "the issue")
+    comment_count = checked_count(issue.get("comments"), "the issue's comment count")
     return {
         "number": issue.get("number"),
         "id": issue.get("id"),

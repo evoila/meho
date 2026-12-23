@@ -244,6 +244,13 @@ reasons stays `active`. To remove a sensor and its history, delete it:
 meho sensor delete <uuid>
 ```
 
+The delete runs at once. The audit log keeps the settings of the deleted
+sensor (not its results), so you can look them up and create it again:
+
+```bash
+meho audit query --op-id sensor.delete --since 7d --json
+```
+
 ## Step 3 — compose a dashboard
 
 ```bash

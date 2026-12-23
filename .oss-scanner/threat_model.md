@@ -136,9 +136,13 @@ Kubernetes cluster.
     - PowerShell runs over SSH with `-EncodedCommand`, and values are
       single-quoted (`connectors/_shared/pwsh.py`). Used by the Windows,
       Active Directory, DNS, failover cluster and Hyper-V connectors.
+      Writes whose cmdlet reads `-Name` as a pattern refuse `*`, `?`,
+      `[` and `]` (`refuse_ps_wildcard`, used by winsrv and Hyper-V).
     - URL paths: path parameters are percent-encoded, and dot segments
       (`.` or `..` in a path) are refused (`_substitute_path` in
-      `operations/_branches.py`).
+      `operations/_branches.py`). Kubernetes API requests with an encoded
+      `/` or a dot segment in the path are refused before they are sent
+      (`connectors/kubernetes/_path_parts.py`).
     - SQL and database commands: Postgres sessions are read-only
       (`connectors/postgres/session.py`); MSSQL checks identifiers and
       binds parameters (`connectors/mssql/session.py`); MongoDB allows a
@@ -246,7 +250,11 @@ finding.
 11. **Stored text is labelled as untrusted.** Knowledge and memory
     bodies, broadcast text, docs text, webhook event bodies and check
     evidence are wrapped in a labelled envelope when they are served to
-    an agent (`untrusted_text.py`).
+    an agent (`untrusted_text.py`). So is the free text that an operation
+    declares, for example pod and journal log lines, Kubernetes
+    annotations, Loki log lines and GitHub comments
+    (`operations/untrusted_fields.py`). An operation without a
+    declaration is covered by a notice in the answer only.
 
 ## Components that matter most and least
 
@@ -397,8 +405,6 @@ cd /src/cli && go test ./...
   Valkey, the vendor systems). This follows `SECURITY.md`.
 - `backend/dev/`: a local developer server with a `/dev/login`
   shortcut. It is outside the package and is never shipped or deployed.
-- `api/v1/rbac_test.py`: a test route that is mounted only when
-  `MEHO_ENABLE_RBAC_TEST_ROUTE` is set. It is off by default.
 - Tests and test helpers (`backend/tests/`, `cli/**/*_test.go`,
   `clients/*/test/`), `examples/`, `docs/`, `docs-site/`, and the
   scripts in `scripts/` and `backend/scripts/` (CI and maintainer
@@ -419,6 +425,11 @@ cd /src/cli && go test ./...
   - Backend: a pytest test under `backend/tests/` that uses the
     in-process app and the helpers above.
   - CLI: a Go test under `cli/`.
+- Check backend reproducers offline before you send them:
+  `python .oss-scanner/hunt.py verify findings.json`. It keeps only the
+  findings whose reproducer fails on every run with no network.
+  `python .oss-scanner/hunt.py prompt --slice <path>` prints a hunting
+  brief for one part of the code.
 - Add a fix as a `git diff` against `main`, with a test that fails
   before the fix and passes after it.
 - Send it to security@meho.ai. We follow the coordinated disclosure

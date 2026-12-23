@@ -41,7 +41,9 @@ The order:
    stored.
 4. **A cover.** A waiting call of a service login may run under a live
    standing grant or a live run approval, by level only: never at
-   ``destructive``.
+   ``destructive``. The read scope of the service login is asked for every
+   read, also under a cover: a read outside the scope is refused
+   (``model:read_scope``), and the cover is not used.
 5. **A check of the call's input.** An operation can register a check of
    its params that says the call needs a person
    (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`):
@@ -78,7 +80,12 @@ inside a guest machine through a generic call). A call whose input makes it
 a delete counts at least as ``dangerous``.
 
 A hosted agent run asks twice: once for the caller, once for the run's
-agent in the ``service_agent`` column; the stricter answer wins.
+agent in the ``service_agent`` column; the stricter answer wins. For a run
+that a person started, the caller's column is the person's own kind of
+session: ``person`` for the web console, ``personal_agent`` for a token. In
+the run after an approval it comes from the request's record. When MEHO
+cannot tell the kind, it asks both columns of a person, and the stricter
+answer wins.
 
 A step of a multi-step operation is asked about with a row built in
 memory. Its facts are resolved once
@@ -106,7 +113,14 @@ from meho_backplane.auth.permissions import matched_grant, resolve_verdict
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._preview import has_blast_radius_preview
-from meho_backplane.operations.call_level import call_level, is_open_row, with_stored_facts
+from meho_backplane.operations.call_level import (
+    as_registered,
+    call_level,
+    is_open_row,
+    stored_row_of,
+    with_stored_facts,
+)
+from meho_backplane.operations.card_reads import remembered
 from meho_backplane.operations.role_floors import asker_floor_denial, role_floor_denial
 from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
@@ -182,14 +196,12 @@ RULE_TEXTS: Final[dict[str, str]] = {
 #: The rule of a call that waits by the check of its input.
 REALM_RULE: Final[str] = "model:protected_realm_waits"
 
+#: Named beside the unreadable-policy rule when the realm check also makes the
+#: call wait (:data:`REALM_RULE`): a protected realm, or a realm MEHO could not read.
+PROTECTED_REALM_NOTE: Final[str] = f"also, {RULE_TEXTS[REALM_RULE]}"
+
 #: The text of that rule for an asker that gives no params: the policy lets the
 #: call run, and the realm it writes is not known.
-#: Named beside the unreadable-policy rule when the call is also a Keycloak
-#: write in a protected realm (:data:`REALM_RULE`).
-PROTECTED_REALM_NOTE: Final[str] = (
-    "the call is also a Keycloak write in a protected realm, which a person approves"
-)
-
 REALM_NOT_KNOWN: Final[str] = (
     "this check does not know the realm of the write: in an ordinary realm the realm "
     "check lets it pass, and the other checks of the call still apply; in a protected "
@@ -260,14 +272,60 @@ def model_role(operator: Operator) -> Role:
 
 
 async def _policy_documents(operator: Operator) -> PolicyDocuments:
-    """The install's and the tenant's stored policy files; the default file for the install."""
+    """The install's and the tenant's stored policy files; the default file for the install.
+
+    Read once per tenant in a request that decides many operations
+    (:func:`~meho_backplane.operations.card_reads.one_request`).
+    """
     from meho_backplane.policy.service import builtin_install_document
     from meho_backplane.policy.store import _documents
 
-    async with get_sessionmaker()() as session:
-        install, tenant = await _documents(session, operator.tenant_id)
-    install_document = install.document if install is not None else builtin_install_document()
-    return PolicyDocuments(install_document, tenant.document if tenant is not None else None)
+    async def load() -> PolicyDocuments:
+        async with get_sessionmaker()() as session:
+            install, tenant = await _documents(session, operator.tenant_id)
+        install_document = install.document if install is not None else builtin_install_document()
+        return PolicyDocuments(install_document, tenant.document if tenant is not None else None)
+
+    return cast("PolicyDocuments", await remembered(("policy_documents", operator.tenant_id), load))
+
+
+async def _level(facts: CallFacts, machine: bool) -> LevelInForce:
+    """The level in force of the call (:func:`~meho_backplane.operations.call_level.call_level`).
+
+    A stored row asked with no target and no params gets one answer per
+    tenant and kind of caller in a request that decides many operations
+    (:func:`~meho_backplane.operations.card_reads.one_request`). A call with
+    a target or params, a wrapper or step row built in memory, or a row
+    carrying an in-memory credential or always-wait mark is worked out every
+    time.
+    """
+    operator, descriptor = facts.operator, facts.descriptor
+
+    async def load() -> LevelInForce:
+        return await call_level(
+            operator.tenant_id, descriptor, facts.target, facts.params, machine=machine
+        )
+
+    if (
+        facts.target is not None
+        or facts.params is not None
+        or descriptor.id is None
+        or not isinstance(descriptor, EndpointDescriptor)
+        or getattr(descriptor, "credential_call", False)
+        or getattr(descriptor, "policy_always_wait", False)
+    ):
+        return await load()
+    key = (
+        "call_level",
+        operator.tenant_id,
+        descriptor.id,
+        machine,
+        descriptor.code_safety_level,
+        descriptor.safety_level,
+        bool(descriptor.requires_approval),
+        bool(descriptor.code_requires_approval),
+    )
+    return cast("LevelInForce", await remembered(key, load))
 
 
 def _unconfirmed_on_high_risk(descriptor: EndpointDescriptor, target: Any) -> bool:
@@ -293,6 +351,9 @@ class _Inputs:
     #: The wait reason's words for each run approval that lists the call but
     #: does not cover it; the cover lookup fills it, and the wait reason has the first.
     refused_run_approvals: list[str] = field(default_factory=list)
+    #: The answer of the read scope of a service login, asked once per call: the
+    #: cover lookup and the run read the same answer (:func:`_read_scope_refusal`).
+    read_scope: dict[str, str | None] = field(default_factory=dict)
 
 
 def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswer:
@@ -489,6 +550,8 @@ async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
         facts.operator, facts.descriptor, facts.target, facts.connector_id, facts.params
     ):
         return None
+    # A read the scope refuses is refused at the run (:func:`_run`): the cover is not used.
+    scope_refuses = await _read_scope_refusal(facts, inputs, covered=True) is not None
     target_id_str = str(getattr(facts.target, "id", None)) if facts.target is not None else None
     cleared = await _grant_or_run_approval(
         operator=facts.operator,
@@ -498,7 +561,7 @@ async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
         target_id_str=target_id_str,
         preview_hash=facts.preview_hash,
         params=facts.params,
-        decide_only=facts.decide_only,
+        decide_only=facts.decide_only or scope_refuses,
         level=inputs.level.level,
         policy=inputs.approve_policy,
         refused=inputs.refused_run_approvals,
@@ -576,28 +639,87 @@ async def _caller_answer(
     return answer, None
 
 
+def _own_columns(operator: Operator, actor_sub: str | None) -> tuple[str, ...]:
+    """The columns of the caller's own rule.
+
+    In a hosted agent run that a person started, MEHO asks the column of the
+    person's kind of session; when it cannot tell that kind, both columns of
+    a person.
+    """
+    kind = caller_kind(operator, None)
+    if (
+        actor_sub is not None
+        and operator.principal_kind is PrincipalKind.USER
+        and kind not in ("person", "personal_agent")
+    ):
+        return ("person", "personal_agent")
+    return (column_of(kind) or "personal_agent",)
+
+
 async def _answer(
-    facts: CallFacts, inputs: _Inputs, own_column: str, actor_sub: str | None
+    facts: CallFacts, inputs: _Inputs, own_columns: tuple[str, ...], actor_sub: str | None
 ) -> tuple[ModelAnswer, str | None]:
-    """The model's answer; a hosted agent run takes the stricter of two answers."""
+    """The model's answer; a hosted agent run takes the stricter of the answers."""
     if actor_sub is None:
-        return await _caller_answer(facts, inputs, own_column)
+        return await _caller_answer(facts, inputs, own_columns[0])
     answer = _ask(inputs, "service_agent")
     if answer.answer == "wait" and facts.operator.principal_kind is not PrincipalKind.AGENT:
         return answer, None
-    own, cover_reason = await _caller_answer(facts, inputs, own_column)
+    own, cover_reason = await _caller_answer(facts, inputs, own_columns[0])
+    for column in own_columns[1:]:
+        own = stricter(own, _ask(inputs, column))
     return stricter(answer, own), cover_reason
 
 
-async def _run(
-    facts: CallFacts, answer: ModelAnswer, cover_reason: str | None, level: LevelInForce
-) -> CallDecision:
+def _is_read(descriptor: EndpointDescriptor) -> bool:
+    """True when the call of *descriptor* is a read, for the read scope under a cover.
+
+    A call is a read when its HTTP method is ``GET`` or ``HEAD`` (a ``safe``
+    call with no method), or when its row declares a read that changes
+    nothing. For a step of a multi-step operation the stored row of the
+    step's operation counts. The row as it was registered counts too: a
+    raised level or the level a multi-step operation gives a step never
+    turns a read into a change.
+    """
+    from meho_backplane.operations._validate import _is_mutating
+    from meho_backplane.operations.declared_effects import row_says_read
+
+    row = stored_row_of(descriptor) or descriptor
+    return (
+        not _is_mutating(as_registered(row)) or not _is_mutating(row) or row_says_read(descriptor)
+    )
+
+
+async def _read_scope_refusal(facts: CallFacts, inputs: _Inputs, *, covered: bool) -> str | None:
+    """Why the read scope of a service login refuses this call, or ``None``.
+
+    The scope is asked for every call of a service login that runs at once.
+    Under a standing grant or a run approval (*covered*) it is asked for a
+    read (:func:`_is_read`): a cover never widens the targets the login may
+    read. A change under a cover keeps the rules of the cover. The scope is
+    read once per call (:attr:`_Inputs.read_scope`), so the cover lookup and
+    the run never see two different answers.
+    """
     from meho_backplane.operations._validate import _service_read_scope_denial
 
-    if facts.operator.principal_kind is PrincipalKind.SERVICE and cover_reason is None:
-        denial = await _service_read_scope_denial(operator=facts.operator, target=facts.target)
-        if denial is not None:
-            return _refuse("model:read_scope", denial, level)
+    if facts.operator.principal_kind is not PrincipalKind.SERVICE:
+        return None
+    if covered and not _is_read(facts.descriptor):
+        return None
+    if "denial" not in inputs.read_scope:
+        inputs.read_scope["denial"] = await _service_read_scope_denial(
+            operator=facts.operator, target=facts.target
+        )
+    return inputs.read_scope["denial"]
+
+
+async def _run(
+    facts: CallFacts, answer: ModelAnswer, cover_reason: str | None, inputs: _Inputs
+) -> CallDecision:
+    level = inputs.level
+    denial = await _read_scope_refusal(facts, inputs, covered=cover_reason is not None)
+    if denial is not None:
+        return _refuse("model:read_scope", denial, level)
     _stamp(answer.rule, "run", level)
     return CallDecision(PermissionVerdict.AUTO_EXECUTE, cover_reason, answer.rule, level)
 
@@ -656,12 +778,10 @@ async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
 
     operator, descriptor = facts.operator, facts.descriptor
     machine = machine_call(operator, actor_sub)
-    level = facts.level
-    if level is None:
-        level = await call_level(
-            operator.tenant_id, descriptor, facts.target, facts.params, machine=machine
-        )
-    documents = facts.documents or await _policy_documents(operator)
+    level = facts.level if facts.level is not None else await _level(facts, machine)
+    documents = (
+        facts.documents if facts.documents is not None else await _policy_documents(operator)
+    )
     role = model_role(operator)
     resolved_connector = facts.connector_id
     if not resolved_connector and descriptor.impl_id and descriptor.version:
@@ -695,12 +815,12 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if refusal is not None:
         return _refuse(*refusal)
     inputs = await _inputs(facts, actor_sub)
-    own_column = column_of(caller_kind(operator, None)) or "personal_agent"
+    own_columns = _own_columns(operator, actor_sub)
     floor = _person_role_floor(facts)
     if floor is not None and (actor_sub is None or _ask(inputs, "service_agent").answer == "run"):
         # A hosted agent run whose agent waits keeps waiting; the person who approves is checked.
         return _refuse("model:role_floor", floor, inputs.level)
-    answer, cover_reason = await _answer(facts, inputs, own_column, actor_sub)
+    answer, cover_reason = await _answer(facts, inputs, own_columns, actor_sub)
     _log.info(
         "policy_gate_decided",
         operator_sub=operator.sub,
@@ -727,5 +847,5 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if realm and answer.rule != POLICY_NOT_READABLE_WAITS:
         answer = ModelAnswer("wait", REALM_RULE)
     if answer.answer == "run":
-        return await _run(facts, answer, cover_reason, inputs.level)
+        return await _run(facts, answer, cover_reason, inputs)
     return await _wait(facts, answer, inputs, realm=realm)

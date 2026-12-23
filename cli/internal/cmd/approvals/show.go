@@ -41,7 +41,8 @@ func newShowCmd() *cobra.Command {
 			"The \"May approve\" line says whether you may approve the " +
 			"request, and why not, as MEHO works it out with the same " +
 			"checks as the approve (may_approve and may_approve_reason " +
-			"in --json). A script of a linux.script.run request has pages " +
+			"in --json). A script of a linux.script.run or " +
+			"linux.script.run_as_root request has pages " +
 			"of 64 KiB: --script-page N prints page N of the script in " +
 			"the \"Script to run\" block (with --json, that page as JSON). " +
 			"MEHO keeps the script only while the request waits for " +
@@ -64,7 +65,7 @@ func newShowCmd() *cobra.Command {
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL (defaults to the URL from `meho login`)")
 	cmd.Flags().IntVar(&scriptPage, "script-page", 0,
-		"print this page (from 1) of the script of a linux.script.run request")
+		"print this page (from 1) of the script of a script-run request")
 	return cmd
 }
 

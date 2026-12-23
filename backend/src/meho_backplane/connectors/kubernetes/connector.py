@@ -73,7 +73,9 @@ from meho_backplane.connectors._shared.cache_key import (
     target_secret_cache_key,
 )
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
+from meho_backplane.connectors._shared.execute_shim import run_without_dispatcher
 from meho_backplane.connectors._shared.fingerprint import failure_reason, unreachable_fingerprint
+from meho_backplane.connectors._shared.k8s_api_error import kubernetes_api_error_text
 from meho_backplane.connectors._shared.pinned_transport import build_pinned_async_transport
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -598,7 +600,7 @@ class KubernetesConnector(Connector):
         ``operator`` is the request-scoped operator when the fingerprint
         runs from an authenticated probe route (the REST
         ``POST /api/v1/targets/{name}/probe`` route and the UI
-        ``POST /ui/connectors/{name}/probe`` re-probe button both lift
+        ``POST /ui/connectors/target/{name}/probe`` re-probe button both lift
         an :class:`~meho_backplane.auth.operator.Operator` from the
         chassis JWT chain and pass it here). Forwarding the operator
         means the underlying :class:`KubeconfigLoader` reads the
@@ -1110,6 +1112,7 @@ class KubernetesConnector(Connector):
             event_row,
             sort_event_rows_recent_first,
         )
+        from meho_backplane.connectors.kubernetes.ops_workload import _next_continue_token
 
         namespace: str | None = params.get("namespace")
         all_namespaces = bool(params.get("all_namespaces", False))
@@ -1145,7 +1148,11 @@ class KubernetesConnector(Connector):
         rows = [event_row(e) for e in resp.items]
         sorted_rows = sort_event_rows_recent_first(rows)
         truncated = sorted_rows[:limit]
-        return {"rows": truncated, "total": len(truncated)}
+        # Not complete when the API holds more than MAX_EVENT_LIMIT events
+        # (a continue token: the newest events may be among those not read)
+        # or when ``limit`` left read events out.
+        complete = _next_continue_token(resp) is None and len(sorted_rows) <= limit
+        return {"rows": truncated, "total": len(truncated), "complete": complete}
 
     async def k8s_storageclass_list(
         self,
@@ -1459,11 +1466,18 @@ class KubernetesConnector(Connector):
         treats the first ``limit`` rows as inline and the remainder as
         the "still to fetch" tail.
 
+        The server may leave ``remaining_item_count`` out while it still
+        sends a continue token (it does for some list calls). The count is
+        then not known: it lands as ``count=None`` with an ``error``, never
+        as the one row read.
+
         A per-kind probe that raises (RBAC-shaped 403, deprecated kind on
         an older cluster, transient API server blip) lands as
         ``count=None`` with the exception class on ``error`` so the
         operator sees which kinds aren't enumerable rather than a single
-        500-shaped failure for the whole ls.
+        500-shaped failure for the whole ls. The error names the class
+        and, for an API error, the API's own message; never the text of
+        another exception, which can carry a URL or a token.
         """
         api_client = await self._get_api_client(target, operator)
         core_v1 = client.CoreV1Api(api_client)
@@ -1485,16 +1499,30 @@ class KubernetesConnector(Connector):
             try:
                 resp = await method(namespace=namespace, limit=1)
                 inline = len(resp.items) if resp.items is not None else 0
-                remaining = 0
-                if resp.metadata is not None and resp.metadata.remaining_item_count is not None:
-                    remaining = int(resp.metadata.remaining_item_count)
-                kinds.append({"kind": kind_label, "count": inline + remaining})
+                remaining = resp.metadata.remaining_item_count if resp.metadata else None
+                more = bool(resp.metadata and resp.metadata._continue)
+                if type(remaining) is int and remaining >= 0:
+                    kinds.append({"kind": kind_label, "count": inline + remaining})
+                elif remaining is not None or more:
+                    kinds.append(
+                        {
+                            "kind": kind_label,
+                            "count": None,
+                            "error": "the API server did not say how many there are",
+                        }
+                    )
+                else:
+                    kinds.append({"kind": kind_label, "count": inline})
             except Exception as exc:
                 kinds.append(
                     {
                         "kind": kind_label,
                         "count": None,
-                        "error": f"{type(exc).__name__}: {exc}",
+                        "error": (
+                            f"{type(exc).__name__}: {kubernetes_api_error_text(exc)}"
+                            if isinstance(exc, client.ApiException)
+                            else type(exc).__name__
+                        ),
                     }
                 )
         return {
@@ -2127,9 +2155,6 @@ class KubernetesConnector(Connector):
             impl_id=cls.impl_id,
         )
 
-    # code-quality-allow: pre-existing G3.2-T1 #321 skeleton; T11 #412
-    # only edits the docstring (function is shorter post-edit). Refactor
-    # into helpers is deferred to a separate Task.
     async def execute(
         self,
         target: KubernetesTargetLike,
@@ -2138,157 +2163,22 @@ class KubernetesConnector(Connector):
         *,
         operator: Operator | None = None,
     ) -> OperationResult:
-        """Dispatcher shim -- delegates to G0.6's ``dispatch``-shaped lookup.
+        """Old shim: look up the operation and call its handler, with no dispatcher.
 
-        Routes for *op_id* by:
-
-        1. Looking up the descriptor for
-           ``(product=cls.product, version=cls.version, impl_id=cls.impl_id, op_id)``
-           against the global / built-in row set
-           (``tenant_id IS NULL`` -- typed registrations are always
-           global by construction).
-        2. Unknown op_id -> the structured ``unknown_op``
-           :class:`OperationResult` the dispatcher itself produces, via
-           :func:`~meho_backplane.operations._errors.result_unknown_op`.
-        3. Known op_id -> resolves ``descriptor.handler_ref`` via
-           :func:`~meho_backplane.operations._handler_resolve.import_handler`,
-           binds it against this instance when the resolved symbol is
-           an unbound method (the bound-method case is the typed-
-           connector convention), and invokes it with
-           ``(target, params)``.
-
-        The shim does not run the full dispatcher path (policy gate,
-        audit, broadcast). A caller that has an
-        :class:`~meho_backplane.auth.operator.Operator` passes it as
-        ``operator``; the handler then runs under that identity, and the
-        sub-op's credential read works as it does for a direct call of
-        the sub-op. The ``k8s.ls /<ns>/<kind>`` forwarder is such a
-        caller. Without ``operator`` the shim synthesises a system
-        :class:`Operator` with a placeholder ``raw_jwt`` (the shape the
-        fingerprint / probe paths use,
-        :func:`~meho_backplane.connectors._shared.system_operator.synthesise_system_operator`).
-        That operator is refused by the client cache and fails closed at
-        the Vault read rather than silently authenticating as a backplane
-        identity — the system-call carve-out from
-        :doc:`docs/architecture/connector-auth.md`. The operator-aware surface is
-        ``POST /api/v1/operations/call`` via the G0.6 meta-tools; the
-        pre-G0.6 chassis route was removed by G0.6-T11 (#412). The
-        shim's contract is:
-
-        * Same ``unknown_op`` shape the dispatcher emits.
-        * Same ``connector_error`` shape on handler exceptions.
-        * Same ``invalid_params`` shape on schema-validation failures.
-
-        Result envelope mirrors :class:`OperationResult` so the
-        FastAPI route's ``unknown_op``-extraction logic continues to
-        work unchanged.
+        A caller with an :class:`~meho_backplane.auth.operator.Operator`
+        passes it as ``operator`` (the ``k8s.ls /<ns>/<kind>`` forwarder
+        does); a handler that names ``operator`` then runs under it.
+        Without one, a system operator with a placeholder token stands in
+        (:func:`~meho_backplane.connectors._shared.system_operator.synthesise_system_operator`),
+        so a credential read fails closed. See
+        :func:`~meho_backplane.connectors._shared.execute_shim.run_without_dispatcher`.
         """
-        # Lazy imports for the same rationale documented on
-        # ``register_operations`` -- pure-python tests that exercise
-        # ``fingerprint``/``probe`` shouldn't pay the operations
-        # package's import cost.
-        import inspect
-
-        from sqlalchemy import select
-
-        from meho_backplane.db.engine import get_sessionmaker
-        from meho_backplane.db.models import EndpointDescriptor
-        from meho_backplane.operations._errors import (
-            result_connector_error,
-            result_if_left_out,
-            result_invalid_params,
-            result_unknown_op,
-        )
-        from meho_backplane.operations._handler_resolve import (
-            import_handler,
-            is_unbound_method,
-        )
-        from meho_backplane.operations._left_out import left_out_row_clause
-        from meho_backplane.operations._lookup import count_known_ops
-        from meho_backplane.operations._validate import validate_params
-
-        start = time.monotonic()
-
-        def _elapsed() -> float:
-            return (time.monotonic() - start) * 1000.0
-
-        # Global-only descriptor lookup. The dispatcher's
-        # ``lookup_descriptor`` takes an operator tenant_id for the
-        # tenant-scoped-first fallback; the chassis path lacks one, so
-        # we hit only the global row set. Typed registrations are
-        # always global (``tenant_id IS NULL``) by construction.
-        sessionmaker = get_sessionmaker()
-        async with sessionmaker() as session:
-            result = await session.execute(
-                select(EndpointDescriptor).where(
-                    EndpointDescriptor.tenant_id.is_(None),
-                    EndpointDescriptor.product == self.product,
-                    EndpointDescriptor.version == self.version,
-                    EndpointDescriptor.impl_id == self.impl_id,
-                    EndpointDescriptor.op_id == op_id,
-                    EndpointDescriptor.is_enabled.is_(True),
-                    left_out_row_clause(),
-                )
-            )
-            descriptor = result.scalar_one_or_none()
-
-        if descriptor is None:
-            left_out = result_if_left_out(
-                product=self.product,
-                version=self.version,
-                impl_id=self.impl_id,
-                op_id=op_id,
-                duration_ms=_elapsed(),
-            )
-            if left_out is not None:
-                return left_out
-            known_op_count = await count_known_ops(
-                tenant_id=None,  # operator-less chassis path: global rows only
-                product=self.product,
-                version=self.version,
-                impl_id=self.impl_id,
-            )
-            return result_unknown_op(op_id, known_op_count, _elapsed())
-
-        # Parameter validation. The dispatcher runs this before the
-        # policy gate; the shim runs it before invocation for the
-        # same reason (cheap rejection of malformed inputs).
-        validation_errors = validate_params(descriptor.parameter_schema, params)
-        if validation_errors:
-            return result_invalid_params(op_id, validation_errors, _elapsed())
-
-        # Handler resolution + bound-method binding. ``import_handler``
-        # walks the dotted path via importlib + getattr; the bound-
-        # method shape (``module.ClassName.method``) returns the
-        # unbound function, which we rebind against ``self``.
-        handler = import_handler(descriptor.handler_ref or "")
-        if is_unbound_method(handler, type(self)):
-            handler = handler.__get__(self, type(self))
-
-        # Signature introspection mirroring ``dispatch_typed``: the
-        # operator-aware handlers (every k8s op after #948) name
-        # ``operator`` in their signature so the dispatcher knows to
-        # forward it. The caller's operator is forwarded when given;
-        # otherwise a system operator stands in, and the kubeconfig
-        # loader's fail-closed guard surfaces a clear error if the cache
-        # misses. The ``raw``/no-``operator``-named branch stays in place
-        # so the same shim works against an older handler that hasn't
-        # been re-shaped.
-        param_names = list(inspect.signature(handler).parameters.keys())
-        acting_operator = operator if operator is not None else synthesise_system_operator()
-        try:
-            if "operator" in param_names:
-                raw = await handler(operator=acting_operator, target=target, params=params)
-            else:
-                raw = await handler(target=target, params=params)
-        except Exception as exc:
-            return result_connector_error(op_id, exc, _elapsed())
-
-        return OperationResult(
-            status="ok",
-            op_id=op_id,
-            result=raw if isinstance(raw, (dict, list)) else {"value": raw},
-            duration_ms=_elapsed(),
+        return await run_without_dispatcher(
+            self,
+            target,
+            op_id,
+            params,
+            operator=operator if operator is not None else synthesise_system_operator(),
         )
 
     async def aclose(self) -> None:
@@ -2349,7 +2239,7 @@ class KubernetesConnector(Connector):
         so the default
         :func:`~meho_backplane.connectors.kubernetes.kubeconfig.load_kubernetes_credential`
         reads the per-target secret under the operator's identity
-        (``vault_client_for_operator(operator)``) and discriminates a
+        (``load_vault_secret_data``) and discriminates a
         static kubeconfig from a vSphere Supervisor (WCP) SSO pair. An
         injected test loader receives the same ``(target, operator)``
         pair so the wiring is exercised by both the default and the

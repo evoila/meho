@@ -48,7 +48,6 @@ from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge, has_fresh
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.policy.op_edit import (
-    EDIT_NEEDS_PERSON,
     OTHER_TENANT_REFUSAL,
     register_policy_op_edit_operations,
 )
@@ -72,6 +71,7 @@ from meho_backplane.operations.ingest import (
     ReviewService,
     register_ingested_operations,
 )
+from meho_backplane.operations.ingest.person_only import CONNECTOR_SETUP_PERSON_ONLY
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
@@ -94,8 +94,6 @@ _EDIT_OP = "meho_connector_edit_op"
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -716,13 +714,16 @@ async def test_tenant_admin_removes_own_risk_override(embedding: AsyncMock) -> N
 async def _ingest_tenant_copy(
     embedding: AsyncMock, tenant_id: uuid.UUID, *, requires_approval: bool
 ) -> None:
-    """Give *tenant_id* its own copy of the typed op, with its own classification."""
-    await register_ingested_operations(
-        **_TYPED,
-        spec_source="typedpets.yaml",
-        operations=[
-            EndpointDescriptorProto(
+    """Seed an existing tenant-scoped ingested copy alongside the built-in op."""
+    del embedding
+    async with get_sessionmaker()() as session:
+        session.add(
+            EndpointDescriptor(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                **_TYPED,
                 op_id="typedpets.pet.update",
+                source_kind="ingested",
                 method="POST",
                 path="/pets",
                 summary="Change a pet.",
@@ -732,11 +733,10 @@ async def _ingest_tenant_copy(
                 response_schema={"type": "object"},
                 safety_level="caution",
                 requires_approval=requires_approval,
+                is_enabled=False,
             )
-        ],
-        tenant_id=tenant_id,
-        embedding_service=embedding,
-    )
+        )
+        await session.commit()
     await ReviewService(_operator(tenant_id)).edit_op(
         _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, is_enabled=True
     )
@@ -1090,7 +1090,8 @@ async def test_rest_service_login_cannot_ask_to_turn_approval_off(embedding: Asy
     await _register_for_rest(embedding, requires_approval=True)
     response, report = _patch(_SERVICE, _OFF)
     assert response.status_code == 403, response.text
-    assert response.json()["detail"] == EDIT_NEEDS_PERSON
+    # The route lets only a person edit an operation, before the edit is checked.
+    assert response.json()["detail"] == f"human_principal_required: {CONNECTOR_SETUP_PERSON_ONLY}"
     assert report.json() == {"overrides": []}
     assert await _waiting() == []
 

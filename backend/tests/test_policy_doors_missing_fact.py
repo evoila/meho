@@ -43,8 +43,10 @@ What a cell compares:
   preview and of explain that wait says ``level in force: <level>``. A call,
   and an answer that runs, carry no level in force: there the cell compares
   the answer and the rule id;
-* for a package operation, the preview field ``safety_level``: it is the
-  registered level, not the level in force.
+* the preview fields ``safety_level`` and ``registered_level``: the first is
+  the level in force, the second the level of the operation's own row
+  (#8077). For a package operation that is its registered level; for an
+  imported operation it is the stored ``caution``.
 
 The approve cells show the level in force by who may approve. An Operator
 approves the waiting call of the package operation with the approval mark.
@@ -74,12 +76,12 @@ from sqlalchemy import select
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, ServicePrincipalGrant
+from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER, has_caller_address
-from tests._grant_rows import seed_grant_row
+from tests._grant_rows import seed_grant_on_each_target
 from tests._hard_to_undo_helpers import TENANT, add_connector, seed_target
 from tests._policy_doors_helpers import (
     CALLER_KIND,
@@ -331,9 +333,10 @@ def _check_reason(reason: Any, row: dict[str, Any], rule: str) -> None:
 def _check_preview(got: Answer, row: dict[str, Any], answer: str, rule: str) -> None:
     """A preview over REST or MCP: the answer, the registered level, and the level in force."""
     assert (got.answer, got.reason, got.http_status) == (answer, "", 200), got
-    if row["kind"] == "package":
-        # The preview field is the registered level, not the level in force.
-        assert got.body["safety_level"] == row["registered"], got.body
+    # safety_level is the level in force; registered_level is the own row's level (#8077).
+    assert got.body["safety_level"] == row["level"], got.body
+    registered = row["registered"] if row["kind"] == "package" else "caution"
+    assert got.body["registered_level"] == registered, got.body
     if answer == "wait":
         _check_reason(got.body["policy_reason"], row, rule)
     else:
@@ -394,14 +397,13 @@ def test_a_standing_grant_runs_the_package_call_with_the_approval_mark(
     del stand_ins
     op_id = _CALLS["package_caution_marked"]["op_id"]
     service = Doors("service_login", "Operator")
-    grant = asyncio.run(
-        seed_grant_row(
-            model=ServicePrincipalGrant,
+    (grant,) = asyncio.run(
+        seed_grant_on_each_target(
             tenant_id=TENANT,
+            product=_PRODUCT["product"],
             principal_sub=service.sub,
             op_id=op_id,
             connector_id=_CONNECTOR,
-            target_product=_PRODUCT["product"],
         )
     )
     got = service.ask(door, _body("package_caution_marked"))
@@ -457,13 +459,12 @@ def test_a_standing_grant_does_not_run_the_package_call_with_an_address_from_the
 
     service = Doors("service_login", "Operator")
     asyncio.run(
-        seed_grant_row(
-            model=ServicePrincipalGrant,
+        seed_grant_on_each_target(
             tenant_id=TENANT,
+            product=_PRODUCT["product"],
             principal_sub=service.sub,
             op_id=_ADDRESS_OP,
             connector_id=_CONNECTOR,
-            target_product=_PRODUCT["product"],
         )
     )
     body = {

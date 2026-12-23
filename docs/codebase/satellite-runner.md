@@ -95,7 +95,17 @@ client polls are `GET /api/v1/checks/assignment` and
   `ASSIGNMENT_UNCHANGED` sentinel.
 - **`ResultSpool`** (`runner.spool`) — a directory of un-posted result
   batches, one atomic JSON file per batch, drained oldest-first, bounded
-  by `spool_max_files`.
+  by `spool_max_files`. A file with more than 1,000 results, written by an
+  older runner, is split into files of at most 1,000 results in the same
+  place in the order before the drain, all parts or none. When the split
+  fails (a full disk), that file and every newer result wait for the next
+  tick (`runner_spool_split_failed`), so no result goes out ahead of an
+  older one. Results that an older runner stored are cleaned of secret
+  values whenever the runner writes them again: in a split, in the set-aside
+  folder and when it marks a set-aside file. A file that does not read as a
+  batch is skipped, and its log line names only the error class, never the
+  file content. The set-aside folder still gives the notices of every result
+  of such an older file.
 - **`execute_work_item`** (`runner.executor`) — resolves and invokes one
   work item's handler locally.
 
@@ -185,7 +195,7 @@ value, so it needs no migration:
 
 | `safety_level` | Satellite tier | Mint outcome |
 |---|---|---|
-| `safe` | `SAFE` | mints on `AUTO_EXECUTE` — the read path, **unchanged** |
+| `safe` | `SAFE` | mints on `AUTO_EXECUTE` — the read path; the command is signed like every command, so no signing key → `SIGNING_UNAVAILABLE` |
 | `caution` | `REMOTE_WRITE` | mints **only** through the composed write-path gate: a committed approval, the central signing key and a matching allowlist entry must all be in place, or the mint is refused |
 | `dangerous`, `destructive` (or unknown) | `EXCLUDED` | **never** minted to a satellite |
 
@@ -222,11 +232,14 @@ through):
   `remote-write` work rides the one-shot capability-mint path, not this
   document. An operator sets a runner's assignment with
   `PUT /api/v1/checks/assignment/{runner}` (`api/v1/checks.py`), which
-  needs the `tenant_admin` role; a non-`safe` item gets 422
+  needs a person with the `tenant_admin` role (a service, agent or runner
+  login gets 403 `human_principal_required`); a non-`safe` item gets 422
   `assignment_op_not_safe` and nothing is stored.
 - **Edge executor** — `_screen_item` (`runner/executor.py`): re-screens the
-  delivered item independently, refusing `EXCLUDED` outright, verifying a
-  `REMOTE_WRITE` item's signature (mechanism 1, below) and re-checking it
+  delivered item independently, refusing `EXCLUDED` outright and any item
+  whose principal is in another tenant than its target, verifying the
+  signature of every gateway command (mechanism 1, below), and re-checking a
+  `REMOTE_WRITE` item
   through the per-runner allowlist gate against the runner's **own**
   provisioning config (mechanism 2's "checked at mint *and* re-checked at the
   edge", below).
@@ -266,18 +279,24 @@ work item, plus approval-bound minting.
   transaction. No command row is written and the approval stays unused.
   The refusals of other operations (unknown operation, an operation not
   allowed for a runner, a read refused by policy) write a log line only.
-- **Signed capability.** On a bound mint the centre signs the canonical
-  payload (`op_id` + `params_hash` + `target_scope` + `expires_at`) with its
-  Ed25519 **signing (private) key** and stamps the base64 signature on the
-  `gateway_command` row (`signature` column, migration `0092`). This is the
-  deliberate, **write-tier-only** reversal of #2500: for a `safe` read an
-  edge-verifiable signature bought nothing, but for a write it is the offline
-  integrity + freshness + target-scope check against transit tampering (T2)
-  and the non-repudiation anchor the effect audit references. Asymmetric on
+- **Signed capability.** On every mint the centre signs the canonical
+  payload (`SignedWorkItem`, version 3: `op_id` + `params_hash` +
+  `safety_level` + `handler_ref` + `target_scope` + `target_connection` +
+  the principal's tenant, subject, role and kind + `command_id` +
+  `runner_id` + `expires_at`) with its Ed25519 **signing (private) key** and stamps the base64 signature on the
+  `gateway_command` row (`signature` column, migration `0092`). This
+  reverses #2500 for gateway commands: it is the offline integrity +
+  freshness + target-scope check against transit tampering (T2) and the
+  non-repudiation anchor the effect audit references. A `safe` command is
+  signed too. The runner cannot tell a read from a write by itself (it has
+  no database, and generic operations are known only there), so it never
+  trusts the item's own `safety_level`: a write relabelled `safe` fails the
+  signature, and an unsigned command is refused. Asymmetric on
   purpose (`runner/work_item_signing.py`, stdlib + `cryptography` only, no DB
   import): the runner holds only the **verification (public) key**, provisioned
   at enrollment, so a compromised runner cannot forge a capability. No signing
-  key → `MintRefusalCode.REMOTE_WRITE_SIGNING_UNAVAILABLE` (fail-closed). The
+  key → `MintRefusalCode.REMOTE_WRITE_SIGNING_UNAVAILABLE` for a write and
+  `MintRefusalCode.SIGNING_UNAVAILABLE` for a `safe` command (fail-closed). The
   DB consume latch (`consume_command`) is **retained unchanged** for
   at-most-once acceptance — the signature does not replace central state.
   The signed `params_hash` is the work-item digest `params_digest`, a plain
@@ -285,12 +304,42 @@ work item, plus approval-bound minting.
   key. The approval lookup, the mint audit row and the effect audit rows use
   the keyed hashes instead (see the params hash section in
   `docs/codebase/approvals.md`).
-- **Edge verification.** `_verify_remote_write_signature` (`runner/executor.py`)
+- **Edge verification.** `_verify_signature` (`runner/executor.py`) runs for
+  every item delivered with a command id, at every tier. It
   reconstructs the canonical payload from the delivered item, verifies the
   signature with the provisioned public key (integrity + target-scope), then
   refuses a stale item on the separate `expires_at` freshness check. An
   unsigned, tampered, out-of-scope, expired, or unverifiable-key item all fail
   closed **before** any handler import.
+- **What the signature binds.** `handler_ref` is the descriptor's
+  handler (empty when it has none; the runner refuses such an item anyway).
+  `target_connection` is `target_connection_digest`: a SHA-256 over the target
+  id, tenant, host, port, fqdn, `secret_ref`, `auth_model`, the TLS settings,
+  `secret_field_map` and `extras`. Both ends read the descriptor through
+  `ResolvedTargetDescriptor` first, so defaults and types agree. The mint
+  refuses (`REMOTE_WRITE_SIGNING_UNAVAILABLE`, or `SIGNING_UNAVAILABLE` for a
+  `safe` command) before the approval is used
+  when the runner cannot read the descriptor, when its `id` is not the
+  approved target, when its `tenant_id` is not the asker's tenant, or when
+  only one of target and descriptor is given.
+  The principal is the login that minted the command (for a write, the asker
+  the approval names); the handler runs as it, so a changed tenant, subject,
+  role or kind fails the signature. Every item whose principal is in another
+  tenant than its target is refused, on both paths.
+  `command_id` is the new `gateway_command` row id and `runner_id` the runner
+  name the command is minted for. At the edge both come from outside the item:
+  `execute_command_once(command_id, item, store, runner_id=...)` passes the id
+  the item was delivered under and the runner's own name. A remote-write item
+  without them (for example through the plain `execute_work_item(item)` path)
+  is refused. Replay: the same command id a second time is answered from the
+  record-before-run store and runs nothing; the same item under a new command
+  id, or on another runner, fails the signature. Without a command id only a
+  `safe` item runs: that is the recurring assignment, which the materialiser
+  builds from `safe` operations only and the runner fetches over its own
+  logged-in connection; it is not signed. The long-poll envelope
+  (`GatewayCommandEnvelope`) does not carry `handler_ref`, the principal's
+  role and kind, or the signature yet, because no runner loop reads `/next`
+  yet; the loop that does must ship them.
 
 ### Mechanism 2 — per-runner capability allowlist (#3190)
 
@@ -311,6 +360,10 @@ allowlist — and fail-closed when either is absent.
   birth. A capability requires the **separate human step**
   `RunnerWriteAllowlistService.grant`, reachable only over the operator-gated
   route `POST /api/v1/runner-principals/{name}/write-allowlist` (`tenant_admin`).
+  Only a person may call it: a service or agent login gets 403
+  `human_principal_required`, and with `APPROVAL_PRESENCE_TOUCH=required` the
+  answer is 401 `touch_required`, as for a standing grant. Revoking a runner
+  (`DELETE /api/v1/runner-principals/{name}/revoke`) is person-only too.
   A runner's own read-only, route-caged token cannot reach that path, so a
   runner cannot self-widen its allowlist. Read back with the `GET` sibling.
 - **Shared matcher (single source of truth).**
@@ -467,8 +520,8 @@ fails closed. An expired or already-consumed token fails closed at unwrap.
 
 **Runner env for the outbound unwrap.** `MEHO_RUNNER_VAULT_ADDR` (required for
 the write tier — the runner needs an outbound Vault to unwrap against; unset
-fails closed), plus optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise) and
-`MEHO_RUNNER_VAULT_TIMEOUT_SECONDS` (default 10). Wrapped brokering is a Vault
+fails closed) and optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise); the
+unwrap timeout is fixed at 10 s. Wrapped brokering is a Vault
 feature; a Vault-free (`gsm`) deployment has no wrapped-brokering path yet.
 
 ## Store-and-forward effect audit + un-reported-mint alarm — mechanism 4 (#3193)
@@ -506,7 +559,11 @@ a gap. The executor brackets the mutation at the one seam that performs it:
 the handler returns, only for a `REMOTE_WRITE` item with a chain provided (a
 `safe` read records nothing). Records forward with the result report on
 `POST /gateway/{runner}/result` (`GatewayResultBody.effect_records`), preserving
-the push-only boundary (#2877).
+the push-only boundary (#2877). One report holds at most 1,000 records
+(`EFFECT_RECORDS_PER_REPORT_MAX`); MEHO answers a longer list with 422 and the
+command stays unused. MEHO cleans the `result` and `error` of the report before
+it stores them on `gateway_command` (`runner/result_clean.py::clean_answer` and
+`clean_error_text`, in `operations/gateway_commands.py::accept_command_result`).
 
 **Central ingest + chain verification** (`gateway/effect_ingest.py`). The centre
 ingests each record into `audit_log` (`method='GATEWAY'`,
@@ -717,15 +774,9 @@ five-state rollup #2506 defines (`UNKNOWN → degraded`). #2501 landed the
 marker + audit trail only; the flip is observable on the
 `runner_assignments` row and in the `gateway.runner.stale` audit path.
 
-### Checks that run at a site (`RUNNER_CHECKS_ENABLED`)
+### Checks that run at a site
 
-Off by default. The switch changes the input of the MCP tool
-`meho_sensor_create`, so `GET /version` lists it under `agent_switches`.
-Off: `POST /api/v1/checks/results` only stores the rows, the
-runner's list holds only the hand-written items, a dead runner flips only
-`stale_at`, and `runner_name` is refused on a Sensor create.
-
-On, a Sensor with `runner_name = <runner>` is a check of that runner:
+A Sensor with `runner_name = <runner>` is a check of that runner:
 
 - **List.** `gateway/assignment_service.py::materialize_assignment` adds one
   work item for each active Sensor of the runner, after the hand-written
@@ -810,9 +861,13 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   like a central answer (`runner/result_clean.py::clean_result`:
   `apply_connector_boundary_redaction`, then the default view
   `hide_secret_values`; the error text through `_sanitize_free_text`,
-  redacted, then cut to 256 characters). The runner cleans the result of a
-  Sensor item before it posts it or writes it to its retry file; MEHO cleans
-  it again before it stores the row. MEHO reads the Sensor's assertion on
+  redacted, then cut to 256 characters). The runner cleans the answer and
+  error text of every handler call (Sensor items, hand-written items and
+  gateway commands) before it posts it or writes it to its retry file or
+  its file of run commands; MEHO cleans it again before it stores the row.
+  One batch holds at most 1,000 results (`wire.RESULTS_PER_BATCH_MAX`);
+  MEHO answers a longer list with 422, and the runner splits the results of
+  a tick into batches of that size, in order. MEHO reads the Sensor's assertion on
   the stored, cleaned answer. For a stored assertion that does not fit the
   rule format, the check result holds only an error code and the error
   class, for example `extra_forbidden: ValidationError`, as for a central
@@ -949,23 +1004,21 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   transaction. When that save fails, MEHO keeps nothing of the notices and
   the post answers 503 with `detail.code` `set_aside_not_saved`; the results
   of the same post are stored before. The runner keeps its notices and sends
-  them again on the next tick. With
-  `RUNNER_CHECKS_ENABLED` on, the console page `/ui/runners` has a "Set
+  them again on the next tick. The console page `/ui/runners` has a "Set
   aside" column with both, and the list and get answers of
   `/api/v1/runner-principals` hold `set_aside_count` for every runner and
   `set_aside_last_at` only for a runner that has set a batch aside. A runner
   that has never set a batch aside has the count `0` and no time key; no
   answer holds the time as `null`. `meho runner-principal list` and `show`
   print both (`-` for a missing time), and their `--json` output holds the
-  same keys as the answer. With the switch off the page has no such column
-  and the answers and the CLI output have neither field.
+  same keys as the answer.
 - **Measure.** `runner_check_results_total{outcome}` with `counted`,
   `not_in_list`, `too_large`, `future_time`, `no_time`, `old`. A stored
   result is added after its transaction commits, so a result that rolls
   back and is sent again counts once.
-- **Clean-up.** While the switch is on, raw rows older than
-  `RUNNER_CHECK_RESULTS_RETENTION_DAYS` (7) are deleted by the evidence prune
-  tick (`checks/evidence_retention.py`). With the switch off it deletes none.
+- **Clean-up.** Raw rows older than `RUNNER_CHECK_RESULTS_RETENTION_DAYS`
+  (7) are deleted by the evidence prune
+  tick (`checks/evidence_retention.py`). With `0` days it deletes none.
 
 The hand-written list (`PUT /api/v1/checks/assignment/{runner}`) still works;
 the docs call it the old way.
@@ -1000,7 +1053,7 @@ default), `GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS` (default 30),
 A runner logs in in one of two modes. Which one runs is decided at start by
 `runner.login.open_signed_jwt_login`:
 
-- A login record (`runner-login.json`) in `MEHO_RUNNER_KEY_DIR`: key mode.
+- A login record (`runner-login.json`) in `/var/lib/meho/runner-key`: key mode.
 - Else `MEHO_RUNNER_ENROLLMENT_CODE` set: enroll first, then key mode.
 - Else `MEHO_RUNNER_TOKEN` set: the fixed token mode (no key, no renewal).
   It runs only when the key folder holds no login record and no code is set;
@@ -1059,7 +1112,7 @@ the same machine, and then no proxy from the environment is used
 record is damaged, or the key is missing or another one, the runner enrolls
 with `MEHO_RUNNER_ENROLLMENT_CODE`. Without a code it stops with an error that
 says how to recover: put the files back, or register a new runner under a new
-name with a new, empty `MEHO_RUNNER_SPOOL_DIR` (the old spool's results carry
+name with a new, empty spool directory (`/var/lib/meho/runner-spool`) (the old spool's results carry
 the old name, and central refuses them under the new one). It never makes a
 new key for an old record without a code. The record is written in one step, so a stop leaves no half record.
 
@@ -1118,7 +1171,7 @@ authenticator. The lines the code follows:
   - "The client uses the private key to sign the JWT, while Keycloak uses the
     certificate or public key to verify the signature. Keycloak does not need
     and does not store the client's private key." The runner keeps its
-    private key in `MEHO_RUNNER_KEY_DIR`; MEHO stores only the public key on
+    private key in `/var/lib/meho/runner-key`; MEHO stores only the public key on
     the client, as a key set in `jwks.string`.
 
 Three facts of the key login:
@@ -1217,9 +1270,8 @@ revoked runners included; `show` shows it as revoked. The name stays taken: a
 new register of the same name gets 409. A revoked runner cannot be brought
 back: the deleted client cannot be turned on again. A new runner needs a new
 name and a new enrollment code. A token the runner already has works until it
-ends, plus the grace time of `KEYCLOAK_JWT_LEEWAY_SECONDS` (default 30 seconds),
-which the token check adds to `exp`. The access token life of the realm MEHO
-ships is 300 seconds, so with both defaults a token issued just before the
+ends, plus the 30 seconds of grace time that the token check adds to `exp`. The access token life of the realm MEHO
+ships is 300 seconds, so with that default a token issued just before the
 revoke works for about 330 seconds. Central does not read `revoked` on each
 request.
 

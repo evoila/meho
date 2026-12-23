@@ -3,10 +3,9 @@
 
 """Make a runner's results count like the results of a central check.
 
-With ``RUNNER_CHECKS_ENABLED`` on, a result that a runner posts for one of its
-own Sensors sets the state of that Sensor. The runner sends only the answer of
-its operation. MEHO reads the Sensor's rule on that answer, so a runner never
-chooses a state.
+A result that a runner posts for one of its own Sensors sets the state of
+that Sensor. The runner sends only the answer of its operation. MEHO reads
+the Sensor's rule on that answer, so a runner never chooses a state.
 
 Steps for one result batch (see :func:`screen_batch` and
 :func:`ingest_and_count`):
@@ -408,7 +407,7 @@ async def _record(
     )
     if advance_due_time:
         await _advance_next_fire(session, sensor, evaluated_at)
-    if settings.checks_agent_events and recorded.changed:
+    if recorded.changed:
         await publish_sensor_changed(
             session,
             tenant_id=sensor.tenant_id,
@@ -452,17 +451,16 @@ async def _count_auth(
     if not parked:
         return None
     _log.warning("sensor_paused", sensor_id=str(sensor.id), reason=AUTH_PARK_REASON)
-    if settings.checks_agent_events:
-        await publish_sensor_parked(
-            session,
-            tenant_id=sensor.tenant_id,
-            sensor_id=sensor.id,
-            sensor_name=sensor.name,
-            target=sensor.target,
-            connector_id=sensor.connector_id,
-            op_id=sensor.op_id,
-            parked_at=evaluated_at,
-        )
+    await publish_sensor_parked(
+        session,
+        tenant_id=sensor.tenant_id,
+        sensor_id=sensor.id,
+        sensor_name=sensor.name,
+        target=sensor.target,
+        connector_id=sensor.connector_id,
+        op_id=sensor.op_id,
+        parked_at=evaluated_at,
+    )
     return ParkNotice(
         tenant_id=sensor.tenant_id,
         sensor_id=sensor.id,

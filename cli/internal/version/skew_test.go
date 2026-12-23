@@ -20,18 +20,36 @@ func TestSkewWarning(t *testing.T) {
 		bp      *string
 		wantSub string // "" means no warning
 	}{
-		{"same minor", "v0.35.0", strPtr("0.35.12"), ""},
-		{"cli one minor behind", "v0.34.9", strPtr("0.35.12"), ""},
-		{"cli far behind", "v0.12.0", strPtr("0.35.12"), "CLI v0.12.0 vs backplane 0.35.12 — this CLI is too old"},
-		{"cli two minors behind", "v0.33.0", strPtr("0.35.0"), "too old"},
-		{"cli newer", "v0.36.0", strPtr("0.35.12"), "this CLI is newer than the backplane"},
+		{"matching version", "v0.35.12", strPtr("0.35.12"), ""},
+		{"matching without v prefix", "0.35.12", strPtr("v0.35.12"), ""},
+		{"cli one patch behind", "v0.35.11", strPtr("0.35.12"), "CLI v0.35.11 vs backplane 0.35.12 — this CLI is older than the backplane. Upgrade the CLI"},
+		{"cli one minor behind", "v0.49.3", strPtr("0.50.0"), "CLI v0.49.3 vs backplane 0.50.0 — this CLI is older than the backplane"},
+		{"cli one minor behind with higher patch", "v0.49.9", strPtr("0.50.1"), "older than the backplane"},
+		{"cli far behind", "v0.12.0", strPtr("0.35.12"), "CLI v0.12.0 vs backplane 0.35.12 — this CLI is older"},
+		{"cli older major", "v0.99.0", strPtr("1.0.0"), "older than the backplane"},
+		{"cli minor 9 against minor 10", "v0.9.0", strPtr("0.10.0"), "older than the backplane"},
+		{"cli newer patch", "v0.35.13", strPtr("0.35.12"), ""},
+		{"cli newer minor", "v0.36.0", strPtr("0.35.12"), "this CLI is newer than the backplane"},
 		{"major differs", "v1.0.0", strPtr("0.35.0"), "newer than the backplane"},
-		{"cli release candidate", "v0.35.0-rc.1", strPtr("0.35.0"), ""},
+		{"spaces around versions", " v0.35.0 ", strPtr(" 0.35.1\n"), "older than the backplane"},
+		{"cli release candidate", "v0.35.0-rc.1", strPtr("0.36.0"), ""},
 		{"backplane with v prefix", "v0.12.0", strPtr("v0.35.12"), "releases/tag/v0.35.12"},
 		{"dev cli", "dev", strPtr("0.35.12"), ""},
+		{"empty cli version", "", strPtr("0.35.12"), ""},
+		{"cli with two parts only", "v0.35", strPtr("0.36.0"), ""},
+		{"cli with four parts", "v0.35.0.1", strPtr("0.36.0"), ""},
+		{"cli number too large", "v0.35.99999999999999999999", strPtr("0.36.0"), ""},
+		{"backplane number too large", "v0.35.0", strPtr("0.99999999999999999999.0"), ""},
 		{"no chart version", "v0.12.0", nil, ""},
+		{"empty chart version", "v0.12.0", strPtr(""), ""},
 		{"main branch backplane", "v0.12.0", strPtr("0.1.20260917-abc1234"), ""},
 		{"main branch backplane with sha form", "v0.41.0", strPtr("0.1.0-main-0123456789ab"), ""},
+		{"unstamped source chart 0.2.0", "v0.49.0", strPtr("0.2.0"), ""},
+		{"unstamped source chart v0.2.0 with spaces", "v0.49.0", strPtr(" v0.2.0\n"), ""},
+		{"unstamped source chart 0.1.0", "v0.49.0", strPtr("0.1.0"), ""},
+		{"unstamped source chart v0.1.0", "v0.49.0", strPtr("v0.1.0"), ""},
+		{"real release 0.2.1 still warns", "v0.49.0", strPtr("0.2.1"), "this CLI is newer than the backplane"},
+		{"real release 0.3.0 still warns", "v0.49.0", strPtr("0.3.0"), "this CLI is newer than the backplane"},
 		{"backplane release candidate", "v0.41.0", strPtr("0.45.0-rc.1"), ""},
 		{"unknown backplane", "v0.12.0", strPtr("unknown"), ""},
 	}
@@ -51,6 +69,30 @@ func TestSkewWarning(t *testing.T) {
 				t.Fatalf("warning must be one line, got %q", got)
 			}
 		})
+	}
+}
+
+func TestIsUnstampedChartVersion(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"0.2.0", true},
+		{"v0.2.0", true},
+		{"  0.2.0\n", true},
+		{"0.1.0", true},
+		{"v0.1.0", true},
+		{"", false},
+		{"0.2.1", false},
+		{"0.3.0", false},
+		{"0.50.0", false},
+		{"0.2.0-rc.1", false},
+		{"0.1.0-main-01234567", false},
+	}
+	for _, tc := range cases {
+		if got := IsUnstampedChartVersion(tc.in); got != tc.want {
+			t.Errorf("IsUnstampedChartVersion(%q) = %v, want %v", tc.in, got, tc.want)
+		}
 	}
 }
 

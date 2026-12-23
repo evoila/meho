@@ -22,10 +22,10 @@ import (
 	"github.com/evoila/meho/cli/internal/auth"
 )
 
-// The texts that tell an admin how to change the operations choice of a paired add-on. Every
-// `meho ...` command line in them must run through the real command tree.
+// The text that tells an admin how to change the operations choice of a paired add-on. Every
+// `meho ...` command line in it must run through the real command tree. The upgrade row of
+// v0.50.0 is not read: it is the text of a past release and names the CLI flags of that release.
 const (
-	addonUpgradeRow   = "../../../docs/upgrade-rows/v0.50.0/addon-pairing-operations-choice.md"
 	addonGuide        = "../../../docs-site/guides/add-ons.md"
 	addonGuideSection = "## Operations access"
 )
@@ -34,28 +34,15 @@ const (
 var addonPlaceholders = strings.NewReplacer(
 	"<name>", "automation",
 	"<v>", "1",
-	"<owner-sub>", "owner-sub-1",
-	"<old-sub>", "sa-old",
-	"<new-sub>", "sa-new",
-	"<op-id>", "vault.kv.read",
-	"<connector-id>", "vault-1.x",
-	"<reason>", "Restore the grant",
-	"<target-id>", "33333333-3333-3333-3333-333333333333",
-	"<product>", "vault",
-	"<name-pattern>", "lab-*",
-	"<expires-at>", "2027-01-01T00:00:00Z",
+	"<login-sub>", "sa-automation",
 )
 
 var meHoCodeSpan = regexp.MustCompile("`(meho [^`]+)`")
 
-// addonDocCommands returns every `meho ...` code span of the upgrade row and of the
-// "Operations access" part of the add-ons guide.
+// addonDocCommands returns every `meho ...` code span of the "Operations access" part of the
+// add-ons guide.
 func addonDocCommands(t *testing.T) []string {
 	t.Helper()
-	row, err := os.ReadFile(addonUpgradeRow)
-	if err != nil {
-		t.Fatalf("read the upgrade row: %v", err)
-	}
 	guide, err := os.ReadFile(addonGuide)
 	if err != nil {
 		t.Fatalf("read the add-ons guide: %v", err)
@@ -70,10 +57,8 @@ func addonDocCommands(t *testing.T) []string {
 		part = part[:end]
 	}
 	var lines []string
-	for _, text := range []string{string(row), part} {
-		for _, m := range meHoCodeSpan.FindAllStringSubmatch(text, -1) {
-			lines = append(lines, m[1])
-		}
+	for _, m := range meHoCodeSpan.FindAllStringSubmatch(part, -1) {
+		lines = append(lines, m[1])
 	}
 	return lines
 }
@@ -161,11 +146,9 @@ func addonDocBackplane(t *testing.T) *httptest.Server {
 		CreatedBySub: "admin", PairedAt: at, UpdatedAt: at,
 	}
 	grant := api.ServiceGrantRead{
-		Id: id, TenantId: tenant, PrincipalSub: "sa-new", OpId: "vault.kv.read", ConnectorId: "vault-1.x",
+		Id: id, TenantId: tenant, PrincipalSub: "sa-automation", OpId: "vault.kv.read", ConnectorId: "vault-1.x",
 		Reason: "Restore the grant", CreatedBySub: "admin", CreatedAt: at,
 	}
-	scope := api.ServiceReadScopeRead{PrincipalSub: "sa-new", SetBySub: "admin", SetAt: at, TenantId: tenant,
-		Entries: []api.ReadScopeEntry{}}
 	send := func(w http.ResponseWriter, status int, body any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -188,13 +171,11 @@ func addonDocBackplane(t *testing.T) *httptest.Server {
 			send(w, http.StatusOK, pairing)
 		case r.Method == http.MethodDelete && p == "/api/v1/addons/pairings/automation":
 			w.WriteHeader(http.StatusNoContent)
-		case strings.HasPrefix(p, "/api/v1/service-principals/read-scopes/") &&
-			(r.Method == http.MethodGet || r.Method == http.MethodPut):
-			send(w, http.StatusOK, scope)
+		case r.Method == http.MethodPut && p == "/api/v1/addons/pairings/automation/operations-access":
+			send(w, http.StatusAccepted, api.WriteAwaitingApproval{Status: "awaiting_approval",
+				OpId: "addon.set_operations", ApprovalRequestId: id, Message: "waits"})
 		case r.Method == http.MethodGet && p == "/api/v1/service-principals/grants":
 			send(w, http.StatusOK, api.ServiceGrantListResponse{Grants: []api.ServiceGrantRead{grant}})
-		case r.Method == http.MethodPost && p == "/api/v1/service-principals/grants":
-			send(w, http.StatusCreated, grant)
 		default:
 			t.Errorf("no answer for %s %s", r.Method, p)
 			w.WriteHeader(http.StatusNotFound)
@@ -202,13 +183,13 @@ func addonDocBackplane(t *testing.T) *httptest.Server {
 	}))
 }
 
-// TestAddonDocCommandsRunThroughTheCLI runs every `meho ...` command line of the upgrade row
-// of the add-on operations choice and of the "Operations access" part of the add-ons guide,
+// TestAddonDocCommandsRunThroughTheCLI runs every `meho ...` command line of the "Operations
+// access" part of the add-ons guide,
 // with the placeholders filled in, through the real command tree. A line the CLI refuses
 // fails the test.
 func TestAddonDocCommandsRunThroughTheCLI(t *testing.T) {
 	lines := addonDocCommands(t)
-	if len(lines) < 10 {
+	if len(lines) < 5 {
 		t.Fatalf("found %d command lines in the texts; expected the whole list", len(lines))
 	}
 	srv := addonDocBackplane(t)
@@ -240,7 +221,7 @@ func TestAddonDocCommandsRunThroughTheCLI(t *testing.T) {
 		}
 	}
 	t.Chdir(work)
-	seenPair := false
+	seen := map[string]bool{}
 	for _, line := range lines {
 		words := splitCommand(t, addonPlaceholders.Replace(line))
 		if strings.Contains(strings.Join(words, " "), "<") {
@@ -256,21 +237,13 @@ func TestAddonDocCommandsRunThroughTheCLI(t *testing.T) {
 		if err := root.Execute(); err != nil {
 			t.Errorf("%q: the CLI refused it: %v; stderr %q", line, err, stderr.String())
 		}
-		if len(args) > 1 && args[0] == "addon" && args[1] == "pair" {
-			seenPair = true
+		if len(args) > 1 && args[0] == "addon" {
+			seen[args[1]] = true
 		}
 	}
-	if !seenPair {
-		t.Error("the texts name no meho addon pair command")
-	}
-	// The guide skips read-scope set for a login with no read limit: the CLI refuses a scope with
-	// no entry.
-	args := []string{"service-principals", "read-scope", "set", "sa-new"}
-	root := newRootCmdFor(args)
-	root.SetOut(&bytes.Buffer{})
-	root.SetErr(&bytes.Buffer{})
-	root.SetArgs(args)
-	if err := root.Execute(); err == nil {
-		t.Error("read-scope set with no entry: the CLI took it; the guide says it is refused")
+	for _, verb := range []string{"pair", "set-operations"} {
+		if !seen[verb] {
+			t.Errorf("the guide names no meho addon %s command", verb)
+		}
 	}
 }

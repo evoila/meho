@@ -70,6 +70,7 @@ from meho_backplane.connectors.kubernetes.ops_listparams import (
     NAMESPACE_PARAM,
     NAMESPACE_XOR_ALL_NAMESPACES,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from kubernetes_asyncio.client.models import CoreV1Event
@@ -348,8 +349,9 @@ K8S_EVENT_LIST_RESPONSE_SCHEMA: dict[str, Any] = {
             },
         },
         "total": {"type": "integer"},
+        "complete": {"type": "boolean"},
     },
-    "required": ["rows", "total"],
+    "required": ["rows", "total", "complete"],
     "additionalProperties": False,
 }
 
@@ -440,7 +442,10 @@ K8S_EVENT_LIST_LLM_INSTRUCTIONS: dict[str, Any] = {
     "output_shape": (
         "{'rows': [{name, namespace, type, reason, message, "
         "involved_object: {kind, name, namespace}, source, count, "
-        "first_seen_seconds, last_seen_seconds}], 'total': <int>}. "
+        "first_seen_seconds, last_seen_seconds}], 'total': <int>, "
+        "'complete': <bool>}. ``complete`` is false when ``limit`` left "
+        f"events out or more than {MAX_EVENT_LIMIT} events match (then the "
+        "newest events may be missing: narrow with a selector). "
         "``type`` is 'Normal' or 'Warning'; ``count`` is how many "
         "times the event has fired; ``last_seen_seconds`` is how "
         "long ago the event was last observed. Each row carries "
@@ -449,6 +454,11 @@ K8S_EVENT_LIST_LLM_INSTRUCTIONS: dict[str, Any] = {
     ),
     "pagination_hint": K8S_EVENT_LIST_PAGINATION_HINT,
 }
+
+
+# Any workload or controller in the cluster can write an event's message. The
+# other fields are names and codes that a later call needs as they are.
+register_untrusted_text_fields("k8s.event.list", ("message",))
 
 
 EVENT_OPS: tuple[KubernetesOp, ...] = (

@@ -11,13 +11,13 @@ tools that mirror the REST surface (``/api/v1/agent-principals``):
 * ``meho_agent_principals_register`` — register a new agent principal
   (create Keycloak client + DB row). Role: ``tenant_admin``.
 * ``meho_agent_principals_revoke`` — revoke an agent principal (kill
-  switch). Role: ``tenant_admin``.
+  switch). Role: ``tenant_admin``, and only a person.
 
 RBAC is enforced at two layers: the registry filter hides write tools
 from non-admins in ``tools/list``, and the dispatcher re-checks at
 call time.
-``meho_agent_principals_register`` also needs a person, as on REST:
-its handler calls
+``meho_agent_principals_register`` and ``meho_agent_principals_revoke``
+also need a person, as on REST: their handlers call
 :func:`~meho_backplane.mcp.human_only.ensure_human_mcp_caller` first, so
 an agent, service or runner login gets ``human_principal_required``.
 
@@ -34,6 +34,10 @@ Error mapping
 * :class:`~meho_backplane.auth.keycloak_admin.KeycloakAdminError`
   → :class:`~meho_backplane.mcp.server.McpInvalidParamsError` with the
   error class name for operator diagnostics.
+* :class:`~meho_backplane.scheduler.vault_credentials.SchedulerVaultNotConfiguredError`
+  (register only) → the text of
+  :data:`~meho_backplane.auth.agent_principals.AGENT_SECRET_STORE_NOT_SET`:
+  MEHO has no scheduler Vault token, and nothing was made.
 * :class:`~meho_backplane.scheduler.vault_credentials.SchedulerVaultBrokerError`
   (register only) → :class:`~meho_backplane.mcp.server.McpInvalidParamsError`
   naming the ``VAULT_SCHEDULER_TOKEN`` remediation, mirroring the REST/UI
@@ -60,6 +64,7 @@ from meho_backplane.agents.grant_sets import (
     audit_fields,
 )
 from meho_backplane.auth.agent_principals import (
+    AGENT_SECRET_STORE_NOT_SET,
     AgentPrincipalCreate,
     AgentPrincipalExistsError,
     AgentPrincipalNotFoundError,
@@ -79,6 +84,7 @@ from meho_backplane.scheduler.vault_credentials import (
     SCHEDULER_VAULT_TOKEN_INVALID_DETAIL,
     SCHEDULER_VAULT_WRITE_DENIED_DETAIL,
     SchedulerVaultBrokerError,
+    SchedulerVaultNotConfiguredError,
 )
 
 _log = structlog.get_logger(__name__)
@@ -213,6 +219,8 @@ async def _register_handler(
         ) from exc
     except KeycloakAdminError as exc:
         raise McpExecutionFailedError(f"Keycloak admin error: {type(exc).__name__}") from exc
+    except SchedulerVaultNotConfiguredError as exc:
+        raise McpExecutionFailedError(AGENT_SECRET_STORE_NOT_SET) from exc
     except SchedulerVaultBrokerError as exc:
         # ``VAULT_SCHEDULER_TOKEN`` is set but the Vault write failed
         # (unreachable / denied). The just-created Keycloak client is
@@ -292,10 +300,21 @@ register_mcp_tool(
 # ---------------------------------------------------------------------------
 
 
+def _revoke_caller_check(operator: Operator) -> None:
+    """Refuse a machine login on the revoke tool, before the input check."""
+    ensure_human_mcp_caller(
+        operator,
+        "meho_agent_principals_revoke",
+        "A person revokes an agent principal in the operator console, or with the "
+        "CLI: `meho agent-principal revoke <name>`.",
+    )
+
+
 async def _revoke_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
+    _revoke_caller_check(operator)
     name = _require_name(arguments)
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_IDS["revoke"],
@@ -331,7 +350,7 @@ register_mcp_tool(
             "and marks the DB row revoked. "
             "In-flight tokens remain valid until their exp. "
             "Returns the updated principal record. "
-            "Requires tenant_admin."
+            "Requires tenant_admin, and only a person may call it."
         ),
         inputSchema={
             "type": "object",
@@ -346,6 +365,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class="write",
+        caller_check=_revoke_caller_check,
     ),
     handler=_revoke_handler,
 )

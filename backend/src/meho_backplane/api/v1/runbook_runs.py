@@ -181,6 +181,10 @@ from fastapi import status as http_status
 from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.api.v1._errors import http_for, register_error
+from meho_backplane.api.v1._person_writes import (
+    MACHINE_RUNBOOK_WRITE_REMEDIATION,
+    require_admin_person,
+)
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
 from meho_backplane.runbooks.engine import (
@@ -219,7 +223,7 @@ router = APIRouter(prefix="/api/v1/runbooks/runs", tags=["runbooks"])
 #: (calls in default argument positions are disallowed). Same shape
 #: as :mod:`meho_backplane.api.v1.runbook_templates`.
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
-_require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+_require_admin_person = require_admin_person(MACHINE_RUNBOOK_WRITE_REMEDIATION)
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per
 #: route. Pinned as module constants so the contract is greppable
@@ -354,6 +358,7 @@ async def start_run(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_RUN_OP_IDS["start"],
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     try:
         return await service.start_run(operator.tenant_id, operator.sub, request)
@@ -412,6 +417,7 @@ async def advance_run(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_RUN_OP_IDS["next"],
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     try:
         return await service.next_step(
@@ -465,6 +471,7 @@ async def abort_run(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_RUN_OP_IDS["abort"],
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     caller_is_admin = operator.effective_tenant_role == TenantRole.TENANT_ADMIN
     try:
@@ -483,7 +490,7 @@ async def abort_run(
 async def reassign_run(
     run_id: uuid.UUID,
     request: ReassignRunRequest,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
     service: RunbookRunService = _RUNBOOK_RUN_SERVICE,
 ) -> ReassignRunResponse:
     """Transfer ownership of the run to a new assignee.
@@ -509,6 +516,7 @@ async def reassign_run(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_RUN_OP_IDS["reassign"],
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     try:
         return await service.reassign_run(operator.tenant_id, operator.sub, run_id, request)
@@ -575,6 +583,7 @@ async def list_runs(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_RUN_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     caller_is_admin = operator.effective_tenant_role == TenantRole.TENANT_ADMIN
     filter_ = ListRunsFilter(

@@ -72,6 +72,7 @@ __all__ = [
     "ApprovalAuth",
     "TouchBinding",
     "TouchPresence",
+    "approval_method",
     "approval_sign_in_auth",
     "approval_sign_in_required",
     "asked_for_credentials",
@@ -80,11 +81,17 @@ __all__ = [
     "is_approval_sign_in",
     "session_auth",
     "test_mode_robot_auth",
+    "touch_required",
 ]
 
 ApprovalChannel = Literal["rest", "web"]
 ApprovalMethod = Literal[
-    "approval_sign_in", "session", "fresh_sign_in", "one_time_code", "test_mode_robot_session"
+    "approval_sign_in",
+    "session",
+    "fresh_sign_in",
+    "one_time_code",
+    "test_mode_robot_session",
+    "passkey_touch",
 ]
 
 #: The ``acr`` Keycloak gives a sign-in that did not ask for credentials.
@@ -121,19 +128,35 @@ WEB_FRESH_SIGN_IN_REMEDIATION: Final[str] = (
 
 @dataclass(frozen=True)
 class TouchPresence:
-    """What Keycloak said about one passkey touch (from the touch's ID token).
+    """What one passkey touch proved.
 
     ``acr`` is the sign-in level, ``amr`` the list of methods, ``auth_time``
-    when the person touched the passkey.
+    when the person touched the passkey. For a touch through Keycloak they
+    come from the touch's ID token.
+
+    ``touch_method`` is ``webauthn`` for a touch MEHO checked itself, right
+    on the approvals page, and ``passkey_id`` is then MEHO's id of the
+    passkey that signed (never the credential id of the device). Both are
+    ``None`` for a touch through Keycloak.
     """
 
     acr: str
     amr: tuple[str, ...]
     auth_time: int
+    touch_method: str | None = None
+    passkey_id: str | None = None
 
     def audit_payload(self) -> dict[str, Any]:
         """The ``presence`` block of the audit row."""
-        return {"acr": self.acr, "amr": list(self.amr), "auth_time": self.auth_time}
+        payload: dict[str, Any] = {
+            "acr": self.acr,
+            "amr": list(self.amr),
+            "auth_time": self.auth_time,
+        }
+        if self.touch_method is not None:
+            payload["touch_method"] = self.touch_method
+            payload["passkey_id"] = self.passkey_id
+        return payload
 
 
 @dataclass(frozen=True)
@@ -172,8 +195,10 @@ class ApprovalAuth:
     is: ``approval_sign_in`` (a person's token of the approval client),
     ``session`` (the console session's own sign-in), ``fresh_sign_in`` (a
     sign-in whose age MEHO checked: the removal of the person's own block,
-    or a dangerous setting in the console), ``one_time_code`` or
-    ``test_mode_robot_session``.
+    or a dangerous setting in the console), ``one_time_code``,
+    ``test_mode_robot_session`` or ``passkey_touch`` (a console approve
+    whose passkey touch named the request, with
+    ``APPROVAL_PRESENCE_TOUCH=required``, #6216).
     ``auth_time`` is the sign-in time from the token, or ``0`` when the
     token has none. ``acr`` is how the person signed in (the token's
     ``acr`` claim, or ``None``). ``sid`` is the Keycloak session id; it is
@@ -234,6 +259,15 @@ class ApprovalAuth:
         return payload
 
 
+def approval_method(approval_auth: ApprovalAuth | None) -> ApprovalMethod | None:
+    """The sign-in *approval_auth* used, or ``None`` when there is no proof.
+
+    The approval queue reads it here, so its own code never reads a
+    ``.method`` field (``tests/test_decisions_read_no_names.py``).
+    """
+    return approval_auth.method if approval_auth is not None else None
+
+
 def fresh_sign_in_required(
     *,
     reason: str,
@@ -249,6 +283,27 @@ def fresh_sign_in_required(
     after the prefix; it names the command that opens the sign-in.
     """
     return fresh_sign_in_challenge(f"{reason}: {remediation}", max_age_seconds=max_age_seconds)
+
+
+def touch_required(*, message: str, touch_url: str) -> HTTPException:
+    """Build the ``401`` for an approve that needs a passkey touch (#6216).
+
+    RFC 9470 §3: ``acr_values`` names the passkey touch level and
+    ``max_age=0`` says that no earlier sign-in counts. The body is
+    ``{"detail": {"detail": "touch_required", "message": ..., "touch_url": ...}}``.
+    *touch_url* is the path of the console page where the person makes the
+    touch; there is no other REST way to approve such a request.
+    """
+    return HTTPException(
+        status_code=401,
+        detail={"detail": "touch_required", "message": message, "touch_url": touch_url},
+        headers={
+            "WWW-Authenticate": (
+                'Bearer error="insufficient_user_authentication", '
+                f'acr_values="{TOUCH_LEVEL_ACR}", max_age=0'
+            )
+        },
+    )
 
 
 def approval_sign_in_required() -> HTTPException:

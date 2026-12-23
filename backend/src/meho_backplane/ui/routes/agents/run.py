@@ -119,6 +119,8 @@ from redis.exceptions import RedisError
 from meho_backplane.agent.invocation import (
     AgentDisabledError,
     AgentNotFoundError,
+    AgentNotOwnedError,
+    AgentRevokedError,
     AgentRunNotFoundError,
     BudgetExceededError,
     get_agent_invoker,
@@ -131,7 +133,7 @@ from meho_backplane.operations.agent_run import (
     UnauthorizedCancellationError,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.agents.run_token import (
     claim_run_token,
     mint_run_token,
@@ -162,18 +164,6 @@ _log = structlog.get_logger(__name__)
 #: multi-paragraph instruction) but bounded so a pathological submit
 #: cannot blow the form-body parse or the signed token.
 INPUT_MAX: Final[int] = 16 * 1024
-
-
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Mirror the chassis CSRF cookie posture for the console renders."""
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
 
 
 def _console_context(
@@ -239,7 +229,7 @@ async def render_run_console(
         "agents/_run_console_body.html" if is_htmx_request(request) else "agents/run_console.html"
     )
     response = get_templates().TemplateResponse(request, template, context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -273,7 +263,7 @@ def _render_run_error(
         context,
         status_code=status_code,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -327,6 +317,25 @@ async def submit_run(
             message="No such agent in this tenant. It may have been deleted.",
             status_code=status.HTTP_404_NOT_FOUND,
         )
+    except AgentNotOwnedError:
+        return _render_run_error(
+            request,
+            session_ctx,
+            agent_name=name,
+            message="This login may run only its own agent.",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    except AgentRevokedError:
+        return _render_run_error(
+            request,
+            session_ctx,
+            agent_name=name,
+            message=(
+                "This agent cannot run: its agent login is revoked. "
+                "Point the agent at an active agent login to run it again."
+            ),
+            status_code=status.HTTP_409_CONFLICT,
+        )
     except AgentDisabledError:
         return _render_run_error(
             request,
@@ -367,7 +376,7 @@ async def submit_run(
         "remember_run": True,
     }
     response = get_templates().TemplateResponse(request, "agents/_run_transcript.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -392,6 +401,11 @@ async def _start_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="agent_not_found",
+        ) from exc
+    except AgentNotOwnedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="agent_not_owned",
         ) from exc
     except AgentDisabledError as exc:
         raise HTTPException(
@@ -459,6 +473,7 @@ async def stream_run_events(
     structlog.contextvars.bind_contextvars(
         audit_op_id="agent.run_events",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=name,
     )
     run_id = await _start_run(operator, name=name, input_=decoded.input, work_ref=decoded.work_ref)
@@ -512,6 +527,7 @@ async def cancel_run(
     structlog.contextvars.bind_contextvars(
         audit_op_id="agent.cancel_run",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=name,
     )
     invoker = get_agent_invoker()

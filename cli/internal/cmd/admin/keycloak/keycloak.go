@@ -109,6 +109,7 @@ func newBootstrapClientsCmd() *cobra.Command {
 		mcpWebOrigins         []string
 		keycloakCABundle      string
 		insecureSkipTLS       bool
+		insecureAllowHTTP     bool
 		dryRun                bool
 		cliOfflineSessionIdle int
 		mcpOfflineSessionIdle int
@@ -123,7 +124,7 @@ func newBootstrapClientsCmd() *cobra.Command {
 			"  * the public device-code client (default name `meho-cli`)\n" +
 			"  * the public client of the fresh browser sign-in of `meho approvals approve` (default name `meho-cli-approve`): PKCE on a 127.0.0.1 loopback only, no device flow, no offline_access, no refresh token (its access token lasts 15 minutes), and its own login flow `meho approval sign-in level` that always asks for the password and gives the approval level `meho-approve` (made if missing; the level is named in the realm's acr.loa.map). Only its tokens can approve on the command line\n" +
 			"  * the public authorization-code+PKCE MCP client (default name `meho-mcp`)\n" +
-			"  * two copies of the MCP client with their own names: `meho-mcp-code` for Claude Code and `meho-mcp-desktop` for Claude Desktop. With `MCP_CLIENT_PER_TOOL_KIND=true` on the backplane, each tool signs in with its own client and keeps a saved login of its own\n" +
+			"  * two copies of the MCP client with their own names: `meho-mcp-code` for Claude Code and `meho-mcp-desktop` for Claude Desktop. MEHO lists them in `GET /api/v1/auth-config` once present in Keycloak, so each tool signs in with its own client and keeps a saved login of its own\n" +
 			"  * with `--mcp-profile <name>`: one more copy of the MCP client, `meho-mcp-profile-<name>`, with a fixed claim mapper that writes `mcp_profile: <name>` into every token. MEHO takes such a token only at `/mcp?profile=<name>`, and refuses it at `/mcp`, at another profile and at the REST API\n" +
 			"  * 8 protocol mappers on the CLI and MCP clients (audience-meho-backplane, meho-mcp-audience, groups-claim, and the User Attribute mappers tenant-id, tenant-role, approver, platform-admin and meho-tenants); the approval client gets the same without meho-mcp-audience\n" +
 			"  * 4 default client scopes on each client (basic, roles, web-origins, acr) — including the load-bearing `basic` scope that carries the `sub` claim in Keycloak 25+\n" +
@@ -232,6 +233,7 @@ func newBootstrapClientsCmd() *cobra.Command {
 				MCPWebOrigins:                mcpWebOrigins,
 				MCPProfiles:                  mcpProfiles,
 				DryRun:                       dryRun,
+				InsecureAllowHTTP:            insecureAllowHTTP,
 				Out:                          cmd.OutOrStdout(),
 				Err:                          cmd.ErrOrStderr(),
 			}
@@ -337,6 +339,9 @@ func newBootstrapClientsCmd() *cobra.Command {
 		"escape hatch: skip TLS certificate AND hostname verification for every "+
 			"Keycloak request (sends the admin password + token over an unverified "+
 			"connection; prints a loud warning). Prefer --keycloak-ca-bundle")
+	cmd.Flags().BoolVar(&insecureAllowHTTP, "insecure-allow-http", false,
+		"allow a plain http:// --keycloak-base-url when its host is this machine "+
+			"(localhost, 127.0.0.1 or ::1), e.g. a port-forward. Any other http:// URL is refused")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false,
 		"read the realm and print each change a real run would make, without changing anything "+
 			"(needs the admin login, for the reads)")

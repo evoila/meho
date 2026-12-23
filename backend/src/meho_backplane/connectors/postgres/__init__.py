@@ -45,6 +45,7 @@ from meho_backplane.connectors.postgres.ops import (
 from meho_backplane.connectors.postgres.query_guard import (
     PostgresSuperuserError,
     assert_no_admin_functions,
+    assert_no_secret_catalogs,
     assert_not_superuser,
 )
 from meho_backplane.connectors.postgres.session import (
@@ -107,6 +108,9 @@ register_connector_v2(
 # the descriptor rows land before the first dispatch.
 register_typed_op_registrar(register_postgres_typed_operations)
 
+# Register passive topology read projectors at package import time.
+from meho_backplane.connectors.postgres import _topology as _postgres_topology  # noqa: E402, F401
+
 __all__ = [
     "PG_OPS",
     "PG_WHEN_TO_USE_BY_GROUP",
@@ -115,6 +119,7 @@ __all__ = [
     "PostgresReadOnlyError",
     "PostgresSuperuserError",
     "assert_no_admin_functions",
+    "assert_no_secret_catalogs",
     "assert_not_superuser",
     "assert_read_only_sql",
     "register_postgres_typed_operations",

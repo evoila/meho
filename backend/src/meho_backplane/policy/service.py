@@ -29,6 +29,7 @@ revision is written.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import json
@@ -40,7 +41,7 @@ from importlib.resources import files
 from typing import Any, Final
 
 import yaml
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
@@ -96,6 +97,7 @@ __all__ = [
     "builtin_install_document",
     "export_policy",
     "install_limits_sha256",
+    "limits_sha256_of",
     "list_history",
     "stored_policy_sha256",
 ]
@@ -113,6 +115,13 @@ KEEP_REVISIONS: Final[int] = 20
 
 #: The packaged policy file the install uses until one is imported.
 SMALL_TEAM_PROFILE: Final[str] = "small-team.yaml"
+
+#: How many plans one process makes at the same time. A plan holds every operation
+#: the tenant can see, and its work is mostly CPU in one thread: more at once
+#: need more memory and finish no sooner.
+_MAX_PLANS_AT_ONCE: Final[int] = 1
+
+_plan_places: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
 
 #: The lock key of the install's policy (a tenant id is never all zeros).
 _INSTALL_LOCK_ID: Final[uuid.UUID] = uuid.UUID(int=0)
@@ -197,7 +206,12 @@ async def stored_policy_sha256(
 
 async def install_limits_sha256(session: AsyncSession) -> str:
     """The hash of the ``limits`` and ``classifications`` of the install's stored policy."""
-    document = await _stored_document(session, "install", None) or {}
+    return limits_sha256_of(await _stored_document(session, "install", None))
+
+
+def limits_sha256_of(install: dict[str, Any] | None) -> str:
+    """The hash of the ``limits`` and ``classifications`` of the install's policy *install*."""
+    document = install or {}
     return canonical_sha256({key: document.get(key) for key in ("limits", "classifications")})
 
 
@@ -430,27 +444,57 @@ def _build_diff(
     }
 
 
+def _free_plan_places() -> asyncio.Semaphore:
+    """The places of the running event loop. MEHO has one; tests start many."""
+    global _plan_places
+    loop = asyncio.get_running_loop()
+    if _plan_places is None or _plan_places[0] is not loop:
+        _plan_places = (loop, asyncio.Semaphore(_MAX_PLANS_AT_ONCE))
+    return _plan_places[1]
+
+
 async def build_plan(
     session: AsyncSession,
     *,
     scope: Scope,
     tenant_id: uuid.UUID | None,
     content: bytes,
-    custom_policy: bool = False,
     runs_at_once: bool = True,
 ) -> PolicyPlan:
     """Check *content* for *scope* and work out what it would change. Writes nothing.
 
-    The diff always shows the ``limits``, ``agents`` and ``approvals`` parts.
-    With *custom_policy*, the diff also shows what the personal agent rules let run at once
-    (:func:`~meho_backplane.policy.agent_rules_plan.agents_plan`), and a
+    The diff shows the ``limits``, ``agents`` and ``approvals`` parts, and
+    what the personal agent rules let run at once
+    (:func:`~meho_backplane.policy.agent_rules_plan.agents_plan`). A
     ``risk_levels`` part that is not exactly the stored risk-level edits is
     a mistake (:func:`~meho_backplane.policy.risk_levels.risk_levels_mistakes`),
     named next to the mistakes of the other parts. The planned document
     never holds that part: the import changes no edit. With *runs_at_once*
     off (``POST /api/v1/policy/validate``, which shows no diff) the card's
     run lists are not worked out; the mistakes and warnings stay the same.
+
+    Only :data:`_MAX_PLANS_AT_ONCE` plans run at the same time; the others
+    wait here, before their first read. So a plan must never make another plan.
     """
+    async with _free_plan_places():
+        return await _build_plan_now(
+            session,
+            scope=scope,
+            tenant_id=tenant_id,
+            content=content,
+            runs_at_once=runs_at_once,
+        )
+
+
+async def _build_plan_now(
+    session: AsyncSession,
+    *,
+    scope: Scope,
+    tenant_id: uuid.UUID | None,
+    content: bytes,
+    runs_at_once: bool,
+) -> PolicyPlan:
+    """The work of :func:`build_plan`, without the wait for a place."""
     before = await _stored_document(session, scope, tenant_id)
     plan = PolicyPlan(
         scope=scope,
@@ -458,10 +502,8 @@ async def build_plan(
         file_sha256=file_sha256(content),
         based_on=canonical_sha256(before),
     )
-    parsed = parse_policy_file(content, read_risk_levels=custom_policy)
-    part_mistakes = (
-        await _part_mistakes(session, content, parsed, scope, tenant_id) if custom_policy else []
-    )
+    parsed = parse_policy_file(content, read_risk_levels=True)
+    part_mistakes = await _part_mistakes(session, content, parsed, scope, tenant_id)
     if parsed.model is None:
         plan.mistakes = parsed.mistakes + part_mistakes
         return plan
@@ -517,7 +559,6 @@ async def build_plan(
         before=before,
         document=document,
         install_document=install_document,
-        custom_policy=custom_policy,
         runs_at_once=runs_at_once,
     )
     plan.diff.update(sections)
@@ -543,25 +584,6 @@ def _summary(diff: dict[str, Any]) -> dict[str, int]:
     }
 
 
-async def _keep_last_revisions(session: AsyncSession, scope_tenant: uuid.UUID | None) -> None:
-    column = PolicyRevision.tenant_id
-    where = column.is_(None) if scope_tenant is None else column == scope_tenant
-    old_ids = (
-        (
-            await session.execute(
-                select(PolicyRevision.id)
-                .where(where)
-                .order_by(PolicyRevision.ts.desc(), PolicyRevision.id.desc())
-                .offset(KEEP_REVISIONS)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if old_ids:
-        await session.execute(delete(PolicyRevision).where(PolicyRevision.id.in_(old_ids)))
-
-
 async def apply_policy(
     session: AsyncSession,
     *,
@@ -572,7 +594,6 @@ async def apply_policy(
     based_on: str,
     imported_by: str,
     approved_by: str,
-    custom_policy: bool = False,
     check_plan: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> dict[str, Any]:
     """Store the file after the approval; return what happened.
@@ -587,9 +608,7 @@ async def apply_policy(
         raise PolicyApplyError("The file does not match its SHA-256. Run the import again.")
     lock_id = tenant_id if scope == "tenant" and tenant_id is not None else _INSTALL_LOCK_ID
     await _lock_tenant_policy(session, lock_id)
-    plan = await build_plan(
-        session, scope=scope, tenant_id=tenant_id, content=content, custom_policy=custom_policy
-    )
+    plan = await build_plan(session, scope=scope, tenant_id=tenant_id, content=content)
     if plan.based_on != based_on:
         raise PolicyApplyError(POLICY_CHANGED)
     if plan.mistakes or plan.document is None or plan.diff is None:
@@ -625,7 +644,6 @@ async def apply_policy(
     )
     session.add(revision)
     await session.flush()
-    await _keep_last_revisions(session, scope_tenant)
     return {
         "scope": scope,
         "applied": True,
@@ -707,14 +725,13 @@ async def export_policy(
     *,
     scope: Scope,
     tenant_id: uuid.UUID | None,
-    custom_policy: bool = False,
 ) -> str:
     """The stored policy of *scope* as a ``policy: v1`` file (see :func:`_stored_document`).
 
     The file holds the stored ``limits``, ``agents`` and ``approvals``
     parts. It holds the ``risk_levels`` part with the risk-level edits of
-    *scope* (:func:`~meho_backplane.policy.risk_levels.stored_risk_levels`)
-    only with *custom_policy*. The file has no ``risk_levels``
+    *scope* (:func:`~meho_backplane.policy.risk_levels.stored_risk_levels`).
+    The file has no ``risk_levels``
     part when *scope* has no risk-level edit. Each text of the part reads
     back exactly as stored (:func:`~meho_backplane.policy.risk_levels.exact_texts`).
     A file larger than the import reads raises
@@ -734,9 +751,7 @@ async def export_policy(
             head[key] = document[key]
     routes = list(document.get("routing") or [])
     end = _end_parts(document)
-    edits = (
-        await stored_risk_levels(session, scope=scope, tenant_id=tenant_id) if custom_policy else []
-    )
+    edits = await stored_risk_levels(session, scope=scope, tenant_id=tenant_id)
     if edits:
         end["risk_levels"] = exact_texts(edits)
     entries = list(document.get("classifications") or [])

@@ -46,6 +46,7 @@ from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown_after,
     run_started_at,
 )
+from meho_backplane.operations.approval_parent_check import is_step
 from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
     ApprovalResultState,
@@ -62,7 +63,8 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.operation_run import TERMINAL_STATUSES
 from meho_backplane.operations.operation_run_service import get_operation_run_service
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
+from meho_backplane.ui.auth.middleware import UISessionContext
+from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
@@ -87,7 +89,7 @@ __all__ = [
 
 log = structlog.get_logger(__name__)
 
-_require_session = Depends(require_ui_session)
+_require_session = Depends(require_ui_approvals_access)
 
 #: How long the approve waits for the run before it answers. A quick run
 #: shows its result at once; a longer one shows "running".
@@ -150,7 +152,7 @@ def live_run(row: ApprovalRequest, run: OperationRun | None) -> dict[str, Any] |
     if state == ApprovalResultState.NOT_STARTED and waits_for_requester(row):
         return _waiting_for_requester(row)
     if state in _FINAL_ROW_STATES:
-        outcome = project_outcome(resume_outcome(row))
+        outcome = project_outcome(resume_outcome(row), step=is_step(row))
         live = _state(console_result_state(state.value, outcome) or state.value, run, polling=False)
         live["outcome"] = outcome
         return live
@@ -198,6 +200,7 @@ def _from_own_run(row: ApprovalRequest, run: OperationRun) -> dict[str, Any] | N
             envelope,
             parked_op_id=row.op_id,
             parked_op_class=request_op_class(row.op_id, row.proposed_effect),
+            step=is_step(row),
         )
         live = _state(projected["result_state"], run, polling=False)
         live["outcome"] = projected["outcome"]

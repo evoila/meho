@@ -20,8 +20,10 @@ previews:
   that dies.
 
 Both builders are **read-only**: they resolve the owning zone
-(``named-checkconf -p``) and read the current zonefile (``cat``) via the same
-helpers the handlers use, but never stage, reload, or delete. Each returns a
+(``named-checkconf -p``) and read the current zonefile the way the handlers
+do (with sudo, under the server lock), but never stage, reload, or delete.
+A plain ``cat`` as the sign-in user fails on a server whose zone files only
+root and the ``bind`` group can read, while the delete itself would work. Each returns a
 ``{"blast_radius": {...}}`` sub-dict that the dispatcher promotes to the top of
 ``ApprovalRequest.proposed_effect`` (#3197), so a ``destructive`` op cannot
 park without the approver seeing *exactly which record(s) die*:
@@ -45,32 +47,36 @@ park without the approver seeing *exactly which record(s) die*:
 
 Both decline (return ``None`` → identifier-only default → the park is refused
 ``blast_radius_required``, fail-closed) when the connector/target is
-unresolved, when the zone is not one this server writably serves (a
-``ZoneResolutionError`` — the "zone not managed → refuse" contract at park
-time), or when the zonefile cannot be read.
+unresolved. They raise when the params are not a record they can delete, when
+the zone is not one this server writably serves (a ``ZoneResolutionError`` —
+the "zone not managed → refuse" contract at park time), or when the zonefile
+cannot be read or parsed. The park is then refused ``blast_radius_required``
+too, and the refusal names the cause (``the preview builder failed: ...``).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+import dns.exception
+
+from meho_backplane.connectors.bind9._dns_name import ensure_dns_name
 from meho_backplane.connectors.bind9.connector import Bind9Connector
 from meho_backplane.connectors.bind9.ops_record import (
-    RemoteCommandError,
     ZoneResolutionError,
     _find_record_matches,
     _rdata_matches,
-    _read_zonefile_text,
+    _read_zonefile_text_locked,
     _resolve_zone_and_path,
+    _sudo_password_from_target,
 )
+from meho_backplane.operations._park_check import register_park_check
 from meho_backplane.operations._preview import (
     PreviewContext,
     register_preview_builder,
 )
 
-if TYPE_CHECKING:
-    import dns.exception  # noqa: F401 -- referenced only in the except clause below
-
+_ADD_OP_ID = "bind9.record.add"
 _DELETE_OP_ID = "bind9.record.delete"
 _REMOVE_OP_ID = "bind9.record.remove"
 
@@ -84,43 +90,48 @@ _PREVIEWABLE_TYPES: frozenset[str] = frozenset({"A", "AAAA"})
 async def _resolve_zone_and_read(
     ctx: PreviewContext, *, fqdn: str
 ) -> tuple[str, str | None, str] | None:
-    """Resolve the owning zone + read its zonefile text at park time, or decline.
+    """Resolve the owning zone + read its zonefile text at park time.
 
     The shared read-only preamble for both bind9 destructive-tier preview
     builders. Resolves the zone via ``named-checkconf -p`` and reads the
-    zonefile via ``cat`` — exactly the seams the handlers use — but never
-    stages, reloads, or deletes.
+    zonefile with sudo under the server lock — exactly the seams the handlers
+    use — but never stages, reloads, or deletes.
 
-    Returns ``(zone_name, view, current_text)`` on success, or ``None`` to
-    decline: the connector/target is unresolved, the zone is not writably
-    served here (``ZoneResolutionError`` / ``named-checkconf`` failed), or the
-    zonefile cannot be read (``RemoteCommandError``). A decline → the caller
-    returns ``None`` → the park is refused ``blast_radius_required``
-    (fail-closed). The handlers also re-resolve at dispatch time as
-    defence-in-depth.
+    Returns ``(zone_name, view, current_text)``, or ``None`` when the
+    connector/target is unresolved. Raises when the zone is not writably
+    served here (``ZoneResolutionError``), when ``named-checkconf`` or the
+    read fails, or when the target has no sudo password: the park is then
+    refused ``blast_radius_required`` with the cause. The handlers also
+    re-resolve at dispatch time as defence-in-depth.
     """
     connector = ctx.connector_instance
     if not isinstance(connector, Bind9Connector) or ctx.target is None:
         return None
     explicit_zone = ctx.params.get("zone")
     explicit_view = ctx.params.get("view")
-    try:
-        zone_name, zonefile_path, view = await _resolve_zone_and_path(
-            connector,
-            ctx.target,
-            fqdn=fqdn,
-            explicit_zone=explicit_zone if isinstance(explicit_zone, str) else None,
-            explicit_view=explicit_view if isinstance(explicit_view, str) else None,
-            operator=ctx.operator,
-        )
-    except (ZoneResolutionError, RemoteCommandError):
-        return None
-
-    try:
-        current_text = await _read_zonefile_text(connector, ctx.target, zonefile_path, ctx.operator)
-    except RemoteCommandError:
-        return None
+    zone_name, zonefile_path, view = await _resolve_zone_and_path(
+        connector,
+        ctx.target,
+        fqdn=fqdn,
+        explicit_zone=explicit_zone if isinstance(explicit_zone, str) else None,
+        explicit_view=explicit_view if isinstance(explicit_view, str) else None,
+        operator=ctx.operator,
+    )
+    sudo_password = await _sudo_password_from_target(connector, ctx.target, ctx.operator)
+    current_text = await _read_zonefile_text_locked(
+        connector, ctx.target, zonefile_path, ctx.operator, sudo_password
+    )
     return zone_name, view, current_text
+
+
+def _zone_records(current_text: str, *, zone_name: str, fqdn: str, record_type: str) -> list[str]:
+    """The values at ``(fqdn, record_type)``; a zonefile that does not parse raises."""
+    try:
+        return _find_record_matches(
+            current_text, zone_name=zone_name, fqdn=fqdn, record_type=record_type
+        )
+    except dns.exception.DNSException as exc:
+        raise ValueError(f"failed to parse zonefile for zone {zone_name!r}: {exc}") from exc
 
 
 def _absolute_name(fqdn: str) -> str:
@@ -134,28 +145,18 @@ async def _bind9_record_delete_preview(ctx: PreviewContext) -> dict[str, Any] | 
     contract. Never issues a write — the delete stays parked until a human
     approves.
     """
-    fqdn = ctx.params.get("fqdn")
+    fqdn = ensure_dns_name(ctx.params.get("fqdn", ""), field="fqdn")
     record_type = ctx.params.get("type")
-    if not isinstance(fqdn, str) or not isinstance(record_type, str):
-        return None
+    if not isinstance(record_type, str) or record_type.upper() not in _PREVIEWABLE_TYPES:
+        raise ValueError(f"record.delete only supports A / AAAA; got type={record_type!r}")
     record_type = record_type.upper()
-    if record_type not in _PREVIEWABLE_TYPES:
-        return None
     rdata_param = ctx.params.get("rdata")
 
     resolved = await _resolve_zone_and_read(ctx, fqdn=fqdn)
     if resolved is None:
         return None
     zone_name, view, current_text = resolved
-
-    import dns.exception
-
-    try:
-        matches = _find_record_matches(
-            current_text, zone_name=zone_name, fqdn=fqdn, record_type=record_type
-        )
-    except dns.exception.DNSException:
-        return None
+    matches = _zone_records(current_text, zone_name=zone_name, fqdn=fqdn, record_type=record_type)
 
     obj: dict[str, Any] = {
         "kind": "dns_record",
@@ -188,28 +189,21 @@ async def _bind9_record_remove_preview(ctx: PreviewContext) -> dict[str, Any] | 
     module docstring for the decline contract. Never issues a write — the
     remove stays parked until a human approves.
     """
-    fqdn = ctx.params.get("fqdn")
-    if not isinstance(fqdn, str):
-        return None
+    fqdn = ensure_dns_name(ctx.params.get("fqdn", ""), field="fqdn")
 
     resolved = await _resolve_zone_and_read(ctx, fqdn=fqdn)
     if resolved is None:
         return None
     zone_name, view, current_text = resolved
 
-    import dns.exception
-
     children: list[dict[str, Any]] = []
-    try:
-        for record_type in ("A", "AAAA"):
-            matches = _find_record_matches(
-                current_text, zone_name=zone_name, fqdn=fqdn, record_type=record_type
-            )
-            children.extend(
-                {"kind": "record_value", "type": record_type, "rdata": value} for value in matches
-            )
-    except dns.exception.DNSException:
-        return None
+    for record_type in ("A", "AAAA"):
+        matches = _zone_records(
+            current_text, zone_name=zone_name, fqdn=fqdn, record_type=record_type
+        )
+        children.extend(
+            {"kind": "record_value", "type": record_type, "rdata": value} for value in matches
+        )
 
     obj: dict[str, Any] = {
         "kind": "dns_name",
@@ -228,14 +222,54 @@ async def _bind9_record_remove_preview(ctx: PreviewContext) -> dict[str, Any] | 
     }
 
 
-def _register_bind9_delete_preview_builder() -> None:
-    """Wire the bind9 destructive-tier park-time preview builders. Import-time.
+async def _refuse_unresolvable_bind9_zone(ctx: PreviewContext) -> str | None:
+    """Refuse a bind9 record write before approval when zone/view resolution is ambiguous (#6316).
 
-    Idempotent (``register_preview_builder`` overwrites), so a test reload is
-    a no-op-equivalent — same contract as the ArgoCD / vmware wirings.
+    Resolves the owning zone and split-horizon view read-only through
+    ``named-checkconf -p`` (the exact seam the handlers use). When the zone
+    is declared in multiple views without ``view`` (or does not resolve to
+    any writable zone), refuses before an approval request is stored and
+    names the candidate views/zones. Fails soft on SSH / Vault / transport
+    outages so offline tests and transient blips do not mask store outages;
+    runtime execution and destructive blast-radius previews still fail closed.
+    """
+    connector = ctx.connector_instance
+    if not isinstance(connector, Bind9Connector) or ctx.target is None:
+        return None
+    raw_fqdn = ctx.params.get("fqdn")
+    if not isinstance(raw_fqdn, str) or not raw_fqdn.strip():
+        return None
+    try:
+        fqdn = ensure_dns_name(raw_fqdn, field="fqdn")
+    except ValueError as exc:
+        return str(exc)
+    explicit_zone = ctx.params.get("zone")
+    explicit_view = ctx.params.get("view")
+    try:
+        await _resolve_zone_and_path(
+            connector,
+            ctx.target,
+            fqdn=fqdn,
+            explicit_zone=explicit_zone if isinstance(explicit_zone, str) else None,
+            explicit_view=explicit_view if isinstance(explicit_view, str) else None,
+            operator=ctx.operator,
+        )
+    except ZoneResolutionError as exc:
+        return str(exc)
+    except Exception:
+        return None
+    return None
+
+
+def _register_bind9_delete_preview_builder() -> None:
+    """Wire the bind9 park-time preview builders and zone-resolution park checks. Import-time.
+
+    Idempotent (``register_preview_builder`` / ``register_park_check`` overwrite),
+    so a test reload is a no-op-equivalent — same contract as the ArgoCD / vmware wirings.
     """
     register_preview_builder(_DELETE_OP_ID, _bind9_record_delete_preview, blast_radius=True)
     register_preview_builder(_REMOVE_OP_ID, _bind9_record_remove_preview, blast_radius=True)
+    register_park_check(_ADD_OP_ID, _refuse_unresolvable_bind9_zone)
 
 
 _register_bind9_delete_preview_builder()

@@ -40,13 +40,13 @@ writing the new ``audit_log.tenant_id`` column (see :func:`_resolve_tenant_id`).
 Wrapper row cutover (#3757)
 ===========================
 
-With ``AUDIT_WRAPPER_ROWS_RETIRED=true`` this middleware no longer
-writes a row for every request.
+When request counting is on (``REQUEST_USAGE_RETENTION_DAYS`` is set),
+this middleware no longer writes a row for every request.
 :func:`~meho_backplane.audit_cutover.wrapper_row_class` decides: routine
 reads, dispatcher calls, validation failures and requests that already
 wrote a classified row get no row (the request usage event records
 them); a refused request gets a ``policy_decision`` row; any other change
-gets an ``operation_execution`` row. With the setting off, every authenticated
+gets an ``operation_execution`` row. With request counting off, every authenticated
 request writes one ``legacy_request`` row, as described below.
 
 Audit receipt header (#4976)
@@ -155,7 +155,7 @@ from meho_backplane.audit_cutover import (
     rest_request_is_routine,
     wrapper_row_class,
 )
-from meho_backplane.auth.caller_record import reset_request_caller
+from meho_backplane.auth.caller_record import bound_audit_query, reset_request_caller
 from meho_backplane.auth.client_identity import (
     CLIENT_PAYLOAD_KEY,
     request_client_block,
@@ -477,6 +477,8 @@ def _build_audit_row(
     return AuditLog(
         id=audit_id,
         event_class=event_class,
+        # The route says whether its row is the row of an audit query.
+        audit_query=bound_audit_query(),
         occurred_at=datetime.now(UTC),
         operator_sub=operator_sub,
         actor_sub=resolve_actor_sub(),
@@ -530,8 +532,8 @@ async def _write_audit_row(
     ``legacy_request`` before the cutover (#3733), a decision or execution
     class after it (#3757).
 
-    With ``AUDIT_CLIENT_IDENTITY`` on, the ``client`` block the login check
-    bound for this request (:mod:`meho_backplane.auth.client_identity`) is
+    The ``client`` block the login check bound for this request
+    (:mod:`meho_backplane.auth.client_identity`) is added to the payload.
     added to *payload*. A request without a checked login has none.
     """
     row = _build_audit_row(
@@ -593,13 +595,13 @@ async def _resolve_request_payload(
 
 
 async def commit_with_request_audit_row(
-    session: AsyncSession, scope: Scope, audit_id: uuid.UUID
+    session: AsyncSession, scope: Scope, audit_id: uuid.UUID, *, status_code: int = 200
 ) -> None:
     """Add the request's audit row to *session*, then commit both together.
 
     For a route that owns its transaction, so its change and the audit row
     commit together or not at all. The row is the one this middleware
-    would write for a 200 answer: the same class (``legacy_request``, or
+    would write for a *status_code* answer: the same class (``legacy_request``, or
     ``operation_execution`` after the cutover), columns and payload,
     including ``target_id``, the ``client`` block and the time since the
     request started. After the commit the middleware writes no row of its
@@ -611,7 +613,6 @@ async def commit_with_request_audit_row(
     if not isinstance(operator_sub, str) or not operator_sub:
         raise RuntimeError("commit_with_request_audit_row needs an authenticated request")
     method, path, request_id = _resolve_request_metadata(scope)
-    status_code = 200
     event_class = (
         wrapper_row_class(status_code=status_code, routine=False, operator_sub=operator_sub)
         or AuditEventClass.OPERATION_EXECUTION
@@ -820,14 +821,18 @@ def _extract_session_id(scope: Scope) -> uuid.UUID | None:
 
     An absent header, or a value that is not a UUID, gives ``None``: the
     request is then audited without a client session id, as for any other
-    caller.
+    caller. A version-8 UUID gives ``None`` too (B-031): that is the shape of
+    a signed MCP session id (:mod:`meho_backplane.mcp.session_binding`), and
+    this header is not signed, so it must not put rows in an MCP session.
+    The ``meho`` CLI sends version-4 ids.
     """
     for name, value in scope.get("headers", ()):
         if name.lower() == _SESSION_ID_HEADER:
             try:
-                return uuid.UUID(value.decode("ascii").strip())
+                session_id = uuid.UUID(value.decode("ascii").strip())
             except (ValueError, UnicodeDecodeError):
                 return None
+            return None if session_id.version == 8 else session_id
     return None
 
 
@@ -1051,7 +1056,7 @@ class AuditMiddleware:
         """Audit one HTTP request: bind the work-ref, run the inner app, write the row."""
         start = time.monotonic()
         # The ``client`` block of an earlier request on this task must not
-        # reach this request's row (AUDIT_CLIENT_IDENTITY).
+        # reach this request's row.
         reset_request_client()
         # Nor the login of an earlier request (the kind of caller).
         reset_request_caller()
@@ -1097,8 +1102,6 @@ class AuditMiddleware:
             return
         if work_ref_header is not None:
             work_ref_token = work_ref_var.set(work_ref_header)
-        session_token = client_session_id_var.set(_extract_session_id(scope))
-        command_token = client_command_var.set(_extract_command(scope))
         started_token = _request_started_var.set(start)
         try:
             # G0.5-T5 (#250): MCP requests are audited at per-operation
@@ -1106,17 +1109,24 @@ class AuditMiddleware:
             # JSON-RPC-envelope layer. Skip the chassis audit row for
             # ``/mcp`` so we don't double-attribute (or, worse,
             # under-attribute when the chassis row hides a multi-op POST).
+            # B-031: the CLI session headers are not read for ``/mcp``. An
+            # MCP call's rows carry only the signed ``Mcp-Session-Id``, so
+            # an unsigned ``Meho-Session-Id`` cannot put them in a session.
             scope_path = scope.get("path", "")
             if isinstance(scope_path, str) and scope_path.startswith(
                 _AUDIT_SKIP_PATH_PREFIXES,
             ):
                 await self.app(scope, receive, send)
                 return
-            await self._run_and_finalize(scope, receive, send, start)
+            session_token = client_session_id_var.set(_extract_session_id(scope))
+            command_token = client_command_var.set(_extract_command(scope))
+            try:
+                await self._run_and_finalize(scope, receive, send, start)
+            finally:
+                client_command_var.reset(command_token)
+                client_session_id_var.reset(session_token)
         finally:
             _request_started_var.reset(started_token)
-            client_command_var.reset(command_token)
-            client_session_id_var.reset(session_token)
             if work_ref_token is not None:
                 work_ref_var.reset(work_ref_token)
 

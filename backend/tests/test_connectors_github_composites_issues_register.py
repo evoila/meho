@@ -188,7 +188,11 @@ class _StubGitHubConnector(HttpConnector):
     gets: ClassVar[dict[str, Any]] = {
         "/repos/acme/widgets/issues": [],
         "/repos/acme/widgets/issues/7": {"number": 7, "id": 9007, "node_id": "I_7", "comments": 0},
-        "/repos/acme/widgets/issues/7/parent": {},
+        "/repos/acme/widgets/issues/7/parent": {
+            "number": 3,
+            "id": 9003,
+            "repository_url": "https://api.github.com/repos/acme/widgets",
+        },
         "/repos/acme/widgets/issues/7/sub_issues": [],
     }
     posts: ClassVar[dict[str, Any]] = {

@@ -69,6 +69,7 @@ from pydantic import ValidationError
 
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.connectors.result_handle_store import (
+    SOURCE_KEY_METADATA,
     ResultHandleStore,
     get_result_handle_store,
 )
@@ -109,6 +110,7 @@ from meho_backplane.operations.result_document import (
     example_path,
     json_text_bytes,
 )
+from meho_backplane.operations.untrusted_fields import untrusted_text_fields_of
 from meho_backplane.settings import get_settings
 
 __all__ = ["JsonFluxReducer"]
@@ -146,8 +148,8 @@ _DRILL_IN_WORKAROUND = (
 #: so the prose never calls the handle complete (#3676).
 _SOURCE_COVERAGE_NOTE = " The vendor may hold more rows (see ``native_pagination``)."
 
-#: The same point in plain words for the short answer-ready line
-#: (``JSONFLUX_ANSWER_READY`` on). That line may come without a
+#: The same point in plain words for the short answer-ready line. That line
+#: may come without a
 #: ``native_pagination`` text, so it does not point there.
 _SOURCE_COVERAGE_NOTE_SHORT = " The vendor may hold more rows than this call returned."
 
@@ -468,8 +470,8 @@ class _InlinePlan:
     sample_rows: list[dict[str, Any]]
     displaced: dict[str, Any]
     parts_not_inline: list[str]
-    #: Set by :meth:`JsonFluxReducer._answer_ready_plan` (``JSONFLUX_ANSWER_READY``
-    #: on): the handle gets one read-more line instead of the two long texts.
+    #: Set by :func:`_answer_ready_plan` (every op but a credential-class
+    #: one): the handle gets one read-more line instead of the two long texts.
     answer_ready: bool = False
     #: The columns of the ``items`` table, empty when the summary has none.
     items_columns: tuple[str, ...] = ()
@@ -503,7 +505,6 @@ class JsonFluxReducer:
         max_spill_rows: int | None = None,
         sample_byte_budget: int | None = None,
         admission_guard: AdmissionGuard | None = None,
-        answer_ready: bool | None = None,
     ) -> None:
         self._row_threshold = row_threshold
         self._byte_threshold = byte_threshold
@@ -520,8 +521,6 @@ class JsonFluxReducer:
         self._max_spill_rows = max_spill_rows
         self._sample_byte_budget = sample_byte_budget
         self._admission_guard = admission_guard
-        # ``None`` reads the ``jsonflux_answer_ready`` setting at reduce time.
-        self._answer_ready = answer_ready
 
     async def reduce(
         self,
@@ -622,7 +621,7 @@ class JsonFluxReducer:
         plan = self._plan_inline(
             materialized, envelope_key, context, preserved_scalars, hinted_objects, digest, parts
         )
-        if self._resolve_answer_ready() and not _is_credential_class(context):
+        if not _is_credential_class(context):
             preferred = (
                 (digest_spec.name_field, digest_spec.status_field)
                 if digest_spec is not None and digest_spec.collection == envelope_key
@@ -635,7 +634,7 @@ class JsonFluxReducer:
             **{key: value for key, (value, _fields) in hinted_objects.items()},
             **parts,
         }
-        spill_outcome = await self._spill(materialized, context, kept_fields)
+        spill_outcome = await self._spill(materialized, context, kept_fields, envelope_key)
         summary, handle = self._assemble(materialized, context, spill_outcome, plan)
         self._record_flux_span(rows, materialized, summary, context)
         return summary, handle
@@ -949,8 +948,14 @@ class JsonFluxReducer:
         materialized: _MaterializedSet,
         context: dict[str, Any] | None,
         kept_fields: dict[str, Any] | None = None,
+        envelope_key: str | None = None,
     ) -> _SpillOutcome:
         """Persist the full materialized rows to the read-back store.
+
+        For an op that declares free-text fields, the record's metadata also
+        keeps *envelope_key*, the name of the list the rows came from: the
+        rows no longer carry it, and the list itself can be declared. The
+        rows are stored the same way for every op.
 
         *kept_fields* are the payload's top-level fields that are stored
         with the rows so ``result_query`` can read them back with a
@@ -1015,6 +1020,7 @@ class JsonFluxReducer:
             ttl_seconds=self._ttl_seconds,
             max_rows=max_rows,
             document=kept_fields or None,
+            **_source_metadata(context, envelope_key),
         )
         if not spilled.stored_rows:
             return self._skip("result_store_unavailable", materialized, context)
@@ -1222,17 +1228,6 @@ class JsonFluxReducer:
             return self._sample_byte_budget
         return get_settings().jsonflux_sample_byte_budget
 
-    def _resolve_answer_ready(self) -> bool:
-        """Whether reduced replies get ``items``, ``counts`` and the read-more line.
-
-        An explicit constructor value (tests) wins; otherwise the
-        ``jsonflux_answer_ready`` setting (``JSONFLUX_ANSWER_READY``, off by
-        default).
-        """
-        if self._answer_ready is not None:
-            return self._answer_ready
-        return get_settings().jsonflux_answer_ready
-
     def _resolve_admission_guard(self) -> AdmissionGuard:
         """Read the catalog work limits lazily with the other reducer knobs."""
         if self._admission_guard is not None:
@@ -1341,6 +1336,16 @@ def _detect_collection(
     # detail object (#2113); pass through verbatim rather than materialize
     # one arbitrary sub-array and drop its siblings.
     return None, None
+
+
+def _source_metadata(context: dict[str, Any] | None, envelope_key: str | None) -> dict[str, Any]:
+    """The extra ``spill`` input that names the list of the rows.
+
+    Empty for an op without declared free text, so its record is stored as before.
+    """
+    if envelope_key is None or not untrusted_text_fields_of((context or {}).get("op_id")):
+        return {}
+    return {"metadata": {SOURCE_KEY_METADATA: envelope_key}}
 
 
 def _normalize_rows(rows: list[Any]) -> list[dict[str, Any]]:
@@ -1712,7 +1717,7 @@ def _answer_ready_plan(
 ) -> _InlinePlan:
     """Add ``counts`` and ``items`` to a fitted plan, in the room it has left.
 
-    Runs only with ``JSONFLUX_ANSWER_READY`` on. The room is what
+    Runs for every op but a credential-class one. The room is what
     :func:`_fit_inline` left under :data:`_INLINE_SUMMARY_BYTE_LIMIT` after
     the notes :meth:`JsonFluxReducer._assemble` still writes, so the limit
     holds. ``counts`` comes first (it is small and answers "how many"); the
@@ -2323,7 +2328,7 @@ def _build_fetch_more(
     hint as a :class:`PaginationHint` literal there, not as a free
     dict).
 
-    *read_more* (``JSONFLUX_ANSWER_READY`` on) replaces both long texts: it
+    *read_more* (every op but a credential-class one) replaces both long texts: it
     becomes the drill-in rationale, and a missing pagination hint gets no
     rationale at all.
     """
@@ -2361,7 +2366,7 @@ def _build_drill_in(
     ``result_query`` tool, a first-page ``example_call``, and the
     handle's ``expires_at`` (now + the spill TTL).
 
-    *read_more* (``JSONFLUX_ANSWER_READY`` on) is the rationale in place of
+    *read_more* (every op but a credential-class one) is the rationale in place of
     the long prose; on the stored branch the note on fields left out of the
     summary still follows it, so their ``path`` read stays named, and the
     line ends by saying the vendor may hold more rows (#3676): the handle

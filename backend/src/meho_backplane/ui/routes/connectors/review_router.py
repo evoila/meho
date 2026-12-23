@@ -41,8 +41,8 @@ request names the connector and the op id
 (:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 The umbrella :func:`~meho_backplane.ui.routes.connectors.build_router`
-includes this router **before** the ``GET /ui/connectors/{name}`` detail
-catch-all (so the literal ``registry`` segment is never captured as a
+includes this router **before** the old address
+``GET /ui/connectors/{name}`` (so the literal ``registry`` segment is never captured as a
 target ``name``). The ``.../review`` and ``.../review/operation`` routes
 carry literal segments after ``{connector_id}``, so they are unambiguous
 against the registry-actions router's ``.../{connector_id}/enable`` etc.
@@ -58,6 +58,7 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.operations.ingest.connector_copies import CopyName
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
@@ -85,7 +86,6 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     render_review_drawer,
     submit_op_edit,
 )
-from meho_backplane.ui.routes.corpus.routes import _resolve_operator
 
 __all__ = ["build_review_router"]
 
@@ -114,7 +114,7 @@ async def _drawer_handler(
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review`` -- the drawer shell (lazy accordion)."""
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     return await render_review_drawer(
         request,
         connector_id=connector_id,
@@ -134,7 +134,7 @@ async def _group_body_handler(
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/groups/{group_key}`` -- one group's ops."""
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     return await render_group_body(
         request,
         connector_id=connector_id,
@@ -202,27 +202,33 @@ async def _confirm_handler(
     connector_id: str,
     group_key: str,
     session_ctx: UISessionContext = _require_session_dep,
-    role_probe: OperatorRoleProbe = _role_probe_dep,
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
 
-    "Confirm as suggested": on success the group body renders again with
-    the new mark, and the ``meho:review-group-confirmed`` event loads the
-    "not confirmed" table again; otherwise a panel says why nothing was
-    stored. The read role of the drawer is checked first, and a refusal
+    "Confirm as suggested", with the form field ``check`` of the group the
+    drawer showed (an absent one is refused as a changed group): on success
+    the group body renders again with the new mark, and the
+    ``meho:review-group-confirmed`` event loads the "not confirmed" table
+    again; otherwise a panel says why nothing was
+    stored. The form is the body, so the role probe is read here, not as a
+    dependency that FastAPI could read as the body. The read role of the
+    drawer is checked first, and a refusal
     that tells about the connector is shown only to a person who may open
     the drawer. The REST handler checks the role against the group's scope.
     """
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     if not 0 < len(connector_id) <= CONNECTOR_ID_MAX or not 0 < len(group_key) <= GROUP_KEY_MAX:
         raise HTTPException(status_code=404, detail="group not found")
     _require_operator_role(operator)
+    role_probe = await resolve_role_probe(request, session_ctx)
+    check = (await request.form()).get("check")
     panel = await submit_confirm(
         request,
         connector_id=connector_id,
         group_key=group_key,
         operator=operator,
+        check=check if isinstance(check, str) else "",
         prefer=prefer,
     )
     if panel is not None:
@@ -255,7 +261,7 @@ async def _waiting_groups_handler(
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/waiting-groups`` -- the "not confirmed" table."""
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     return await render_waiting_groups(
         request,
         connector_id=connector_id,
@@ -273,7 +279,7 @@ async def _ungrouped_handler(
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/ungrouped`` -- the imported operations in no group."""
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     return await render_ungrouped_operations(
         request, connector_id=connector_id, operator=operator, prefer=prefer
     )
@@ -293,7 +299,7 @@ async def _bulk_confirm_handler(
     are read from the form, so this route takes no dependency that FastAPI
     could read as the body. The picked copy comes in the query string.
     """
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     form = await request.form()
     return await submit_bulk_confirm(
         request,
@@ -338,7 +344,7 @@ def build_review_router() -> APIRouter:
     ``operator`` (soft-hide); the PATCH gates on ``tenant_admin`` and
     reads the op id from the form. The include order in
     :func:`~meho_backplane.ui.routes.connectors.build_router` registers
-    this router before the ``GET /ui/connectors/{name}`` detail catch-all
+    this router before the old address ``GET /ui/connectors/{name}``
     (first-match-wins) so the literal ``registry`` segment is never
     captured as a target ``name``.
     """

@@ -22,10 +22,13 @@ from typing import Any
 import structlog
 from sqlalchemy import select
 
+from meho_backplane.checks.auth_park import (
+    AUTH_PARK_REASON,
+    RESUMED_AFTER_REFUSED_SIGN_IN_KEY,
+)
 from meho_backplane.checks.schemas import SensorRead
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor, SensorStatus
-from meho_backplane.settings import get_settings
 
 __all__ = ["PAUSED_BY_OPERATOR", "SensorStatusResult", "set_sensor_status"]
 
@@ -69,23 +72,45 @@ async def set_sensor_status(
             return None
         if row.status == status.value:
             return SensorStatusResult(SensorRead.model_validate(row, from_attributes=True), {}, {})
-        before = {"status": row.status, "status_reason": row.status_reason}
+        before: dict[str, Any] = {"status": row.status, "status_reason": row.status_reason}
         if status is SensorStatus.PAUSED:
             row.status = SensorStatus.PAUSED.value
             row.status_reason = PAUSED_BY_OPERATOR
+            after: dict[str, Any] = {"status": row.status, "status_reason": row.status_reason}
         else:
+            was_auth_parked = row.status_reason == AUTH_PARK_REASON
+            if was_auth_parked:
+                before["last_state"] = row.last_state
             row.status = SensorStatus.ACTIVE.value
             row.status_reason = None
             row.auth_failure_count = 0
             row.next_fire_at = now
-        after = {"status": row.status, "status_reason": row.status_reason}
+            if was_auth_parked:
+                # A sensor MEHO paused after refused sign-ins has no good read
+                # yet. Clear any stale ``ok`` (from high retry_times) and any
+                # pending confirmation window, keep ``state_since`` honest, and
+                # mark the evidence so the rollup bypasses ``for_seconds`` hold
+                # until a real good read arrives.
+                if row.last_state != "unknown" or row.state_since is None:
+                    row.state_since = now
+                row.last_state = "unknown"
+                row.pending_state = None
+                row.pending_count = 0
+                prev_evidence = (
+                    dict(row.last_evidence) if isinstance(row.last_evidence, dict) else {}
+                )
+                prev_evidence[RESUMED_AFTER_REFUSED_SIGN_IN_KEY] = True
+                row.last_evidence = prev_evidence
+            after = {"status": row.status, "status_reason": row.status_reason}
+            if was_auth_parked:
+                after["last_state"] = row.last_state
         await session.commit()
         await session.refresh(row)
         has_runner = row.runner_name is not None
         result = SensorStatusResult(
             SensorRead.model_validate(row, from_attributes=True), before, after
         )
-    if status is SensorStatus.ACTIVE and has_runner and get_settings().runner_checks_enabled:
+    if status is SensorStatus.ACTIVE and has_runner:
         try:
             await _mark_if_runner_stale(tenant_id, sensor_id, now)
         except Exception:

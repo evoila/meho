@@ -79,7 +79,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     yield
@@ -355,7 +354,10 @@ async def test_each_read_op_dispatches_live_and_returns_payload(
         )
 
     assert result.status == "ok", result.error
-    assert result.result == payload
+    # Query and search answers also say whether the list is complete.
+    answer = dict(result.result)
+    assert answer.pop("complete", True) is True
+    assert answer == payload
     assert route.called and route.call_count == 1
     # Unauthenticated target: no Authorization header on the wire.
     assert route.calls[0].request.headers.get("authorization") is None

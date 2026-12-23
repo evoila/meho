@@ -587,6 +587,9 @@
             },
             "type": "array"
           },
+          "data_notice": {
+            "type": "string"
+          },
           "next_cursor": {
             "type": [
               "string",
@@ -596,7 +599,8 @@
         },
         "required": [
           "collections",
-          "next_cursor"
+          "next_cursor",
+          "data_notice"
         ],
         "type": "object"
       },
@@ -2807,6 +2811,41 @@
             "format": "uuid",
             "type": "string"
           },
+          "check_source": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "sensor",
+                  "dashboard"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "only_worsening": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "cron_expr": {
             "maxLength": 128,
             "type": [
@@ -2989,6 +3028,11 @@
             "maximum": 5,
             "minimum": 0,
             "type": "integer"
+          },
+          "runner_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
           },
           "severity": {
             "enum": [
@@ -3191,6 +3235,12 @@
             ],
             "type": "string"
           },
+          "background_secret_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "extras": {
             "type": "object"
           },
@@ -3389,6 +3439,12 @@
               "per_user"
             ],
             "type": "string"
+          },
+          "background_secret_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "extras": {
             "type": "object"
@@ -4297,6 +4353,9 @@
             ]
           },
           "redacted_body": {},
+          "registered_level": {
+            "type": "string"
+          },
           "requires_approval": {
             "type": "boolean"
           },
@@ -5067,7 +5126,8 @@
                         ">",
                         ">=",
                         "IN",
-                        "IS NULL"
+                        "IS NULL",
+                        "contains"
                       ],
                       "type": "string"
                     },
@@ -5165,6 +5225,17 @@
           "limit": {
             "minimum": 1,
             "type": "integer"
+          },
+          "no_match": {
+            "properties": {
+              "note": {
+                "type": "string"
+              },
+              "values": {
+                "type": "object"
+              }
+            },
+            "type": "object"
           },
           "offset": {
             "minimum": 0,
@@ -5505,6 +5576,9 @@
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
+          "data_notice": {
+            "type": "string"
+          },
           "delivery": {
             "enum": [
               "complete",
@@ -5621,7 +5695,8 @@
           "hits",
           "delivery",
           "omitted_hits",
-          "snippet_max_chars"
+          "snippet_max_chars",
+          "data_notice"
         ],
         "type": "object"
       },

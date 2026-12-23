@@ -211,17 +211,10 @@ aliases) in the tenant bound. Do this in
 `netdiag.probeAllowlistTenants`. The allow list check itself is
 unchanged.
 
-A switch can add a `hint` field to a `timeout` result from
-`net.tcp_check`, `net.dns_lookup` or `net.http_probe`. The hint says
-that no route from the backplane is a possible cause, so a timeout is
-not read as an outage of the probed service.
-
-- The switch is the env var `MEHO_NETDIAG_TIMEOUT_HINT`. Set it with
-  the chart's `extraEnv`.
-- It is off by default. Only the value `true` turns it on. It is read
-  on each probe.
-- With the switch off, every result keeps its old shape: no `hint`.
-- Other results never have a `hint`, also with the switch on.
+A `timeout` result from `net.tcp_check`, `net.dns_lookup` or
+`net.http_probe` includes a `hint` field. The hint says that no route
+from the backplane is a possible cause, so a timeout is not read as an
+outage of the probed service. Other results never include a `hint`.
 
 ### 2. Audit-visible host:port
 
@@ -338,7 +331,13 @@ reachability/identity surface — `status`, response `headers`, the
 `redirect_chain`, a `tls` summary, `timing_ms`, `final_url`, and the
 body's `body_size` / `body_sha256` — but **never the response body**. It
 is a reachability/identity probe, not a fetch/exfil path (the anti-exfil
-floor). Lives in `connectors/net/http_probe.py` with its own registrar
+floor). The body is read under the same response-body cap as every
+connector call (`MEHO_CONNECTOR_MAX_RESPONSE_BYTES`, 100 MiB by default):
+the bytes on the wire and the decoded bytes each stay under it, and an
+answer that names more than one content coding is refused before its body
+is read. Then the result has `reason="body_too_large"`, `reachable=true`,
+the status and headers, and `body_size` / `body_sha256` null — never a
+size or hash of a part of the body. Lives in `connectors/net/http_probe.py` with its own registrar
 (`register_net_http_probe_operations`), queued alongside
 `net.tcp_check`'s registrar in the package `__init__`.
 
@@ -365,7 +364,10 @@ It reuses the same three foundations plus two probe-specific rules:
    target-coupled dispatch. In `headers`, the `location` and
    `content-location` values hold only the host name of their address
    (a relative address names the host of the request; an address httpx
-   cannot read gives `<unparseable-location>`). This holds for every
+   cannot read gives `<unparseable-location>`). A `link` value holds
+   `<host>` for each address, with its `rel` and no other parameter; a
+   `refresh` value holds its delay and `url=<host>`. A `link` or
+   `refresh` value MEHO cannot read gives `<unparseable-location>`. This holds for every
    last answer, for example a `300`, a `201` or a `200`. The redirect
    count is bounded
    (`_MAX_REDIRECTS`) and the whole walk runs under one

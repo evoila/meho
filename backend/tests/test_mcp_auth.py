@@ -42,6 +42,8 @@ with warnings.catch_warnings():
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.main import app
+from meho_backplane.mcp.auth import mcp_resource_uri, www_authenticate_header
+from meho_backplane.mcp.schemas import PROTOCOL_VERSION
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import DEFAULT_TENANT_ID, DEFAULT_TENANT_ROLE
@@ -107,10 +109,7 @@ def _mcp_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin the MCP-relevant env vars around every test in this module."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _CHASSIS_ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _CHASSIS_AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("BACKPLANE_URL", _BACKPLANE_URL)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")  # exercise the fallback derivation
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     yield
@@ -250,12 +249,33 @@ def test_token_for_arbitrary_audience_is_rejected_at_mcp(
     assert "Bearer" in response.headers.get("www-authenticate", "")
 
 
+def _open_mcp_session(client: TestClient, token: str) -> str:
+    init = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "auth-test", "version": "0.0.1"},
+            },
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert init.status_code == 200, init.text
+    session_id = init.headers.get("mcp-session-id")
+    assert session_id
+    return session_id
+
+
 def test_token_with_mcp_audience_is_accepted(
     client: TestClient,
     keypair: Any,
     jwks: dict[str, Any],
 ) -> None:
-    """A JWT with ``aud == MCP_RESOURCE_URI`` traverses the chain to the dispatcher.
+    """A JWT with ``aud == BACKPLANE_URL + /mcp`` traverses the chain to the dispatcher.
 
     End-to-end happy path: token validated, ``ping`` dispatched, JSON-RPC
     response returned with the correct id and an empty ``result`` body.
@@ -263,10 +283,11 @@ def test_token_with_mcp_audience_is_accepted(
     with respx.mock as router:
         _mock_discovery_and_jwks(router, jwks)
         token = _mint_mcp_token(keypair)
+        session_id = _open_mcp_session(client, token)
         response = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 4, "method": "ping"},
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {token}", "Mcp-Session-Id": session_id},
         )
 
     assert response.status_code == 200
@@ -284,17 +305,22 @@ def test_token_of_each_mcp_login_client_is_accepted(
 ) -> None:
     """A token of the shared client or of a tool's own client works on ``/mcp``.
 
-    Claude Code and Claude Desktop sign in with their own login client
-    (``MCP_CLIENT_PER_TOOL_KIND``). ``/mcp`` checks the audience, not the
-    client, so their tokens work the same as a ``meho-mcp`` token.
+    Claude Code and Claude Desktop sign in with their own login client.
+    ``/mcp`` checks the audience, not the client, so their tokens work the
+    same as a ``meho-mcp`` token.
     """
     with respx.mock as router:
         _mock_discovery_and_jwks(router, jwks)
         token = _mint_mcp_token(keypair, extra_claims={"azp": azp})
+        session_id = _open_mcp_session(client, token)
         response = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 5, "method": "ping"},
-            headers={"Authorization": f"Bearer {token}", "Meho-Tool": "claude-desktop"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Mcp-Session-Id": session_id,
+                "Meho-Tool": "claude-desktop",
+            },
         )
 
     assert response.status_code == 200
@@ -326,6 +352,7 @@ def test_person_token_call_operation_is_never_a_web_session(
     with respx.mock as router:
         _mock_discovery_and_jwks(router, jwks)
         token = _mint_mcp_token(keypair, extra_claims={"web_session": True})
+        session_id = _open_mcp_session(client, token)
         response = client.post(
             "/mcp",
             json={
@@ -337,7 +364,11 @@ def test_person_token_call_operation_is_never_a_web_session(
                     "arguments": {"connector_id": "stub-1.x", "op_id": "stub.op"},
                 },
             },
-            headers={"Authorization": f"Bearer {token}", "Web-Session": "true"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Mcp-Session-Id": session_id,
+                "Web-Session": "true",
+            },
         )
 
     assert response.status_code == 200, response.text
@@ -506,7 +537,7 @@ def test_empty_audience_setting_returns_401(
     jwks: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``BACKPLANE_URL=""`` + ``MCP_RESOURCE_URI=""`` → every request 401s.
+    """``BACKPLANE_URL=""`` → every request 401s.
 
     Without this guard the fail-closed property would rely on the
     issuer never minting a token with an empty ``aud`` claim. The
@@ -515,7 +546,6 @@ def test_empty_audience_setting_returns_401(
     an honest-issuer invariant.
     """
     monkeypatch.setenv("BACKPLANE_URL", "")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     try:
         client = TestClient(app)
@@ -546,13 +576,12 @@ def test_audience_not_configured_401_detail_is_actionable(
     operator *that* the MCP audience was unset but not *what to do* —
     the consumer dogfood signal was an operator staring at a context-
     free 401 with the ``/mcp`` surface dark. The 401 ``detail`` must
-    now name ``MCP_RESOURCE_URI`` / ``BACKPLANE_URL`` + the Keycloak
+    now name ``BACKPLANE_URL`` + the Keycloak
     audience-mapper step and link the operator runbook, while still
     starting with the original ``audience_not_configured`` token so
     callers matching the prefix keep working.
     """
     monkeypatch.setenv("BACKPLANE_URL", "")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     try:
         client = TestClient(app)
@@ -567,7 +596,7 @@ def test_audience_not_configured_401_detail_is_actionable(
         assert response.status_code == 401
         detail = response.json()["detail"]
         assert detail.startswith("audience_not_configured")
-        assert "MCP_RESOURCE_URI" in detail
+        assert "MCP_RESOURCE_URI" not in detail
         assert "BACKPLANE_URL" in detail
         assert "oidc-audience-mapper" in detail
         assert "docs/cross-repo/mcp-client-setup.md" in detail
@@ -576,50 +605,66 @@ def test_audience_not_configured_401_detail_is_actionable(
 
 
 # ---------------------------------------------------------------------------
-# Settings resolution: explicit MCP_RESOURCE_URI overrides the BACKPLANE_URL derivation
+# The audience is always BACKPLANE_URL + /mcp
 # ---------------------------------------------------------------------------
 
 
-def test_explicit_mcp_resource_uri_is_the_required_audience(
+def _ping(client: TestClient, token: str) -> int:
+    response = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 8, "method": "ping"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    return response.status_code
+
+
+def test_the_audience_is_backplane_url_plus_mcp_whatever_the_old_variable_says(
     keypair: Any,
     jwks: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``MCP_RESOURCE_URI`` overrides the ``{BACKPLANE_URL}/mcp`` default.
-
-    Operators with non-default MCP mounts set this explicitly; the
-    audience-binding rule then expects tokens to carry the explicit
-    value in their ``aud`` claim. A token minted against the
-    *derived* default URI is rejected.
-    """
-    monkeypatch.setenv("MCP_RESOURCE_URI", "https://meho.test/api/mcp")
+    """``MCP_RESOURCE_URI`` changes nothing: only ``BACKPLANE_URL`` + ``/mcp`` passes."""
+    old_value = "https://other.test/api/mcp"
+    monkeypatch.setenv("MCP_RESOURCE_URI", old_value)
     get_settings.cache_clear()
-    try:
-        client = TestClient(app)
-        with respx.mock as router:
-            _mock_discovery_and_jwks(router, jwks)
-            # Token minted against the *derived* default URI — should be
-            # rejected because the operator has overridden to /api/mcp.
-            stale_token = _mint_mcp_token(keypair, audience=_MCP_RESOURCE_URI)
-            response = client.post(
-                "/mcp",
-                json={"jsonrpc": "2.0", "id": 8, "method": "ping"},
-                headers={"Authorization": f"Bearer {stale_token}"},
-            )
-            assert response.status_code == 401
+    client = TestClient(app)
+    with respx.mock as router:
+        _mock_discovery_and_jwks(router, jwks)
+        assert _ping(client, _mint_mcp_token(keypair, audience=old_value)) == 401
+        clear_jwks_cache()
+        token = _mint_mcp_token(keypair, audience=_MCP_RESOURCE_URI)
+        assert _open_mcp_session(client, token)
 
-            # Token minted against the explicit override — accepted.
-            clear_jwks_cache()
-            ok_token = _mint_mcp_token(
-                keypair,
-                audience="https://meho.test/api/mcp",
-            )
-            ok_response = client.post(
-                "/mcp",
-                json={"jsonrpc": "2.0", "id": 9, "method": "ping"},
-                headers={"Authorization": f"Bearer {ok_token}"},
-            )
-            assert ok_response.status_code == 200
-            assert ok_response.json()["result"] == {}
-    finally:
-        get_settings.cache_clear()
+
+@pytest.mark.parametrize(
+    ("backplane_url", "expected"),
+    [
+        ("https://meho.test", "https://meho.test/mcp"),
+        ("https://meho.test/", "https://meho.test/mcp"),
+        (" https://meho.test/ \n", "https://meho.test/mcp"),
+        ("", ""),
+        ("  ", ""),
+        ("/", ""),
+    ],
+)
+def test_the_mcp_uri_comes_from_backplane_url(
+    monkeypatch: pytest.MonkeyPatch, backplane_url: str, expected: str
+) -> None:
+    """A blank address gives an empty URI, never ``/mcp`` alone."""
+    monkeypatch.setenv("BACKPLANE_URL", backplane_url)
+    get_settings.cache_clear()
+    assert mcp_resource_uri() == expected
+
+
+def test_www_authenticate_header_strips_whitespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leading/trailing whitespace on ``BACKPLANE_URL`` matches ``mcp_resource_uri``."""
+    monkeypatch.setenv("BACKPLANE_URL", "  ")
+    get_settings.cache_clear()
+    assert www_authenticate_header() == "Bearer"
+
+    monkeypatch.setenv("BACKPLANE_URL", " https://meho.test/ \n")
+    get_settings.cache_clear()
+    header = www_authenticate_header()
+    assert 'resource_metadata="https://meho.test/.well-known/oauth-protected-resource"' in header

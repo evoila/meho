@@ -53,9 +53,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
 from meho_backplane.main import app as main_app
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_store_for_testing
@@ -67,7 +69,7 @@ from tests._hard_to_undo_helpers import TENANT, finish, start
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as mock_jwks
 from tests.test_policy_switch_cells import _SERVICE
-from tests.test_policy_switch_cells_routes import _AGENT, _MCP_RESOURCE, _ROLE_CLAIMS, _token
+from tests.test_policy_switch_cells_routes import _AGENT, _ROLE_CLAIMS, _token
 
 #: The kind of caller the audit row names for each login.
 CALLER_KIND: Final[dict[str, str]] = {
@@ -95,17 +97,6 @@ ALL_DOORS: Final[tuple[str, ...]] = (
     "mcp_preview",
     "rest_explain",
 )
-
-#: The refusal each door gives a login below the Operator role.
-DOOR_ROLE_REFUSAL: Final[dict[str, str]] = {
-    "console_call": "operator_required",
-    "console_preview": "operator_required",
-    "rest_call": "insufficient_role",
-    "rest_preview": "insufficient_role",
-    "rest_explain": "insufficient_role",
-    "mcp_call": "forbidden: 'call_operation' requires a higher role",
-    "mcp_preview": "forbidden: 'preview_operation' requires a higher role",
-}
 
 #: The HTTP code of a door's refusal by role. An MCP tool refuses inside an HTTP 200 answer.
 DOOR_ROLE_REFUSAL_HTTP: Final[dict[str, int]] = {
@@ -148,12 +139,18 @@ class Answer:
     def preview_hash(self) -> str:
         """The preview hash a preview door gave, or an empty text.
 
-        An error has none, also when its body holds a hash.
+        An error has none, also when its body holds a hash. Only a preview
+        whose status is ``ok`` gives one: a preview with the status
+        ``unavailable`` (``preview_unavailable``) is an answer, but no hash.
         """
         if self.answer.startswith("error:"):
             return ""
         if isinstance(self.body, dict):
+            if self.body.get("status") != "ok":
+                return ""
             return str(self.body.get("preview_hash") or "")
+        if 'data-preview-status="ok"' not in str(self.body):
+            return ""
         found = re.search(r'name="preview_hash" value="([0-9a-f]{64})"', str(self.body))
         return found.group(1) if found is not None else ""
 
@@ -191,7 +188,6 @@ def doors_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_SECRET", "-".join(("made", "up")))
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE)
     monkeypatch.setattr("meho_backplane.ui.routes.operations.routes.ANSWER_WAIT_SECONDS", 120.0)
     _reset()
     yield
@@ -278,6 +274,19 @@ class Doors:
 
     def _post(self, path: str, body: dict[str, Any], *, mcp: bool = False) -> Any:
         headers = {"Authorization": f"Bearer {self.token(mcp=mcp)}"}
+        if mcp and body.get("method") != "initialize":
+            headers["Mcp-Session-Id"] = str(
+                issue_session_id(
+                    Operator(
+                        sub=self.sub,
+                        name=None,
+                        email=None,
+                        raw_jwt="",
+                        tenant_id=TENANT,
+                        tenant_role=TenantRole.OPERATOR,
+                    )
+                )
+            )
         return self.client.post(path, json=body, headers=headers)
 
     def _mcp(
@@ -535,6 +544,17 @@ def _stored_request(request_id: str) -> ApprovalRequest | None:
     async def _read() -> ApprovalRequest | None:
         async with get_sessionmaker()() as session:
             return await session.get(ApprovalRequest, uuid.UUID(request_id))
+
+    return asyncio.run(_read())
+
+
+def stored_requests(op_id: str) -> list[ApprovalRequest]:
+    """The approval requests stored for *op_id*, of every tenant."""
+
+    async def _read() -> list[ApprovalRequest]:
+        async with get_sessionmaker()() as session:
+            query = select(ApprovalRequest).where(ApprovalRequest.op_id == op_id)
+            return list((await session.scalars(query)).all())
 
     return asyncio.run(_read())
 

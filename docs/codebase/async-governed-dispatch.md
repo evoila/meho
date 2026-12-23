@@ -20,7 +20,16 @@ dropped response meant a lost result. Async mode eliminates that class: the
 envelope is durable and re-readable via the handle.
 
 Sync mode remains the default and is byte-identical to the pre-#3079 path —
-async is strictly opt-in per request.
+async is strictly opt-in per request. While a background run executes in
+`OperationRunService._run_to_completion`, `async_operation_read_timeout_var`
+raises the default HTTP **read inactivity timeout** across `HttpConnector`
+(`_request_json`, `_post_json`, and `_send_traced`) from 30 s to 120 s
+(keeping connect and pool at 5 s; this is a per-read inactivity limit, not an
+overall run deadline) so slow healthy vendor calls finish instead of cutting
+off at 30 s. Precedence is: explicit per-operation timeout
+(`HttpConnector.op_timeouts` or `ExecutionProfile.op_read_timeouts`, normalized
+to connect/pool ≤ 5 s and read/write ∈ [1 s, 1800 s]) → background `--async`
+read inactivity timeout (120 s) → pooled client default (30 s) (#8168).
 
 This reuses the *shape* of the `agent_run` durable-execution substrate
 (durable row + lease/heartbeat + reaper — see
@@ -43,7 +52,7 @@ load-bearing:
 
 ## Key types
 
-- `OperationRun` (`db/models.py`) — one durable row per async governed
+- `OperationRun` (`db/models/agents.py`) — one durable row per async governed
   dispatch. Columns: `id` (the handle), `tenant_id` (FK), `identity_sub` /
   `identity_act`, `origin` (`direct` | `approval_resume`), `connector_id`,
   `op_id`, `target_name`, `params_hash`, `approval_request_id` (soft-FK for

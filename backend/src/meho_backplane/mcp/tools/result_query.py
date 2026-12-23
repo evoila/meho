@@ -53,8 +53,6 @@ from meho_backplane.mcp.server import McpInvalidParamsError, McpRateLimitedError
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._result_query_small_form import (
     contract_error_text,
-    small_form_for_settings,
-    small_form_on,
     spec_error_text,
 )
 from meho_backplane.mcp.tools._short_tool_texts import RESULT_QUERY_SHORT
@@ -64,7 +62,6 @@ from meho_backplane.operations.result_query import (
     QueryContractError,
     ResultHandleNotFoundError,
     ResultQueryOutputTooLargeError,
-    ResultQuerySpec,
     ResultQueryTimeoutError,
     ResultReadRejectedError,
     read_result_window,
@@ -106,7 +103,9 @@ async def _result_query_handler(
     Both branches wrap the same tenant/principal scoping and not-found
     semantics. The tenant comes from ``operator.tenant_id`` — the arguments
     carry no tenant, by design. Every answer carries ``data_notice``: the
-    rows hold text a vendor system returned, and that text is data.
+    rows hold text a vendor system returned, and that text is data. The
+    fields the operation declared as free text come in their envelope
+    (``for_agent``).
     """
     raw_handle = arguments["handle_id"]
     try:
@@ -128,7 +127,9 @@ async def _result_query_handler(
         return with_data_notice(await _run_query(operator, handle_id, raw_query, offset, limit))
 
     try:
-        return with_data_notice(await read_result_window(operator, handle_id, offset, limit))
+        return with_data_notice(
+            await read_result_window(operator, handle_id, offset, limit, for_agent=True)
+        )
     except ResultHandleNotFoundError as exc:
         raise _handle_not_found(handle_id) from exc
     except QueryContractError as exc:
@@ -158,33 +159,30 @@ async def _run_query(
     to a recoverable ``-32602`` with a machine-readable ``data.reason`` so
     the agent can narrow and retry.
 
-    With ``RESULT_QUERY_SMALL_FORM`` on (#4174), the filter also takes
-    ``contains``, an error names the path of the wrong input, and a filter
-    that matched no row gets a ``no_match`` block.
+    The small form (#4174): the filter also takes ``contains``, an error
+    names the path of the wrong input, and a filter that matched no row gets
+    a ``no_match`` block.
     """
-    small_form = small_form_on()
-    spec_type = SmallFormQuerySpec if small_form else ResultQuerySpec
     try:
-        spec = spec_type.model_validate(raw_query)
+        spec = SmallFormQuerySpec.model_validate(raw_query)
     except ValidationError as exc:
-        message = (
-            spec_error_text(exc)
-            if small_form
-            else (
-                f"invalid query spec: {exc.error_count()} validation error(s); "
-                f"first: {exc.errors()[0].get('msg', 'invalid')}"
-            )
-        )
-        raise McpInvalidParamsError(message, data={"reason": "invalid_query"}) from exc
+        raise McpInvalidParamsError(spec_error_text(exc), data={"reason": "invalid_query"}) from exc
     try:
         return await run_result_query(
-            operator, handle_id, spec, offset=offset, limit=limit, small_form=small_form
+            operator,
+            handle_id,
+            spec,
+            offset=offset,
+            limit=limit,
+            small_form=True,
+            for_agent=True,
         )
     except ResultHandleNotFoundError as exc:
         raise _handle_not_found(handle_id) from exc
     except QueryContractError as exc:
-        message = contract_error_text(exc) if small_form else str(exc)
-        raise McpInvalidParamsError(message, data={"reason": "invalid_query"}) from exc
+        raise McpInvalidParamsError(
+            contract_error_text(exc), data={"reason": "invalid_query"}
+        ) from exc
     except ResultQueryTimeoutError as exc:
         raise McpInvalidParamsError(str(exc), data={"reason": "query_timeout"}) from exc
     except ResultQueryOutputTooLargeError as exc:
@@ -221,7 +219,7 @@ register_mcp_tool(
         name="result_query",
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
-        for_settings=with_short_text(RESULT_QUERY_SHORT, then=small_form_for_settings),
+        for_settings=with_short_text(RESULT_QUERY_SHORT),
         description=(
             "Read the full data behind a result handle. When "
             "`call_operation` (or `list_targets`) returns a large list, you "
@@ -285,7 +283,20 @@ register_mcp_tool(
                                     "field": {"type": "string", "minLength": 1},
                                     "op": {
                                         "type": "string",
-                                        "enum": ["=", "!=", "<", "<=", ">", ">=", "IN", "IS NULL"],
+                                        "enum": [
+                                            "=",
+                                            "!=",
+                                            "<",
+                                            "<=",
+                                            ">",
+                                            ">=",
+                                            "IN",
+                                            "IS NULL",
+                                            "contains",
+                                        ],
+                                        "description": (
+                                            "`contains`: the text holds `value`, in any case."
+                                        ),
                                     },
                                     "value": {
                                         "description": (
@@ -440,6 +451,17 @@ register_mcp_tool(
                         "Path reads of a text value only. The full length of the "
                         "text, in characters."
                     ),
+                },
+                "no_match": {
+                    "type": "object",
+                    "description": (
+                        "Only when the filter matched no row: `values` has values each filter "
+                        "field really has. Fix the filter and query again."
+                    ),
+                    "properties": {
+                        "note": {"type": "string"},
+                        "values": {"type": "object"},
+                    },
                 },
             },
             "required": [

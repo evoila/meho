@@ -69,7 +69,9 @@ def _required_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     # Crank the drain cadence way down so the lifecycle test exercises
     # multiple ticks without inflating wall time.
-    monkeypatch.setenv("EVENT_DRAIN_TICK_INTERVAL_SECONDS", "1")
+    from meho_backplane.events import drain as event_drain
+
+    monkeypatch.setattr(event_drain, "TICK_INTERVAL_SECONDS", 1)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

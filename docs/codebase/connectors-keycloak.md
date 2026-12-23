@@ -161,7 +161,18 @@ fresh target with no asserted version still resolves.
   an `application/json` body whose `error` is one of the six RFC 6749 §5.2
   codes — so an unrelated gateway/proxy JSON envelope (whose
   `error_description` is not schema-bound to be non-secret) never injects
-  noise or leaks a value. Any other body adds no detail.
+  noise or leaks a value. Any other body adds no detail. An
+  `error_description` that repeats the client secret or password the
+  request sent (as is, or JSON — any `\uXXXX` included — URL, form or HTML
+  encoded, also one encoding inside another) is left out whole, and so is
+  one over 4096 characters; the `error` code stays. The HTTP error is not
+  chained; `KeycloakAdminTokenError.status_code` keeps Keycloak's status,
+  and the probe reads a 401 or 403 there as `auth_failed`. A transport error
+  after the request was sent (for example `RemoteProtocolError`) is chained
+  only to a copy of the same type whose text is the type name, since its
+  text can quote server bytes in any encoding. An error before anything was
+  sent (a refused connection or address, a certificate MEHO does not trust,
+  a connect timeout) keeps its text and chain.
 - `KeycloakAmbiguousVaultPayloadError` — raised when the admin Vault
   secret carries neither credential shape.
 
@@ -273,7 +284,11 @@ See [connector-target-form.md](connector-target-form.md).
 - `_find_group(target, realm, name, parent_id, *, operator)` — resolves a
   group by `(parent, name)` to its brief representation (id + path), scoped
   to the level (top-level vs a parent's children); backs `group.create`'s
-  409 id-resolution and the group write ops' name resolution.
+  409 id-resolution and the group write ops' name resolution. It reads
+  every page of the level (`_paging.read_all_pages`, 100 rows a page, at
+  most 50 pages): a parent's children come 10 to a page by default. A
+  level too long to read to the end raises; `None` means the whole level
+  was read and no group has the name.
 - `_user_in_group(target, realm, user_id, group_id, *, operator)` — reads
   the user's group membership so the membership writes report an idempotent
   `unchanged` result without re-issuing the mutation.
@@ -286,15 +301,26 @@ with the user reads below, and the two lock reads in "Lock status reads".
 Four more reads are not in this table: `keycloak.identity_provider.list`
 (described with the approval sign-in flow) and three in "Login setup reads"
 below. All are tagged `read-only` and dispatch via the admin-auth path. The
-realm is the target's `managed_realm` (no per-op realm param):
+realm is the target's `managed_realm` (no per-op realm param). The `max` of
+`keycloak.client.list`, `keycloak.user.list`, `keycloak.group.list` and
+`keycloak.group.member.list` is a whole number from 1 to 1000; anything else
+(also `-1`, which Keycloak reads as "no limit") is refused before a request
+goes out. These four ops read page by page (`first`/`max`, 100 rows a page)
+up to `max`, or 1000 rows when `max` is not given, and return
+`{rows, total, complete}`. They ask for one row more than the limit, so
+`complete` is `false` only when more rows are left. A page that is not a JSON
+array, or that fails, fails the op; a list is never cut short without saying
+so. Every Keycloak answer the connector reads itself (list reads, the
+token request, the login check) goes through the shared response byte cap,
+like the answers of `_get_json`:
 
 | op_id | Admin REST API | returns |
 |---|---|---|
 | `keycloak.realm.get` | `GET /admin/realms/{realm}` | realm config |
-| `keycloak.client.list` | `GET .../clients` (`?clientId=`/`?max=`) | `{rows, total}` |
+| `keycloak.client.list` | `GET .../clients` (`?clientId=`/`?max=`) | `{rows, total, complete}` |
 | `keycloak.client.get` | `GET .../clients/{id}` | one client (flows, redirect URIs, mappers) |
 | `keycloak.client_scope.list` | `GET .../client-scopes` | `{rows, total}` |
-| `keycloak.user.list` | `GET .../users` (`?username=`/`?max=`) | `{rows, total}`, no credentials |
+| `keycloak.user.list` | `GET .../users` (`?username=`/`?max=`) | `{rows, total, complete}`, no credentials |
 | `keycloak.user.get` | `GET .../users/{user-id}` and `.../credentials` | one user's state, credential type and date only |
 | `keycloak.user.sessions` | `GET .../users/{user-id}/sessions` | `{count, sessions}`, no session id, no token |
 | `keycloak.user.lock_status` | `GET .../attack-detection/brute-force/users/{user-id}` | `{locked, numFailures, numTemporaryLockouts, lastFailure}`, no IP address |
@@ -302,8 +328,8 @@ realm is the target's `managed_realm` (no per-op realm param):
 | `keycloak.role_mapping.get` | `GET .../users/{id}/role-mappings` | realm + client role mappings |
 | `keycloak.role.list` | `GET .../roles` | `{rows, total}` — realm role catalogue |
 | `keycloak.role.users` | `GET .../roles/{role-name}/users` | `{rows, total}`, no credentials — role members |
-| `keycloak.group.list` | `GET .../groups` (or `.../groups/{group-id}/children`) | `{rows, total}` — `brief=false` includes attributes |
-| `keycloak.group.member.list` | `GET .../groups/{group-id}/members` | `{rows, total}`, no credentials — group members |
+| `keycloak.group.list` | `GET .../groups` (or `.../groups/{group-id}/children`) | `{rows, total, complete}` — `brief=false` includes attributes |
+| `keycloak.group.member.list` | `GET .../groups/{group-id}/members` | `{rows, total, complete}`, no credentials — group members |
 
 `keycloak.group.list` lists top-level groups, or a parent's children when
 `parent_id` is set. Keycloak's default group projection is **brief** and
@@ -351,7 +377,10 @@ for these fields. This covers every admin read
 that goes through the recorded `_get_admin_json` path: the curated read
 ops, and the client reads inside `keycloak.client.update`, the client
 delete lookup and the realm delete. An empty answer is recorded as it is; an
-answer that is not JSON is replaced by a fixed marker. A realm answer whose
+answer that is not JSON is replaced by a fixed marker. The marker is a
+`MehoOwnText` (`flight_recorder/capture.py`), so the trace stores it as a JSON
+string whatever content type Keycloak sent: an HTML error page from a proxy
+still counts as safely hidden, and the agent keeps its trace link. A realm answer whose
 name MEHO has not checked yet is replaced by the same marker: the realm name
 check (the read of the realm before the name is compared), and the three
 realm reads of `keycloak.authflow.ensure_passkey_code_skip`. A read is marked
@@ -511,11 +540,12 @@ For such a write:
   call, with a click in the web console; the admin may be the requester,
   or a person behind the agent that asked. An Operator cannot. In MEHO's
   own login realm only a platform admin makes such a write alone in the
-  web console, or approves it; a tenant admin's call waits. There the
-  login that asked approves the request only when it asked in the web
-  console. A write that can change the approval sign-in
-  (`approval_sign_in_writes.py`) never runs alone there, and the
-  login that asked never approves it, nor a person behind it. In the
+  web console, or approves it; a tenant admin's call waits. One platform
+  admin is enough there: the platform admin who asked may approve the
+  request, whatever way they asked (#7651). A write that can change the
+  approval sign-in (`approval_sign_in_writes.py`) never runs alone there;
+  it waits, and a platform admin approves it, also the one who asked or a
+  person behind the login that asked. In the
   login realm the guard of `ops_meho_own_login_guard.py` refuses many of
   these writes first, before any wait, and no approval lets them run; the
   rule here holds for the writes the guard lets through. A card names
@@ -528,8 +558,11 @@ For such a write:
   `clientId` of one; a `client.create` with the `clientId` of one; a
   `client.delete` of one (the delete card names the client); a protocol
   mapper on one or of a sign-in claim; a scope mapper of a sign-in claim;
-  and a `realm.update` of other keys than names, mail, events and
-  languages;
+  a `realm.update` of other keys than names, mail, events and
+  languages; and every `authflow.ensure_approval_flow` and
+  `authflow.ensure_approval_touch`, at the first set-up and later. An
+  install with one platform admin still runs these two: that person asks
+  and then approves;
 - a standing grant, an older grant row and a run approval never cover it:
   each call that waits needs its own approval;
 - no operation setting turns its approval off. An edit that tries is
@@ -751,7 +784,7 @@ needs a platform admin too):
 |---|---|
 | `user.create` | the new user's attributes, its `groups` (same group rule as above, the path is looked up level by level), realm or client roles |
 | `user.reset_password`, `user.update`, `user.credential.delete` | whether the login has platform admin rights: the attribute on the user, a group that gives them, or the platform admin realm role among all its realm roles (`users/{id}/role-mappings/realm/composite`) |
-| `protocol_mapper.create`, `client.create`, `client.update`, `client_scope.create` | whether a mapper has the claim name `platform_admin` (or `JWT_PLATFORM_ADMIN_CLAIM_NAME`), is a script mapper (a type that starts with `script-`, or `oidc-script-based-protocol-mapper`), or, with `JWT_PLATFORM_ADMIN_ROLE_NAME` set, writes `realm_access` or names that role. A claim name with escaped dots (`a\.b`) counts as the same name with plain dots (`a.b`) |
+| `protocol_mapper.create`, `client.create`, `client.update`, `client_scope.create` | whether a mapper has the claim name `platform_admin`, is a script mapper (a type that starts with `script-`, or `oidc-script-based-protocol-mapper`), or, with `JWT_PLATFORM_ADMIN_ROLE_NAME` set, writes `realm_access` or names that role |
 | `client_scope.protocol_mapper.update` | the same, for the mapper now and after the change |
 | `realm.update` | new `defaultGroups`, `defaultRole`, `defaultRoles`, `users`, `groups`, `roles`, `clients` or `clientScopes` |
 
@@ -1447,8 +1480,7 @@ check is `ops_user_meho_access_guard.py` for user writes and
   is sure to be `true`: their own value is `true`, or they have no own
   value and every group of theirs with a value has `true`. For the user
   that a write changes, and for refusing an odd value, MEHO reads every
-  attribute named `platform_admin` or named in
-  `JWT_PLATFORM_ADMIN_CLAIM_NAME`, in any letter case. For another
+  attribute named `platform_admin`, in any letter case. For another
   person to count, the value must be sure both that way and when MEHO
   reads only the attribute its login reads: `platform_admin`, in exactly
   this letter case, with the value `true` in any letter case and no white
@@ -1461,7 +1493,13 @@ check is `ops_user_meho_access_guard.py` for user writes and
   It counts the enabled members who are not a client's service-account
   user. A person with the rights only from their own user value is not
   found this way, so such a person is not counted as another platform
-  admin. For a group write, MEHO first reads the group and the groups
+  admin. For `group.member.remove`, MEHO checks whether the removed group
+  (or any of its ancestor groups) grants platform admin rights through
+  either a `platform_admin=true` attribute or a configured realm role
+  (`JWT_PLATFORM_ADMIN_ROLE_NAME`, direct or composite); removing a
+  platform admin from an unrelated group that grants neither is allowed
+  even when platform admin rights come from a realm role (#8071). For a
+  group write, MEHO first reads the group and the groups
   under it; when no group there loses the value `true` or gets the value
   `false`, it reads nothing more.
 - **On doubt MEHO refuses.** A failed or odd Keycloak read (also a row
@@ -1474,7 +1512,9 @@ check is `ops_user_meho_access_guard.py` for user writes and
   let through to wait; the run checks again. When
   `JWT_PLATFORM_ADMIN_ROLE_NAME` is set, the rights can come from a realm
   role in ways MEHO cannot count, so such a write on a platform admin is
-  always refused. When MEHO finds no realm in its own settings, every
+  refused unless it is `group.member.remove` from a group (and ancestor
+  chain) that grants neither the realm role nor a `platform_admin`
+  attribute (#8071). When MEHO finds no realm in its own settings, every
   realm counts as its login realm.
 - **The refusal.** `MehoAccessRefusedError` (a `KeycloakDeleteRefusedError`)
   with the reason `meho_service_login`, `last_platform_admin`,
@@ -1482,8 +1522,8 @@ check is `ops_user_meho_access_guard.py` for user writes and
   refused and why, names no user, and gives no advice to change rights:
   an agent reads it. Nothing is written.
 - **Who approves.** With a second platform admin the write waits for
-  approval as any other write in the login realm: an operator cannot
-  approve it, another admin can.
+  approval as any other write in the login realm: an operator or a tenant
+  admin cannot approve it, a platform admin can, also the one who asked.
 - **Other realms.** The check reads nothing and refuses nothing.
 
 ### Writes that could break MEHO's own sign-in clients or login realm
@@ -1498,6 +1538,7 @@ working (`ops_meho_own_login_guard.py`):
 | `client.update` | every other change of a client MEHO itself signs in with | `name`, `description`; a new address in `redirectUris` or `webOrigins` when every address the client has stays; `enabled: true`; `authenticationFlowBindingOverrides` set to `""` (the client uses the realm's login flow again), but not on the approval clients (`KEYCLOAK_CLI_APPROVE_CLIENT_ID`, `UI_KEYCLOAK_APPROVE_CLIENT_ID`): their own login flow is the approval sign-in, so MEHO refuses every change of it |
 | `protocol_mapper.create` | a new mapper on a client MEHO itself signs in with: it changes the client's `protocolMappers`, which `client.update` refuses too | a new mapper on any other client |
 | `client_scope.protocol_mapper.update` | a change of a mapper of a client scope that a client MEHO itself signs in with has in `defaultClientScopes` or `optionalClientScopes` (`refuse_scope_mapper_write`) | a mapper change on any other client scope |
+| `authflow.ensure_approval_flow` | binding the approval sign-in flow as the login flow of a client MEHO itself signs in with that is not an approval client: `client.update` refuses that change too | the approval clients (the op's default `meho-cli-approve`) and any other client |
 | `realm.update` | every other change of the login realm, for example `enabled: false`, a new `realm` name, `sslRequired`, `attributes` such as `frontendUrl`, a login flow, `defaultSignatureAlgorithm` | `displayName`, `displayNameHtml`; `smtpServer`; the event settings (`eventsEnabled`, `eventsExpiration`, `eventsListeners`, `enabledEventTypes`, `adminEventsEnabled`, `adminEventsDetailsEnabled`); the languages (`internationalizationEnabled`, `supportedLocales`, `defaultLocale`); `enabled: true`; `browserFlow: "browser"` |
 
 - **MEHO's own clients** come from MEHO's settings
@@ -1529,7 +1570,13 @@ working (`ops_meho_own_login_guard.py`):
   of the SMTP password) and again when the call runs
   (`keycloak_client_update`, `keycloak_client_delete`,
   `keycloak_realm_update`, `keycloak_protocol_mapper_create`,
-  `keycloak_client_scope_protocol_mapper_update`). The run-time check reads the client or realm
+  `keycloak_client_scope_protocol_mapper_update`,
+  `keycloak_authflow_ensure_approval_flow`). The op
+  `authflow.ensure_approval_flow` registers its own check before approval
+  (`approval_flow_park_check`): it finds the client by its exact client id,
+  so the check decides on the name in the call and reads Keycloak only for
+  the realm, and only for one of MEHO's own clients that is not an approval
+  client. The run-time check reads the client or realm
   once and writes back that same read. So no approval, no standing grant
   and no run approval lets these writes through. A client that becomes one
   of MEHO's own while the request waits is refused when it runs.
@@ -1663,7 +1710,10 @@ password must be `accepted` and the old one `refused`.
   whose `error` is one of the six RFC 6749 §5.2 codes (the same gate as
   `KeycloakAdminTokenError`). Any other body gives `null` for both, so a
   proxy page that echoes the request never reaches the result or the
-  audit row. The description is cut short and the password masked.
+  audit row. The description is cut short. A description that repeats the
+  password, as is or encoded, is `null`. A transport error after the login
+  was sent keeps its type, but its text is only the type name; an error
+  before anything was sent is kept as it is.
 - The client must be public and allow direct access grants. `admin-cli` in
   `master` has them by default.
 - Risk level `dangerous`, approval required, group `user_login_check`. The op
@@ -2190,8 +2240,8 @@ use:
 | `keycloak.group.create` | `{resource, name, parent_id, realm, attribute_keys, attributes}` |
 | `keycloak.group.update_attributes` | `{resource, id, name, realm, replace, attribute_keys, attributes}` |
 | `keycloak.group.member.add` / `.member.remove` | `{resource, action, user_id, username, group_id, group_name, realm}` |
-| `keycloak.user.delete` | `{blast_radius}` — user name, enabled or not, groups |
-| `keycloak.group.delete` | `{blast_radius}` — name, path, member count (up to 1000), sub-group count; direct sub-groups as children |
+| `keycloak.user.delete` | `{blast_radius}` — user name, enabled or not, groups (every page read; `groups_complete` is false past 50 pages of 100) |
+| `keycloak.group.delete` | `{blast_radius}` — name, path, member count (up to 1000), sub-group count; direct sub-groups as children (up to 100; `subgroups_capped` is true when the group has more). A groups, members or sub-groups row that is not an object marks the card unavailable |
 | `keycloak.client.delete` | `{blast_radius}` — client id, enabled or not, public or confidential; its service-account user as a child; never the secret |
 | `keycloak.realm.delete` | `{blast_radius}` — realm, enabled or not, user / client / group counts; never the realm body |
 | `keycloak.user.required_actions.update` | `{resource, [username,] id, realm, add, remove, current_available, user_available[, user_note, current_required_actions, resulting_required_actions]}` (registered in `ops_user_required_actions.py`) |

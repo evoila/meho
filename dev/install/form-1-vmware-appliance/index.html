@@ -3815,10 +3815,9 @@
 
 <h1 id="form-1-the-vmware-appliance">Form 1: the VMware appliance<a class="headerlink" href="#form-1-the-vmware-appliance" title="Permanent link">&para;</a></h1>
 <div class="admonition note">
-<p class="admonition-title">In testing, not released</p>
-<p>The appliance has no public download yet. Ask evoila for a test
-appliance. Until the first release, some steps of this chapter can
-still change.</p>
+<p class="admonition-title">Available, in testing</p>
+<p>Use this form for tests and pilots. Talk to evoila before you run
+it in production.</p>
 </div>
 <p>The appliance is one OVA file: a ready-made virtual machine for VMware
 vSphere and VMware Cloud Foundation (VCF). You import it into vCenter,
@@ -3901,8 +3900,19 @@ risk you do not need. See
 <li><code>SHA256SUMS</code>: the checksums of both files;</li>
 <li><code>SHA256SUMS.cosign.bundle</code>: the signature of the checksum file.</li>
 </ul>
-<p>The OVA is too big for a GitHub release. evoila tells you where the files
-of a release are.</p>
+<p>The OVA is too big for a GitHub release, so the files are in a public
+Google Cloud Storage bucket, one folder per release:
+<code>https://storage.googleapis.com/meho-appliance-releases/&lt;version&gt;/</code>. The
+version has no <code>v</code>. The notes of each
+<a href="https://github.com/evoila/meho/releases">GitHub release</a> that has an
+appliance list the links to its four files. The appliance is built and
+tested after the release, so its links come some hours later.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">VERSION</span><span class="o">=</span><span class="m">0</span>.50.1
+<span class="nv">BASE</span><span class="o">=</span>https://storage.googleapis.com/meho-appliance-releases/<span class="nv">$VERSION</span>
+curl<span class="w"> </span>-fLO<span class="w"> </span><span class="s2">"</span><span class="nv">$BASE</span><span class="s2">/meho-appliance-</span><span class="nv">$VERSION</span><span class="s2">.ova"</span>
+curl<span class="w"> </span>-fLO<span class="w"> </span><span class="s2">"</span><span class="nv">$BASE</span><span class="s2">/SHA256SUMS"</span>
+curl<span class="w"> </span>-fLO<span class="w"> </span><span class="s2">"</span><span class="nv">$BASE</span><span class="s2">/SHA256SUMS.cosign.bundle"</span>
+</code></pre></div>
 <p>Check the signature of the checksum file first, then the files. You need
 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a>
 version 3 or newer.</p>

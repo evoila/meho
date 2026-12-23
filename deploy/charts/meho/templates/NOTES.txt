@@ -47,7 +47,7 @@ Built-in OpenBao (coreVault), the password safe:
   - It keeps its unseal key in the Secret {{ $unseal }} and unseals itself after every restart.
     Do not copy the key and do not delete the Secret.
     Back up the Secret {{ $unseal }} and the OpenBao disk together in an encrypted backup store.
-    Restore the Secret first, then the disk; without both, every password stored in MEHO is lost and must be typed in again.
+    Restore the Secret first, then the disk; if either one is missing, every password stored in MEHO is lost and must be typed in again.
     Backup, restore and keyholder at boot: https://evoila.github.io/meho/latest/install/openbao-unseal-key/
   - MEHO logs in at {{ $vault.addr }} with the role {{ $vault.role }} on {{ $vault.mountPath }}/.
     Each tenant reads and writes only secret/tenants/<its tenant id>/.

@@ -272,7 +272,9 @@ start is normal. Later starts take about 20 seconds.
 OpenBao keeps its unseal key in the Secret `meho-core-vault-unseal` and
 unseals itself after every restart. Do not copy the key and do not delete
 the Secret. Include this Secret and the OpenBao disk together in your
-encrypted cluster backup; see
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
 [OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy).
 
 ### Step 4 — Verify the backplane

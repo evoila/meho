@@ -1343,8 +1343,8 @@ without the `tr`, a key with a line break never unseals.
   never print the key: they state that OpenBao unseals itself while the
   Secret exists, that the cluster backup must hold the Secret and the
   OpenBao disk together in an encrypted backup store (restore the Secret
-  first, then the disk; without both, every password stored in MEHO is
-  lost), and link to `openbao-unseal-key.md`.
+  first, then the disk; if either one is missing, every password stored
+  in MEHO is lost), and link to `openbao-unseal-key.md`.
 - Keeping a safe copy, switching modes, the trade-off and recovery mode:
   the operator page `docs-site/install/openbao-unseal-key.md`.
 - Cluster check: `scripts/ci/check-openbao-unseal.sh <namespace> <release>`

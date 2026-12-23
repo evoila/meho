@@ -26,11 +26,13 @@ _K8S_INSTALL_PAGES = (
     "docs-site/install/form-3-openshift.md",
 )
 _UNSEAL_PAGE = "docs-site/install/openbao-unseal-key.md"
+_HARDENING_PAGE = "docs-site/install/hardening-guide.md"
 _KEYHOLDER_HEADING = "### From self-unseal to keyholder at boot"
 
 _UNSEAL_CMD_RE = re.compile(
-    r"\b(?:get|delete)\s+secrets?\b[^\n]*core-vault-unseal",
-    re.IGNORECASE,
+    r"\b(?:get|delete|extract)\s+"
+    r"(?:--?[A-Za-z0-9-]+(?:=\S+)?\s+(?:(?!--?)(?!secrets?(?:/|\s))\S+\s+)?)*"
+    r"secrets?(?:/|\s+)[^\n]*core-vault-unseal",
 )
 
 
@@ -86,13 +88,18 @@ def _split_heading_section(markdown: str, heading_prefix: str) -> tuple[str, str
 def test_default_kubernetes_install_pages_never_read_the_unseal_key(page: str) -> None:
     text = (_REPO_ROOT / page).read_text(encoding="utf-8")
     flat = " ".join(text.split())
+    lower = flat.lower()
 
     assert _unseal_secret_commands(text) == [], page
     assert "unseal-key.txt" not in text, page
+    assert "check-openbao-unseal.sh" not in text, page
     assert "openbao-unseal-key.md#save-the-key-now" not in text, page
     assert "core-vault-unseal" in text, page
     assert "unseals itself" in flat, page
     assert "Do not copy the key and do not delete the Secret" in flat, page
+    assert "encrypted cluster backup" in lower, page
+    assert "first" in lower and "if either one is missing" in lower, page
+    assert "every password stored in meho is lost and must be typed in again" in lower, page
     assert "openbao-unseal-key.md#keep-a-safe-copy" in text, page
 
 
@@ -102,16 +109,20 @@ def test_openbao_unseal_key_page_documents_backup_and_restricts_hand_copy() -> N
     keep_copy, _ = _split_heading_section(text, "## Keep a safe copy")
     keep_flat = " ".join(keep_copy.split()).lower()
     assert keep_copy, "Missing '## Keep a safe copy' section"
+    assert "kubernetes" in keep_flat and "form 3" in keep_flat
+    assert "vmware appliance (form 1)" in keep_flat and "linux server (form 2)" in keep_flat
     assert "<release>-core-vault-unseal" in keep_flat
     assert "openbao disk" in keep_flat and "together" in keep_flat
     assert "encrypted backup store" in keep_flat
     assert "first" in keep_flat and "then the openbao disk" in keep_flat
+    assert "if either one is missing" in keep_flat
     assert "every password stored in meho is lost and must be typed in again" in keep_flat
     assert _unseal_secret_commands(keep_copy) == []
 
     keyholder, outside_keyholder = _split_heading_section(text, _KEYHOLDER_HEADING)
     assert keyholder, f"Missing '{_KEYHOLDER_HEADING}' section"
     assert "not the default" in keyholder.lower()
+    assert "kubernetes (form 3)" in keyholder.lower()
     assert _unseal_secret_commands(outside_keyholder) == []
 
     # Hand-copy stays as step 1 before deleting the Secret inside keyholder at boot.
@@ -119,6 +130,20 @@ def test_openbao_unseal_key_page_documents_backup_and_restricts_hand_copy() -> N
     assert any("get secret" in cmd for cmd in keyholder_cmds)
     assert any("delete secret" in cmd for cmd in keyholder_cmds)
     assert keyholder.index("get secret") < keyholder.index("delete secret")
+
+
+def test_hardening_guide_distinguishes_form_3_self_unseal_from_forms_1_and_2() -> None:
+    text = (_REPO_ROOT / _HARDENING_PAGE).read_text(encoding="utf-8")
+    flat = " ".join(text.split())
+    lower = flat.lower()
+
+    assert _unseal_secret_commands(text) == []
+    assert "Form 3 (your Kubernetes) in self-unseal mode" in flat
+    assert "do not copy the unseal key by hand" in lower
+    assert (
+        "encrypted cluster backup holds `<release>-core-vault-unseal` and the OpenBao disk" in flat
+    )
+    assert "Forms 1 and 2, and keyholder at boot" in flat
 
 
 @pytest.mark.parametrize(
@@ -130,6 +155,14 @@ def test_openbao_unseal_key_page_documents_backup_and_restricts_hand_copy() -> N
             True,
         ),
         (
+            "kubectl get -n meho secret meho-core-vault-unseal -o jsonpath='{.data.key}'",
+            True,
+        ),
+        (
+            "kubectl get --namespace=meho --ignore-not-found secret/meho-core-vault-unseal",
+            True,
+        ),
+        (
             "kubectl -n $NS get secret $REL-core-vault-unseal -o jsonpath='{.data.key}'",
             True,
         ),
@@ -138,7 +171,19 @@ def test_openbao_unseal_key_page_documents_backup_and_restricts_hand_copy() -> N
             True,
         ),
         (
+            "kubectl delete -n meho secret meho-core-vault-unseal",
+            True,
+        ),
+        (
+            "oc extract secret/meho-core-vault-unseal --to=-",
+            True,
+        ),
+        (
             "kubectl -n meho get secret meho-core-first-login -o jsonpath='{.data.admin_password}'",
+            False,
+        ),
+        (
+            "Do not copy the key and do not delete the Secret `$REL-core-vault-unseal`.",
             False,
         ),
         (

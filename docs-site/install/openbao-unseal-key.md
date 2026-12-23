@@ -69,13 +69,16 @@ OpenBao after every restart, and MEHO waits until then.
 
 ## Keep a safe copy
 
-In the default **self-unseal** mode, OpenBao keeps its unseal key in the
-Secret `<release>-core-vault-unseal` and unseals itself after every
-restart. Do **not** copy the key by hand and do **not** delete the Secret.
-The chart never shows the key itself, and no page in MEHO shows it. There
-is no root token after the install.
+On Kubernetes (**Form 3**) in the default **self-unseal** mode, OpenBao
+keeps its unseal key in the Secret `<release>-core-vault-unseal` and
+unseals itself after every restart. Do **not** copy the key by hand and
+do **not** delete the Secret. The chart never shows the key itself, and
+no page in MEHO shows it. There is no root token after the install. (On a
+[VMware appliance (Form 1)](form-1-vmware-appliance.md) or
+[Linux server (Form 2)](form-2-linux-server.md), save the key as that
+install page says.)
 
-Instead, let your cluster backup keep a safe copy:
+On Kubernetes, let your cluster backup keep a safe copy:
 
 - **What the backup must hold:** your cluster backup must hold the Secret
   `<release>-core-vault-unseal` and the OpenBao disk (its PVC)
@@ -83,17 +86,16 @@ Instead, let your cluster backup keep a safe copy:
 - **Restore order:** put the Secret `<release>-core-vault-unseal` back
   **first**, then the OpenBao disk. OpenBao then unseals itself when it
   starts.
-- **What is lost without both:** a backup of OpenBao opens only with the
-  unseal key that was in use when the backup was made. Without both the
-  Secret and the OpenBao disk, every password stored in MEHO is lost and
-  must be typed in again.
+- **What is lost:** a backup of OpenBao opens only with the unseal key
+  that was in use when the backup was made. If either one is missing,
+  every password stored in MEHO is lost and must be typed in again.
 
 ## Switch the mode
 
 ### From self-unseal to keyholder at boot (not the default)
 
-This mode is not the default. Only when switching from self-unseal to
-keyholder at boot do you copy the unseal key by hand:
+On Kubernetes (Form 3), this mode is not the default. Only when switching
+from self-unseal to keyholder at boot do you copy the unseal key by hand:
 
 1. Copy the key to the clipboard, paste it into your key store (for
    example your password manager or a safe), and check the copy. Use the
@@ -204,5 +206,6 @@ mode:
   `<release>-core-vault-unseal` and the OpenBao disk (its PVC) together,
   in an encrypted backup store. In keyholder mode, the keyholders keep the
   key.
-- To restore, put the Secret back first, then the OpenBao disk. Without
-  both, every password stored in MEHO is lost and must be typed in again.
+- To restore, put the Secret back first, then the OpenBao disk. If either
+  one is missing, every password stored in MEHO is lost and must be typed
+  in again.

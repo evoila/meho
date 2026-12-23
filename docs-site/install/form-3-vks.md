@@ -806,8 +806,8 @@ key and do not delete the Secret.
 
 Include the Secret `meho-core-vault-unseal` and the OpenBao disk (its
 PVC) together in your encrypted cluster backup. To restore, put the
-Secret back first, then the disk. Without both, every password stored in
-MEHO is lost and must be typed in again. See
+Secret back first, then the disk. If either one is missing, every
+password stored in MEHO is lost and must be typed in again. See
 [OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy) for backup
 details and how to switch to keyholder at boot.
 

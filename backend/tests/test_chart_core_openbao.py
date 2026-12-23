@@ -423,8 +423,9 @@ data:
 
 
 _UNSEAL_READ_OR_DELETE_RE = re.compile(
-    r"\b(?:get|delete)\s+secrets?\b[^\n]*core-vault-unseal",
-    re.IGNORECASE,
+    r"\b(?:get|delete|extract)\s+"
+    r"(?:--?[A-Za-z0-9-]+(?:=\S+)?\s+(?:(?!--?)(?!secrets?(?:/|\s))\S+\s+)?)*"
+    r"secrets?(?:/|\s+)[^\n]*core-vault-unseal",
 )
 
 
@@ -472,8 +473,8 @@ def test_notes_never_read_or_delete_the_unseal_key(tmp_path: Path) -> None:
         "in an encrypted backup store."
     ) in on
     assert (
-        "Restore the Secret first, then the disk; without both, every password "
-        "stored in MEHO is lost and must be typed in again."
+        "Restore the Secret first, then the disk; if either one is missing, "
+        "every password stored in MEHO is lost and must be typed in again."
     ) in on
     assert "https://evoila.github.io/meho/latest/install/openbao-unseal-key/" in on
 
@@ -500,10 +501,14 @@ def test_notes_never_read_or_delete_the_unseal_key(tmp_path: Path) -> None:
     "sample",
     [
         "kubectl -n meho get secret test-core-vault-unseal -o jsonpath='{.data.key}' | base64 -d",
+        "kubectl get -n meho secret test-core-vault-unseal -o jsonpath='{.data.key}'",
+        "kubectl get --namespace=meho --ignore-not-found secret/test-core-vault-unseal",
         "kubectl -n meho get secret test-core-vault-unseal \\\n  -o jsonpath='{.data.key}'",
         "kubectl -n meho get secrets test-core-vault-unseal -o yaml",
         "kubectl -n meho delete secret test-core-vault-unseal",
+        "kubectl delete -n meho secret test-core-vault-unseal",
         "kubectl -n meho delete secrets test-core-vault-unseal",
+        "oc extract secret/test-core-vault-unseal --to=-",
     ],
 )
 def test_unseal_notes_guard_catches_read_or_delete_commands(sample: str) -> None:

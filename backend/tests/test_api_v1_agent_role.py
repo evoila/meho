@@ -152,7 +152,6 @@ _PERSON_ONLY_PATHS: frozenset[str] = frozenset(
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     yield

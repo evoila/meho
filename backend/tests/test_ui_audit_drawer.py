@@ -757,7 +757,7 @@ def test_drawer_renders_resolved_substance() -> None:
     assert ">service</span>" in body
     # Target resolves to a linked name (raw id only in the title attribute).
     assert "edge-gateway-01" in body
-    assert "/ui/connectors/edge-gateway-01" in body
+    assert "/ui/connectors/target/edge-gateway-01" in body
     # Operation resolves to its human summary + group.
     assert "List virtual machines" in body
     assert "Inventory" in body

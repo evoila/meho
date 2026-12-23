@@ -40,7 +40,7 @@ scheduler. On each fixed 30 s cadence (:data:`TICK_INTERVAL_SECONDS`):
    :meth:`~meho_backplane.agent.invocation.AgentInvoker.run_scheduled`.
    The actual agent loop runs as a background task in the invoker's run
    store; ``run_scheduled`` waits on it **bounded** by
-   ``AGENT_SYNC_TIMEOUT_SECONDS`` (default 30s) and, on timeout, returns
+   ``agent.limits.SYNC_TIMEOUT_SECONDS`` (30s) and, on timeout, returns
    the still-running handle (``converted_to_async``) while the loop keeps
    going in the background. This bound is what keeps the serial tick
    returning promptly — and the advisory lock released each tick — even

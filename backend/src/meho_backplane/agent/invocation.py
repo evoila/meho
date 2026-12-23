@@ -23,7 +23,7 @@ specifies:
 
 * **Sync** — the call blocks until the loop finishes (or fails) and
   returns the terminal :class:`AgentRunOutcome`, *unless* a server-side
-  timeout (:attr:`Settings.agent_sync_timeout_seconds`) elapses first. On
+  timeout (:data:`~meho_backplane.agent.limits.SYNC_TIMEOUT_SECONDS`) elapses first. On
   timeout the loop keeps running in the background and the call returns a
   :class:`AgentRunOutcome` flagged ``converted_to_async`` carrying the run
   handle — a long sync run degrades cleanly to a pollable async run rather
@@ -87,6 +87,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.invoke import current_agent_run_id_var
 from meho_backplane.agent.models import (
     agent_tier_for,
@@ -1224,7 +1225,6 @@ class AgentInvoker:
         # a modified definition copy; the runtime picks the cheaper
         # backend via its normal resolver path.
         definition = await self._enforce_pre_run_budget(operator, definition)
-        settings = get_settings()
         chosen, provider, model = self._choose_model(definition, operator)
         # Resource-server delegation (G11.2-T2 #816): a human triggered this
         # run, so bind the acting agent's principal as the RFC 8693 actor
@@ -1279,7 +1279,7 @@ class AgentInvoker:
             operator,
             run_id,
             task,
-            timeout_seconds=settings.agent_sync_timeout_seconds,
+            timeout_seconds=limits.SYNC_TIMEOUT_SECONDS,
             timeout_log_event="agent_invoke_converted_to_async",
         )
 
@@ -1420,7 +1420,7 @@ class AgentInvoker:
         credentials (from Vault / config) is G11.3's
         ``SCHEDULED``-trigger scope; this method is the authentication +
         audit-shape seam it calls. The wait on the loop is **bounded** by
-        :attr:`Settings.agent_sync_timeout_seconds` (mirroring :meth:`run`):
+        :data:`~meho_backplane.agent.limits.SYNC_TIMEOUT_SECONDS` (mirroring :meth:`run`):
         a run still executing at the deadline keeps going in the background
         (it is shielded from the wait's cancellation) and the call returns a
         :class:`AgentRunOutcome` flagged ``converted_to_async``. Without this
@@ -1485,9 +1485,7 @@ class AgentInvoker:
         cleaned_work_ref = work_ref.strip() if work_ref else None
         work_ref_token = work_ref_var.set(cleaned_work_ref)
         try:
-            return await self._launch_scheduled_run(
-                name, inputs, operator=operator, entry=entry, settings=settings
-            )
+            return await self._launch_scheduled_run(name, inputs, operator=operator, entry=entry)
         finally:
             work_ref_var.reset(work_ref_token)
 
@@ -1578,13 +1576,12 @@ class AgentInvoker:
         *,
         operator: Operator,
         entry: AgentDefinitionRead,
-        settings: Settings,
     ) -> AgentRunOutcome:
         """Budget-gate, persist, launch, and bounded-wait a scheduled run.
 
         The run-lifecycle half of :meth:`run_scheduled`, kept separate from the
         auth-and-bind preamble. The wait on the background loop is bounded by
-        ``settings.agent_sync_timeout_seconds``; on timeout the still-running
+        ``limits.SYNC_TIMEOUT_SECONDS``; on timeout the still-running
         handle is returned (``converted_to_async``) so the serial scheduler tick
         is not blocked and its advisory lock is released each cadence (#1502).
         """
@@ -1646,7 +1643,7 @@ class AgentInvoker:
             operator,
             run_id,
             task,
-            timeout_seconds=settings.agent_sync_timeout_seconds,
+            timeout_seconds=limits.SYNC_TIMEOUT_SECONDS,
             timeout_log_event="agent_scheduled_converted_to_async",
         )
 
@@ -2246,12 +2243,12 @@ async def _root_trigger(session: AsyncSession, row: AgentRunRow) -> str:
     """Return the trigger of the first run in *row*'s chain of parent runs.
 
     A child run (``agent-invoked``) follows its ``parent_run_id`` up, at
-    most ``agent_invoke_max_depth`` steps. When a parent is missing or in
+    most ``limits.INVOKE_MAX_DEPTH`` steps. When a parent is missing or in
     another tenant, the walk stops at the child, so the child keeps its
     own ``agent-invoked`` trigger.
     """
     current = row
-    for _ in range(get_settings().agent_invoke_max_depth):
+    for _ in range(limits.INVOKE_MAX_DEPTH):
         if current.trigger != AgentRunTrigger.AGENT_INVOKED.value or current.parent_run_id is None:
             break
         parent = await run_lifecycle.get_run(session, current.parent_run_id)

@@ -14,6 +14,9 @@ pull request
 - **What the notice says.** Two things and nothing else: the words "An
   approval waits", and a link to the approvals page
   (`<BACKPLANE_URL>/ui/approvals`).
+- **A test message says it is a test.** A tenant admin can send one to a
+  saved channel. It has a fixed text ("Test message from MEHO: this channel
+  can get approval notices.") and the same link, and nothing else.
 - **A tenant admin decides if, not what.** The tenant admin turns the
   notice on for a channel of their tenant. They cannot add a field, and
   there is no setting for more detail. More detail needs a new decision.

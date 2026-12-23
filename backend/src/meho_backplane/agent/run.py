@@ -105,6 +105,7 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.usage import RunUsage
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
 from meho_backplane.agent.hosted_context import (
     ContextOmission,
@@ -954,7 +955,7 @@ def default_model_factory() -> Model:
     return AnthropicModel(
         model_name,
         provider=provider,
-        settings=AnthropicModelSettings(max_tokens=settings.agent_max_output_tokens),
+        settings=AnthropicModelSettings(max_tokens=limits.MAX_OUTPUT_TOKENS),
     )
 
 
@@ -1009,12 +1010,11 @@ def _register_default_meta_tools(agent: Agent[Operator, Any]) -> None:
             # :mod:`meho_backplane.agent.toolset`); duplicated here because
             # this code path is the T1 default surface used by definitions
             # that didn't declare a toolset.
-            settings = get_settings()
             result = await resume_or_surface_awaiting_approval(
                 operator=ctx.deps,
                 call_arguments=call_arguments,
                 awaiting_envelope=result,
-                timeout_seconds=settings.agent_approval_wait_timeout_seconds,
+                timeout_seconds=limits.APPROVAL_WAIT_TIMEOUT_SECONDS,
             )
         return wrapped_answer(result)
 

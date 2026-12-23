@@ -147,7 +147,13 @@ async def _stored_ref(name: str) -> list[str | None]:
         return list(rows)
 
 
-async def _set_ref(name: str, secret_ref: str, *, removed: bool) -> None:
+async def _set_ref(
+    name: str,
+    secret_ref: str | None,
+    *,
+    removed: bool,
+    background_secret_ref: str | None = None,
+) -> None:
     async with get_sessionmaker()() as session, session.begin():
         session.add(
             TargetORM(
@@ -156,6 +162,7 @@ async def _set_ref(name: str, secret_ref: str, *, removed: bool) -> None:
                 product="vault",
                 host="vault-b.example",
                 secret_ref=secret_ref,
+                background_secret_ref=background_secret_ref,
                 deleted_at=datetime.now(UTC) if removed else None,
             )
         )
@@ -224,13 +231,53 @@ async def test_unapproved_machine_call_with_own_or_no_path_runs(
         (True, _own_ref("new-vc")),
         (False, f"vault:{_own_ref('new-vc')}"),
         (False, f" vault:/{_own_ref('new-vc')}/ "),
+        (False, f"{_own_ref('new-vc')}#password"),
     ],
-    ids=["live", "removed", "live-with-scheme", "live-with-scheme-and-slashes"],
+    ids=[
+        "live",
+        "removed",
+        "live-with-scheme",
+        "live-with-scheme-and-slashes",
+        "live-with-field-fragment",
+    ],
 )
 async def test_own_path_of_another_target_is_refused(
     _seeded: None, removed: bool, stored: str
 ) -> None:
     await _set_ref("shared-login", stored, removed=removed)
+
+    with pytest.raises(ValueError, match="belongs to another target"):
+        await _run_unapproved({"name": "new-vc", "product": "vault", "host": "vault-c.example"})
+
+    assert await _stored_ref("new-vc") == []
+
+
+@pytest.mark.parametrize(
+    ("removed", "stored_bg", "main_ref"),
+    [
+        (False, _own_ref("new-vc"), _own_ref("other-main")),
+        (True, _own_ref("new-vc"), _own_ref("other-main")),
+        (False, _own_ref("new-vc"), None),
+        (False, f"vault:{_own_ref('new-vc')}", _own_ref("other-main")),
+        (False, f" vault:/{_own_ref('new-vc')}/ ", _own_ref("other-main")),
+        (False, f"{_own_ref('new-vc')}#password", _own_ref("other-main")),
+        (True, f"vault:{_own_ref('new-vc')}#password", None),
+    ],
+    ids=[
+        "live-bg",
+        "removed-bg",
+        "live-bg-no-main-ref",
+        "live-bg-with-scheme",
+        "live-bg-with-scheme-and-slashes",
+        "live-bg-with-field-fragment",
+        "removed-bg-with-scheme-and-fragment",
+    ],
+)
+async def test_own_path_matching_another_target_background_secret_ref_is_refused(
+    _seeded: None, removed: bool, stored_bg: str, main_ref: str | None
+) -> None:
+    """An unapproved machine call cannot hijack another target's background_secret_ref."""
+    await _set_ref("bg-owner", main_ref, removed=removed, background_secret_ref=stored_bg)
 
     with pytest.raises(ValueError, match="belongs to another target"):
         await _run_unapproved({"name": "new-vc", "product": "vault", "host": "vault-c.example"})

@@ -62,7 +62,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("JWT_TENANTS_CLAIM_NAME", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -196,17 +195,8 @@ def test_string_instead_of_list_gives_empty_tenants() -> None:
 def test_two_entries_for_one_tenant_are_both_kept() -> None:
     """The reader keeps both; the one-group-per-tenant rule is a later step."""
     claims = _claims(meho_tenants=[f"{_TENANT_A}:lab-a:Readers", f"{_TENANT_A}:lab-a:Admins"])
-    tenants = _extract_tenants(claims, get_settings(), PrincipalKind.USER)
+    tenants = _extract_tenants(claims, PrincipalKind.USER)
     assert [t.group for t in tenants] == [RoleGroup.READERS, RoleGroup.ADMINS]
-
-
-def test_custom_claim_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_TENANTS_CLAIM_NAME`` changes the claim that is read."""
-    monkeypatch.setenv("JWT_TENANTS_CLAIM_NAME", "my_tenants")
-    get_settings.cache_clear()
-    entry = f"{_TENANT_A}:lab-a:Readers"
-    assert _operator(_claims(meho_tenants=[entry])).tenants == ()
-    assert len(_operator(_claims(my_tenants=[entry])).tenants) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -287,16 +277,6 @@ def test_only_bad_entries_of_one_tenant_fall_back_to_the_flat_claims() -> None:
     assert operator.tenants == ()
     assert operator.tenant_id == _TENANT_A
     assert operator.tenant_role == TenantRole.OPERATOR
-
-
-def test_bad_entry_check_reads_the_custom_claim_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_TENANTS_CLAIM_NAME`` names the claim the check reads."""
-    monkeypatch.setenv("JWT_TENANTS_CLAIM_NAME", "my_tenants")
-    get_settings.cache_clear()
-    entries = [f"{_TENANT_A}:lab-a:Admins", f"{_TENANT_A}:lab-a:Owners"]
-    with pytest.raises(HTTPException):
-        _operator(_claims(my_tenants=entries))
-    assert _operator(_claims(meho_tenants=entries)).tenants == ()
 
 
 @pytest.mark.parametrize(

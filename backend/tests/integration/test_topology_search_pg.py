@@ -109,7 +109,7 @@ async def test_machine_8000_of_10000_is_found_and_its_branch_opens(estate: fixtu
     )
     ids = {node["name"]: node["id"] for node in estate.nodes}
     wanted, folder = ids["big-vm-08000"], ids["big-folder"]
-    first = await read_expansion(_TENANT_A, parent_id=folder)
+    first = await read_expansion(operator, parent_id=folder)
     assert (first.total_count, first.complete) == (_MACHINES, False)
 
     for query in (

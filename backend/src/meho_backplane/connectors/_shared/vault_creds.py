@@ -886,9 +886,11 @@ async def load_basic_credentials(
         secret_ref=store_ref,
         field_map=field_map,
     )
-    from meho_backplane.redaction.call_secrets import note_store_secret_data
+    from meho_backplane.redaction.target_secrets import note_login_secrets
 
-    note_store_secret_data({field: mapped_data[field] for field in fields if field in mapped_data})
+    note_login_secrets(
+        target, {field: mapped_data[field] for field in fields if field in mapped_data}
+    )
 
     # Log only non-secret attribution: target / host / the field *names*
     # requested — never a credential value. The returned dict is
@@ -940,9 +942,9 @@ async def load_vault_secret_data(
     """
     _store_ref, raw_data = await _resolve_and_load(target, operator, mount=mount)
     secret_data = _apply_secret_field_map(raw_data, _field_map_for_read(target))
-    from meho_backplane.redaction.call_secrets import note_store_secret_data
+    from meho_backplane.redaction.target_secrets import note_login_secrets
 
-    note_store_secret_data(secret_data)
+    note_login_secrets(target, secret_data)
 
     # Log only the field-name set (no values). Sorted for a stable log
     # shape that diff-friendly observability tooling can pattern-match

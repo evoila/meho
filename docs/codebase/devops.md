@@ -1338,10 +1338,15 @@ without the `tr`, a key with a line break never unseals.
   running pod).
 - The log has fixed lines only, printed when the state changes
   (`unseal: unsealed`, `unseal: sealed, no unseal key in /unseal ...`).
-- No RBAC, no CronJob. NOTES print the `kubectl get secret` command for the
-  key, never the key.
-- Switching modes, the trade-off and recovery mode: the operator page
-  `docs-site/install/openbao-unseal-key.md`.
+- No RBAC, no CronJob. NOTES show no read or delete command for
+  `<release>-core-vault-unseal`, do not list it under "Read once", and
+  never print the key: they state that OpenBao unseals itself while the
+  Secret exists, that the cluster backup must hold the Secret and the
+  OpenBao disk together in an encrypted backup store (restore the Secret
+  first, then the disk; if either one is missing, every password stored
+  in MEHO is lost), and link to `openbao-unseal-key.md`.
+- Keeping a safe copy, switching modes, the trade-off and recovery mode:
+  the operator page `docs-site/install/openbao-unseal-key.md`.
 - Cluster check: `scripts/ci/check-openbao-unseal.sh <namespace> <release>`
   (pod restart, keyholder mode, server process restart without the Secret,
   and a search for the key in pod logs and `helm get`). Checked on RKE2
@@ -1481,7 +1486,7 @@ values overlay:
 | `vault.address` | Per-environment Vault endpoint. Required only when `config.credentialBackend: vault` (the default) — a `gsm` install leaves it blank (#2231) |
 | `keycloak.issuer` | Per-environment Keycloak issuer URL. Not set with the built-in Keycloak (`coreKeycloak.enabled`): the chart derives the issuer and the render fails if one is set |
 | `config.keycloakIssuerUrl` / `config.keycloakAudience` / `config.vaultAddr` | `config.vaultAddr` is the ConfigMap env-var mirror of `vault.address` (`backend/src/meho_backplane/settings.py` contract). The two Keycloak keys are optional overrides of `keycloak.issuer` / `keycloak.audience`: set once in `keycloak.*`, and a set `config.*` key wins. `config.vaultAddr` is required-when-`credentialBackend: vault`, like `vault.address` |
-| `config.backplaneUrl` / `config.mcpResourceUri` | G0.8-T4 (#633). Blank by design: for the common ingress-fronted deploy the chart derives `BACKPLANE_URL=https://<ingress.host>` (scheme follows `ingress.tls.enabled`) and `MCP_RESOURCE_URI=${BACKPLANE_URL}/mcp` via the `meho.backplaneUrl` / `meho.mcpResourceUri` helpers, so the `/mcp` audience resolves without operator action. Set explicitly only when the public URL differs from the Ingress host, or for a non-default MCP mount. When neither resolves (no ingress / empty host, nothing set) the chart `fail`s at `helm template` / `helm install` time with an actionable message naming `config.backplaneUrl` / `config.mcpResourceUri` / `ingress.host` (#2394, in `templates/configmap.yaml`) instead of rendering an empty audience and letting the pod crash-loop at startup on `audience_not_configured` (`_assert_mcp_resource_uri_configured` in `main.py`, still the runtime backstop). There is no `allowNoMcpResourceUri` escape hatch — for a deliberate MCP-less bring-up before ingress/DNS exists, set a placeholder `config.backplaneUrl`; `/mcp` stays per-request fail-closed regardless. The operator must still add a matching Keycloak `oidc-audience-mapper` — see `docs/cross-repo/mcp-client-setup.md` Step 1 |
+| `config.backplaneUrl` | The public address of the backplane (#633). Blank by design: for the common ingress-fronted deploy the chart uses `https://<ingress.host>` (`http` when `ingress.tls.enabled` is false), via the `meho.backplaneUrl` helper. Set it when the public address is not the Ingress host. The backplane makes the `/mcp` audience from it: always `${BACKPLANE_URL}/mcp`. With no address the chart `fail`s at `helm template` / `helm install` time and names `config.backplaneUrl` and `ingress.host` (#2394, in `templates/_config.tpl`); `_assert_mcp_resource_uri_configured` in `main.py` stops the start in the same case. For a bring-up before ingress/DNS exists, set a placeholder `config.backplaneUrl`. The operator must still add a matching Keycloak `oidc-audience-mapper` — see `docs/cross-repo/mcp-client-setup.md` Step 1 |
 | `networkPolicy.{postgres,vault,keycloak}CIDR` | Per-environment subnet for each upstream you bring yourself. Required only when `networkPolicy.enabled: true` (the default) — relaxed when networkPolicy is disabled. Not used for a built-in part |
 
 A blank field falls into the typed-schema contract immediately — `helm

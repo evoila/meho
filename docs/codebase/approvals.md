@@ -2406,7 +2406,7 @@ shows no platform-admin note there.
   `tenant_id`, or `meho_tenant` `<tenant>:<name>:Admins`) or
   `platform_admin`. A child group takes a missing attribute from its
   parent, as the token does. A service account (a username that starts
-  with `JWT_SERVICE_ACCOUNT_USERNAME_PREFIX`) is not counted: only a
+  with `service-account-`) is not counted: only a
   person may approve. The answer is kept 60 seconds per tenant.
 - The count is "not known" (`None`) when the admin client is not set up,
   a read fails or is refused, platform admins come from a realm role
@@ -2658,8 +2658,8 @@ the deadline, the params and the preview binding.
 who may decide (see "The list of who may decide" above). The bell list
 names no approver. There is no **For you** tab (`tab=for_you` is an
 unknown tab, 422), and the bell counts every pending request of the
-tenant (`count_pending`, a count query of its own). The bell list shows
-at most 50 rows; the count goes on past that. The Pending tab still lists
+tenant (`read_pending_set`, a query of its own that reads only the ids).
+The bell list shows at most 50 rows; the count goes on past that. The Pending tab still lists
 the requests the signed-in person may approve first.
 
 **Run approvals** ask the same approve rule for each entry of the list,
@@ -6689,7 +6689,7 @@ no new gate, service call, route, or migration.
 | `GET` | `/ui/approvals/badge` | Live **pending** count for the app-shell bell. Always `status='pending'` — it counts actionable work, not history. |
 | `GET` | `/ui/approvals` | Content-negotiated. A normal navigation (no `HX-Request`) → the **full-page console**: status tabs (Pending / Approved / Rejected / Expired / All, plus an "Outcome unknown" tab, #5026), a `work_ref` filter, an oldest/newest toggle (`order`, #3596), and the decision-history list. The bell's `hx-get` (`HX-Request: true`) → the pending **panel** modal fragment, oldest first with step numbers when a change ticket has two or more pending requests (#3596). (G10.8-T #1827) |
 | `GET` | `/ui/approvals/list` | Decision-history partial — the HTMX swap target for the status tabs / `work_ref` filter / oldest-newest toggle / "Load more" offset pager. Reuses `list_pending(status=…, work_ref=…, offset=…, order=…)`; `tab=all` passes `status=None`. `order` is `oldest`, `newest`, or empty (the default rule in "Chains of requests under one change ticket" below); any other value is a 422. Pages with a real offset, not the badge's 50-row glance cap. (G10.8-T #1827) |
-| `GET` | `/ui/approvals/{id}` | Request-detail modal. A pending row offers Approve/Deny; a **decided** row renders read-only with a decision banner ("Approved/Rejected by X at T"). An approved row also shows how its run ended; a failed run turns the banner red (#3543). The `proposed_effect` envelope renders **structurally** (#2447), not as raw JSON (below). |
+| `GET` | `/ui/approvals/{id}` | Request-detail modal. A pending row offers Approve/Deny; when the login that asked is blocked in MEHO, the modal shows `"The login that asked is blocked in MEHO. If you approve, the request will not run."` without disabling Approve or changing Deny (below). A **decided** row renders read-only with a decision banner ("Approved/Rejected by X at T"). An approved row also shows how its run ended; a failed run turns the banner red (#3543). The `proposed_effect` envelope renders **structurally** (#2447), not as raw JSON (below). |
 | `POST` | `/ui/approvals/{id}/approve` | Approve in-process + start the parked op in the background + the fail-open `approval.approved` add-on step event. Answers within about a second, however long the op runs (#5110, below). The session's own sign-in is enough. The approve of the person's own change of rights, and of an edit that turns approval off or lowers a risk level, needs a fresh sign-in, also from the robot login of test mode for such an edit; then the modal re-renders with the sign-in link. |
 | `GET` | `/ui/approvals/{id}/run` | The run part of the outcome card, as it is now (#5110). Asks again every 3 seconds while the run goes on. |
 | `GET` | `/ui/approvals/{id}/row` | One row of the history list, as it is now (#5110). Asks again every 3 seconds while the run goes on. |
@@ -6782,15 +6782,29 @@ decision made by another person, does not re-fetch the list (that would
 drop its "Load more" pages). The Pending list has a
 new-requests line (`data-approvals-new-notice`, `_history.html`). Every
 answer that draws one of these lists (the full page and each list fetch)
-takes the bell's count with `_badge_count`, the function the bell badge
-uses, before it reads the rows, and draws it as `data-baseline`. A request
-that arrives between the count and the rows can show the line once too
-often, never too seldom. This costs one count query per list draw; the
-"Load more" rows send none and have no line. When a later bell badge swap
-brings another count, `approvals-bell.js` shows "N new requests." or "The
-waiting list changed." with a "Show" button that re-fetches the list like
-a tab. The script keeps no count of its own and sends no request of its
-own. The decision **reason** lives on
+takes the bell's count and mark with `_pending_set`, the function the bell
+badge uses, before it reads the rows, and draws them as `data-baseline`
+and `data-baseline-mark`. The mark is a hash of the ids of every waiting
+request of the tenant, with no limit. So it says which requests wait, not
+only how many: it also changes when one request arrives and another is
+decided in the same poll. A request that arrives between the mark and the
+rows can show the line once too often, never too seldom. This costs one
+query per list draw, which reads the ids of the waiting requests. The
+"Load more" rows, the other tabs and a refused `work_ref` have no line and
+send none. When a later bell badge swap brings another mark,
+`approvals-bell.js` shows "N new requests." (or "The waiting list
+changed." when the count did not go up) with a "Show" button. The script
+keeps no count or mark of its own and sends no request of its own.
+
+"Show" keeps the pages opened with "Load more". It sends how many rows the
+page has (`shown`, a hidden field of the pager) and when the list was
+drawn (`since`). The answer has that many rows, plus one for each request
+made since then (`_rows_to_draw`), and "Load more" goes on after them. It
+draws at most 1000 rows (`_SHOW_MAX_ROWS`); the rest is behind "Load
+more". With "Oldest first", a new request is at the end of the list, so it
+can be behind "Load more" too.
+
+The decision **reason** lives on
 the `audit_log` decision row, not the `ApprovalRequest` row, so the
 history view shows who/when (`reviewed_by` / `decided_at`) but not the
 free-text reason (an `audit_log` read deferred to a follow-up).
@@ -7045,6 +7059,15 @@ requester.
   response fires `meho:approval-bump`, not `meho:approval-decided`, so the
   bell and the history refresh but the modal stays open.
 
+### Blocked requester notice in the approval modal (#7428)
+
+When the approval modal (`GET /ui/approvals/{id}`, rendered by `_render_detail_modal` into `approvals/_modal.html`) opens for a **pending** request, `_is_asker_blocked` runs one cached `is_principal_blocked` lookup scoped to the session's tenant for the login that asked (`principal_sub` and, for an agent or a hosted agent acting for a person, `asker_agent_name`).
+
+- When the requester is blocked, the modal shows a warning banner (`data-testid="approval-asker-blocked"`): `"The login that asked is blocked in MEHO. If you approve, the request will not run."`
+- The Approve button stays as it is and its server-side refusal does not change; the approver can still reject the request.
+- If the block-list read fails, `_is_asker_blocked` logs only the error class and request id (`approval_modal_asker_block_check_failed`) and shows nothing new in the window; approve and run still check fail-closed (`approve_request` / `refuse_resume_if_asker_blocked`).
+- List rows on the approvals page are unchanged, and waiting requests of a blocked login remain in the queue.
+
 ### Structured `proposed_effect` render in the modal (#2447)
 
 `approvals/_modal.html` renders the parked `proposed_effect` envelope
@@ -7262,6 +7285,10 @@ a second message with the result replaces the first. A person switches the
 messages on per browser on the account page
 ([ui.md, "Approval notifications"](ui.md#approval-notifications)). The
 whole feature is off until an admin sets `WEB_PUSH_ENABLED`.
+
+A tenant can also tell a shared Slack channel that an approval waits
+([chatops.md](chatops.md#the-notice)). The rest of this section is about
+the push messages.
 
 **When.** `record_approval_step_event` calls
 `web_push.send.notify_approval_step`. Every caller runs that function only
@@ -8001,7 +8028,7 @@ it. On a rejection, the agent tells the model. For a direct operator op
 (#1503), the decide surface runs it inline with the stored params. See
 [agent-runtime.md § Awaiting-approval resume](agent-runtime.md#awaiting-approval-resume-t9-1117)
 for the agent-run side, including the wait timeout
-(`Settings.agent_approval_wait_timeout_seconds`, default 30 min). The wait
+(30 min, fixed in `agent/limits.py`). The wait
 reads the stored row every few seconds; it no longer listens to Broadcast
 (#3758).
 

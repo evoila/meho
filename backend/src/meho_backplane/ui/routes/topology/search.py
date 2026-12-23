@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.no_store import set_no_store
+from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.topology.search import (
     DEFAULT_MATCHES,
     MAX_MATCHES,
@@ -55,7 +56,7 @@ _UNAVAILABLE: dict[int | str, dict[str, Any]] = {
 def _unavailable_as_503(session_ctx: UISessionContext) -> Iterator[None]:
     try:
         yield
-    except (SQLAlchemyError, OSError) as exc:
+    except (NoTargetViewError, SQLAlchemyError, OSError) as exc:
         # The error text can hold the search text, so only its class is logged.
         _log.warning(
             "ui_topology_search_unavailable",

@@ -19,8 +19,11 @@
 
   Context:
     pending_count -- int: number of pending approval requests for the tenant
+    pending_mark  -- str | None: changes whenever the set of pending requests
+                     changes, also when their number does not; None when the
+                     login may not read them
 -#}
-<span data-pending-count="{{ pending_count }}" aria-live="polite">
+<span data-pending-count="{{ pending_count }}"{% if pending_mark %} data-pending-mark="{{ pending_mark }}"{% endif %} aria-live="polite">
   {% if pending_count > 0 %}
     <span
       class="badge badge-error badge-xs absolute -top-0.5 -right-0.5 grid min-h-4 min-w-4 place-items-center px-1 font-mono text-[0.6rem] leading-none"

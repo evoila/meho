@@ -436,9 +436,9 @@ class OperationSearchHit(BaseModel):
     by default (#3668): :func:`search_operations` drops them unless a
     ``tenant_admin`` caller asks for them with ``include_scores``.
 
-    ``description`` is the original text, or the admin's
-    ``custom_description`` while the ``AGENT_READS_CUSTOM_DESCRIPTION``
-    switch is on (:func:`~meho_backplane.operations._search.agent_description`).
+    ``description`` is the admin's ``custom_description`` when set and not
+    empty, else the original text
+    (:func:`~meho_backplane.operations._search.agent_description`).
 
     ``category`` and ``labels`` are the operation's classification for the
     caller's tenant. :func:`search_operations` leaves them out: no call
@@ -2174,6 +2174,7 @@ async def preview_operation(
     arguments: dict[str, Any],
     *,
     console_value_page: bool = False,
+    restricted_preview: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the literal would-be HTTP request, without sending.
 
@@ -2255,6 +2256,7 @@ async def preview_operation(
             target=resolved_target,
             params=params,
             console_value_page=console_value_page,
+            restricted_preview=restricted_preview,
         )
     except PrincipalBlockUnavailableError:
         # The cover of a run approval reads the block list with no copy. When

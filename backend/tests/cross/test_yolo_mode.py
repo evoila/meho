@@ -54,7 +54,6 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     monkeypatch.delenv("YOLO_MODE", raising=False)
     monkeypatch.delenv("YOLO_MODE_ROBOT_SUB", raising=False)
     get_settings.cache_clear()

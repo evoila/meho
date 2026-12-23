@@ -51,7 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.api.v1._wait_for_approval import runs_at_once
 from meho_backplane.api.v1.targets import (
     _enforce_tls_trust_exclusion,
-    _resolve_create_secret_ref,
+    _resolve_create_secret_refs,
     _to_full,
     _validate_create_body_fields,
     _validate_update_body_fields,
@@ -136,6 +136,7 @@ TARGET_KEYS: Final[tuple[str, ...]] = (
     "auth_model",
     "secret_ref",
     "secret_field_map",
+    "background_secret_ref",
     "verify_tls",
     "tls_ca_pin",
     "tls_server_name",
@@ -589,7 +590,7 @@ def _plan_new_target(
         return None
     try:
         product = _validate_create_body_fields(body, operator)
-        secret_ref = _resolve_create_secret_ref(body, operator)
+        secret_ref = _resolve_create_secret_refs(body, operator)
     except HTTPException as exc:
         mistakes.append(_detail_sentence(path, exc.detail))
         return None

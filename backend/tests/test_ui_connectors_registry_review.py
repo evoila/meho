@@ -1184,7 +1184,7 @@ def test_review_routes_registered_before_detail() -> None:
     op_index = paths.index("/ui/connectors/registry/{connector_id}/review/operation")
     assert review_index < detail_index, (
         "the review drawer route must register before the parametrised "
-        "/ui/connectors/{name} detail route (first-match-wins)"
+        "/ui/connectors/{name} old address (first-match-wins)"
     )
     assert group_index < detail_index
     assert op_index < detail_index

@@ -45,6 +45,11 @@ from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
 )
 from meho_backplane.connectors._shared.token_cache import BaseTokenCache as _BaseTokenCache
+from meho_backplane.connectors._shared.url_safety import (
+    UnsafePathSegmentError,
+    vendor_path,
+    vendor_segment,
+)
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
@@ -365,6 +370,7 @@ __all__ = [
     "RetiredOp",
     "Target",
     "TargetField",
+    "UnsafePathSegmentError",
     "VaultClientError",
     "VaultCredentialsReadError",
     "YamlTextError",
@@ -399,6 +405,8 @@ __all__ = [
     "strip_credential_value",
     "synthesise_system_operator",
     "target_cache_key",
+    "vendor_path",
+    "vendor_segment",
 ]
 
 #: The parts of a class that the kit promises. For any other class in

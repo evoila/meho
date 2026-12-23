@@ -14,9 +14,11 @@ rules:
     message: >-
       A value from the operation's params goes into a URL path without a
       check. A value like "../../admin" or "a/b?x=1" then calls another
-      endpoint of the system than the one the operation names. Wrap each
-      value in urllib.parse.quote(value, safe=""), or check it with a helper
-      that raises on a bad value (for example path_param or quote_segment).
+      endpoint of the system than the one the operation names. Build the
+      path with vendor_path("api", "vms", vm_id)
+      (connectors/_shared/url_safety.py, also in the connector kit): it
+      raises on "..", "/" and "%". For one part use vendor_segment(value).
+      urllib.parse.quote(value, safe="") also passes this rule.
     metadata:
       category: security
       cwe: "CWE-918: Server-Side Request Forgery (SSRF)"

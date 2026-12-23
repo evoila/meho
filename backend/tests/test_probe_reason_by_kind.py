@@ -458,9 +458,7 @@ def test_a_failed_probe_stores_and_shows_its_reason(
     _fake_driver_logins(monkeypatch, case)
     monkeypatch.setattr(
         "meho_backplane.connectors.vault.connector.get_settings",
-        lambda: SimpleNamespace(
-            vault_addr="http://127.0.0.1:1", vault_namespace=None, vault_timeout_seconds=3
-        ),
+        lambda: SimpleNamespace(vault_addr="http://127.0.0.1:1", vault_namespace=None),
     )
     target = TargetORM(
         id=uuid.uuid4(),

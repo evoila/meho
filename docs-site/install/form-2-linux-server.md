@@ -548,6 +548,10 @@ console is away for about a minute.
 
 ### Add your first target
 
+The easy way is the web console:
+[Add your first system in the web console](../guides/first-system-in-the-console.md).
+The steps below do the same with the `meho` command.
+
 A target is one system that MEHO manages, for example a Linux server or
 a Kubernetes cluster. Each target names a product: the first part of the
 id of the connector that serves it. For example, the connector

@@ -508,17 +508,19 @@ mark of the call's target (`is_high_risk`).
    changes rights, or whose `credential` is `write` or `mint`, is
    `destructive`. A `changes_rights` that is not declared counts as yes.
    Every other operation keeps its level, and the raise never lowers. The
-   reason is added only when the raise changes the level. Today eight
-   built-in operations of MEHO itself move: `policy.apply`,
-   `policy.classify`, `secret.handoff.export`, `secret.handoff.import`,
-   `secret.move`, `targets.remove`, `targets.update` and `tools.sign_out`.
+   reason is added only when the raise changes the level. Today eleven
+   built-in operations of MEHO itself move: `addon.set_operations`,
+   `policy.apply`, `policy.classify`, `policy.op_edit`,
+   `policy.op_remove_override`, `secret.handoff.export`,
+   `secret.handoff.import`, `secret.move`, `targets.remove`, `targets.update`
+   and `tools.sign_out`.
    A change and a removal of a target count as a change of rights: a
    target's address and sign-in settings decide where MEHO sends its
    logins. So only an Admin or a Platform Admin approves them, also for a
    target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
-   connector whose handlers live in one of eight packages under
-   `meho_backplane.connectors` is missing from the list: `audit`,
+   connector whose handlers live in one of nine packages under
+   `meho_backplane.connectors` is missing from the list: `addon`, `audit`,
    `inventory` (without its inventory sources of vendor systems), `policy`,
    `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
    MEHO itself must be added to the package list of that test too.

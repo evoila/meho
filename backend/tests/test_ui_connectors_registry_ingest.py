@@ -323,7 +323,7 @@ def test_ingest_routes_registered_before_detail_and_param() -> None:
     for ingest_i in (ingest_modal_i, ingest_submit_i, ingest_job_i):
         assert ingest_i < detail_i, (
             "the literal /ui/connectors/registry/ingest* routes must register before "
-            "the /ui/connectors/{name} detail catch-all (first-match-wins)"
+            "the /ui/connectors/{name} old address (first-match-wins)"
         )
         assert ingest_i < param_enable_i, (
             "the literal /registry/ingest must register before /registry/{connector_id}/enable"

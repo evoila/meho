@@ -316,7 +316,7 @@ def test_edit_modal_shows_the_stored_extras() -> None:
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        response = client.get("/ui/connectors/e1/edit")
+        response = client.get("/ui/connectors/target/e1/edit")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -342,7 +342,7 @@ def test_edit_submit_changes_declared_values_and_keeps_other_extras() -> None:
     )
     try:
         response = client.patch(
-            "/ui/connectors/e1",
+            "/ui/connectors/target/e1",
             headers=_form_headers(csrf),
             data={
                 "product": "declprod",
@@ -456,7 +456,7 @@ def test_edit_switch_away_and_back_keeps_the_stored_setting() -> None:
     fields = "/ui/connectors/target-form/edit/t1/fields"
     try:
         _create_twoprod(client, csrf, "twoprod-b")
-        modal = client.get("/ui/connectors/t1/edit")
+        modal = client.get("/ui/connectors/target/t1/edit")
         away = client.get(fields, params={"product": "twoprod", "preferred_impl_id": "twoprod-a"})
         other = client.get(fields, params={"product": "declprod"})
         back = client.get(fields, params={"product": "twoprod", "preferred_impl_id": "twoprod-b"})
@@ -469,7 +469,7 @@ def test_edit_switch_away_and_back_keeps_the_stored_setting() -> None:
             },
         )
         saved = client.patch(
-            "/ui/connectors/t1",
+            "/ui/connectors/target/t1",
             headers=_form_headers(csrf),
             data=_edit_data("twoprod-b-1.0", _input_value(back.text, "extra__b_field")),
         )
@@ -494,9 +494,9 @@ def test_a_stored_versioned_class_id_stays_selected_and_saved() -> None:
     client, mock, csrf = _admin()
     try:
         _create_twoprod(client, csrf, "twoprod-b-1.0")
-        modal = client.get("/ui/connectors/t1/edit")
+        modal = client.get("/ui/connectors/target/t1/edit")
         saved = client.patch(
-            "/ui/connectors/t1",
+            "/ui/connectors/target/t1",
             headers=_form_headers(csrf),
             data=_edit_data("twoprod-b-1.0", "kept"),
         )
@@ -567,7 +567,7 @@ def test_a_target_named_like_the_form_path_opens_its_page() -> None:
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        page = client.get("/ui/connectors/target-fields")
+        page = client.get("/ui/connectors/target/target-fields")
     finally:
         mock.stop()
     assert page.status_code == 200, page.text
@@ -593,10 +593,10 @@ def test_postgres_superuser_checkbox_ignores_string_true_and_never_flips_to_bool
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        modal_str = client.get("/ui/connectors/pg-str/edit")
-        modal_bool = client.get("/ui/connectors/pg-bool/edit")
+        modal_str = client.get("/ui/connectors/target/pg-str/edit")
+        modal_bool = client.get("/ui/connectors/target/pg-bool/edit")
         saved_str = client.patch(
-            "/ui/connectors/pg-str",
+            "/ui/connectors/target/pg-str",
             headers=_form_headers(csrf),
             data={
                 "product": "pglike",
@@ -607,7 +607,7 @@ def test_postgres_superuser_checkbox_ignores_string_true_and_never_flips_to_bool
             },
         )
         saved_bool = client.patch(
-            "/ui/connectors/pg-bool",
+            "/ui/connectors/target/pg-bool",
             headers=_form_headers(csrf),
             data={
                 "product": "pglike",
@@ -654,9 +654,9 @@ def test_select_with_unrecognized_stored_value_stays_selected_and_preserved_on_s
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        modal = client.get("/ui/connectors/loki-upper/edit")
+        modal = client.get("/ui/connectors/target/loki-upper/edit")
         saved_untouched = client.patch(
-            "/ui/connectors/loki-upper",
+            "/ui/connectors/target/loki-upper",
             headers=_form_headers(csrf),
             data={
                 "product": "choicelike",
@@ -667,7 +667,7 @@ def test_select_with_unrecognized_stored_value_stays_selected_and_preserved_on_s
             },
         )
         bad_port_rerender = client.patch(
-            "/ui/connectors/loki-upper",
+            "/ui/connectors/target/loki-upper",
             headers=_form_headers(csrf),
             data={
                 "product": "choicelike",
@@ -678,7 +678,7 @@ def test_select_with_unrecognized_stored_value_stays_selected_and_preserved_on_s
             },
         )
         bad_new_choice = client.patch(
-            "/ui/connectors/loki-upper",
+            "/ui/connectors/target/loki-upper",
             headers=_form_headers(csrf),
             data={
                 "product": "choicelike",
@@ -719,7 +719,7 @@ def test_untouched_vault_role_empty_or_whitespace_is_not_treated_as_changed(
     )
     try:
         saved = client.patch(
-            "/ui/connectors/vault-t",
+            "/ui/connectors/target/vault-t",
             headers=_form_headers(csrf),
             data={
                 "product": "vaultlike",
@@ -731,7 +731,7 @@ def test_untouched_vault_role_empty_or_whitespace_is_not_treated_as_changed(
             },
         )
         changed = client.patch(
-            "/ui/connectors/vault-t",
+            "/ui/connectors/target/vault-t",
             headers=_form_headers(csrf),
             data={
                 "product": "vaultlike",
@@ -789,7 +789,7 @@ def test_edit_merges_declared_settings_under_row_lock_without_clobbering_concurr
     )
     try:
         response = client.patch(
-            "/ui/connectors/conc-t",
+            "/ui/connectors/target/conc-t",
             headers=_form_headers(csrf),
             data={
                 "product": "declprod",
@@ -824,7 +824,7 @@ def test_edit_declared_fields_isolates_other_tenant() -> None:
     )
     try:
         response = client.patch(
-            "/ui/connectors/tenant-a-decl",
+            "/ui/connectors/target/tenant-a-decl",
             headers=_form_headers(csrf),
             data={
                 "product": "declprod",
@@ -919,9 +919,9 @@ def test_required_boolean_rejects_unanswered_and_accepts_explicit_no_on_edit() -
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        modal = client.get("/ui/connectors/rb-edit/edit")
+        modal = client.get("/ui/connectors/target/rb-edit/edit")
         missing = client.patch(
-            "/ui/connectors/rb-edit",
+            "/ui/connectors/target/rb-edit",
             headers=_form_headers(csrf),
             data={
                 "product": "reqbool",
@@ -931,7 +931,7 @@ def test_required_boolean_rejects_unanswered_and_accepts_explicit_no_on_edit() -
             },
         )
         blank = client.patch(
-            "/ui/connectors/rb-edit",
+            "/ui/connectors/target/rb-edit",
             headers=_form_headers(csrf),
             data={
                 "product": "reqbool",
@@ -942,7 +942,7 @@ def test_required_boolean_rejects_unanswered_and_accepts_explicit_no_on_edit() -
         )
         unchanged = _load_target(_TENANT_A, "rb-edit")
         explicit_no = client.patch(
-            "/ui/connectors/rb-edit",
+            "/ui/connectors/target/rb-edit",
             headers=_form_headers(csrf),
             data={
                 "product": "reqbool",

@@ -78,6 +78,7 @@ import structlog
 
 import meho_backplane.auth.vault as _auth_vault
 from meho_backplane.auth.send_check import check_before_send, to_thread_checked
+from meho_backplane.auth.vault import VAULT_CALL_TIMEOUT_SECONDS
 from meho_backplane.connectors._shared.cache_key import DEFAULT_PORTS, effective_scheme
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
 from meho_backplane.connectors._shared.pinned_transport import build_pinned_async_transport
@@ -97,7 +98,6 @@ from meho_backplane.connectors.secret.handoff_check import (
 from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._preview import approved_preview
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.targets.ssrf_guard import (
     TargetDestinationBlockedError,
@@ -511,7 +511,7 @@ def _build_store_client(store: _RemoteStore) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         base_url=store.url,
         transport=build_pinned_async_transport(_pin_store_addresses, verify=store.verify),
-        timeout=get_settings().vault_timeout_seconds,
+        timeout=VAULT_CALL_TIMEOUT_SECONDS,
         follow_redirects=False,
         event_hooks={"request": [_check_request_before_send]},
     )

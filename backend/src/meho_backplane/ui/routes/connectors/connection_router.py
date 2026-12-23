@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``POST /ui/connectors/{name}/test-connection``: the "Test connection" button.
+"""``POST /ui/connectors/target/{name}/test-connection``: the "Test connection" button.
 
 Runs the three steps of :mod:`~meho_backplane.ui.routes.connectors.connection_check`
 and returns the ``_test_connection.html`` card. The route is for a tenant
@@ -53,7 +53,7 @@ def build_connection_router() -> APIRouter:
         db_session: AsyncSession = _get_raw_session_dep,
         operator: Operator = _require_admin_person_dep,
     ) -> HTMLResponse:
-        """``POST /ui/connectors/{name}/test-connection``."""
+        """``POST /ui/connectors/target/{name}/test-connection``."""
         if not name or len(name) > _MAX_NAME_LENGTH:
             raise HTTPException(status_code=404, detail=f"target {name!r} not found")
         async with db_session.begin():
@@ -83,7 +83,7 @@ def build_connection_router() -> APIRouter:
         )
 
     router.add_api_route(
-        "/ui/connectors/{name}/test-connection",
+        "/ui/connectors/target/{name}/test-connection",
         _handler,
         methods=["POST"],
         name="ui_connectors_test_connection",

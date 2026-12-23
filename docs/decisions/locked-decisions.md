@@ -33,6 +33,12 @@ One-per-file decisions that change an earlier written rule:
   approval" stay. It also replaces "DENY for agent principals" for
   `destructive` changes: an agent's request now waits for a person's
   approval. Agents still never approve (v0.1-spec §7).
+- [2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md)
+  — the topology map may be drawn by XYFlow and elkjs, on that one page only.
+  It changes three points: the Cytoscape.js map in decision #9, "No SPA
+  framework" in decision #9 (React as a drawing library inside the map only),
+  and "No CI changes" in decision #10 (one browser test job). It counts from
+  the day the project owner approves and merges it.
 
 ---
 
@@ -162,6 +168,12 @@ Goal G10 (Operator web UI, [#336](https://github.com/evoila/meho/issues/336)) sh
 >
 > **Note (2026-11-08):** the project owner confirmed the withdrawal above. Decisions #9
 > and #10 stand as written; the pages stay server-built, the approvals page included.
+>
+> **Note (2026-12-22) — one exception, for the topology map only.** The map on
+> `/ui/topology?view=graph` may be drawn by XYFlow (React) with elkjs in place of
+> Cytoscape.js. HTMX and Jinja2 keep navigation, sign-in, forms and the detail drawer.
+> No other page may use React. Until the new map is live, Cytoscape.js stays. See
+> [2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md).
 
 - **HTMX 2** for partial-page swaps over the wire. GA Jun 2024; 2.x supported in perpetuity per [htmx.org/posts/2024-06-17-htmx-2-0-0-is-released](https://htmx.org/posts/2024-06-17-htmx-2-0-0-is-released/). Operator-driven actions (e.g., `meho vsphere vm.list`) render a Jinja2 template fragment that HTMX swaps into the page; no full-page reload.
 - **Jinja2** for HTML templates — already FastAPI's recommended templating. One template tree per surface (broadcast feed, topology, KB search, memory, audit, connectors).
@@ -193,6 +205,12 @@ The web UI is part of the backplane process. No separate deploy artifact, no sep
 > **Note (2026-11-05).** The "no SPA bundle" clause above was briefly in question — an
 > October 2026 internal decision would have relaxed it. That direction was withdrawn;
 > see the note under decision #9. The clause stands.
+>
+> **Note (2026-12-22).** The topology map may ship one more pre-built script and the
+> elkjs files under `/ui/static/`, and read its data as JSON from `/ui/topology/`. There
+> is still no SPA bundle, no npm in CI for the console, and no second image stage. CI may
+> get one browser test job. See
+> [2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md).
 
 - **Routes** at `/ui/*` resolve to FastAPI handlers that render Jinja2 templates and return HTML. HTMX partial swaps target the same surface.
 - **Static assets** (one compiled `tailwind.css`, vendored `htmx.min.js`, `alpine.min.js`, `cytoscape.min.js`, logos) live under `backend/src/meho_backplane/ui/static/` and are served by FastAPI's `StaticFiles` mount at `/ui/static/*` ([FastAPI tutorial/static-files](https://fastapi.tiangolo.com/tutorial/static-files/)).
@@ -304,6 +322,18 @@ to hit it would have been someone outside evoila whose build fails, and this
 register is where they would have looked.
 
 ## Reopening discussion
+
+**Decisions #9 and #10 — 2026-12-22.**
+
+*What changed:* the Cytoscape.js map draws every node on one canvas, so a keyboard or a
+screen reader cannot reach a node, and a node cannot be a normal HTML card. The record
+[2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md) allows XYFlow
+and elkjs on the topology map only. Everything else in #9 and #10 stands, and decision #11
+does not change.
+
+*Initiatives needing re-evaluation:* none is open. The topology page came from Initiative
+[#342](https://github.com/evoila/meho/issues/342), which is closed. New work on the map
+follows the order in the record.
 
 **Decision #13 — 2026-11-16.**
 

@@ -111,7 +111,7 @@ async def test_a_node_far_past_the_first_page_is_found_and_its_branch_opens() ->
     disk = est.node("disk-of-0399", kind="disk", target=vc)
     est.edge(disk, "belongs-to", vms[399])
     await _save(est)
-    first = await read_expansion(est.tenant_id, parent_id=folder)
+    first = await read_expansion(_operator(est.tenant_id), parent_id=folder)
     assert len(first.nodes) == DEFAULT_EXPAND_NODES
     assert vms[399] not in {node.id for node in first.nodes}
 
@@ -123,7 +123,7 @@ async def test_a_node_far_past_the_first_page_is_found_and_its_branch_opens() ->
     assert [step.name for step in way.branch] == ["cluster-1", "folder-1", "vm-0399"]
     assert (way.node_id, way.group, way.group_label) == (vms[399], vc, "vc-a")
     assert way.branch_complete
-    opened = await read_expansion(est.tenant_id, parent_id=way.node_id)
+    opened = await read_expansion(_operator(est.tenant_id), parent_id=way.node_id)
     assert [node.id for node in opened.nodes] == [disk]
 
 
@@ -139,7 +139,7 @@ async def test_each_step_of_a_branch_is_what_opening_the_step_before_lists() -> 
 
     places: list[dict[str, Any]] = [{"group": vc}, *({"parent_id": s.id} for s in branch[:-1])]
     for step, place in zip(branch, places, strict=True):
-        listed = (await read_expansion(est.tenant_id, **place)).nodes
+        listed = (await read_expansion(_operator(est.tenant_id), **place)).nodes
         assert step.model_dump() in [node.model_dump(exclude={"child_count"}) for node in listed]
 
 

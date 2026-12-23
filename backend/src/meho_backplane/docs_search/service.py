@@ -340,10 +340,9 @@ def build_docs_scope(
 
     ``collection`` is the **mandatory** binary scope (T3 #1552): a missing
     or blank value raises :class:`MissingDocsFilterError` (HTTP 422 at the
-    route, ``-32602`` at the MCP face), unconditionally — this is not gated
-    by ``settings.corpus_require_filters`` (the legacy product+version gate),
-    because every collection-scoped query *must* name a collection to route
-    and entitle on. ``product`` / ``version`` are **optional refinements**
+    route, ``-32602`` at the MCP face), unconditionally, because
+    every collection-scoped query *must* name a collection to route and
+    entitle on. ``product`` / ``version`` are **optional refinements**
     within the chosen collection: whatever is provided reaches the backend
     when the collection opts in (:func:`forwarded_scope`, #3912), as a soft
     ``scope`` or as ``metadata_filters``; whatever is absent simply widens

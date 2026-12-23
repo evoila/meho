@@ -34,7 +34,7 @@ One login can be in several tenants. MEHO then works in one current tenant, and 
 
 ## `meho addon`
 
-Manage add-on pairings (pair / list / show / unpair)
+Manage add-on pairings (pair / list / show / set-operations / unpair)
 
 ```
 meho addon
@@ -65,6 +65,19 @@ meho addon pair <name> [flags]
 - `--min-backplane-version` — oldest MEHO contract version the add-on accepts (required)
 - `--operations` — let the add-on use operations (its login gets the operator role)
 - `--owner-sub` — OIDC sub of the pairing's owner (defaults to the caller)
+
+### `meho addon set-operations`
+
+Ask to turn a paired add-on's access to operations on or off (waits for an Admin)
+
+```
+meho addon set-operations <name> (--on | --off) [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the answer as JSON, with the approval request id, instead of the human summary
+- `--off` — take the add-on's access to operations away
+- `--on` — let the add-on use operations
 
 ### `meho addon show`
 
@@ -533,6 +546,89 @@ meho approvals mark-checked <id> [flags]
 - `--json` — emit raw JSON response instead of summary
 - `--note` — what you checked (required)
 - `--outcome` — what you found: happened or did-not-happen (required)
+
+### `meho approvals notifications`
+
+Manage the chat channels for approval notices (list / show / add / update / delete / test)
+
+```
+meho approvals notifications
+```
+
+#### `meho approvals notifications add`
+
+Add a chat channel
+
+```
+meho approvals notifications add [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--disabled` — save the channel turned off
+- `--json` — print JSON
+- `--label` — the name people see, unique in the tenant (required)
+- `--min-risk-level` — lowest risk level that causes a notice: safe, caution, dangerous or destructive (default: every level)
+- `--provider` — slack, teams_workflows or mattermost (required)
+
+#### `meho approvals notifications delete`
+
+Delete a chat channel and its saved webhook address
+
+```
+meho approvals notifications delete <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--confirm` — delete without asking
+- `--json` — print JSON
+
+#### `meho approvals notifications list`
+
+List every chat channel of the tenant
+
+```
+meho approvals notifications list [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications show`
+
+Show one chat channel
+
+```
+meho approvals notifications show <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications test`
+
+Send a fixed test message to a saved chat channel
+
+```
+meho approvals notifications test <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications update`
+
+Change a chat channel
+
+```
+meho approvals notifications update <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--enabled` — turn the channel on, or off with --enabled=false
+- `--json` — print JSON
+- `--label` — the new name
+- `--min-risk-level` — safe, caution, dangerous, destructive, or all for every level
+- `--new-webhook-url` — replace the webhook address: from MEHO_CHAT_WEBHOOK_URL, or MEHO asks for it
 
 ### `meho approvals reject`
 

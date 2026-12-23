@@ -405,6 +405,20 @@ def approval_step_counter(monkeypatch: pytest.MonkeyPatch) -> Any:
     return fake
 
 
+@pytest.fixture(autouse=True)
+def chat_notices_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No chat notice starts when a test makes an approval request.
+
+    The notice reads the database in a background task. A test that ends
+    first closes the event loop under that read, and a later test of the
+    same worker hangs on the dead SQLite connection.
+    ``test_chatops_notify.py`` has its own fixture with this name.
+    """
+    monkeypatch.setattr(
+        "meho_backplane.chatops_notify.dispatcher.notify_approval_waits", lambda **_: None
+    )
+
+
 @pytest.fixture
 def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace ``_start_background_tasks`` so lifespan starts no background loop."""
@@ -582,6 +596,20 @@ def _reset_checks_watchdog_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _forget_login_secrets() -> Iterator[None]:
+    """Start and end every test with no kept login secret of a target.
+
+    :mod:`meho_backplane.redaction.target_secrets` keeps them for the rest of
+    the process, so a made-up secret of one test could scrub the next one.
+    """
+    from meho_backplane.redaction.target_secrets import forget_all_login_secrets
+
+    forget_all_login_secrets()
+    yield
+    forget_all_login_secrets()
+
+
+@pytest.fixture(autouse=True)
 def _reset_jwks_module_state() -> Iterator[None]:
     """Reset the JWKS decoder's per-process state around every test.
 
@@ -733,8 +761,8 @@ def _default_backplane_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     G0.8-T4 (#633) added :func:`meho_backplane.main._assert_mcp_resource_uri_configured`
     to the FastAPI lifespan: the ``/mcp`` router is mounted
-    unconditionally, so a deploy with neither ``MCP_RESOURCE_URI`` nor
-    ``BACKPLANE_URL`` set now fails loudly at startup instead of
+    unconditionally, so a deploy without
+    ``BACKPLANE_URL`` fails loudly at startup instead of
     serving a dark, silent ``/mcp``. The whole ``test_mcp_*`` /
     ``test_auth_config`` / ``test_middleware`` family boots the app via
     ``with TestClient(app)`` (which runs the lifespan); without a
@@ -1427,8 +1455,6 @@ def mint_token(
     omit_exp: bool = False,
     tenant_id: str | None = DEFAULT_TENANT_ID,
     tenant_role: str | None = DEFAULT_TENANT_ROLE,
-    tenant_claim_name: str = "tenant_id",
-    tenant_role_claim_name: str = "tenant_role",
 ) -> str:
     """Mint a JWT signed by *private_key*, returning the compact form.
 
@@ -1454,11 +1480,6 @@ def mint_token(
       claim (drives ``missing_tenant_claim`` / ``missing_tenant_role_claim``);
       pass a malformed string to drive ``malformed_tenant_claim`` /
       ``unknown_tenant_role``.
-    * ``tenant_claim_name`` / ``tenant_role_claim_name`` — control the
-      *name* of the claim that carries the tenancy values, so tests
-      can exercise the configurable ``JWT_TENANT_CLAIM_NAME`` /
-      ``JWT_TENANT_ROLE_CLAIM_NAME`` settings without rebuilding
-      this helper.
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1479,9 +1500,9 @@ def mint_token(
         if email is not None:
             payload["email"] = email
         if tenant_id is not None:
-            payload[tenant_claim_name] = tenant_id
+            payload["tenant_id"] = tenant_id
         if tenant_role is not None:
-            payload[tenant_role_claim_name] = tenant_role
+            payload["tenant_role"] = tenant_role
         if extra_claims:
             payload.update(extra_claims)
         # ``kid`` resolution: explicit override wins; otherwise pull

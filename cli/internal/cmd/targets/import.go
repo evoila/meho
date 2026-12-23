@@ -94,6 +94,7 @@ type importDoc struct {
 var knownTopLevel = map[string]struct{}{
 	"aliases":                 {},
 	"auth_model":              {},
+	"background_secret_ref":   {},
 	"extras":                  {},
 	"flight_recorder_capture": {},
 	"fqdn":                    {},
@@ -227,8 +228,8 @@ func newImportCmd() *cobra.Command {
 			"TargetCreate / TargetUpdate models are mapped 1:1: name, aliases, " +
 			"product, host, port, fqdn, secret_ref, auth_model, vpn_required, " +
 			"notes, version, preferred_impl_id, verify_tls, tls_ca_pin, " +
-			"tls_server_name, flight_recorder_capture, secret_field_map. Any " +
-			"other field is stored in the `extras` JSONB column, with a warning " +
+			"tls_server_name, flight_recorder_capture, secret_field_map, " +
+			"background_secret_ref. Any other field is stored in the `extras` JSONB column, with a warning " +
 			"for each one (put it under an explicit `extras:` block to silence " +
 			"the warning). `version` must be a quoted string or null. `fingerprint` is " +
 			"server-managed and skipped with a warning if present in the YAML " +

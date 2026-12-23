@@ -186,6 +186,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
     "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
+    "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",
     "tests/test_search_hit_call_hints.py": (
         "the backend source for retired search hints, guidance, and group listing switches"
     ),
@@ -198,6 +199,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_integration_container_start_guard.py": "the integration test files",
     "tests/test_runner_checks_count.py": "the backend source for removed RUNNER_CHECKS_ENABLED",
     "tests/test_runner_entrypoint.py": "the backend source for removed runner and upload env vars",
+    "tests/test_runner_spool_old_files.py": "a temp runner spool folder",
     "tests/test_sensor_runner.py": "the backend source for removed work-loop env vars",
     "tests/test_time_limits.py": "the test files",
     "tests/test_ui_approvals_reason_in_body.py": "the UI templates",

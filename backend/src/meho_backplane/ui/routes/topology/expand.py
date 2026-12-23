@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.no_store import set_no_store
+from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.topology.expand import (
     DEFAULT_EXPAND_NODES,
     MAX_EXPAND_NODES,
@@ -30,6 +31,7 @@ from meho_backplane.topology.expand import (
     read_expansion,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.roles import lift_ui_operator
 
 __all__ = ["build_expand_router"]
 
@@ -55,14 +57,16 @@ def build_expand_router() -> APIRouter:
         if (group is None) == (parent is None):
             raise HTTPException(status_code=422, detail="name_either_group_or_parent")
         try:
+            # The full login: a service login may have a read scope.
+            operator = await lift_ui_operator(session_ctx)
             expansion = await read_expansion(
-                session_ctx.tenant_id, group=group, parent_id=parent, limit=limit, cursor=cursor
+                operator, group=group, parent_id=parent, limit=limit, cursor=cursor
             )
         except InvalidExpandCursorError as exc:
             raise HTTPException(status_code=400, detail="topology_cursor_invalid") from exc
         except PlaceNotFoundError as exc:
             raise HTTPException(status_code=404, detail="topology_place_not_found") from exc
-        except (SQLAlchemyError, OSError) as exc:
+        except (NoTargetViewError, SQLAlchemyError, OSError) as exc:
             _log.warning(
                 "ui_topology_expand_unavailable",
                 tenant_id=str(session_ctx.tenant_id),

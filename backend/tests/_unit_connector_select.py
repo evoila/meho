@@ -123,6 +123,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     # ``sudo`` command lines in every connector folder.
     "tests/cross/test_connectors_sudo_argv_gate.py",
     # Imports of a leaving VMware folder, read from every module in the package.
+    "tests/cross/test_settings_have_readers.py",
     "tests/cross/test_split_ready_imports.py",
     # Error types that show their own message, read from every module in the package.
     "tests/cross/test_operations_own_message_of_secret_op.py",
@@ -138,6 +139,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_gateway_mint_callers_name_the_approval.py",
     # Every guide and codebase docs page.
     "tests/cross/test_people_behind_docs.py",
+    # The page "What you give at install" against backend/src and the Helm chart.
+    "tests/cross/test_install_docs_page.py",
     # Clean-ups that skip the block check, read from every module in the package.
     "tests/cross/test_principal_block_cleanup_guard.py",
     # Sets of credential class names, read from every module in the package.
@@ -202,6 +205,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_test_only_hooks_leave_product.py",
     # Every remediation hint putting a stored value into a meho command uses _cli_hint.
     "tests/cross/test_cli_hint_quoting_guard.py",
+    # Only the target write path and the topology scheduler name background_secret_ref.
+    "tests/cross/test_target_background_login.py",
     # Every declared free-text field of an operation is wrapped on every agent read path.
     "tests/cross/test_untrusted_text_conformance.py",
 )

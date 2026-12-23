@@ -89,7 +89,18 @@ from enum import StrEnum
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import structlog
-from sqlalchemy import CursorResult, and_, exists, func, or_, select, text, update
+from sqlalchemy import (
+    BigInteger,
+    CursorResult,
+    and_,
+    exists,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -338,6 +349,7 @@ __all__ = [
     "NoPersonWaitsError",
     "NonHumanApprovalError",
     "ParamsMismatchError",
+    "PendingSet",
     "PreviewBindingMissingError",
     "ResultAccessForbiddenError",
     "RightsChangeApprovalError",
@@ -345,6 +357,7 @@ __all__ = [
     "SelfApprovalForbiddenError",
     "UnauthorizedApprovalError",
     "WithdrawForbiddenError",
+    "approval_deadline_passed",
     "approval_expired_reason",
     "approval_relation",
     "approval_release_changed",
@@ -362,7 +375,7 @@ __all__ = [
     "claim_resume",
     "composite_resume_binding",
     "consume_remote_write_approval",
-    "count_pending",
+    "count_pending_since",
     "create_pending_request",
     "end_approved_requests_of_blocked_login",
     "expire_older_release_requests",
@@ -378,6 +391,7 @@ __all__ = [
     "parse_delegation",
     "pending_chain_positions",
     "read_approval_result",
+    "read_pending_set",
     "reader_refusal_rule",
     "record_approval_step_event",
     "refusal_if_claim_lost_to_a_block",
@@ -5412,6 +5426,20 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
+def _deadline_passed_values(
+    expires_at: datetime | None,
+    created_at: datetime,
+    cutoff: datetime,
+    default_ttl: timedelta | None,
+) -> bool:
+    cutoff = _as_utc(cutoff)
+    if expires_at is not None:
+        return _as_utc(expires_at) <= cutoff
+    if default_ttl is None:
+        return False
+    return _as_utc(created_at) <= cutoff - default_ttl
+
+
 def _deadline_has_passed(
     request: ApprovalRequest,
     cutoff: datetime,
@@ -5429,12 +5457,22 @@ def _deadline_has_passed(
     lock-step with :func:`_deadline_passed_clause` means an overdue request
     the approve path refuses is exactly one the sweep would expire.
     """
-    cutoff = _as_utc(cutoff)
-    if request.expires_at is not None:
-        return _as_utc(request.expires_at) <= cutoff
-    if default_ttl is None:
-        return False
-    return _as_utc(request.created_at) <= cutoff - default_ttl
+    return _deadline_passed_values(request.expires_at, request.created_at, cutoff, default_ttl)
+
+
+def approval_deadline_passed(
+    *,
+    expires_at: datetime | None,
+    created_at: datetime,
+    now: datetime | None = None,
+) -> bool:
+    """True when a pending request has passed its expiry deadline."""
+    return _deadline_passed_values(
+        expires_at,
+        created_at,
+        now if now is not None else _now(),
+        _resolve_default_ttl(),
+    )
 
 
 async def expire_stale_requests(
@@ -6358,21 +6396,84 @@ async def list_pending(
     return list(result.scalars().all())
 
 
-async def count_pending(session: AsyncSession, *, tenant_id: uuid.UUID) -> int:
-    """How many requests of *tenant_id* wait for a decision.
+@dataclass(frozen=True)
+class PendingSet:
+    """Which requests of a tenant wait for a decision.
+
+    ``count`` is how many; ``mark`` changes whenever the set changes, also
+    when one request arrives and another is decided and the count stays.
+    """
+
+    count: int
+    mark: str
+
+
+async def read_pending_set(session: AsyncSession, *, tenant_id: uuid.UUID) -> PendingSet:
+    """The count and the mark of the requests of *tenant_id* that wait.
 
     Every pending row of the tenant, the rows :func:`list_pending` reads
     with ``status="pending"``, without a page limit. Cross-tenant rows are
-    not counted.
+    not read. The mark is a hash of the request ids, so it names no request.
+
+    On PostgreSQL, the count and a 128-bit order-independent XOR digest of
+    the pending ids are computed in one SQL row so bell polling never pulls
+    every pending UUID into Python. Other dialects (such as SQLite in unit
+    tests) fall back to hashing the sorted ids in Python.
     """
+    conn = await session.connection()
+    if conn.dialect.name == "postgresql":
+        pg_stmt = (
+            select(
+                func.count(),
+                literal_column(
+                    "coalesce(bit_xor(('x' || substr(md5(approval_request.id::text), 1, 16))"
+                    "::bit(64)::bigint), 0)",
+                    type_=BigInteger,
+                ),
+                literal_column(
+                    "coalesce(bit_xor(('x' || substr(md5(approval_request.id::text), 17, 16))"
+                    "::bit(64)::bigint), 0)",
+                    type_=BigInteger,
+                ),
+            )
+            .select_from(ApprovalRequest)
+            .where(
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+            )
+        )
+        count_raw, hi_raw, lo_raw = (await session.execute(pg_stmt)).one()
+        count = int(count_raw)
+        if count == 0:
+            return PendingSet(count=0, mark=hashlib.sha256(b"").hexdigest()[:32])
+        hi = int(hi_raw)
+        lo = int(lo_raw)
+        mark = hashlib.sha256(f"{count}:{hi}:{lo}".encode("ascii")).hexdigest()[:32]
+        return PendingSet(count=count, mark=mark)
+
+    stmt = select(ApprovalRequest.id).where(
+        ApprovalRequest.tenant_id == tenant_id,
+        ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+    )
+    ids = sorted(row.bytes for row in (await session.execute(stmt)).scalars())
+    return PendingSet(count=len(ids), mark=hashlib.sha256(b"".join(ids)).hexdigest()[:32])
+
+
+async def count_pending_since(
+    session: AsyncSession, *, tenant_id: uuid.UUID, since: datetime, work_ref: str | None = None
+) -> int:
+    """How many waiting requests of *tenant_id* were made at or after *since*."""
     stmt = (
         select(func.count())
         .select_from(ApprovalRequest)
         .where(
             ApprovalRequest.tenant_id == tenant_id,
             ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+            ApprovalRequest.created_at >= since.astimezone(UTC),
         )
     )
+    if work_ref is not None:
+        stmt = stmt.where(ApprovalRequest.work_ref.in_(work_ref_filter_values(work_ref)))
     return int((await session.execute(stmt)).scalar_one())
 
 
@@ -6569,7 +6670,10 @@ async def record_approval_step_event(
     It also starts the push messages to the browsers of the people who may
     approve the request (:func:`~meho_backplane.web_push.send.notify_approval_step`).
     Every caller runs this after its commit, so a message never goes out
-    for a request whose audit row did not commit.
+    for a request whose audit row did not commit. Next to it, and
+    independent of it, starts the notice to the tenant's chat channels for
+    a new request
+    (:func:`~meho_backplane.chatops_notify.dispatcher.notify_approval_waits`).
 
     An ``approved`` event also carries ``reviewed_by`` (who approved),
     ``self_approved`` and, when :func:`approve_request` set it,
@@ -6582,6 +6686,7 @@ async def record_approval_step_event(
     other pending requests also carries ``chain_step`` / ``chain_total``
     (#3596): "this is step k of N waiting under this change ticket".
     """
+    from meho_backplane.chatops_notify.dispatcher import notify_approval_waits
     from meho_backplane.operations.addon_step_events import AddonStepEventService
     from meho_backplane.web_push.send import notify_approval_step
 
@@ -6589,6 +6694,10 @@ async def record_approval_step_event(
     # only starts a background task, so it never slows the caller, and
     # never raises.
     notify_approval_step(tenant_id=tenant_id, request=request, decision=decision)
+    # The same for the chat channels (chatops_notify/dispatcher.py).
+    notify_approval_waits(
+        tenant_id=tenant_id, request=request, decision=decision, audit_id=audit_id
+    )
     payload: dict[str, object] = {
         "approval_request_id": str(request.id),
         "decision": decision,

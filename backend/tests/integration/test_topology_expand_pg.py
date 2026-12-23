@@ -25,9 +25,11 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import event, text, update
 
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_engine, get_sessionmaker
 from meho_backplane.db.models import GraphNode
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.topology import expand
 from meho_backplane.topology.expand import TopologyExpansion, read_expansion
 from meho_backplane.topology.grouping import load_topology_grouping, load_tree_part
@@ -80,10 +82,28 @@ def _scans(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
         yield from _scans(child)
 
 
+@pytest.fixture(autouse=True)
+def _console_view() -> Iterator[None]:
+    """A signed-in console page sees the whole tenant."""
+    with bound_target_view(WHOLE_TENANT):
+        yield
+
+
+def _operator(tenant_id: uuid.UUID) -> Operator:
+    return Operator(
+        sub="made-up-login",
+        raw_jwt="header.payload.signature",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.USER,
+    )
+
+
 async def _walk(**opened: Any) -> list[TopologyExpansion]:
-    pages = [await read_expansion(_TENANT_A, limit=250, **opened)]
+    op = _operator(_TENANT_A)
+    pages = [await read_expansion(op, limit=250, **opened)]
     while cursor := pages[-1].next_cursor:
-        pages.append(await read_expansion(_TENANT_A, limit=250, cursor=cursor, **opened))
+        pages.append(await read_expansion(op, limit=250, cursor=cursor, **opened))
     return pages
 
 
@@ -123,8 +143,9 @@ async def test_pages_of_a_10k_estate(
     # Opening one node reads its edges by index, never the whole edge table.
     host = next(n["id"] for n in estate.nodes if n["name"] == "host-01-0")
     cluster = grouping.nodes[host].parent_id
+    op = _operator(_TENANT_A)
     statements.clear()
-    whole = await read_expansion(_TENANT_A, parent_id=cluster, limit=250)
+    whole = await read_expansion(op, parent_id=cluster, limit=250)
     assert (whole.complete, whole.total_count) == (True, 23)
     ran = list(statements)
     assert len(ran) == 4
@@ -147,8 +168,8 @@ async def test_pages_of_a_10k_estate(
         return tree
 
     monkeypatch.setattr(expand, "load_tree_part", _tree_then_refresh)
-    during = await read_expansion(_TENANT_A, parent_id=cluster, limit=250)
+    during = await read_expansion(op, parent_id=cluster, limit=250)
     monkeypatch.undo()
     assert during == whole
-    after = await read_expansion(_TENANT_A, parent_id=cluster, limit=250)
+    after = await read_expansion(op, parent_id=cluster, limit=250)
     assert host not in {node.id for node in after.nodes}

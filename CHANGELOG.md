@@ -210,6 +210,11 @@ database migrations, `0215` to `0219`. Connector kit 1.23.
   inputs** (#8424).
 - **An approved Harbor robot shows its name, permissions and end date,** never
   its secret. Slow reads can have their own time limit (#8462).
+- **One list with every image for an install with no internet:** each release
+  gets the file `meho-images-<tag>.txt`. Every line has a digest, MEHO's own
+  image and the OpenBao image for OpenShift too (#8552).
+- **Release notes link the Linux server download** by themselves, in a new
+  "Download" section (#8196).
 
 ### Changed
 - **A large answer says more at once:** it carries counts per value and, when
@@ -369,15 +374,21 @@ database migrations, `0215` to `0219`. Connector kit 1.23.
   nodes (#8427, #8444, #8443, #8518).
 - The unit and integration tests are split again by their real run time
   (#8526, #8539, #8550).
+- The nightly run is green again: a redaction speed test has a limit that fits
+  the nightly runner, and the coverage run has 15 parts (#8563).
 - Test-only code left the shipped product (#8448).
 - Code moved into smaller modules with no change in behaviour (#8357, #8488,
   #8489).
+- The built-in connectors share one row type and one way to register their
+  operations. The operations stay the same (#8556).
 - croniter 7.0.0 (#7924).
 
 ### Documentation
 - New guides: "Add your first system in the web console", what an installer
   gives and what each add-on needs, and OpenShift by hand with every network
   rule on (#8544, #8546, #8495).
+- The README and the docs site link the public downloads of the VMware
+  appliance and the Linux server (#8196).
 - The default Kubernetes install no longer reads the OpenBao unseal key
   (#8545).
 - How to remove MEHO from a cluster you keep, and corrected laptop, VKS and

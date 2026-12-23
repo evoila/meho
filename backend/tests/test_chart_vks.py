@@ -37,18 +37,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize("release", ["meho", "meho-two"])
-def test_values_vks_renders_the_built_in_core_behind_traefik(release: str) -> None:
-    """The file works for any release name, also a second MEHO in one cluster (#7613).
-
-    Another release sets the web console's Secret in its own values file, as
-    form-3-vks.md says: values-vks.yaml names `meho-core-ui-auth`, because
-    chart 0.45.0 refuses an empty name.
-    """
-    own_values = (
-        [] if release == "meho" else ["--set", f"uiConsole.secretName={release}-core-ui-auth"]
-    )
-    result = subprocess.run(
+def _render(release: str, *own_values: str) -> subprocess.CompletedProcess[str]:
+    """Render the chart with `values-vks.yaml` and the values every install sets."""
+    return subprocess.run(
         [
             "helm",
             "template",
@@ -70,6 +61,20 @@ def test_values_vks_renders_the_built_in_core_behind_traefik(release: str) -> No
         text=True,
         check=False,
     )
+
+
+@pytest.mark.parametrize("release", ["meho", "meho-two"])
+def test_values_vks_renders_the_built_in_core_behind_traefik(release: str) -> None:
+    """The file works for any release name, also a second MEHO in one cluster (#7613).
+
+    Another release sets the web console's Secret in its own values file, as
+    form-3-vks.md says: values-vks.yaml names `meho-core-ui-auth`, because
+    chart 0.45.0 refuses an empty name.
+    """
+    own_values = (
+        [] if release == "meho" else ["--set", f"uiConsole.secretName={release}-core-ui-auth"]
+    )
+    result = _render(release, *own_values)
     assert result.returncode == 0, result.stderr
     docs = {
         f"{doc['kind']}/{doc['metadata']['name']}": doc
@@ -97,6 +102,27 @@ def test_values_vks_renders_the_built_in_core_behind_traefik(release: str) -> No
     }
     for name in ("UI_KEYCLOAK_CLIENT_SECRET", "UI_SESSION_ENCRYPTION_KEY"):
         assert env[name]["valueFrom"]["secretKeyRef"]["name"] == f"{release}-core-ui-auth"
+
+
+@pytest.mark.parametrize(
+    "own_values",
+    [(), ("--set", "uiConsole.secretName=meho-three-core-ui-auth")],
+    ids=["not-set", "secret-of-another-release"],
+)
+def test_another_release_without_its_own_console_secret_is_refused_as_the_page_says(
+    own_values: tuple[str, ...],
+) -> None:
+    """A second release never takes the web console's Secret of another one.
+
+    form-3-vks.md quotes the error, so a reader can find it.
+    """
+    result = _render("meho-two", *own_values)
+
+    assert result.returncode != 0
+    error = 'uiConsole.secretName must be empty or "meho-two-core-ui-auth"'
+    assert error in result.stderr
+    assert "kind: Deployment" not in result.stdout
+    assert f'*"{error}"*' in " ".join(_VKS_PAGE.read_text(encoding="utf-8").split())
 
 
 def _own_values_from_page(*, with_registry: bool) -> str:

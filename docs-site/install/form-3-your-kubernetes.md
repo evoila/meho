@@ -831,19 +831,54 @@ for about 20 seconds. It goes away when vSphere has made the disks.
 
 ## Remove the install fully
 
-This part says only what the install test ran: a k3s cluster that was
-made only for MEHO, with the default storage of k3s.
+These steps remove MEHO and leave the cluster and every other program in
+it alone. What was run:
+
+- **On a k3s cluster with MEHO running**, with the default storage of
+  k3s: the removal commands, without the line for the Jobs.
+- **On a Kubernetes 1.34 control plane with the objects of the MEHO chart
+  and simulated Pods:** every command of this part except the k3s script.
+  It covered a storage class that keeps disks (reclaim policy `Retain`),
+  another program in the same namespace, a new install after the removal,
+  and a setup Job that failed. MEHO itself did not run there, and no real
+  storage system was used.
 
 `helm uninstall` leaves three kinds of objects behind: the two disks,
 the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
-old data, and old passwords do not match a new database.
+old data, and old passwords do not match a new database. A new install
+over disks that you kept on purpose was not tested.
 
-The third command below deletes every Secret of the setup Job in the
-namespace. So run it only in a namespace that holds this one release.
+### Write down the disks
+
+Do this first. Later, the names are the only sure way to find the disks of
+this install. You need the rights of a cluster admin.
+
+```bash
+kubectl -n meho get pvc -l app.kubernetes.io/instance=meho \
+  -o jsonpath='{range .items[*]}{.spec.volumeName}{"\n"}{end}' > meho-disks.txt
+kubectl get pv $(cat meho-disks.txt) \
+  -o custom-columns='DISK:.metadata.name,POLICY:.spec.persistentVolumeReclaimPolicy,CLAIM:.spec.claimRef.name'
+kubectl get pv $(cat meho-disks.txt) -o yaml > meho-disks.yaml
+```
+
+You should see two disks, with the claims `data-meho-postgres-0` and
+`data-meho-vault-0`. If `meho-disks.txt` is empty, stop: the namespace or
+the release name is wrong, and the second command then lists every disk
+of the cluster. Keep both files. `meho-disks.yaml` says where the storage
+system keeps each disk.
+
+`POLICY` says what happens to a disk when its claim is deleted: with
+`Delete` the cluster deletes it, with `Retain` it stays.
+
+### Delete MEHO
+
+The fourth command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds no second MEHO.
 
 ```bash
 helm uninstall meho -n meho --wait
+kubectl -n meho delete job -l app.kubernetes.io/instance=meho
 kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
 kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
@@ -851,8 +886,69 @@ kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernet
 
 You should see `release "meho" uninstalled`, then the two disks, the
 Secrets and four other objects deleted. Each command lists what it
-deletes. In the install test, both disks had the reclaim policy
-`Delete`, the policy of the default storage of k3s.
+deletes.
+
+The second command is for a setup Job that failed. Such a Job stays
+after `helm uninstall`. The Job `meho-core-bootstrap` also stays however
+long you wait. When no Job is left, the command says
+`No resources found`. To see a failed Job before you start, run
+`kubectl -n meho get jobs`: its status is `Failed`. Its log says why. See
+[The bootstrap Job needs `manage-realm`](upgrades.md#the-bootstrap-job-needs-manage-realm)
+for the command that prints the log.
+
+Check by name that nothing of MEHO is left:
+
+```bash
+kubectl -n meho get all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ingress -o name | grep meho
+```
+
+It prints only what you made yourself, for example your own TLS Secret
+when its name has `meho` in it. It prints nothing when there is no such
+object. A Pod can still show for some seconds: run the command again.
+
+### Check the disks
+
+```bash
+kubectl get pv $(cat meho-disks.txt) --ignore-not-found
+```
+
+- **It prints nothing:** the disks are deleted. This is the normal end
+  with the policy `Delete`. It can take some seconds.
+- **It shows the disks as `Released`, with the policy `Retain`:** the
+  disks and MEHO's data on them are still there. When you no longer need
+  the data, delete the cluster's records:
+
+    ```bash
+    kubectl delete pv $(cat meho-disks.txt)
+    ```
+
+    **This does not delete the data.** Delete the disks in your storage
+    system too. `meho-disks.yaml` names them.
+
+Go by the names in `meho-disks.txt`, not by the claim. A new install
+gets new disks, and then an old disk and a disk in use show the same
+claim, for example `meho/data-meho-postgres-0`. So before you write down
+the disks of the new install, give the old files another name.
+
+### The namespace
+
+Delete the namespace only when no other program is in it. This lists all
+that is in it now:
+
+```bash
+kubectl api-resources --verbs=list --namespaced -o name \
+  | xargs -n 1 kubectl -n meho get --ignore-not-found -o name | sort -u | grep -v '^event'
+```
+
+The account `default` and the ConfigMap `kube-root-ca.crt` are in every
+namespace. If you see an error, or anything else that you do not know,
+keep the namespace. If all the rest is yours and you no longer need it:
+
+```bash
+kubectl delete namespace meho
+```
+
+### k3s that you made only for MEHO
 
 To remove k3s too, run its uninstall script:
 
@@ -862,10 +958,7 @@ sudo /usr/local/bin/k3s-uninstall.sh
 
 The script removes all k3s data, also the data of `local-path`.
 
-This part does not cover these cases: a cluster that you keep and share
-with other workloads, a storage class that keeps disks (reclaim policy
-`Retain`), a reinstall over old disks, and a setup Job that failed. In
-those cases, ask your cluster admin before you delete anything.
+### On VKS
 
 On VKS, follow
 [Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

@@ -2239,7 +2239,7 @@ class KubernetesConnector(Connector):
         so the default
         :func:`~meho_backplane.connectors.kubernetes.kubeconfig.load_kubernetes_credential`
         reads the per-target secret under the operator's identity
-        (``vault_client_for_operator(operator)``) and discriminates a
+        (``load_vault_secret_data``) and discriminates a
         static kubeconfig from a vSphere Supervisor (WCP) SSO pair. An
         injected test loader receives the same ``(target, operator)``
         pair so the wiring is exercised by both the default and the

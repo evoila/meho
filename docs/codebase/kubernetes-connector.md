@@ -49,7 +49,8 @@ follows (Vault, bind9 and pfSense use the same pattern).
   refresh hook, not by eviction.
 
 * `KubernetesOp` (`backend/src/meho_backplane/connectors/kubernetes/ops.py`)
-  -- frozen dataclass describing one op's metadata. Each field mirrors
+  -- the shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a
+  local name. Each field mirrors
   the kwargs `register_typed_operation()` accepts (`op_id`, `summary`,
   `description`, `parameter_schema`, `response_schema`, `group_key`,
   `tags`, `safety_level`, `requires_approval`, `llm_instructions`),

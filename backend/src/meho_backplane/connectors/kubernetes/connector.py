@@ -82,6 +82,7 @@ from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
 )
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.kubernetes._apply_hint import with_switched_apply_hint
 from meho_backplane.connectors.kubernetes._dial_check import check_api_client_dials
@@ -2077,79 +2078,19 @@ class KubernetesConnector(Connector):
         (a missing migration or a partial DB state is a deploy bug,
         not a runtime degradation).
         """
-        # Imported lazily so a test that imports the connector module
-        # without the operations package available (e.g. an isolated
-        # unit test of ``product_from_git_version``) still works -- the
-        # operations package transitively imports the embedding service,
-        # which pulls in ONNX runtime and a 100 MB+ model on first
-        # touch.
-        from meho_backplane.operations.typed_register import register_typed_operation
-
-        # Bind handler attrs once into a list of (op, bound-method)
-        # tuples so the error message names the op_id when a typo in
-        # KUBERNETES_OPS' handler_attr would otherwise surface as a
-        # confusing ``AttributeError`` deep inside the helper.
-        bindings: list[tuple[Any, Any]] = []
-        for op in KUBERNETES_OPS:
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"KubernetesConnector op {op.op_id!r} declares "
-                    f"handler_attr={op.handler_attr!r} but the class has no such attribute"
-                )
-            bindings.append((op, handler))
-
         resources_on = node_list_resources_on()
-        for op, handler in bindings:
-            if resources_on and op.op_id == NODE_LIST_OP_ID:
-                op = with_node_resources(op)
-            op = with_switched_apply_hint(op)
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = _WHEN_TO_USE_BY_GROUP.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"KubernetesConnector op {op.op_id!r} declares "
-                        f"group_key={op.group_key!r} but no curated "
-                        f"when_to_use exists for that key. Add an entry "
-                        f"to _WHEN_TO_USE_BY_GROUP in "
-                        f"meho_backplane.connectors.kubernetes.connector "
-                        f"so list_operation_groups surfaces a real "
-                        f"selection signal instead of the auto-derive "
-                        f"template."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                caller_address=op.caller_address,
-                hard_to_undo=op.hard_to_undo,
-                changes_rights=op.changes_rights,
-                llm_instructions=op.llm_instructions,
+        ops = [
+            with_switched_apply_hint(
+                with_node_resources(op) if resources_on and op.op_id == NODE_LIST_OP_ID else op
             )
+            for op in KUBERNETES_OPS
+        ]
+        registered = await register_typed_op_specs(
+            cls, ops, when_to_use_by_group=_WHEN_TO_USE_BY_GROUP
+        )
         _log.info(
             "kubernetes_operations_registered",
-            count=len(bindings),
+            count=registered,
             product=cls.product,
             version=cls.version,
             impl_id=cls.impl_id,

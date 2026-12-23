@@ -29,6 +29,9 @@
 #      the sheet, the SBOM and the full scan report to the release. When
 #      the release already has a sheet, the new sheet keeps its test-install
 #      results (the port scan and the two CIS results).
+# It also attaches the image list for an install with no internet,
+# `meho-images-<tag>.txt`: the `images.txt` of the signed chart plus the
+# MEHO image, each by digest (scripts/release/image_list.py).
 # The collected data stays as the workflow artifact `security-sheet-data`
 # for 90 days, with the previous sheet when there was one. With it, the
 # release manager can add the results of a test install later
@@ -210,6 +213,22 @@ jobs:
           lock_images "${work}/refs.txt" "${DATA}/images.txt"
           cat "${DATA}/images.txt"
 
+      - name: Write the image list for an install with no internet
+        # The chart archive is the one the step before checked against the
+        # digest cosign checked, and so is the digest of the MEHO image.
+        env:
+          IMAGE_DIGEST: ${{ steps.digests.outputs.image }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/assets"
+          chart=$(find "${RUNNER_TEMP}/images/chart" -maxdepth 1 -name '*.tgz' -print -quit)
+          tar -xzOf "${chart}" meho-chart/images.txt > "${RUNNER_TEMP}/chart-images.txt"
+          python3 tool/scripts/release/image_list.py \
+            --chart-images "${RUNNER_TEMP}/chart-images.txt" \
+            --tag "${TAG}" --digest "${IMAGE_DIGEST}" \
+            --out "${RUNNER_TEMP}/assets/meho-images-${TAG}.txt"
+          cat "${RUNNER_TEMP}/assets/meho-images-${TAG}.txt"
+
       - name: Install Trivy
         # The setup action and the Trivy version that trivy-action v0.36.0
         # uses, the action of the image job.
@@ -298,7 +317,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Attach the sheet, the SBOM and the scan report to the release
+      - name: Attach the sheet, the SBOM, the scan report and the image list to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -306,4 +325,5 @@ jobs:
           gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" --clobber \
             "${RUNNER_TEMP}/assets/meho-security-sheet-${TAG}.md" \
             "${RUNNER_TEMP}/assets/meho-vulnerability-scan-${TAG}.json" \
-            "${RUNNER_TEMP}/assets/meho-sbom-${TAG}.spdx.json"
+            "${RUNNER_TEMP}/assets/meho-sbom-${TAG}.spdx.json" \
+            "${RUNNER_TEMP}/assets/meho-images-${TAG}.txt"

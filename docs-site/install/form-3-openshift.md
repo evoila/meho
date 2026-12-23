@@ -853,8 +853,11 @@ login. Its user name and temporary password are in the Secret
 Keep the new password in your key store, then delete the file:
 
 ```bash
-rm -P $W/first-login.txt 2>/dev/null || shred -u $W/first-login.txt
+shred -u $W/first-login.txt 2>/dev/null || rm $W/first-login.txt
 ```
+
+macOS has no `shred`. There, the line deletes the file and does not
+overwrite it.
 
 ## Step 7: The OpenBao unseal key
 

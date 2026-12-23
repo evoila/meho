@@ -16,7 +16,9 @@ server. IdM is Red Hat's build of FreeIPA. One target is one IPA server.
 - FreeIPA has no OpenAPI description. Its API is JSON-RPC, so the connector
   has typed (hand-written) operations only. Nothing is ingested.
 - Forty-three operations. Seventeen read (`safe`, no approval). Twenty-six
-  change something, and each change waits until a second person approves:
+  change something, and each change waits until a person approves it (who
+  that may be: [approvals](../../docs-site/guides/approvals-and-break-glass.md#who-may-approve);
+  it may be the person who asked):
   - seven change host groups, their members, automember rules and hosts;
   - eleven change sudo commands, sudo rules, access rules (HBAC) and
     password policies;
@@ -180,8 +182,9 @@ only a group name, so its errors (such as `NotFound`) stay visible.
 
 Bodies are in `writes.py`, metadata in `ops_host_writes.py`. All six are in
 the `hosts` group and carry the tag `write`. Every write has
-`requires_approval: true`: the dispatcher runs the body only after a second
-person approved. A change and a delete are `dangerous`.
+`requires_approval: true`: the dispatcher runs the body only after a person
+approved. A change and a delete are `dangerous`, so an Operator, an Admin or
+a Platform Admin may approve, also their own request.
 `_op_common.write_op` builds the metadata of every write.
 
 | Operation | Command | Risk level | Parameters | Returns |
@@ -272,6 +275,12 @@ in `op_classes.py`.
   host with `freeipa.host.delete`, then try again). The password is never
   returned as a fallback. A log line `freeipa_join_password_not_stored`
   names the target, the host and the error class.
+- **When the login was blocked between the two steps**, or the block list
+  could not be read, the answer is not the one above. The dispatcher stops
+  the whole call with `principal_blocked` or
+  `principal_block_check_unavailable` and `execution_outcome: uncertain`.
+  The host exists, and nobody knows its password: delete the host and
+  create it again, with a login that is not blocked.
 - **No trace holds it.** The flight recorder records FreeIPA's answer before
   the body sees it. The op class `credential_mint` makes the recorder leave
   out both bodies of this call. On top of that, the connector's

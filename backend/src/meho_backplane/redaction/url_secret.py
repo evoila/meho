@@ -11,7 +11,8 @@ values of some query parameters:
 * Azure SAS: ``sig``
 * Google Cloud Storage: ``X-Goog-Signature``, ``X-Goog-Credential``
 * CloudFront and others: ``Signature``, and any ``token`` / ``secret`` /
-  ``password`` / ``credential`` / ``api_key`` parameter
+  ``password`` / ``credential`` / ``api_key`` / ``ticket`` / ``vncticket``
+  parameter
 
 The finder reports only these parts, so the host, the path and the
 other parameters (such as the expiry time) stay readable. A secret in
@@ -70,6 +71,8 @@ _SECRET_LAST_WORDS: Final[frozenset[str]] = frozenset(
         "passwd",
         "pwd",
         "apikey",
+        "ticket",
+        "vncticket",
     }
 )
 

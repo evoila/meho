@@ -552,11 +552,13 @@ so daily reads never wait for a person without a security gain:
    the caller keeps application names, charts, repos, paths, sync/health
    status and diff structure while free-form Helm/plugin/Kustomize/Jsonnet
    values are replaced by `<left out by MEHO: can hold a secret>`.
-2. **Decide per call** (for multi-path read operations where only specific
-   vendor paths return credentials): `proxmox.api.get` uses
-   `declare_credential_check` (`connectors/proxmox/op_classes.py`) so only
-   secret-returning paths wait for a person while plain node and VM reads
-   stay `safe`.
+2. **Split secret paths and decide per call** (for multi-path read operations):
+   `proxmox.api.get` refuses secret and guest-reading paths (directing callers
+   to `proxmox.api.get_secret`, which declares `credential="read"` and waits
+   for a person on every call) and keeps `declare_credential_check`
+   (`connectors/proxmox/op_classes.py::path_waits_for_a_person`) so paths where
+   the node fetches a caller-chosen address still wait for a person while plain
+   node and VM reads stay `safe`.
 3. **Declare the `credential` fact** (for operations that can write or mint
    arbitrary credentials and already wait for a person on every call):
    `argocd.app.set` and `k8s.exec` declare `credential="write"`. Plain

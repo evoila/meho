@@ -33,10 +33,7 @@ from sqlalchemy import inspect
 
 from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
-from meho_backplane.operations._search import (
-    BM25_CUSTOM_DOCUMENT_SQL,
-    BM25_ORIGINAL_DOCUMENT_SQL,
-)
+from meho_backplane.operations._search import BM25_CUSTOM_DOCUMENT_SQL
 from meho_backplane.settings import get_settings
 
 _REVISION = "0148"
@@ -64,11 +61,14 @@ def test_index_expression_is_the_on_state_search_expression() -> None:
     assert migration.INDEX == "endpoint_descriptor_bm25_custom_idx"
 
 
-def test_off_state_expression_is_the_one_of_migration_0005() -> None:
+def test_migration_0005_keeps_original_index_expression() -> None:
     source = (_VERSIONS / "0005_create_endpoint_descriptor.py").read_text()
     # Migration 0005 writes its expression across adjacent string literals.
     joined = _squash(source.replace('"\n            "', ""))
-    assert _squash(BM25_ORIGINAL_DOCUMENT_SQL) in joined
+    assert (
+        "to_tsvector('english', coalesce(summary, '') || ' ' || coalesce(description, ''))"
+        in joined
+    )
 
 
 @pytest.fixture

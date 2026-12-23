@@ -53,7 +53,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
@@ -106,6 +106,11 @@ _REFRESH_OP_CLASS = "read"
 #: a non-HTTP write records ``method`` as a verb token and ``path`` as
 #: the canonical op_id (see :mod:`meho_backplane.operations._audit`).
 _AUDIT_METHOD = "REFRESH"
+
+#: The login of the target a refresh used: ``caller`` is the main login under
+#: the identity of whoever runs the refresh, ``background`` the target's
+#: ``background_secret_ref`` (:mod:`meho_backplane.targets.background_login`).
+type RefreshLogin = Literal["caller", "background"]
 
 
 class RefreshResult(BaseModel):
@@ -1017,6 +1022,7 @@ async def _write_audit(
     operator: Operator,
     target_id: uuid.UUID,
     result: RefreshResult,
+    login: RefreshLogin,
 ) -> None:
     """Write the audit row in the reconcile transaction.
 
@@ -1025,6 +1031,8 @@ async def _write_audit(
     holds: if the audit insert fails the whole refresh rolls back. No
     Broadcast event is published (#3758). The row carries the session of
     the call: the MCP session, the agent run, or the CLI login session.
+    ``login`` says which login of the target the refresh used. The path is
+    left out: agents may read audit rows, and they do not see store paths.
     """
     counts = {
         "added_nodes": result.added_nodes,
@@ -1053,6 +1061,11 @@ async def _write_audit(
                 "op_id": _REFRESH_OP_ID,
                 "op_class": _REFRESH_OP_CLASS,
                 "target_id": str(target_id),
+                "login": login,
+                # ``False``: the refresh asked the target nothing (no discovery
+                # for the product, or the switch holds it). The estate status
+                # must not count it as a successful discovery.
+                "target_read": result.no_populator_for_product is None,
                 **counts,
                 **tenant_role_source_payload(operator),
             },
@@ -1071,6 +1084,7 @@ async def _apply_reconcile(
     started: float,
     no_populator_for_product: str | None,
     populated_products: tuple[str, ...] | None,
+    login: RefreshLogin,
 ) -> RefreshResult:
     """Run the node + edge diff + history writes + audit write in one txn.
 
@@ -1212,6 +1226,7 @@ async def _apply_reconcile(
             operator=operator,
             target_id=target_id,
             result=result,
+            login=login,
         )
     return result
 
@@ -1256,6 +1271,7 @@ async def _record_held_refresh(
     target_id: uuid.UUID,
     discovered_by: str,
     started: float,
+    login: RefreshLogin,
 ) -> RefreshResult:
     """Write only the audit row of a refresh the switch holds; the graph stays as it is."""
     result = RefreshResult(
@@ -1277,6 +1293,7 @@ async def _record_held_refresh(
             operator=operator,
             target_id=target_id,
             result=result,
+            login=login,
         )
     return result
 
@@ -1342,9 +1359,38 @@ async def _invoke_discover_topology(
     return await method(target)
 
 
+async def _discover_on_own_connector(
+    connector_cls: type[Connector], target: Any, operator: Operator
+) -> TopologyHints:
+    """Discover with a connector instance that only this refresh uses.
+
+    A connector keeps logins, sessions and connections on its instance, and
+    some connectors key them on the target only. On the shared instance, the
+    background refresh could reuse a person's session, and a person's call
+    could reuse the background one. The instance is closed afterwards; a
+    failed close does not change the outcome.
+    """
+    connector = connector_cls()
+    try:
+        return await _invoke_discover_topology(connector, target, operator)
+    finally:
+        close = getattr(connector, "aclose", None)
+        if callable(close):
+            try:
+                await close()
+            except Exception as exc:
+                _log.warning(
+                    "topology_background_connector_close_failed",
+                    target_id=str(target.id),
+                    error_class=type(exc).__name__,
+                )
+
+
 async def refresh_target_topology(
     target: Any,
     operator: Operator,
+    *,
+    login: RefreshLogin = "caller",
 ) -> RefreshResult:
     """Discover ``target``'s topology and reconcile it into the graph.
 
@@ -1369,6 +1415,10 @@ async def refresh_target_topology(
             under and the ``audit_log`` attribution. The scheduler
             synthesises a per-tenant system operator; the on-demand CLI
             path forwards the authenticated operator.
+        login: Which login of the target this refresh uses. Only the
+            scheduler passes ``"background"``, with a copy of the target
+            that carries its background login. Such a refresh shares no
+            kept login or connection with any other call.
 
     Returns:
         A :class:`RefreshResult` with the disjoint per-class counts.
@@ -1390,9 +1440,9 @@ async def refresh_target_topology(
     tenant_id = operator.tenant_id
 
     connector_cls = resolve_connector(target)
-    connector: Connector = get_or_create_connector_instance(connector_cls)
-    # A kept login must follow a change of the target, here as in a dispatch.
-    await forget_target_if_changed(target)
+    if login == "caller":
+        # A kept login must follow a change of the target, here as in a dispatch.
+        await forget_target_if_changed(target)
     # #2093 — discriminate the two all-zero-count no-op classes. A
     # connector inheriting the base discover_topology no-op
     # returns an empty snapshot every time; stamping the gap
@@ -1400,11 +1450,15 @@ async def refresh_target_topology(
     # semantics intact — the empty snapshot still soft-deletes stale nodes
     # this target adopted earlier, and the audit/broadcast contract is unchanged.
     if _switch_holds_discovery(connector_cls):
-        return await _record_held_refresh(operator, target_id, discovered_by, started)
+        return await _record_held_refresh(operator, target_id, discovered_by, started, login)
     no_populator_for_product: str | None = None
     populated_products: tuple[str, ...] | None = None
     if _has_populator(connector_cls):
-        hints = await _invoke_discover_topology(connector, target, operator)
+        if login == "background":
+            hints = await _discover_on_own_connector(connector_cls, target, operator)
+        else:
+            connector = get_or_create_connector_instance(connector_cls)
+            hints = await _invoke_discover_topology(connector, target, operator)
     else:
         hints = TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
         no_populator_for_product = discovered_by
@@ -1422,10 +1476,12 @@ async def refresh_target_topology(
         started=started,
         no_populator_for_product=no_populator_for_product,
         populated_products=populated_products,
+        login=login,
     )
 
     _log.info(
         "topology_refresh_applied",
+        login=login,
         target_id=str(target_id),
         tenant_id=str(tenant_id),
         added_nodes=result.added_nodes,

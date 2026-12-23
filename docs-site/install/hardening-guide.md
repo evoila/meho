@@ -74,10 +74,17 @@ switch to keyholder at boot first, then rotate the key with
 `bao operator rotate-keys`. The full steps, and what to save before you
 switch, are on [OpenBao unseal key: who keeps what](openbao-unseal-key.md).
 
-Save the unseal key in your key store right after the install. Then
-delete the one-time files with passwords and the key (see "Files with
-secrets" for [Form 1](form-1-vmware-appliance.md#files-with-secrets) and
-[Form 2](form-2-linux-server.md#files-with-secrets)).
+- **Form 3 (your Kubernetes) in self-unseal mode:** do not copy the
+  unseal key by hand and do not delete the Secret
+  `<release>-core-vault-unseal`. Check that your encrypted cluster backup
+  holds `<release>-core-vault-unseal` and the OpenBao disk (its PVC)
+  together; see [Keep a safe copy](openbao-unseal-key.md#keep-a-safe-copy).
+- **Forms 1 and 2, and keyholder at boot on Form 3:** save the unseal key
+  in your key store right after the install (or before switching to
+  keyholder at boot). On Forms 1 and 2, then delete the one-time files
+  with passwords and the key (see "Files with secrets" for
+  [Form 1](form-1-vmware-appliance.md#files-with-secrets) and
+  [Form 2](form-2-linux-server.md#files-with-secrets)).
 
 ### Your own Vault
 
@@ -243,7 +250,8 @@ file.
 
 | Check | How |
 | --- | --- |
-| The unseal key is in your key store, and the one-time files are deleted | [Section 2](#2-the-password-safe-and-its-unseal-key) |
+| Form 3 (self-unseal): the encrypted cluster backup holds `<release>-core-vault-unseal` and the OpenBao disk together | [Section 2](#2-the-password-safe-and-its-unseal-key) |
+| Forms 1 and 2, and keyholder at boot: the unseal key is in your key store, and the one-time files are deleted | [Section 2](#2-the-password-safe-and-its-unseal-key) |
 | In keyholder mode, a keyholder can unseal the safe | Restart OpenBao in a planned window. `/ready` says `vault: sealed` until a keyholder unseals it. |
 | Each agent has the smallest grant it needs | `meho agent grant list` |
 | Agents run only `safe` calls at once | `meho policy explain <connector-id> <op-id> --groups Operators --principal agent` |

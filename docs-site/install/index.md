@@ -269,10 +269,13 @@ listening. The chart's startup probe allows 15 minutes for this, so a
 Pod that is `Running` but not `Ready` for several minutes on the first
 start is normal. Later starts take about 20 seconds.
 
-The install notes (`helm status meho -n meho`) also print OpenBao's
-unseal key Secret, `meho-core-vault-unseal`. Copy the key to your own
-key store now; see
-[OpenBao unseal key](openbao-unseal-key.md).
+OpenBao keeps its unseal key in the Secret `meho-core-vault-unseal` and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup. To restore, put the Secret back first, then the
+OpenBao disk; if either one is missing, every password stored in MEHO is
+lost and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy).
 
 ### Step 4 — Verify the backplane
 
@@ -465,6 +468,9 @@ you install. Then follow [Part A](#part-a-standard-install) from Step 1.
 In Part A, Step 2, use the
 [values file for your own parts](#values-file-for-your-own-parts)
 instead of the standard one.
+
+[What you give at install](what-you-give.md) lists every variable that
+your own parts need, with its chart value and what happens without it.
 
 ### Which parts you can bring
 

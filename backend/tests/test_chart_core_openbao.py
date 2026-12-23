@@ -421,7 +421,59 @@ data:
 """
 
 
-def test_notes_show_the_command_never_the_key(tmp_path: Path) -> None:
+_UNSEAL_VERBS = frozenset({"get", "delete", "extract"})
+_SECRET_TOKENS = frozenset({"secret", "secrets"})
+_SECRET_PREFIXES = ("secret/", "secrets/")
+
+
+def _join_continuations(text: str) -> list[str]:
+    joined: list[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        if raw.endswith("\\"):
+            buf += raw[:-1] + " "
+        else:
+            joined.append(buf + raw)
+            buf = ""
+    if buf:
+        joined.append(buf)
+    return joined
+
+
+def _is_unseal_secret_command(line: str) -> bool:
+    """Linear-time check for a get/delete/extract command on a core-vault-unseal Secret."""
+    if "core-vault-unseal" not in line:
+        return False
+    tokens = [tok.strip("`'\",;()") for tok in line.split()]
+    for idx, tok in enumerate(tokens):
+        if tok not in _UNSEAL_VERBS:
+            continue
+        pos = idx + 1
+        while pos < len(tokens):
+            cur = tokens[pos]
+            if cur in _SECRET_TOKENS or cur.startswith(_SECRET_PREFIXES):
+                return any("core-vault-unseal" in item for item in tokens[pos:])
+            if cur.startswith("-"):
+                pos += 1
+                if (
+                    "=" not in cur
+                    and pos < len(tokens)
+                    and not tokens[pos].startswith("-")
+                    and tokens[pos] not in _SECRET_TOKENS
+                    and not tokens[pos].startswith(_SECRET_PREFIXES)
+                ):
+                    pos += 1
+                continue
+            break
+    return False
+
+
+def _finds_unseal_secret_command(text: str) -> list[str]:
+    """Return any command line in *text* that reads or deletes the unseal Secret."""
+    return [line.strip() for line in _join_continuations(text) if _is_unseal_secret_command(line)]
+
+
+def test_notes_never_read_or_delete_the_unseal_key(tmp_path: Path) -> None:
     # `helm template` does not print NOTES.txt; render it through a probe.
     chart = tmp_path / "meho"
     shutil.copytree(_CHART_DIR, chart)
@@ -451,19 +503,60 @@ def test_notes_show_the_command_never_the_key(tmp_path: Path) -> None:
         return text
 
     on = notes(*_ON)
+    assert "test-core-vault-unseal" in on
+    assert "unseals itself after every restart" in on
+    assert "Do not copy the key and do not delete the Secret." in on
     assert (
-        "kubectl -n meho get secret test-core-vault-unseal -o jsonpath='{.data.key}' | base64 -d"
-        in on
-    )
+        "Back up the Secret test-core-vault-unseal and the OpenBao disk together "
+        "in an encrypted backup store."
+    ) in on
     assert (
-        "Copy the unseal key to the clipboard" in on
-        and "For a keyholder at every restart, delete the Secret and restart OpenBao" in on
-    )
-    assert "kubectl -n meho rollout restart statefulset test-vault" in on
+        "Restore the Secret first, then the disk; if either one is missing, "
+        "every password stored in MEHO is lost and must be typed in again."
+    ) in on
+    assert "https://evoila.github.io/meho/latest/install/openbao-unseal-key/" in on
+
+    # No command reading or deleting the unseal key may appear in the default NOTES.
+    assert _finds_unseal_secret_command(on) == []
+    assert "Copy the unseal key to the clipboard" not in on
+    assert "For a keyholder at every restart" not in on
+    assert "rollout restart statefulset test-vault" not in on
+    assert "operator unseal" not in on
+    assert "- test-core-vault-unseal:" not in on
+
+    # Built-in OpenBao off: no OpenBao section at all.
     assert "OpenBao" not in notes()
+    # Built-in PostgreSQL alone (Keycloak and OpenBao off): no dangling "Read once" heading.
+    pg_only = notes("--set", "corePostgres.enabled=true", "--set", "postgres.credentialsSecret=")
+    assert "Read once, then keep in your own key store:" not in pg_only
+
     # Helm stores the NOTES text in the release; a `lookup` there would print
     # the key on every upgrade.
     assert "lookup" not in (_CHART_DIR / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "kubectl -n meho get secret test-core-vault-unseal -o jsonpath='{.data.key}' | base64 -d",
+        "kubectl get -n meho secret test-core-vault-unseal -o jsonpath='{.data.key}'",
+        "kubectl get --namespace=meho --ignore-not-found secret/test-core-vault-unseal",
+        "kubectl -n meho get secret test-core-vault-unseal \\\n  -o jsonpath='{.data.key}'",
+        "kubectl -n meho get secrets test-core-vault-unseal -o yaml",
+        "kubectl -n meho delete secret test-core-vault-unseal",
+        "kubectl delete -n meho secret test-core-vault-unseal",
+        "kubectl -n meho delete secrets test-core-vault-unseal",
+        "oc extract secret/test-core-vault-unseal --to=-",
+        "kubectl get " + "-- - " * 50 + "secret test-core-vault-unseal",
+    ],
+)
+def test_unseal_notes_guard_catches_read_or_delete_commands(sample: str) -> None:
+    assert _finds_unseal_secret_command(sample), sample
+
+
+def test_unseal_notes_guard_handles_repeated_flags_in_linear_time() -> None:
+    non_secret = "kubectl get " + "-- - " * 200 + "configmap test-core-vault-unseal"
+    assert _finds_unseal_secret_command(non_secret) == []
 
 
 def _setup_docs(*extra: str, release: str = "test") -> dict[str, dict[str, Any]]:

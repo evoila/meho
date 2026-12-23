@@ -136,6 +136,13 @@ class TargetRecord(BaseModel):
         max_length=SECRET_FIELD_MAP_MAX_ENTRIES,
         description="Maps a connector field to the field name in your secret. Names only.",
     )
+    background_secret_ref: str | None = Field(
+        default=None,
+        description=(
+            "A path in the credential store: a second, read-only login that only "
+            "the hourly topology refresh uses. Not the secret of secret_ref."
+        ),
+    )
     extras: dict[str, Any] = Field(default_factory=dict)
     notes: str | None = None
     preferred_impl_id: str | None = Field(default=None, max_length=200)

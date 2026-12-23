@@ -59,7 +59,6 @@ from meho_backplane.connectors.net.http_probe import (
     net_http_probe,
     register_net_http_probe_operations,
 )
-from meho_backplane.connectors.net.ops import TIMEOUT_HINT_ENV
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
@@ -757,9 +756,8 @@ async def test_invalid_url_is_ok_status_with_reason(
 async def test_timeout_maps_to_reason_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slow probe past the deadline → reachable=false, reason='timeout'."""
+    """A slow probe past the deadline → reachable=false, reason='timeout' with hint."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
-    monkeypatch.setenv(TIMEOUT_HINT_ENV, "true")
 
     async def _hang(*_a: object, **_kw: object) -> object:
         await asyncio.sleep(10)
@@ -776,12 +774,12 @@ async def test_timeout_maps_to_reason_timeout(
     assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
-async def test_timeout_has_no_hint_when_switch_is_off(
+async def test_timeout_keeps_hint_even_when_removed_env_is_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the switch unset, a timeout keeps its old answer."""
+    """With removed MEHO_NETDIAG_TIMEOUT_HINT=false, a timeout still carries the hint."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
-    monkeypatch.delenv(TIMEOUT_HINT_ENV, raising=False)
+    monkeypatch.setenv("MEHO_NETDIAG_TIMEOUT_HINT", "false")
 
     async def _hang(*_a: object, **_kw: object) -> object:
         await asyncio.sleep(10)
@@ -794,7 +792,7 @@ async def test_timeout_has_no_hint_when_switch_is_off(
         {"url": "http://203.0.113.9/x", "timeout_seconds": 0.05},
     )
     assert result["reason"] == "timeout"
-    assert "hint" not in result
+    assert "no route from the backplane is a possible cause" in result["hint"].lower()
 
 
 async def test_refused_probe_has_no_timeout_hint(
@@ -802,7 +800,6 @@ async def test_refused_probe_has_no_timeout_hint(
 ) -> None:
     """Only a timeout carries the hint: a refusal proves there is a route."""
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "203.0.113.9")
-    monkeypatch.setenv(TIMEOUT_HINT_ENV, "true")
 
     async def _refuse(*_a: object, **_kw: object) -> object:
         raise httpx.ConnectError("refused")

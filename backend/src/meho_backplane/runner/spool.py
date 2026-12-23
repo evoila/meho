@@ -46,8 +46,15 @@ from pathlib import Path
 from typing import cast
 
 import structlog
+from pydantic import Field
 
-from meho_backplane.runner.wire import RunnerResult, RunnerResultBatch, SetAsideNotice
+from meho_backplane.runner.result_clean import clean_result
+from meho_backplane.runner.wire import (
+    RESULTS_PER_BATCH_MAX,
+    RunnerResult,
+    RunnerResultBatch,
+    SetAsideNotice,
+)
 
 __all__ = ["ExecutedCommandStore", "ResultSpool"]
 
@@ -69,6 +76,29 @@ _SET_ASIDE_DIR = "set-aside"
 _NOTICE_DONE = "notice_done"
 
 
+class _StoredBatch(RunnerResultBatch):
+    """A batch read back from disk, with no length limit.
+
+    A runner older than :data:`RESULTS_PER_BATCH_MAX` could write a longer one.
+    """
+
+    results: list[RunnerResult] = Field(default_factory=list)
+
+
+def _cleaned(results: list[RunnerResult]) -> list[RunnerResult]:
+    """*results* with secret values taken out, before they are written again.
+
+    A runner older than the cleanup stored them as they came. Cleaning a
+    result that is already clean does not change it.
+    """
+    return [clean_result(item, connector_id=None, tenant=None) for item in results]
+
+
+def _tmp_of(path: Path) -> Path:
+    """The file that holds the content of *path* until it is complete."""
+    return path.with_name(path.name + _TMP_SUFFIX)
+
+
 def _batch_files(folder: Path) -> list[Path]:
     """Return the batch files of *folder*, oldest-first. Excludes ``.tmp``."""
     return sorted(p for p in folder.glob("*.json") if not p.name.endswith(_TMP_SUFFIX))
@@ -81,6 +111,9 @@ class ResultSpool:
         self._dir = Path(spool_dir)
         self._max_files = max_files
         self._seq = itertools.count()
+        #: True when the last :meth:`load_oldest_first` had to stop before a
+        #: file it could not split: saved results still wait.
+        self.held_back = False
 
     def _list_files(self) -> list[Path]:
         """Return spooled batch files, oldest-first. Excludes ``.tmp``."""
@@ -105,17 +138,74 @@ class ResultSpool:
 
         Unreadable / corrupt files are logged and skipped rather than
         stalling the drain — a truncated file from a crashed write should
-        not wedge the spool forever.
+        not wedge the spool forever. The log line names only the error class:
+        the message of a check error can quote the file, and the file can hold
+        a secret value that a runner older than the cleanup wrote.
+
+        A file with more than :data:`RESULTS_PER_BATCH_MAX` results (written
+        by a runner older than that limit) is split into files MEHO takes, in
+        the same place in the order. When the split fails (a full disk), the
+        list ends before that file and :attr:`held_back` is true, so no newer
+        result goes out ahead of it. The next tick tries again.
         """
+        self.held_back = False
         out: list[tuple[Path, RunnerResultBatch]] = []
         for path in self._list_files():
             try:
-                batch = RunnerResultBatch.model_validate_json(path.read_text(encoding="utf-8"))
+                stored = _StoredBatch.model_validate_json(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
-                _log().warning("runner_spool_unreadable", path=str(path), error=str(exc))
+                _log().warning("runner_spool_unreadable", path=str(path), error=type(exc).__name__)
                 continue
-            out.append((path, batch))
+            if len(stored.results) <= RESULTS_PER_BATCH_MAX:
+                batch = RunnerResultBatch(runner_id=stored.runner_id, results=stored.results)
+                out.append((path, batch))
+                continue
+            try:
+                out.extend(self._split(path, stored))
+            except OSError as exc:
+                _log().warning(
+                    "runner_spool_split_failed", path=str(path), error=type(exc).__name__
+                )
+                self.held_back = True
+                break
         return out
+
+    def _split(self, path: Path, stored: _StoredBatch) -> list[tuple[Path, RunnerResultBatch]]:
+        """Replace the long file at *path* by files of at most the limit; all of them or none.
+
+        The parts are named ``<old name>-<part>.json``, so they sort where the
+        old file was and in their own order. Every part is written to its
+        ``.tmp`` file before the first one is put in place, and the old file is
+        removed last. An ``OSError`` on the way removes the parts again and
+        leaves the old file. A crash on the way can send some results twice;
+        MEHO saves a result once (by ``result_uid``). The results are cleaned
+        of secret values first: an older runner stored them as they came.
+        """
+        results = _cleaned(stored.results)
+        parts = [
+            (
+                path.with_name(f"{path.stem}-{part:04d}.json"),
+                RunnerResultBatch(
+                    runner_id=stored.runner_id,
+                    results=results[start : start + RESULTS_PER_BATCH_MAX],
+                ),
+            )
+            for part, start in enumerate(range(0, len(results), RESULTS_PER_BATCH_MAX))
+        ]
+        try:
+            for final, batch in parts:
+                _tmp_of(final).write_text(batch.model_dump_json(), encoding="utf-8")
+            for final, _batch in parts:
+                os.replace(_tmp_of(final), final)
+        except OSError:
+            for final, _batch in parts:
+                for leftover in (_tmp_of(final), final):
+                    with contextlib.suppress(OSError):
+                        leftover.unlink(missing_ok=True)
+            raise
+        self.remove(path)
+        _log().info("runner_spool_split", path=str(path), results=len(results), parts=len(parts))
+        return parts
 
     def remove(self, path: Path) -> None:
         """Delete a spooled file after it has been re-posted."""
@@ -128,7 +218,8 @@ class ResultSpool:
         """Move the spooled batch at *path* to the set-aside folder, with its reason.
 
         The new file holds the status, the code, the time and the batch. The
-        spool file is removed after the new file is in place.
+        spool file is removed after the new file is in place. The results are
+        cleaned of secret values, also those an older runner stored.
         """
         target_dir = self._dir / _SET_ASIDE_DIR
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -140,7 +231,9 @@ class ResultSpool:
             "code": code,
             "set_aside_at": datetime.now(UTC).isoformat(),
             _NOTICE_DONE: False,
-            "batch": json.loads(batch.model_dump_json()),
+            "batch": json.loads(
+                batch.model_copy(update={"results": _cleaned(batch.results)}).model_dump_json()
+            ),
         }
         tmp.write_text(json.dumps(record), encoding="utf-8")
         os.replace(tmp, final)
@@ -183,7 +276,7 @@ class ResultSpool:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 if record.get(_NOTICE_DONE) is True:
                     continue
-                batch = RunnerResultBatch.model_validate(record["batch"])
+                batch = _StoredBatch.model_validate(record["batch"])
                 notices = self.notices_of(batch, status=record["status"], code=record.get("code"))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
@@ -196,15 +289,19 @@ class ResultSpool:
         A mark that cannot be written (a full disk, a folder that cannot be
         written) is logged once for its file, and the runner goes on with its
         tick. The notice of that file may then go out again on a later tick;
-        MEHO saves a notice it already has only once.
+        MEHO saves a notice it already has only once. The results of the file
+        are cleaned of secret values before it is written again.
         """
         target_dir = self._dir / _SET_ASIDE_DIR
         for name in names:
             path = target_dir / name
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
+                batch = _StoredBatch.model_validate(record["batch"])
+                batch = batch.model_copy(update={"results": _cleaned(batch.results)})
+                record["batch"] = json.loads(batch.model_dump_json())
                 record[_NOTICE_DONE] = True
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError):
                 # Removed by the folder limit, or unreadable: nothing to mark.
                 continue
             tmp = target_dir / (name + _TMP_SUFFIX)
@@ -340,5 +437,7 @@ class ExecutedCommandStore:
         try:
             return RunnerResult.model_validate_json(raw)
         except ValueError as exc:
-            _log().warning("runner_executed_store_unreadable", path=str(path), error=str(exc))
+            _log().warning(
+                "runner_executed_store_unreadable", path=str(path), error=type(exc).__name__
+            )
             return None

@@ -24,11 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphNode, GraphNodeIdentity, Target
-from meho_backplane.topology.health import (
-    NodeHealth,
-    compute_propagated_health,
-    load_tenant_node_health,
-)
+from meho_backplane.topology.health import NodeHealth, load_estate_health
 from meho_backplane.topology.identity import normalize_identity
 from meho_backplane.topology.resolvers import (
     AmbiguousNodeError,
@@ -38,7 +34,6 @@ from meho_backplane.topology.resolvers import (
 
 __all__ = [
     "analyze_impact",
-    "compute_estate_health",
     "inspect_node",
     "search_nodes",
 ]
@@ -191,54 +186,6 @@ async def _substring_identity_node_ids(
         )
     ).scalars()
     return set(rows)
-
-
-async def compute_estate_health(
-    session: AsyncSession,
-    tenant_id: uuid.UUID,
-) -> dict[uuid.UUID, NodeHealth]:
-    """Compute direct + 4-hop propagated health consistently across all explore facets.
-
-    Shared by :func:`search_nodes`, :func:`inspect_node`, and
-    :func:`analyze_impact` so every facet sees identical 4-hop propagated
-    health over the tenant's live non-superseded edges and live non-legacy nodes.
-    """
-    health_map = await load_tenant_node_health(session, tenant_id)
-    if not health_map:
-        return health_map
-    name_rows = (
-        await session.execute(
-            select(GraphNode.id, GraphNode.name).where(
-                GraphNode.tenant_id == tenant_id,
-                GraphNode.last_seen.is_not(None),
-                or_(
-                    GraphNode.source_scope.is_(None),
-                    GraphNode.source_scope.not_like("legacy:%"),
-                ),
-            )
-        )
-    ).all()
-    node_names = {row.id: row.name for row in name_rows}
-    live_edges = list(
-        (
-            await session.execute(
-                select(GraphEdge).where(
-                    GraphEdge.tenant_id == tenant_id,
-                    GraphEdge.last_seen.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    active_edges = [
-        edge
-        for edge in live_edges
-        if not (edge.properties or {}).get("superseded_by")
-        and edge.from_node_id in node_names
-        and edge.to_node_id in node_names
-    ]
-    return compute_propagated_health(health_map, active_edges, node_names)
 
 
 def _property_matches(
@@ -416,7 +363,7 @@ async def search_nodes(
     if not all_nodes:
         return empty
 
-    health_map = await compute_estate_health(session, tenant_id)
+    health_map = (await load_estate_health(session, tenant_id)).by_node
 
     matched: list[tuple[int, GraphNode]] = []
     for node in all_nodes:
@@ -644,7 +591,7 @@ async def inspect_node(
         )
         peer_map = {n.id: n for n in peer_nodes}
 
-        health_map = await compute_estate_health(session, tenant_id)
+        health_map = (await load_estate_health(session, tenant_id)).by_node
 
         outgoing: list[dict[str, Any]] = []
         incoming: list[dict[str, Any]] = []
@@ -863,7 +810,7 @@ async def analyze_impact(
             include_stale=include_stale,
             exclude_legacy=True,
         )
-        health_map = await compute_estate_health(session, tenant_id)
+        health_map = (await load_estate_health(session, tenant_id)).by_node
 
         high_risk_targets = {
             row.id: row.name

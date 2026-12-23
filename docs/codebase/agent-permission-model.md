@@ -729,9 +729,10 @@ records who called.
   acting agent (`resolve_actor_sub`) counted first.
 - **Every other row** gets its kind from one `AuditLog` `init` listener
   (`_fill_caller_kind`), when its writer left the kind out. A row under
-  MEHO's own name (`system` or `system:<job>`) gets `system`. A row under
-  the name of the login of the current request gets that login's kind,
-  or `service_agent` when the row has an `actor_sub`. The token checks
+  the name of the login of the current request is checked first and gets
+  that login's kind, or `service_agent` when the row has an `actor_sub`.
+  Otherwise, a row under MEHO's own name (`system` or `system:<job>`)
+  gets `system`. The token checks
   bind the login with `bind_request_caller` (`middleware._bind_operator`,
   `mcp/auth.py::verify_mcp_jwt_and_bind`, and the web session check in
   `ui/auth/refresh.py`); the audit middleware forgets it at the start of

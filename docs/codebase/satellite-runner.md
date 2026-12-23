@@ -95,7 +95,17 @@ client polls are `GET /api/v1/checks/assignment` and
   `ASSIGNMENT_UNCHANGED` sentinel.
 - **`ResultSpool`** (`runner.spool`) — a directory of un-posted result
   batches, one atomic JSON file per batch, drained oldest-first, bounded
-  by `spool_max_files`.
+  by `spool_max_files`. A file with more than 1,000 results, written by an
+  older runner, is split into files of at most 1,000 results in the same
+  place in the order before the drain, all parts or none. When the split
+  fails (a full disk), that file and every newer result wait for the next
+  tick (`runner_spool_split_failed`), so no result goes out ahead of an
+  older one. Results that an older runner stored are cleaned of secret
+  values whenever the runner writes them again: in a split, in the set-aside
+  folder and when it marks a set-aside file. A file that does not read as a
+  batch is skipped, and its log line names only the error class, never the
+  file content. The set-aside folder still gives the notices of every result
+  of such an older file.
 - **`execute_work_item`** (`runner.executor`) — resolves and invokes one
   work item's handler locally.
 
@@ -549,7 +559,11 @@ a gap. The executor brackets the mutation at the one seam that performs it:
 the handler returns, only for a `REMOTE_WRITE` item with a chain provided (a
 `safe` read records nothing). Records forward with the result report on
 `POST /gateway/{runner}/result` (`GatewayResultBody.effect_records`), preserving
-the push-only boundary (#2877).
+the push-only boundary (#2877). One report holds at most 1,000 records
+(`EFFECT_RECORDS_PER_REPORT_MAX`); MEHO answers a longer list with 422 and the
+command stays unused. MEHO cleans the `result` and `error` of the report before
+it stores them on `gateway_command` (`runner/result_clean.py::clean_answer` and
+`clean_error_text`, in `operations/gateway_commands.py::accept_command_result`).
 
 **Central ingest + chain verification** (`gateway/effect_ingest.py`). The centre
 ingests each record into `audit_log` (`method='GATEWAY'`,
@@ -847,9 +861,13 @@ A Sensor with `runner_name = <runner>` is a check of that runner:
   like a central answer (`runner/result_clean.py::clean_result`:
   `apply_connector_boundary_redaction`, then the default view
   `hide_secret_values`; the error text through `_sanitize_free_text`,
-  redacted, then cut to 256 characters). The runner cleans the result of a
-  Sensor item before it posts it or writes it to its retry file; MEHO cleans
-  it again before it stores the row. MEHO reads the Sensor's assertion on
+  redacted, then cut to 256 characters). The runner cleans the answer and
+  error text of every handler call (Sensor items, hand-written items and
+  gateway commands) before it posts it or writes it to its retry file or
+  its file of run commands; MEHO cleans it again before it stores the row.
+  One batch holds at most 1,000 results (`wire.RESULTS_PER_BATCH_MAX`);
+  MEHO answers a longer list with 422, and the runner splits the results of
+  a tick into batches of that size, in order. MEHO reads the Sensor's assertion on
   the stored, cleaned answer. For a stored assertion that does not fit the
   rule format, the check result holds only an error code and the error
   class, for example `extra_forbidden: ValidationError`, as for a central

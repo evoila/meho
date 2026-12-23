@@ -432,6 +432,20 @@ def dispatch_and_mcp_limit_counter(
     return fake
 
 
+@pytest.fixture(autouse=True)
+def chat_notices_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No chat notice starts when a test makes an approval request.
+
+    The notice reads the database in a background task. A test that ends
+    first closes the event loop under that read, and a later test of the
+    same worker hangs on the dead SQLite connection.
+    ``test_chatops_notify.py`` has its own fixture with this name.
+    """
+    monkeypatch.setattr(
+        "meho_backplane.chatops_notify.dispatcher.notify_approval_waits", lambda **_: None
+    )
+
+
 @pytest.fixture
 def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace ``_start_background_tasks`` so lifespan starts no background loop."""
@@ -606,6 +620,20 @@ def _reset_checks_watchdog_state() -> Iterator[None]:
     reset_watchdog_state()
     yield
     reset_watchdog_state()
+
+
+@pytest.fixture(autouse=True)
+def _forget_login_secrets() -> Iterator[None]:
+    """Start and end every test with no kept login secret of a target.
+
+    :mod:`meho_backplane.redaction.target_secrets` keeps them for the rest of
+    the process, so a made-up secret of one test could scrub the next one.
+    """
+    from meho_backplane.redaction.target_secrets import forget_all_login_secrets
+
+    forget_all_login_secrets()
+    yield
+    forget_all_login_secrets()
 
 
 @pytest.fixture(autouse=True)

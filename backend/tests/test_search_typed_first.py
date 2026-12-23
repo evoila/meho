@@ -190,7 +190,6 @@ def _ids(answer: dict[str, Any]) -> list[str]:
 
 
 def _hosted_tools() -> dict[str, Any]:
-    assert get_settings().agent_operation_tools_from_mcp is False
     return {t.name: t for t in resolve_agent_tools({}, _operator())}
 
 

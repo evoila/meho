@@ -98,7 +98,7 @@ Mapping rules the importer applies:
   `aliases`, `product`, `host`, `port`, `fqdn`, `secret_ref`,
   `auth_model`, `vpn_required`, `notes`, `preferred_impl_id`,
   `verify_tls`, `tls_ca_pin`, `tls_server_name`, `secret_field_map`,
-  `version` (a quoted string, for example `version: "9.0"`),
+  `background_secret_ref`, `version` (a quoted string, for example `version: "9.0"`),
   `flight_recorder_capture`, `extras`.
 - **`name`, `product`, and `host` are required** and validated
   locally before any HTTP request.

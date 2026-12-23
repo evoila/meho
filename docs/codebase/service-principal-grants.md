@@ -260,10 +260,13 @@ its connector's mark always waits (`model:always_waits`).
 - A connector can also tell from the params of one call that it writes a
   credential: `declare_credential_check` (`op_classes.py`). Today three
   operations use it:
-  - `proxmox.api.get`: a path that reads inside a guest, opens a console
-    or returns a stored secret
-    (`connectors/proxmox/op_classes.py::path_reads_guest_or_secret`, see
-    [connectors-proxmox.md](connectors-proxmox.md)).
+  - `proxmox.api.get`: a path that reads inside a guest, opens a console,
+    returns a stored secret, or makes the node fetch a caller-chosen address
+    (`connectors/proxmox/op_classes.py::path_waits_for_a_person`, see
+    [connectors-proxmox.md](connectors-proxmox.md)). The operation refuses
+    secret and guest-reading paths before the policy gate, so for those the
+    check is a second line; `proxmox.api.get_secret` reads those paths and
+    declares the credential read on its row.
   - `argocd.app.sync`: a sync that names its own `revision`
     (`connectors/argocd/op_classes.py::sync_sets_a_revision`, see
     [connectors-argocd.md](connectors-argocd.md)).

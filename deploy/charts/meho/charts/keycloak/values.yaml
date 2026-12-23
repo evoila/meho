@@ -181,6 +181,7 @@ ci:
 # `caBundle` into Keycloak (`KC_TRUSTSTORE_PATHS`) when it is set.
 companyLogin:
   enabled: false
+  allowLater: false
   alias: company
   displayName: Company login
   discoveryUrl: ""

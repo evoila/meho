@@ -88,11 +88,16 @@ This version has eleven commands:
   `/var/lib/meho/console-admin-password`, for root only. `off` removes the
   two paths, writes the closed state and deletes that file. `check` warns
   while the console is open.
+- **`meho-host company-login on`**, **`redirect on|off`**, **`off`** and
+  **`status`** (#8512) connect Entra ID, authentik or another OpenID
+  Connect login to the running Keycloak, skip or show the password form,
+  turn the login off, and show it (see [`company-login`](#company-login)).
 
 `keyholder` and `unseal` read the unseal key from a hidden prompt, or one
 line of standard input when it is not a terminal. The key is never an
 argument of a command, and `meho-host` never prints it (see
 [The unseal key stays out of sight](#the-unseal-key-stays-out-of-sight)).
+`company-login on` reads the client secret the same way, or from a file.
 
 All need root. Exit codes: `check` exits 0 when every line is ok or a
 warning, and 1 when a line is red; the other commands exit 0 when they are
@@ -104,7 +109,8 @@ with anything but `yes`, and 2 for wrong usage. `reset-second-factor` and
 The commands that change the machine take the lock of `install.sh` right
 after the root check (#6870): `admin-network`, `target-networks`,
 `log-server`, `uninstall`, `certificate`, `keyholder`,
-`reset-second-factor` and `keycloak-console`. While `install.sh` or another of these commands
+`reset-second-factor`, `keycloak-console` and `company-login` (not its
+`status`). While `install.sh` or another of these commands
 runs, for example during an update, the command stops with one `[FAIL]`
 line and changes nothing. `unseal` takes no lock, so a keyholder can
 unseal OpenBao while an update waits for it. `check`, `support-bundle` and
@@ -134,6 +140,7 @@ the operating system against the CIS Linux benchmark, is not built yet
 | `tests/test_meho_host_target_networks.py` | The tests of `target-networks`: the two files, the ConfigMap key and the restart, `none`, the two ranges of the record in the values file, a record or a values file of an older `install.sh`, and each refusal and failure. |
 | `tests/test_meho_host_keycloak_console.py` | The tests of `keycloak-console on` and `off`: the Ingress, the two files and the file of the console admin; a second run; the check line; root only (exit code 2 otherwise); a record or a values file of an older `install.sh`; each file that is not in the form `install.sh` writes; RKE2 down, a failed patch, an Ingress that changed after the read, and an install without a console admin. One test renders the chart with Helm and compares the paths with the ones `on` adds. |
 | `tests/test_meho_host_second_factor.py` | The tests of `reset-second-factor`: root only (exit code 2 otherwise), the call into the core pod, and the exit codes it passes on. The reset module itself is tested in `backend/tests/test_core_reset_second_factor.py`, with saved Keycloak answers. |
+| `tests/test_meho_host_company_login.py` | The tests of `company-login`: the calls into the core pod, the values file and the Secret, a second run, each failure, and the client secret, which never appears in a command line, the output or a file. The module is tested in `backend/tests/test_core_company_login_host.py`, with a fake Keycloak and with the chart. |
 | `tests/test_meho_host_unseal.py` | The tests of `keyholder on`, `keyholder off` and `unseal`, and of the unseal key, which never appears in a command line, the output or a file. |
 | `tests/test_meho_host_lock.py` | The tests of the lock of `install.sh`: each command that changes the machine stops while the lock is held and changes nothing; `unseal`, `check`, `support-bundle` and `--help` run; a lock folder of another user, and a file at `/run/meho`. |
 | `tests/fixtures/firewall-admin-network.nft` | The firewall file `install.sh` writes with `--admin-network 10.0.50.0/24`; the `admin-network`, `log-server` and `uninstall` tests start from it. |
@@ -912,6 +919,67 @@ A second `on` or `off` writes the same files again and sends no patch
 when the Ingress is already in that state. The `check` line
 `keycloak-console` reads the same Ingress paths (see the table above).
 
+### `company-login`
+
+The work in Keycloak is done by the module
+`meho_backplane.core.company_login_host`, which `meho-host` runs in the
+`backplane` container with `kubectl exec`, as `reset-second-factor` does.
+The module logs in as `meho-admin` and uses the code of the chart's
+bootstrap Job (`core/company_login.py`,
+[core-bootstrap.md](core-bootstrap.md#the-company-login-off-by-default)).
+So nothing restarts, there is no time without a login, and the Job of the
+next update finds everything in place.
+
+What keeps the setting for an update:
+
+- `/etc/meho/values-company-login.json`, mode 0600: the Helm values
+  `coreKeycloak.companyLogin`. `install_core` in `lib/core.sh` gives it to
+  Helm after `values-place.yaml` when it exists. It is a file of its own,
+  not a part of `install.json` and `values-place.yaml`: the update writes
+  those two again from single plain values, and a map of company group
+  names needs escaping. The file holds no secret.
+- The Secret `meho-company-login` (key `client_secret`), which the file
+  names. The support bundle removes the values of every Secret of the
+  namespace, so this one too.
+
+`company-login on`:
+
+1. Check the options and read the client secret (`--client-secret-file`, a
+   hidden prompt or standard input).
+2. Run the module's action `values`: it checks each value and prints the
+   values file. It calls nothing. The automatic redirect is taken from the
+   file that is there, and is off at first.
+3. Run the action `on`, with the client secret on standard input. It checks
+   the MEHO groups and lets Keycloak read the discovery document before it
+   writes anything. Then it runs `ensure_company_login`.
+4. Write the Secret, then move the values file into place. An update with
+   the file but without the Secret would stop, so the Secret comes first.
+
+`redirect on|off` changes only the redirect, in Keycloak and in the one
+line `autoRedirect` of the file. It does not read the discovery document,
+so it works while the company login is down.
+
+`off` runs the action `off`: it removes the redirect, disables the
+provider, and takes the people who are linked to it out of the groups of
+its rules. A linked person with a Keycloak password stays, so a local admin
+who linked their account is not locked out. The provider is disabled and
+not deleted: a deleted provider loses the links to its people, and Keycloak
+would then ask them for a password they do not have when the login comes
+back. Then it deletes the file and the Secret, in this order.
+
+`status` prints what Keycloak has, the redirect address, and whether the
+next update sets the login up again. It only reads and takes no lock.
+
+**The role.** The module needs `manage-identity-providers` on `meho-admin`.
+`values-single-node.yaml` sets `coreKeycloak.companyLogin.allowLater`, so a
+fresh install has it. Keycloak reads the roles only at its first start, so
+an older install lacks it. Every action then stops with a line that names
+the role, and nothing changes. The admin gives it once in the Keycloak
+admin console.
+
+**Limit.** The command has no option for a private CA
+(`companyLogin.caBundle`): Keycloak reads its trusted CAs only at a start.
+
 ### The lock of `install.sh`
 
 `install.sh` and the commands that change the machine share one lock: the
@@ -947,7 +1015,8 @@ folder `/run/meho` itself, taken with `flock -n`
 Who takes it:
 
 - `admin-network`, `target-networks`, `log-server`, `uninstall`,
-  `certificate` and `keyholder`, right after `check_root`, and
+  `certificate`, `keyholder` and `company-login` (`on`, `redirect` and
+  `off`), right after `check_root`, and
   `reset-second-factor` and `keycloak-console` right after their own root
   check (exit code 2). So the lock comes before the first read of a file
   or of the cluster, and before any question. While an update runs, none
@@ -1171,7 +1240,8 @@ another value in the record stops the update.
 (`held_lock` of `tests/harness.py`: the folder, open, with `flock` on it)
 and runs each command that changes the machine: `admin-network`,
 `log-server`, `uninstall`, `certificate`, `keyholder on`, `keyholder off`,
-`reset-second-factor`, `keycloak-console on` and `keycloak-console off`, on
+`reset-second-factor`, `keycloak-console on`, `keycloak-console off` and
+`company-login` (`on`, `redirect` and `off`), on
 a fake appliance with a firewall file, RKE2's uninstall script, a valid
 certificate and the values file of `install.sh`. Each one stops with the one
 `[FAIL]` line of the lock and exit code 1, and prints nothing else. Every

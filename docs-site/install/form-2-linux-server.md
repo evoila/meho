@@ -697,14 +697,111 @@ once by hand, as
 [Console admin on an older install](keycloak-realm.md#console-admin-on-an-older-install)
 says.
 
-Two more changes of the login need more than the console:
+One more change of the login needs more than the console:
+[Add a tenant](../guides/tenant-bootstrap.md) works through MEHO's own
+Keycloak as a target, with a Keycloak admin login. The install of this
+form registers no such target.
 
-- A company login through [Entra ID](login/entra-id.md) or
-  [authentik](company-login-authentik.md) uses Helm values. This form
-  has no command that changes them. Ask evoila when you need one.
-- [Add a tenant](../guides/tenant-bootstrap.md) works through MEHO's own
-  Keycloak as a target, with a Keycloak admin login. The install of this
-  form registers no such target.
+### Connect Entra ID or authentik
+
+People can log in to MEHO with the login of your company. This section is
+for Entra ID, authentik and other systems that speak OpenID Connect. For
+AD or LDAP, see [Add more people](#add-more-people). The command is there
+from v0.53.0. It restarts nothing, and people can log in the whole time.
+
+1. Print the redirect address. Your login system needs it:
+
+    ```bash
+    sudo meho-host company-login status
+    ```
+
+    It is `https://meho.example.com/auth/realms/meho/broker/company/endpoint`,
+    with your host name.
+
+2. Set up your login system. For Entra ID, follow steps 1 and 2 of
+   [Microsoft Entra ID](login/entra-id.md#1-make-the-entra-groups). For
+   authentik, follow
+   [Part 1 of the authentik page](company-login-authentik.md#part-1-authentik).
+   You then have a discovery address, a client ID, a client secret and one
+   company group for each MEHO group.
+
+3. Turn the login on. Give one `--group` for each company group, as
+   `<company group>=<MEHO group>`. The command asks for the client secret
+   and does not show it.
+
+    For **Entra ID**, the company group is the **Object ID** of the group:
+
+    ```bash
+    sudo meho-host company-login on \
+      --discovery-url https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration \
+      --client-id <application-client-id> \
+      --group <object-id-of-readers>=MEHO-Readers \
+      --group <object-id-of-operators>=MEHO-Operators \
+      --group <object-id-of-admins>=MEHO-Admins
+    ```
+
+    For **authentik**, the company group is the **name** of the group:
+
+    ```bash
+    sudo meho-host company-login on \
+      --discovery-url https://authentik.example.com/application/o/meho/.well-known/openid-configuration \
+      --client-id <authentik-client-id> \
+      --group MEHO-Readers=MEHO-Readers \
+      --group MEHO-Operators=MEHO-Operators \
+      --group MEHO-Admins=MEHO-Admins
+    ```
+
+    When the address does not answer, or a MEHO group does not exist, the
+    command stops and changes nothing.
+
+4. Test it with a person who is not an admin. Run
+   `meho login https://meho.example.com` and click **Company account** on
+   the login page. `meho status` then shows the right tenant and role. Log
+   in to `https://meho.example.com/ui/` the same way.
+
+The first admin and every other local account still log in with their
+password on the same page, also when the company login is down.
+
+| You want to | Do this |
+|---|---|
+| Change a group, or give a new client secret | Run `company-login on` again with **all** options. A `--group` that you leave out is removed, and its people lose that MEHO group. |
+| Send everyone straight to the company login | `sudo meho-host company-login redirect on`. Do this only after a person from your company login is in `MEHO-Admins`. |
+| See the password form again, for example when the company login is down | `sudo meho-host company-login redirect off` |
+| See the settings | `sudo meho-host company-login status` |
+| Turn the login off | `sudo meho-host company-login off` |
+
+More options of `on`: `--client-secret-file <file>` reads the client
+secret from a file, `--groups-claim <name>` names the token field with the
+groups (default `groups`), and `--name <text>` is the text of the button.
+
+**What `off` does.** Nobody can log in with the company login any more.
+The people who came in through it lose the MEHO groups it gave, so a login
+that still runs loses its access within a few minutes. Their accounts and
+the settings of the login stay in Keycloak, turned off. When you turn the
+login on again, the same people come back. A person who also has a Keycloak
+password keeps the MEHO groups, so a local admin is not locked out.
+
+An update of MEHO keeps the login as it is. The settings are in
+`/etc/meho/values-company-login.json`, without the client secret. The
+client secret is in the built-in Kubernetes and in Keycloak.
+
+**Your login system has a certificate from a private CA.** The command
+does not support this yet. Keycloak then cannot read the discovery address,
+and the command stops.
+
+**An install made before v0.53.0** must be updated first. The Keycloak
+client `meho-admin` of such an install lacks one role, and the command
+stops with a line that names `manage-identity-providers`. Give the role
+once:
+
+1. Open the Keycloak admin console as in
+   [Add more people](#add-more-people), and pick the realm `meho`.
+2. Open **Clients → meho-admin → Service accounts roles → Assign role**,
+   and choose the client roles.
+3. Pick `manage-identity-providers` of `realm-management`, and click
+   **Assign**.
+4. Close the console: `sudo meho-host keycloak-console off`. Then run
+   `sudo meho-host company-login on` again.
 
 **MEHO is now ready for work.**
 [Run your first operations](../guides/first-operations.md) and the

@@ -853,6 +853,19 @@ class SupportBundleTests(HostTestCase):
 
         self.assertEqual("crashed earlier\n", files["pods/meho.meho-keycloak-0.previous.log"])
 
+    def test_the_client_secret_of_the_company_login_is_not_in_the_bundle(self) -> None:
+        # company-login on keeps it in the Secret meho-company-login (#8512).
+        secret = "Made-up~Client.Secret_4d1e8"
+        self.host.answer("kube_secret_values", f"client_secret={secret}\n")
+        self.host.answer("kube_logs", f"2026-10-23T11:00:00Z the login sent {secret} away\n")
+
+        files = self.bundle()
+
+        self.assertIn("the login sent [removed] away", files[f"pods/kube-system.{TRAEFIK_POD}.log"])
+        for name, text in files.items():
+            self.assertNotIn(secret, text, name)
+        self.assertNotIn(secret, self.host.calls())
+
     def test_no_secret_is_in_the_bundle_or_on_a_command_line(self) -> None:
         admin_pass = "Fake-Admin-Password-7f3a"
         approver_pass = "Fake-Approver-Password-9c1d"

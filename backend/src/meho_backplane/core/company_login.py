@@ -30,12 +30,18 @@ and come back with a MEHO token from Keycloak:
 
 A second run with the same inputs changes nothing. Output lines never hold
 the client secret. Details: docs/codebase/core-bootstrap.md.
+
+``meho-host company-login`` (:mod:`meho_backplane.core.company_login_host`)
+uses the same steps on a running install, plus three more:
+:func:`check_company_login` (the checks alone, nothing is written),
+:func:`set_company_redirect` and :func:`turn_off_company_login`.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
@@ -50,7 +56,12 @@ __all__ = [
     "ROLES",
     "SECRET_ENV",
     "CompanyLoginPlan",
+    "CompanyLoginState",
+    "check_company_login",
     "ensure_company_login",
+    "read_company_login",
+    "set_company_redirect",
+    "turn_off_company_login",
 ]
 
 SECRET_ENV = "MEHO_COMPANY_LOGIN_CLIENT_SECRET"
@@ -103,6 +114,17 @@ class CompanyLoginPlan(BaseModel):
     # Company group name -> MEHO group name.
     group_map: dict[str, str] = Field(default_factory=dict)
     auto_redirect: bool = True
+
+
+@dataclass(frozen=True)
+class CompanyLoginState:
+    """The company login as Keycloak has it now."""
+
+    enabled: bool
+    discovery_url: str
+    client_id: str
+    group_map: dict[str, str]
+    auto_redirect: bool
 
 
 def _say(line: str) -> None:
@@ -263,13 +285,19 @@ class _CompanyLogin:
                     "which the realm does not have"
                 )
 
+    async def _our_mappers(self) -> dict[str, dict[str, Any]]:
+        """The mappers this stage made, by name."""
+        listed = expect(
+            await self.admin.call("GET", f"{self.idp_url}/mappers"),
+            200,
+            what=f"cannot list the mappers of {self.label}",
+        ).data
+        return {m["name"]: m for m in listed if str(m.get("name", "")).startswith(MAPPER_PREFIX)}
+
     async def ensure_mappers(self, groups: GroupLookup) -> None:
         current = await self._current() or {}
         url = f"{self.idp_url}/mappers"
-        listed = expect(
-            await self.admin.call("GET", url), 200, what=f"cannot list the mappers of {self.label}"
-        ).data
-        ours = {m["name"]: m for m in listed if str(m.get("name", "")).startswith(MAPPER_PREFIX)}
+        ours = await self._our_mappers()
         wanted = [self._mapper(c, g) for c, g in sorted(self.plan.group_map.items())]
         stale = {
             name: have for name, have in ours.items() if name not in {w["name"] for w in wanted}
@@ -378,14 +406,26 @@ class _CompanyLogin:
         ).data
         return any(link.get("identityProvider") == self.plan.alias for link in links)
 
-    async def _leave_groups(self, paths: set[str], groups: GroupLookup) -> None:
+    async def _has_password(self, user_id: str) -> bool:
+        credentials = expect(
+            await self.admin.call("GET", f"{self.base}/users/{user_id}/credentials"),
+            200,
+            what="cannot read how a person logs in",
+        ).data
+        return any(credential.get("type") == "password" for credential in credentials)
+
+    async def _leave_groups(
+        self, paths: set[str], groups: GroupLookup, *, keep_local: bool = False
+    ) -> None:
         """Take the company login's people out of groups no line grants any more.
 
         Keycloak's FORCE sync fixes a membership only through a mapper that
         still exists, so without this a person would keep the old group.
         Only people linked to this provider leave, and only these groups;
         local accounts and other memberships stay. A person whom another
-        line still maps to the group gets it back at the next login.
+        line still maps to the group gets it back at the next login. With
+        ``keep_local``, a linked person who also has a Keycloak password
+        stays: that is a local account, such as the first admin.
         """
         for path in sorted(paths):
             group_id = await groups(path.lstrip("/"))
@@ -394,6 +434,8 @@ class _CompanyLogin:
             left = 0
             for member in await self._members(group_id):
                 if not await self._linked(member["id"]):
+                    continue
+                if keep_local and await self._has_password(member["id"]):
                     continue
                 expect(
                     await self.admin.call(
@@ -499,6 +541,72 @@ class _CompanyLogin:
             )
         _say(f"{label}: set to {self.plan.alias}")
 
+    async def check(self, groups: GroupLookup) -> None:
+        """Every check of a run, with no write."""
+        await self.check_groups(groups)
+        await self._discover(await self._current())
+
+    async def is_on(self) -> bool:
+        current = await self._current()
+        return current is not None and current.get("enabled") is True
+
+    async def state(self) -> CompanyLoginState | None:
+        current = await self._current()
+        if current is None:
+            return None
+        config = current.get("config") or {}
+        realm = expect(
+            await self.admin.call("GET", self.base), 200, what=f"cannot read realm {REALM}"
+        ).data
+        step = await self._redirector(str(realm.get("browserFlow") or "browser"))
+        default = await self._redirect_default(step) if step else None
+        return CompanyLoginState(
+            enabled=current.get("enabled") is True,
+            discovery_url=str(config.get("metadataDescriptorUrl") or ""),
+            client_id=str(config.get("clientId") or ""),
+            group_map={
+                name.removeprefix(MAPPER_PREFIX): self._group_of(mapper).lstrip("/")
+                for name, mapper in sorted((await self._our_mappers()).items())
+            },
+            auto_redirect=default == self.plan.alias,
+        )
+
+    async def _redirect_default(self, step: Mapping[str, Any]) -> str | None:
+        config_id = step.get("authenticationConfig")
+        if not config_id:
+            return None
+        data = expect(
+            await self.admin.call("GET", f"{self.base}/authentication/config/{config_id}"),
+            200,
+            what="cannot read the Identity Provider Redirector settings",
+        ).data
+        value: str | None = (data.get("config") or {}).get("defaultProvider")
+        return value
+
+    async def turn_off(self, groups: GroupLookup) -> bool:
+        """Show the password form, disable the provider, take its people out.
+
+        The provider and its rules stay, so a run that stops half-way does
+        the rest at the next run, and turning the login on again finds the
+        same people. Keycloak keeps the client secret when it gets back the
+        mask it showed.
+        """
+        current = await self._current()
+        if current is None:
+            return False
+        await self.ensure_redirect()
+        if current.get("enabled") is not False:
+            expect(
+                await self.admin.call("PUT", self.idp_url, json={**current, "enabled": False}),
+                204,
+                what=f"cannot disable {self.label}",
+            )
+            _say(f"{self.label}: disabled")
+        paths = {self._group_of(m) for m in (await self._our_mappers()).values()}
+        paths |= self._noted_cleanup(current)
+        await self._leave_groups(paths - {""}, groups, keep_local=True)
+        return True
+
 
 async def ensure_company_login(
     admin: Admin, plan: CompanyLoginPlan, client_secret: str, groups: GroupLookup
@@ -521,3 +629,31 @@ async def ensure_company_login(
                 f"{' and '.join(ROLES)}; see docs/codebase/core-bootstrap.md"
             ) from None
         raise
+
+
+async def check_company_login(admin: Admin, plan: CompanyLoginPlan, groups: GroupLookup) -> None:
+    """The checks of :func:`ensure_company_login`. Writes nothing."""
+    await _CompanyLogin(admin, plan, "").check(groups)
+
+
+async def read_company_login(admin: Admin, alias: str) -> CompanyLoginState | None:
+    """The company login as Keycloak has it, or ``None`` when it was never set up."""
+    return await _CompanyLogin(admin, CompanyLoginPlan(alias=alias), "").state()
+
+
+async def set_company_redirect(admin: Admin, alias: str, on: bool) -> bool:
+    """Set the automatic redirect alone, also while the company login is down.
+
+    ``False``, with nothing changed, when there is no enabled company login.
+    """
+    login = _CompanyLogin(admin, CompanyLoginPlan(alias=alias, auto_redirect=on), "")
+    if not await login.is_on():
+        return False
+    await login.ensure_redirect()
+    return True
+
+
+async def turn_off_company_login(admin: Admin, alias: str, groups: GroupLookup) -> bool:
+    """Turn the company login off. ``False`` when it was never set up."""
+    plan = CompanyLoginPlan(alias=alias, auto_redirect=False)
+    return await _CompanyLogin(admin, plan, "").turn_off(groups)

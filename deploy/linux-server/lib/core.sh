@@ -174,9 +174,13 @@ write_place_values() {
 # the release exists, and waits until every pod and Job is done (form-2
 # design, section 5, step 4). Helm's own output is not shown: it names
 # kubectl commands, and the customer never sees Kubernetes. Its error
-# messages are shown.
+# messages are shown. The values file of the company login goes to Helm too
+# when meho-host company-login wrote one, so an update keeps the login.
 install_core() {
-    local download_dir=$1
+    local download_dir=$1 company_login=()
+    if [[ -f ${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES} ]]; then
+        company_login=(-f "${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}")
+    fi
     note "installing the MEHO core. Each part of it may take up to ${HELM_TIMEOUT%m} minutes."
     "$download_dir/$HELM_FILE" upgrade --install "$HELM_RELEASE" "$download_dir/$CHART_FILE" \
         --kubeconfig "${HOST_ROOT}${RKE2_KUBECONFIG}" \
@@ -184,7 +188,7 @@ install_core() {
         --wait --wait-for-jobs --timeout "$HELM_TIMEOUT" \
         --set "image.tag=$MEHO_IMAGE_TAG" \
         -f "$download_dir/$SINGLE_NODE_VALUES" \
-        -f "${HOST_ROOT}${MEHO_PLACE_VALUES}" >/dev/null ||
+        -f "${HOST_ROOT}${MEHO_PLACE_VALUES}" "${company_login[@]}" >/dev/null ||
         fail "Helm could not install the MEHO core. Its message is above." \
             "run 'meho-host support-bundle' and send the file to support."
     ok "the MEHO core runs: Helm release $HELM_RELEASE in namespace $HELM_NAMESPACE"

@@ -73,6 +73,7 @@ from meho_backplane.core.company_login import (
 )
 from meho_backplane.core.company_login import (
     CompanyLoginPlan,
+    GroupLookup,
     ensure_company_login,
 )
 from meho_backplane.core.keycloak_api import (
@@ -118,6 +119,7 @@ __all__ = [
     "SecretStore",
     "TenantPlan",
     "finish_realm",
+    "group_lookup",
     "load_plan",
     "load_realm_file",
     "run",
@@ -610,6 +612,11 @@ class _Realm:
             204,
             what="cannot grant client roles to a user",
         )
+
+
+def group_lookup(admin: Admin) -> GroupLookup:
+    """The lookup from a group name of realm ``meho`` to its id."""
+    return _Realm(admin).group_id
 
 
 async def _read_or_make(store: SecretStore, name: str, fresh: Mapping[str, str]) -> dict[str, str]:

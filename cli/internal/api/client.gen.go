@@ -9848,8 +9848,11 @@ type PairedAddonRead struct {
 	OperationsAccess         bool               `json:"operations_access"`
 	OwnerSub                 string             `json:"owner_sub"`
 	PairedAt                 time.Time          `json:"paired_at"`
-	TenantId                 openapi_types.UUID `json:"tenant_id"`
-	UpdatedAt                time.Time          `json:"updated_at"`
+
+	// ServiceAccountSub The sub of the add-on's login. Read limits and standing grants are set for it. null for a pairing from before MEHO kept it.
+	ServiceAccountSub *string            `json:"service_account_sub"`
+	TenantId          openapi_types.UUID `json:"tenant_id"`
+	UpdatedAt         time.Time          `json:"updated_at"`
 }
 
 // PairingHealth Health of one active add-on pairing (#3025).
@@ -12598,6 +12601,12 @@ type SetAsideNotice struct {
 	Status     int        `json:"status"`
 }
 
+// SetOperationsAccessRequest Body of the request to turn the operations access of a paired add-on on or off.
+type SetOperationsAccessRequest struct {
+	// OperationsAccess True: the add-on may use operations (its login gets the Operator role). False: no operations (its login gets the Reader role).
+	OperationsAccess bool `json:"operations_access"`
+}
+
 // SettingsImportResponse The preview and the apply answer: plain JSON, the mistakes and the diff.
 //
 // “diff“ has one entry per section (“tenants“, “policies“,
@@ -14250,7 +14259,7 @@ type WithdrawRequestBody struct {
 
 // WriteAwaitingApproval The 202 answer of a REST write that waits for approval.
 type WriteAwaitingApproval struct {
-	// ApprovalRequestId Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST.
+	// ApprovalRequestId Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST. A change of rights is approved by an Admin in the web console only.
 	ApprovalRequestId openapi_types.UUID `json:"approval_request_id"`
 
 	// Message What happens next, in plain words.
@@ -14515,6 +14524,11 @@ type ListStepEventsApiV1AddonsPairingsNameEventsGetParams struct {
 
 // HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams defines parameters for HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost.
 type HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams defines parameters for SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut.
+type SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -16695,6 +16709,9 @@ type PairAddonApiV1AddonsPairingsPostJSONRequestBody = PairAddonRequest
 
 // DeclareCapabilitiesApiV1AddonsPairingsNameCapabilitiesPutJSONRequestBody defines body for DeclareCapabilitiesApiV1AddonsPairingsNameCapabilitiesPut for application/json ContentType.
 type DeclareCapabilitiesApiV1AddonsPairingsNameCapabilitiesPutJSONRequestBody = DeclareCapabilitiesRequest
+
+// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody defines body for SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut for application/json ContentType.
+type SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody = SetOperationsAccessRequest
 
 // SetBudgetApiV1AgentBudgetsPutJSONRequestBody defines body for SetBudgetApiV1AgentBudgetsPut for application/json ContentType.
 type SetBudgetApiV1AgentBudgetsPutJSONRequestBody = AgentBudgetSet
@@ -19874,6 +19891,11 @@ type ClientInterface interface {
 	// HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost request
 	HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost(ctx context.Context, name string, params *HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody request with any body
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ClearBudgetApiV1AgentBudgetsDelete request
 	ClearBudgetApiV1AgentBudgetsDelete(ctx context.Context, params *ClearBudgetApiV1AgentBudgetsDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -21979,6 +22001,30 @@ func (c *Client) ListStepEventsApiV1AddonsPairingsNameEventsGet(ctx context.Cont
 
 func (c *Client) HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost(ctx context.Context, name string, params *HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostRequest(c.Server, name, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody(c.Server, name, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequest(c.Server, name, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -31238,6 +31284,68 @@ func NewHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostRequest(server strin
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequest calls the generic SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut builder with application/json body
+func NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequest(server string, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody(server, name, params, "application/json", bodyReader)
+}
+
+// NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody generates requests for SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut with any type of body
+func NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody(server string, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/addons/pairings/%s/operations-access", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -60959,6 +61067,11 @@ type ClientWithResponsesInterface interface {
 	// HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostWithResponse request
 	HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostWithResponse(ctx context.Context, name string, params *HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams, reqEditors ...RequestEditorFn) (*HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse, error)
 
+	// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse request with any body
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error)
+
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error)
+
 	// ClearBudgetApiV1AgentBudgetsDeleteWithResponse request
 	ClearBudgetApiV1AgentBudgetsDeleteWithResponse(ctx context.Context, params *ClearBudgetApiV1AgentBudgetsDeleteParams, reqEditors ...RequestEditorFn) (*ClearBudgetApiV1AgentBudgetsDeleteResponse, error)
 
@@ -63151,6 +63264,29 @@ func (r HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse) Status() s
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON202      *WriteAwaitingApproval
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -74766,6 +74902,23 @@ func (c *ClientWithResponses) HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPo
 	return ParseHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse(rsp)
 }
 
+// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse request with arbitrary body returning *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse
+func (c *ClientWithResponses) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error) {
+	rsp, err := c.SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody(ctx, name, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse(rsp)
+}
+
+func (c *ClientWithResponses) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error) {
+	rsp, err := c.SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut(ctx, name, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse(rsp)
+}
+
 // ClearBudgetApiV1AgentBudgetsDeleteWithResponse request returning *ClearBudgetApiV1AgentBudgetsDeleteResponse
 func (c *ClientWithResponses) ClearBudgetApiV1AgentBudgetsDeleteWithResponse(ctx context.Context, params *ClearBudgetApiV1AgentBudgetsDeleteParams, reqEditors ...RequestEditorFn) (*ClearBudgetApiV1AgentBudgetsDeleteResponse, error) {
 	rsp, err := c.ClearBudgetApiV1AgentBudgetsDelete(ctx, params, reqEditors...)
@@ -81418,6 +81571,39 @@ func ParseHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse(rsp *http
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse parses an HTTP response from a SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithResponse call
+func ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse(rsp *http.Response) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest WriteAwaitingApproval
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError

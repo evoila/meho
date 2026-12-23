@@ -413,6 +413,11 @@ class Operator(BaseModel):
     #: ``None`` for an Operator that MEHO builds without a token. An open
     #: ``GET /api/v1/feed`` stream ends at this time (plus the JWT leeway).
     token_exp: int | None = None
+    #: The ``iat`` claim: when the token was issued (seconds since the epoch).
+    #: ``None`` when absent or for an Operator built without a token. Used by
+    #: :mod:`meho_backplane.auth.addon_routes` to refuse stale add-on tokens
+    #: issued before an operations-access change.
+    token_iat: int | None = None
     #: Every tenant the person is in, with the login group in each, in
     #: token order (#5236). Empty when the token has no ``meho_tenants``
     #: claim, and always empty for a machine login. The current tenant is

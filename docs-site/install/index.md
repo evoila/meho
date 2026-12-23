@@ -466,6 +466,9 @@ In Part A, Step 2, use the
 [values file for your own parts](#values-file-for-your-own-parts)
 instead of the standard one.
 
+[What you give at install](what-you-give.md) lists every variable that
+your own parts need, with its chart value and what happens without it.
+
 ### Which parts you can bring
 
 - **Your own secret store.** Set `coreVault.enabled: false`. It works

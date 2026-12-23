@@ -862,19 +862,15 @@ OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret
 `$REL-core-vault-unseal`, so OpenBao unseals itself.
 
-### 7.1 Save the key
+### 7.1 Keep a safe copy
 
-Copy the key to your own key store now, for the day the Secret is lost:
-
-```bash
-umask 077
-kubectl -n $NS get secret $REL-core-vault-unseal -o jsonpath='{.data.key}' | base64 -d > $W/unseal-key.txt
-```
-
-Copy the key from `$W/unseal-key.txt` into your key store, then delete
-the file the same way as `first-login.txt`. Keep the Secret in the
-cluster. To copy the key without a file, and to choose who unseals
-OpenBao, see [OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
+Do not copy the key and do not delete the Secret `$REL-core-vault-unseal`.
+Include this Secret and the OpenBao disk (its PVC) together in your
+encrypted cluster backup. To restore, put the Secret back first, then
+the disk. Without both, every password stored in MEHO is lost and must
+be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy) for backup
+details and how to switch to keyholder at boot.
 
 ### 7.2 Check that OpenBao unseals itself
 

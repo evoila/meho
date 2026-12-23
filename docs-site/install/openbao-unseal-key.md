@@ -6,8 +6,7 @@ page says where that key is kept, how to choose who unseals OpenBao, and
 what to do in an emergency.
 
 !!! note "This page is a first version"
-    The sections on who keeps the key and on backup and restore are not
-    written yet.
+    The section on who keeps the key is not written yet.
 
 The commands below are for an install on your own Kubernetes. Replace
 `<namespace>` and `<release>` with your Helm namespace and release name.
@@ -68,31 +67,49 @@ Secrets in the namespace, and encrypt the node disks. If your security team
 wants more, switch to keyholder at boot. The price: a person must unseal
 OpenBao after every restart, and MEHO waits until then.
 
-## Save the key now
+## Keep a safe copy
 
-Right after the install, copy the key to the clipboard, then paste it into
-your key store (for example your password manager or a safe). Use the
-last pipe for your desktop:
+In the default **self-unseal** mode, OpenBao keeps its unseal key in the
+Secret `<release>-core-vault-unseal` and unseals itself after every
+restart. Do **not** copy the key by hand and do **not** delete the Secret.
+The chart never shows the key itself, and no page in MEHO shows it. There
+is no root token after the install.
 
-```bash
-# macOS
-kubectl -n <namespace> get secret <release>-core-vault-unseal \
-  -o jsonpath='{.data.key}' | base64 -d | pbcopy
-# Linux with X11: ... | base64 -d | xclip -selection clipboard
-# Linux with Wayland: ... | base64 -d | wl-copy
-```
+Instead, let your cluster backup keep a safe copy:
 
-Do not run the command without the last pipe, because then the key shows
-on screen. Clear the clipboard after you save the key.
-
-The install notes show this command. The chart never shows the key itself,
-and no page in MEHO shows it. There is no root token after the install.
+- **What the backup must hold:** your cluster backup must hold the Secret
+  `<release>-core-vault-unseal` and the OpenBao disk (its PVC)
+  **together**, in an encrypted backup store.
+- **Restore order:** put the Secret `<release>-core-vault-unseal` back
+  **first**, then the OpenBao disk. OpenBao then unseals itself when it
+  starts.
+- **What is lost without both:** a backup of OpenBao opens only with the
+  unseal key that was in use when the backup was made. Without both the
+  Secret and the OpenBao disk, every password stored in MEHO is lost and
+  must be typed in again.
 
 ## Switch the mode
 
-### From self-unseal to keyholder at boot
+### From self-unseal to keyholder at boot (not the default)
 
-1. Copy the key to your key store (above), and check the copy.
+This mode is not the default. Only when switching from self-unseal to
+keyholder at boot do you copy the unseal key by hand:
+
+1. Copy the key to the clipboard, paste it into your key store (for
+   example your password manager or a safe), and check the copy. Use the
+   last pipe for your desktop:
+
+    ```bash
+    # macOS
+    kubectl -n <namespace> get secret <release>-core-vault-unseal \
+      -o jsonpath='{.data.key}' | base64 -d | pbcopy
+    # Linux with X11: ... | base64 -d | xclip -selection clipboard
+    # Linux with Wayland: ... | base64 -d | wl-copy
+    ```
+
+    Do not run the command without the last pipe, because then the key
+    shows on screen. Clear the clipboard after you save the key.
+
 2. Delete the Secret and restart OpenBao:
 
     ```bash
@@ -178,13 +195,14 @@ This section is not written yet.
 
 ## Backup and restore
 
-<!-- To be written: what the backup holds and the restore steps. -->
-
-This section is not written yet. What is already decided:
+See [Keep a safe copy](#keep-a-safe-copy) for the rules in self-unseal
+mode:
 
 - A backup of OpenBao opens only with the unseal key that was in use when
-  the backup was made. Keep the key with the backup.
-- In self-unseal mode, the backup must include the Secret
-  `<release>-core-vault-unseal`. In keyholder mode, the keyholders keep the
+  the backup was made.
+- In self-unseal mode, the cluster backup must hold the Secret
+  `<release>-core-vault-unseal` and the OpenBao disk (its PVC) together,
+  in an encrypted backup store. In keyholder mode, the keyholders keep the
   key.
-- To restore, create the Secret first, then restore the data.
+- To restore, put the Secret back first, then the OpenBao disk. Without
+  both, every password stored in MEHO is lost and must be typed in again.

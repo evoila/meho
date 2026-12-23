@@ -1338,10 +1338,15 @@ without the `tr`, a key with a line break never unseals.
   running pod).
 - The log has fixed lines only, printed when the state changes
   (`unseal: unsealed`, `unseal: sealed, no unseal key in /unseal ...`).
-- No RBAC, no CronJob. NOTES print the `kubectl get secret` command for the
-  key, never the key.
-- Switching modes, the trade-off and recovery mode: the operator page
-  `docs-site/install/openbao-unseal-key.md`.
+- No RBAC, no CronJob. NOTES show no read or delete command for
+  `<release>-core-vault-unseal`, do not list it under "Read once", and
+  never print the key: they state that OpenBao unseals itself while the
+  Secret exists, that the cluster backup must hold the Secret and the
+  OpenBao disk together in an encrypted backup store (restore the Secret
+  first, then the disk; without both, every password stored in MEHO is
+  lost), and link to `openbao-unseal-key.md`.
+- Keeping a safe copy, switching modes, the trade-off and recovery mode:
+  the operator page `docs-site/install/openbao-unseal-key.md`.
 - Cluster check: `scripts/ci/check-openbao-unseal.sh <namespace> <release>`
   (pod restart, keyholder mode, server process restart without the Secret,
   and a search for the key in pod logs and `helm get`). Checked on RKE2

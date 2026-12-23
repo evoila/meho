@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -421,7 +422,19 @@ data:
 """
 
 
-def test_notes_show_the_command_never_the_key(tmp_path: Path) -> None:
+_UNSEAL_READ_OR_DELETE_RE = re.compile(
+    r"\b(?:get|delete)\s+secrets?\b[^\n]*core-vault-unseal",
+    re.IGNORECASE,
+)
+
+
+def _finds_unseal_secret_command(text: str) -> list[str]:
+    """Return any command line in *text* that reads or deletes the unseal Secret."""
+    joined = re.sub(r"\\\n\s*", " ", text)
+    return [line.strip() for line in joined.splitlines() if _UNSEAL_READ_OR_DELETE_RE.search(line)]
+
+
+def test_notes_never_read_or_delete_the_unseal_key(tmp_path: Path) -> None:
     # `helm template` does not print NOTES.txt; render it through a probe.
     chart = tmp_path / "meho"
     shutil.copytree(_CHART_DIR, chart)
@@ -451,19 +464,50 @@ def test_notes_show_the_command_never_the_key(tmp_path: Path) -> None:
         return text
 
     on = notes(*_ON)
+    assert "test-core-vault-unseal" in on
+    assert "unseals itself after every restart" in on
+    assert "Do not copy the key and do not delete the Secret." in on
     assert (
-        "kubectl -n meho get secret test-core-vault-unseal -o jsonpath='{.data.key}' | base64 -d"
-        in on
-    )
+        "Back up the Secret test-core-vault-unseal and the OpenBao disk together "
+        "in an encrypted backup store."
+    ) in on
     assert (
-        "Copy the unseal key to the clipboard" in on
-        and "For a keyholder at every restart, delete the Secret and restart OpenBao" in on
-    )
-    assert "kubectl -n meho rollout restart statefulset test-vault" in on
+        "Restore the Secret first, then the disk; without both, every password "
+        "stored in MEHO is lost and must be typed in again."
+    ) in on
+    assert "https://evoila.github.io/meho/latest/install/openbao-unseal-key/" in on
+
+    # No command reading or deleting the unseal key may appear in the default NOTES.
+    assert _finds_unseal_secret_command(on) == []
+    assert "Copy the unseal key to the clipboard" not in on
+    assert "For a keyholder at every restart" not in on
+    assert "rollout restart statefulset test-vault" not in on
+    assert "operator unseal" not in on
+    assert "- test-core-vault-unseal:" not in on
+
+    # Built-in OpenBao off: no OpenBao section at all.
     assert "OpenBao" not in notes()
+    # Built-in PostgreSQL alone (Keycloak and OpenBao off): no dangling "Read once" heading.
+    pg_only = notes("--set", "corePostgres.enabled=true", "--set", "postgres.credentialsSecret=")
+    assert "Read once, then keep in your own key store:" not in pg_only
+
     # Helm stores the NOTES text in the release; a `lookup` there would print
     # the key on every upgrade.
     assert "lookup" not in (_CHART_DIR / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "kubectl -n meho get secret test-core-vault-unseal -o jsonpath='{.data.key}' | base64 -d",
+        "kubectl -n meho get secret test-core-vault-unseal \\\n  -o jsonpath='{.data.key}'",
+        "kubectl -n meho get secrets test-core-vault-unseal -o yaml",
+        "kubectl -n meho delete secret test-core-vault-unseal",
+        "kubectl -n meho delete secrets test-core-vault-unseal",
+    ],
+)
+def test_unseal_notes_guard_catches_read_or_delete_commands(sample: str) -> None:
+    assert _finds_unseal_secret_command(sample), sample
 
 
 def _setup_docs(*extra: str, release: str = "test") -> dict[str, dict[str, Any]]:

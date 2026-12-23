@@ -269,10 +269,11 @@ listening. The chart's startup probe allows 15 minutes for this, so a
 Pod that is `Running` but not `Ready` for several minutes on the first
 start is normal. Later starts take about 20 seconds.
 
-The install notes (`helm status meho -n meho`) also print OpenBao's
-unseal key Secret, `meho-core-vault-unseal`. Copy the key to your own
-key store now; see
-[OpenBao unseal key](openbao-unseal-key.md).
+OpenBao keeps its unseal key in the Secret `meho-core-vault-unseal` and
+unseals itself after every restart. Do not copy the key and do not delete
+the Secret. Include this Secret and the OpenBao disk together in your
+encrypted cluster backup; see
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy).
 
 ### Step 4 — Verify the backplane
 

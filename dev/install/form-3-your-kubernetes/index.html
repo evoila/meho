@@ -1277,6 +1277,78 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Remove the install fully">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#write-down-the-disks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write down the disks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delete-meho" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delete MEHO
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-the-disks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check the disks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-namespace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The namespace
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#k3s-that-you-made-only-for-meho" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        k3s that you made only for MEHO
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#on-vks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        On VKS
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -3864,6 +3936,78 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Remove the install fully">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#write-down-the-disks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write down the disks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delete-meho" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delete MEHO
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-the-disks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check the disks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-namespace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The namespace
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#k3s-that-you-made-only-for-meho" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        k3s that you made only for MEHO
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#on-vks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        On VKS
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -4649,31 +4793,101 @@ rebuilds the worker nodes every few minutes.</p>
 and OpenBao show the warning "unbound immediate PersistentVolumeClaims"
 for about 20 seconds. It goes away when vSphere has made the disks.</p>
 <h2 id="remove-the-install-fully">Remove the install fully<a class="headerlink" href="#remove-the-install-fully" title="Permanent link">&para;</a></h2>
-<p>This part says only what the install test ran: a k3s cluster that was
-made only for MEHO, with the default storage of k3s.</p>
+<p>These steps remove MEHO and leave the cluster and every other program in
+it alone. What was run:</p>
+<ul>
+<li><strong>On a k3s cluster with MEHO running</strong>, with the default storage of
+  k3s: the removal commands, without the line for the Jobs.</li>
+<li><strong>On a Kubernetes 1.34 control plane with the objects of the MEHO chart
+  and simulated Pods:</strong> every command of this part except the k3s script.
+  It covered a storage class that keeps disks (reclaim policy <code>Retain</code>),
+  another program in the same namespace, a new install after the removal,
+  and a setup Job that failed. MEHO itself did not run there, and no real
+  storage system was used.</li>
+</ul>
 <p><code>helm uninstall</code> leaves three kinds of objects behind: the two disks,
 the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
-old data, and old passwords do not match a new database.</p>
-<p>The third command below deletes every Secret of the setup Job in the
-namespace. So run it only in a namespace that holds this one release.</p>
+old data, and old passwords do not match a new database. A new install
+over disks that you kept on purpose was not tested.</p>
+<h3 id="write-down-the-disks">Write down the disks<a class="headerlink" href="#write-down-the-disks" title="Permanent link">&para;</a></h3>
+<p>Do this first. Later, the names are the only sure way to find the disks of
+this install. You need the rights of a cluster admin.</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>pvc<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{range .items[*]}{.spec.volumeName}{"\n"}{end}'</span><span class="w"> </span>&gt;<span class="w"> </span>meho-disks.txt
+kubectl<span class="w"> </span>get<span class="w"> </span>pv<span class="w"> </span><span class="k">$(</span>cat<span class="w"> </span>meho-disks.txt<span class="k">)</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span><span class="s1">'DISK:.metadata.name,POLICY:.spec.persistentVolumeReclaimPolicy,CLAIM:.spec.claimRef.name'</span>
+kubectl<span class="w"> </span>get<span class="w"> </span>pv<span class="w"> </span><span class="k">$(</span>cat<span class="w"> </span>meho-disks.txt<span class="k">)</span><span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span>&gt;<span class="w"> </span>meho-disks.yaml
+</code></pre></div>
+<p>You should see two disks, with the claims <code>data-meho-postgres-0</code> and
+<code>data-meho-vault-0</code>. If <code>meho-disks.txt</code> is empty, stop: the namespace or
+the release name is wrong, and the second command then lists every disk
+of the cluster. Keep both files. <code>meho-disks.yaml</code> says where the storage
+system keeps each disk.</p>
+<p><code>POLICY</code> says what happens to a disk when its claim is deleted: with
+<code>Delete</code> the cluster deletes it, with <code>Retain</code> it stays.</p>
+<h3 id="delete-meho">Delete MEHO<a class="headerlink" href="#delete-meho" title="Permanent link">&para;</a></h3>
+<p>The fourth command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds no second MEHO.</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>uninstall<span class="w"> </span>meho<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>--wait
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>job<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>pvc<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>secret<span class="w"> </span>-l<span class="w"> </span>meho.evoila.com/managed-by<span class="o">=</span>core-bootstrap
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>configmap,serviceaccount,role,rolebinding<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho
 </code></pre></div>
 <p>You should see <code>release "meho" uninstalled</code>, then the two disks, the
 Secrets and four other objects deleted. Each command lists what it
-deletes. In the install test, both disks had the reclaim policy
-<code>Delete</code>, the policy of the default storage of k3s.</p>
+deletes.</p>
+<p>The second command is for a setup Job that failed. Such a Job stays
+after <code>helm uninstall</code>. The Job <code>meho-core-bootstrap</code> also stays however
+long you wait. When no Job is left, the command says
+<code>No resources found</code>. To see a failed Job before you start, run
+<code>kubectl -n meho get jobs</code>: its status is <code>Failed</code>. Its log says why. See
+<a href="../upgrades/#the-bootstrap-job-needs-manage-realm">The bootstrap Job needs <code>manage-realm</code></a>
+for the command that prints the log.</p>
+<p>Check by name that nothing of MEHO is left:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ingress<span class="w"> </span>-o<span class="w"> </span>name<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>meho
+</code></pre></div>
+<p>It prints only what you made yourself, for example your own TLS Secret
+when its name has <code>meho</code> in it. It prints nothing when there is no such
+object. A Pod can still show for some seconds: run the command again.</p>
+<h3 id="check-the-disks">Check the disks<a class="headerlink" href="#check-the-disks" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>get<span class="w"> </span>pv<span class="w"> </span><span class="k">$(</span>cat<span class="w"> </span>meho-disks.txt<span class="k">)</span><span class="w"> </span>--ignore-not-found
+</code></pre></div>
+<ul>
+<li><strong>It prints nothing:</strong> the disks are deleted. This is the normal end
+  with the policy <code>Delete</code>. It can take some seconds.</li>
+<li>
+<p><strong>It shows the disks as <code>Released</code>, with the policy <code>Retain</code>:</strong> the
+  disks and MEHO's data on them are still there. When you no longer need
+  the data, delete the cluster's records:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>delete<span class="w"> </span>pv<span class="w"> </span><span class="k">$(</span>cat<span class="w"> </span>meho-disks.txt<span class="k">)</span>
+</code></pre></div>
+<p><strong>This does not delete the data.</strong> Delete the disks in your storage
+system too. <code>meho-disks.yaml</code> names them.</p>
+</li>
+</ul>
+<p>Go by the names in <code>meho-disks.txt</code>, not by the claim. A new install
+gets new disks, and then an old disk and a disk in use show the same
+claim, for example <code>meho/data-meho-postgres-0</code>. So before you write down
+the disks of the new install, give the old files another name.</p>
+<h3 id="the-namespace">The namespace<a class="headerlink" href="#the-namespace" title="Permanent link">&para;</a></h3>
+<p>Delete the namespace only when no other program is in it. This lists all
+that is in it now:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>api-resources<span class="w"> </span>--verbs<span class="o">=</span>list<span class="w"> </span>--namespaced<span class="w"> </span>-o<span class="w"> </span>name<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span>xargs<span class="w"> </span>-n<span class="w"> </span><span class="m">1</span><span class="w"> </span>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>--ignore-not-found<span class="w"> </span>-o<span class="w"> </span>name<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="w"> </span>-u<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-v<span class="w"> </span><span class="s1">'^event'</span>
+</code></pre></div>
+<p>The account <code>default</code> and the ConfigMap <code>kube-root-ca.crt</code> are in every
+namespace. If you see an error, or anything else that you do not know,
+keep the namespace. If all the rest is yours and you no longer need it:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>delete<span class="w"> </span>namespace<span class="w"> </span>meho
+</code></pre></div>
+<h3 id="k3s-that-you-made-only-for-meho">k3s that you made only for MEHO<a class="headerlink" href="#k3s-that-you-made-only-for-meho" title="Permanent link">&para;</a></h3>
 <p>To remove k3s too, run its uninstall script:</p>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>/usr/local/bin/k3s-uninstall.sh
 </code></pre></div>
 <p>The script removes all k3s data, also the data of <code>local-path</code>.</p>
-<p>This part does not cover these cases: a cluster that you keep and share
-with other workloads, a storage class that keeps disks (reclaim policy
-<code>Retain</code>), a reinstall over old disks, and a setup Job that failed. In
-those cases, ask your cluster admin before you delete anything.</p>
+<h3 id="on-vks">On VKS<a class="headerlink" href="#on-vks" title="Permanent link">&para;</a></h3>
 <p>On VKS, follow
 <a href="../form-3-vks/#step-8-remove-the-install-fully">Remove the install fully</a>.</p>
 

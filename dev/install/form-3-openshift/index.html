@@ -4813,8 +4813,10 @@ login. Its user name and temporary password are in the Secret
 <code>$REL-core-console-admin</code>. You do not need it for this guide.</p>
 <h3 id="63-delete-the-login-file">6.3 Delete the login file<a class="headerlink" href="#63-delete-the-login-file" title="Permanent link">&para;</a></h3>
 <p>Keep the new password in your key store, then delete the file:</p>
-<div class="highlight"><pre><span></span><code>rm<span class="w"> </span>-P<span class="w"> </span><span class="nv">$W</span>/first-login.txt<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span>shred<span class="w"> </span>-u<span class="w"> </span><span class="nv">$W</span>/first-login.txt
+<div class="highlight"><pre><span></span><code>shred<span class="w"> </span>-u<span class="w"> </span><span class="nv">$W</span>/first-login.txt<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span>rm<span class="w"> </span><span class="nv">$W</span>/first-login.txt
 </code></pre></div>
+<p>macOS has no <code>shred</code>. There, the line deletes the file and does not
+overwrite it.</p>
 <h2 id="step-7-the-openbao-unseal-key">Step 7: The OpenBao unseal key<a class="headerlink" href="#step-7-the-openbao-unseal-key" title="Permanent link">&para;</a></h2>
 <p>OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret

@@ -3679,7 +3679,9 @@ and a name that only your laptop knows. For a real install, see
 <li><strong>macOS or Linux</strong>, on x86-64 or ARM (for example Apple silicon).</li>
 <li><strong>Docker</strong>, running. Give it at least 4 CPUs, 8 GB of memory and
   25 GB of free disk. On Docker Desktop, set this under Settings,
-  Resources.</li>
+  Resources. Docker may show a bit less than you set, for example
+  7.75 GiB for 8 GB. That is enough: an install test of v0.50.0 ran
+  with 7.75 GiB.</li>
 <li><strong>The ports 80 and 443 of your laptop are free.</strong> kind passes them to
   the cluster. Stop any local web server that uses them.</li>
 <li>These tools on your <code>PATH</code>:<ul>
@@ -3900,9 +3902,11 @@ runs the copy you just installed, and you delete nothing.</p>
 <p>The CLI is installed only when the download works and the checksum
 matches. If the download fails, the block says so: check that your
 laptop can reach <code>github.com</code>, then run the block again. If the
-checksum file does not list the downloaded file, or the checksum does
-not match, the block says so and installs nothing. Then download the
-file again.</p>
+checksum does not match, the block says so and installs nothing. Then
+run the block again: it downloads the file again. If the block says that
+the checksum file does not list the file, a new download does not help,
+because the list of that release has no line for it. Do not install the
+file, and <a href="https://github.com/evoila/meho/issues">report it</a>.</p>
 <h2 id="step-8-log-in">Step 8: Log in<a class="headerlink" href="#step-8-log-in" title="Permanent link">&para;</a></h2>
 <p>The install made a first login, <code>admin</code>, with a temporary password.
 Show the password:</p>
@@ -3947,9 +3951,9 @@ the same <code>admin</code> login.</p>
 <p class="admonition-title">The lines <code>dns</code>, <code>certificate</code> and <code>network</code> of <code>meho status --first-start</code> are not green here</p>
 <p><code>meho status --first-start</code> lists more checks for a real install.
 On a laptop, the line <code>dns</code> is red. While it is red, the lines
-<code>certificate</code> and <code>network</code> are skipped. The name
-<code>meho.localhost</code> is only in the hosts file of your laptop, and the
-certificate is self-signed. This does not stop your test.</p>
+<code>certificate</code> and <code>network</code> are skipped. Only your laptop knows
+the name <code>meho.localhost</code>. MEHO checks the name from inside the
+cluster, where it is not known. This does not stop your test.</p>
 </div>
 <h2 id="next-steps">Next steps<a class="headerlink" href="#next-steps" title="Permanent link">&para;</a></h2>
 <ul>
@@ -4000,17 +4004,19 @@ lists what changes in each release.</p>
 <p>Remove the login that the CLI saved. The CLI has no logout command.
   It keeps a settings file with the address of MEHO and the full path
   of <code>meho-ca.crt</code>, and it keeps your login tokens. <code>meho login</code>
-  printed where the tokens are:</p>
-<ul>
-<li>If it named a credentials file, remove both files:
-  <code>rm ~/.config/meho/config.json ~/.config/meho/credentials.json</code>.</li>
-<li>If it said "OS keyring" (this can happen on Linux), remove the
-  settings file and the tokens in the keyring:
-  <code>rm ~/.config/meho/config.json</code> and
-  <code>secret-tool clear service meho username https://meho.localhost</code>.</li>
-</ul>
-<p>If you use the CLI with another MEHO too, log in to it again after
-this.</p>
+  printed where the tokens are. The CLI also makes an empty lock file
+  next to each file. This command removes the files and their lock
+  files, and skips a file that is not there:</p>
+<div class="highlight"><pre><span></span><code>rm<span class="w"> </span>-f<span class="w"> </span>~/.config/meho/config.json<span class="w"> </span>~/.config/meho/config.json.lock<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>~/.config/meho/credentials.json<span class="w"> </span>~/.config/meho/credentials.json.lock
+</code></pre></div>
+<p>If <code>meho login</code> said "OS keyring" (this can happen on Linux), the
+tokens are in the keyring. Remove them there too:
+<code>secret-tool clear service meho username https://meho.localhost</code>.</p>
+<p>Do not remove the whole folder <code>~/.config/meho</code>. Other MEHO clients
+may keep a file there, for example <code>plugin.env</code> of the Claude Code
+plugin. If you use the CLI with another MEHO too, log in to it again
+after this.</p>
 </li>
 <li>
 <p>Remove the file <code>meho-ca.crt</code>. Run this in the folder where you ran
@@ -4031,10 +4037,12 @@ trust the new <code>meho-ca.crt</code> then, and remove the old one.</p>
   means the laptop cannot download an image. Fix it and run the same
   install command again.</li>
 <li><strong><code>curl</code> says "Could not resolve host" or "Failed to connect".</strong> The
-  message names the host. For <code>meho.localhost</code>, the hosts line of Step 3
-  may be missing: an older <code>curl</code> says "Could not resolve host", a newer
-  one says "Failed to connect". "Failed to connect" also comes when the
-  cluster is not running. Do both checks, in this order. First, do the
+  message names the host. For <code>meho.localhost</code>, "Could not resolve host"
+  means that the hosts line of Step 3 is missing. "Failed to connect"
+  means that nothing answers at the address: most often the cluster is
+  not running. <code>curl</code> 7.85.0 and newer finds <code>meho.localhost</code> without a
+  hosts line, so there a missing line is not the reason. Your browser and
+  the CLI can still need it. Do both checks, in this order. First, do the
   <code>ping</code> check of Step 3. Then, in every
   case, run <code>docker ps -a --filter name=meho-control-plane</code>. Its
   <code>STATUS</code> says <code>Up ...</code> when the cluster runs, and <code>Exited ...</code> when

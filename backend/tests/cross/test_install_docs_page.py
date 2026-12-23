@@ -27,7 +27,7 @@ import yaml
 
 from meho_backplane.settings import Settings
 
-_REPO = Path(__file__).resolve().parents[2]
+_REPO = Path(__file__).resolve().parents[3]
 _SRC = _REPO / "backend/src"
 _SETTINGS = _SRC / "meho_backplane/_settings"
 _PAGE = _REPO / "docs-site/install/what-you-give.md"

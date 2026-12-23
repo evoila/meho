@@ -35,12 +35,15 @@ _SCRIPT = _REPO / "scripts" / "ci" / "apt_install.sh"
 _MIRROR_ERROR = "E: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease  520"
 
 # Steps that keep their own apt commands:
-# - "Install PHP CLI" and "Install the GBK locale data" have their own two
-#   tries, a package cache and time limits set for those two tries.
+# - "Install PHP CLI", "Install the GBK locale data", and "Install gawk and
+#   busybox" have their own two tries and short per-file apt timeouts (plus
+#   package caches for PHP and locales) with step time limits set for those
+#   tries.
 # - The quality gate job must not run any file from its checkout.
 _OWN_APT_STEPS = {
     ("ci.yml", "Install PHP CLI"),
     ("ci.yml", "Install the GBK locale data"),
+    ("ci.yml", "Install gawk and busybox"),
     ("quality-gate.yml", "Ensure dirmngr is available (for sonar-scanner GPG verify)"),
 }
 

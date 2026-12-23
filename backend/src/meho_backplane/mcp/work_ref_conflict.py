@@ -29,7 +29,7 @@ WORK_REF_CONFLICT_REASON: Final[str] = "work_ref_conflict"
 #: Names neither ticket id: the caller may not know the one in the header.
 WORK_REF_CONFLICT_TEXT: Final[str] = (
     "work_ref is not the ticket id in the Meho-Work-Ref header of this request. "
-    "Leave work_ref out to use the ticket id of the header, or send the same id."
+    "Send the same ticket id as the Meho-Work-Ref header."
 )
 
 

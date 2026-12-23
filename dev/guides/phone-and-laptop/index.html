@@ -2646,6 +2646,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#chat-channels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Chat channels
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sign-in-with-a-passkey" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3639,6 +3650,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#chat-channels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Chat channels
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sign-in-with-a-passkey" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3741,6 +3763,7 @@
 <li>install MEHO as an app, so it opens in its own window on the approvals
   page;</li>
 <li>turn on a notification for each request that waits for your approval;</li>
+<li>test a shared chat channel for approval notices (tenant admins);</li>
 <li>sign in and approve with a passkey.</li>
 </ul>
 <p>The app shows only pages of your MEHO. Your phone or laptop needs the
@@ -3947,6 +3970,50 @@ tell which messages belong to the same request. The request id is a
 random number: it says nothing about the operation. Nothing else of the
 request leaves your network: no operation, no parameters, no target and
 no name of a person.</p>
+<h2 id="chat-channels">Chat channels<a class="headerlink" href="#chat-channels" title="Permanent link">&para;</a></h2>
+<p>A notification on your phone goes to you alone. A chat channel is shared:
+everyone in it reads the message. So a chat message from MEHO never names
+the request, the target, the tenant or a person. It has fixed words and a
+link to the approvals page. Nobody can approve in the chat: open the link
+(over the VPN), sign in and decide there.</p>
+<p>A tenant admin sets this up:</p>
+<ol>
+<li>Ask the person who runs the MEHO install to open the network to the chat
+   service. It is closed by default. See
+   <a href="https://github.com/evoila/meho/blob/main/docs/deploying.md#chat-channels-network-and-hosts">Chat channels: network and hosts</a>.</li>
+<li>Save the channel on the command line with <code>meho approvals notifications
+   add</code>. Slack, Microsoft Teams (Workflows) and Mattermost work. The webhook
+   address is a secret, and MEHO never shows it again.</li>
+<li>In the web console, open <strong>Approvals</strong>, then <strong>Chat channels</strong>. The page
+   shows the label and the provider of each channel. Click <strong>Send test
+   pointer</strong>. The channel gets "Test message from MEHO: this channel can get
+   approval notices." and the link.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>What the page says</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Test message sent</td>
+<td>The chat service took the message. Look in the channel.</td>
+</tr>
+<tr>
+<td>The test failed, with a reason</td>
+<td>Read the reason. When MEHO cannot reach the chat service, the network is most often still closed (step 1).</td>
+</tr>
+<tr>
+<td>Too many test messages in a short time</td>
+<td>You can send 5 in a minute. Wait, then try again.</td>
+</tr>
+</tbody>
+</table>
+<p>A test proves that MEHO can post to the channel. Which chat services get a
+message for a waiting request in your version is in
+<a href="https://github.com/evoila/meho/blob/main/docs/codebase/chatops.md">the chat channel notes</a>.</p>
 <h2 id="sign-in-with-a-passkey">Sign in with a passkey<a class="headerlink" href="#sign-in-with-a-passkey" title="Permanent link">&para;</a></h2>
 <p>A passkey is a login key that your device keeps for you. You unlock it
 with Face ID, Touch ID, a fingerprint or Windows Hello. With a passkey:</p>

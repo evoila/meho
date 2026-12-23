@@ -618,7 +618,7 @@ async def test_a_busy_collector_gets_the_same_events_again(status: int) -> None:
     exporter.offer(_event())
     await exporter.send_waiting()
     assert (len(exporter._queue), exporter._failures) == (1, 1)
-    fake.answer = lambda: httpx.Response(204)
+    fake.answer = lambda: httpx.Response(200, json={})
     await exporter.send_waiting()
     assert (len(exporter._queue), exporter._failures) == (0, 0)
     assert exporter._dropped["refused"] == 0
@@ -635,10 +635,9 @@ async def test_a_busy_collector_gets_the_same_events_again(status: int) -> None:
         httpx.Response(404),
         httpx.Response(500),
         httpx.Response(501),
-        httpx.Response(200, text="<html>a web page</html>"),
-        httpx.Response(200, text="[1]"),
+        httpx.Response(200, html="<html>a web page</html>"),
         httpx.Response(200, json={"partialSuccess": {"rejectedLogRecords": "many"}}),
-        httpx.Response(200, content=b" " * (64 * 1024 + 1)),
+        httpx.Response(200, json={"padding": " " * (64 * 1024)}),
     ],
     ids=lambda r: f"{r.status_code}-{len(r.content)}",
 )
@@ -653,6 +652,86 @@ async def test_a_refused_batch_is_counted_and_not_sent_again(answer: httpx.Respo
     assert len(exporter._queue) == 0
     assert exporter._dropped["refused"] == 1
     assert {request.url.host for request in fake.requests} == {"collector.test"}
+    await exporter.stop()
+
+
+_JSON = {"Content-Type": "application/json"}
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body"),
+    [
+        (204, {}, b""),
+        (204, _JSON, b""),
+        (201, _JSON, b"{}"),
+        (202, _JSON, b"{}"),
+        (200, _JSON, b""),
+        (200, _JSON, b" \n"),
+        (200, _JSON, b"{"),
+        (200, {}, b"{}"),
+        (200, {"Content-Type": ""}, b"{}"),
+        (200, {"Content-Type": "text/plain"}, b"{}"),
+        (200, {"Content-Type": "text/html; charset=utf-8"}, b"{}"),
+        (200, {"Content-Type": "application/x-protobuf"}, b""),
+        (200, {"Content-Type": "application/jsonp"}, b"{}"),
+        (200, {"Content-Type": "text/plain; application/json"}, b"{}"),
+    ],
+)
+async def test_an_answer_that_is_not_an_otlp_success_is_refused(
+    status: int, headers: dict[str, str], body: bytes
+) -> None:
+    fake = _Collector()
+    fake.answer = lambda: httpx.Response(status, headers=headers, content=body)
+    exporter = _exporter(fake)
+    exporter.offer(_event())
+    with capture_logs() as logs:
+        await exporter.send_waiting()
+    assert (len(exporter._queue), exporter._dropped["refused"]) == (0, 1)
+    assert {(line["signal"], line["result"], line["problem"]) for line in logs} == {
+        ("logs", "refused", "not_an_otlp_answer"),
+        ("metrics", "refused", "not_an_otlp_answer"),
+    }
+    await exporter.stop()
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["application/json", "application/json; charset=utf-8", "Application/JSON ;charset=utf-8"],
+)
+async def test_a_json_content_type_can_have_parameters(content_type: str) -> None:
+    fake = _Collector()
+    fake.answer = lambda: httpx.Response(200, headers={"Content-Type": content_type}, content=b"{}")
+    exporter = _exporter(fake)
+    exporter.offer(_event())
+    with capture_logs() as logs:
+        await exporter.send_waiting()
+    assert (len(exporter._queue), exporter._dropped["refused"]) == (0, 0)
+    assert logs == []
+    await exporter.stop()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "problems"),
+    [
+        ("rejectedDataPoints", "2", {"metrics": "rejected_in_part"}),
+        ("rejectedDataPoints", 0, {}),
+        ("rejectedDataPoints", True, {"metrics": "not_an_otlp_answer"}),
+        ("rejectedLogRecords", "2", {"logs": "rejected_in_part"}),
+        ("rejectedLogRecords", True, {"logs": "not_an_otlp_answer"}),
+    ],
+)
+async def test_each_signal_reads_its_own_count(
+    field: str, value: Any, problems: dict[str, str]
+) -> None:
+    fake = _Collector()
+    fake.answer = lambda: httpx.Response(200, json={"partialSuccess": {field: value}})
+    exporter = _exporter(fake)
+    exporter.offer(_event())
+    with capture_logs() as logs:
+        await exporter.send_waiting()
+    assert {line["signal"]: line["problem"] for line in logs} == problems
+    # A rejected metric point is not a lost audit event.
+    assert exporter._dropped["refused"] == (1 if "logs" in problems else 0)
     await exporter.stop()
 
 
@@ -702,7 +781,7 @@ async def test_a_wrong_partial_success_is_no_success(partial: Any) -> None:
 async def test_an_answer_that_is_not_an_object_is_no_success(answer: Any) -> None:
     fake_body = json.dumps(answer).encode()
     fake = _Collector()
-    fake.answer = lambda: httpx.Response(200, content=fake_body)
+    fake.answer = lambda: httpx.Response(200, headers=_JSON, content=fake_body)
     exporter = _exporter(fake)
     exporter.offer(_event())
     await exporter.send_waiting()

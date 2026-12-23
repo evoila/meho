@@ -67,6 +67,12 @@ _REQUEST_LIMIT_SECONDS: Final[float] = 10.0
 _LAST_SEND_SECONDS: Final[float] = 3.0
 _ANSWER_LIMIT_BYTES: Final[int] = 64 * 1024
 
+#: The field of a JSON answer that counts what the collector rejected.
+_REJECTED_FIELD: Final[dict[str, str]] = {
+    "logs": "rejectedLogRecords",
+    "metrics": "rejectedDataPoints",
+}
+
 #: The answers after which the OTLP standard allows the same request again.
 _TRY_AGAIN: Final[frozenset[int]] = frozenset({408, 429, 502, 503, 504})
 
@@ -175,7 +181,7 @@ class OtlpExporter:
                 self._metrics_due = time.monotonic() + _METRICS_EVERY_SECONDS
 
     async def _post(self, signal: Literal["logs", "metrics"], body: Any) -> tuple[_Sent, int]:
-        """Send *body*; return what the collector did and how many events it rejected."""
+        """Send *body*; return what the collector did and how many records it rejected."""
         try:
             async with (
                 asyncio.timeout(_REQUEST_LIMIT_SECONDS),
@@ -187,14 +193,15 @@ class OtlpExporter:
                 ) as response,
             ):
                 status = response.status_code
-                rejected = await _rejected_count(response) if status // 100 == 2 else None
+                rejected = await _rejected_count(response, _REJECTED_FIELD[signal])
         except (httpx.TransportError, OSError) as exc:
             # ``TimeoutError`` is an ``OSError``. Only the class: the text can hold the address.
             return self._note(signal, _Sent.TRY_AGAIN, type(exc).__name__), 0
         except Exception as exc:
             return self._note(signal, _Sent.REFUSED, type(exc).__name__), 0
         if rejected is not None:
-            return self._note(signal, _Sent.ACCEPTED, None), rejected
+            problem = "rejected_in_part" if rejected else None
+            return self._note(signal, _Sent.ACCEPTED, problem), rejected
         sent = _Sent.TRY_AGAIN if status in _TRY_AGAIN else _Sent.REFUSED
         problem = "not_an_otlp_answer" if status // 100 == 2 else f"http_{status}"
         return self._note(signal, sent, problem), 0
@@ -250,27 +257,29 @@ class OtlpExporter:
         return {"resourceMetrics": [{"resource": self._resource, "scopeMetrics": [scope]}]}
 
 
-async def _rejected_count(response: httpx.Response) -> int | None:
-    """How many events a 2xx answer rejected; ``None`` when it is not an OTLP answer.
+async def _rejected_count(response: httpx.Response, field: str) -> int | None:
+    """How many records the answer rejected; ``None`` when it is not an OTLP success.
 
-    An empty body is a full success. A web page is not: then the address is
-    not a collector, and nothing was stored.
+    The OTLP standard has one form of success: ``200`` with a JSON object, sent
+    as JSON because MEHO sends JSON. Anything else, also an empty body or a
+    ``204``, can come from a server that is not a collector and stored nothing.
     """
+    content_type = response.headers.get("content-type", "").partition(";")[0]
+    if response.status_code != 200 or content_type.strip().lower() != "application/json":
+        return None
     body = b""
     async for chunk in response.aiter_bytes():
         body += chunk
         if len(body) > _ANSWER_LIMIT_BYTES:
             return None
-    if not body.strip():
-        return 0
     try:
-        return _rejected_in(json.loads(body))
+        return _rejected_in(json.loads(body), field)
     except (ValueError, RecursionError):
         return None
 
 
-def _rejected_in(answer: object) -> int | None:
-    """The rejected events in a decoded answer; ``None`` when a part has a wrong type.
+def _rejected_in(answer: object, field: str) -> int | None:
+    """The rejected records in a decoded answer; ``None`` when a part has a wrong type.
 
     A part that is missing or ``null`` means that nothing was rejected.
     """
@@ -281,7 +290,7 @@ def _rejected_in(answer: object) -> int | None:
         return 0
     if not isinstance(partial, dict):
         return None
-    rejected = partial.get("rejectedLogRecords")
+    rejected = partial.get(field)
     if rejected is None:
         return 0
     if isinstance(rejected, str):

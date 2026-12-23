@@ -44,8 +44,8 @@ audit rows of the start and of the drain.
 
 | Answer | MEHO |
 |---|---|
-| 2xx with an OTLP body or no body | Done. Events in `rejectedLogRecords` count as `refused`. |
-| 2xx with another body, for example a web page, or a `rejectedLogRecords` that is not a count | Drops the batch: `refused`. MEHO cannot tell that the events were stored. |
+| 200, content type `application/json`, with an OTLP body (`{}` or `partialSuccess`) | Done. Events in `rejectedLogRecords` count as `refused`. Points in `rejectedDataPoints` are only logged: the next counts are totals again. |
+| Any other 2xx, for example 204, an empty body, a web page, or a rejected number that is not a count | Drops the batch: `refused`. MEHO cannot tell that the events were stored. |
 | 408, 429, 502, 503, 504, no connection, no answer in 10 seconds | Keeps the batch and tries again, after 5 to 60 seconds. |
 | Any other answer, also a redirect | Drops the batch: `refused`. |
 

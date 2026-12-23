@@ -648,12 +648,10 @@ def _hosted_agent_schemas() -> dict[str, dict[str, Any]]:
 
 
 @pytest.mark.parametrize("typed_first", ["false", "true"])
-@pytest.mark.parametrize("from_mcp", ["false", "true"])
 def test_hosted_agent_tool_list_has_no_null_in_an_enum(
-    monkeypatch: pytest.MonkeyPatch, from_mcp: str, typed_first: str
+    monkeypatch: pytest.MonkeyPatch, typed_first: str
 ) -> None:
-    """Both settings pick another form of the operation tools, so each form is checked."""
-    monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", from_mcp)
+    """Both typed-first settings are checked for null enum values."""
     monkeypatch.setenv("SEARCH_TYPED_FIRST", typed_first)
     get_settings.cache_clear()
     schemas = _hosted_agent_schemas()

@@ -537,6 +537,7 @@ def test_on_the_built_in_operations_only_rights_and_credential_writes_move(
             moved.add(table_row["op_id"])
     if not high_risk:
         assert moved == {
+            "addon.set_operations",
             "policy.apply",
             "policy.classify",
             "policy.op_edit",

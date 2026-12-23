@@ -7,11 +7,49 @@ notice may say is decided in
 
 **What is built so far.** The check of the webhook address and the sender
 (`chatops/webhooks.py`), the text rule that hides the address
-(`redaction/webhook_secret.py`), and the saved channels with REST, CLI and
-a test message (`chatops/channels.py`,
-`api/v1/approval_chatops_channels.py`). The console page
-(`ui/routes/approvals/notifications.py`) lists the channels and sends the
-test. **No notice is sent when an approval waits**: only the test sends.
+(`redaction/webhook_secret.py`), the saved channels with REST, CLI and a
+test message (`chatops/channels.py`,
+`api/v1/approval_chatops_channels.py`), the notice itself for **Slack**
+(`chatops_notify/`), and the console page
+(`ui/routes/approvals/notifications.py`) that lists the channels and
+sends the test. A Teams Workflows or Mattermost channel can be saved and
+tested, but gets no notice yet.
+
+## The notice
+
+`record_approval_step_event` calls
+`chatops_notify.dispatcher.notify_approval_waits` next to the web push
+call. Every caller runs it only after the transaction with the audit row
+committed. It starts a background task and returns at once. It does not
+need web push or Broadcast.
+
+- **When.** Only for a new request. A decision or an expiry sends nothing.
+  The level from `approval_risk_level()` must reach the channel's
+  `min_risk_level`; a level MEHO cannot read counts as `destructive`.
+- **What.** `chatops_notify/slack.py` builds the message from the fixed
+  words and the link `<BACKPLANE_URL>/ui/approvals`. The background task
+  has only ids and the risk level, not the request, so nothing of the
+  request can reach the message or a log line. The link is text, not a
+  button: Slack sends a click on a button back to the app.
+- **Checked again before each send.** The channel is on and of this tenant,
+  its level fits, the request still waits, and the address passes the full
+  check of `send_webhook`.
+- **At most once, over all copies of MEHO.** Before the send MEHO commits
+  the audit row "started". Its id is made from the tenant, the channel and
+  the audit id of the request, so a second copy cannot write it and sends
+  nothing. If the row cannot be written, nothing is sent.
+- **Limits, per copy.** 100 waiting requests, 4 sends at once, 10 seconds
+  for a send. A request over the limit gets no notice, and MEHO logs
+  `chatops_notice_dropped`.
+- **No second try.** A send that failed, or that was cut off by a restart,
+  is not repeated. The approvals page always shows every request.
+- **One notice per request.** Many new requests give many notices. There is
+  no summary as in web push.
+- **Audit.** Two rows, `approval_chatops_channel.notify`, below the audit
+  row of the request and with its agent session: `delivery: started`, then
+  `delivered`, `refused`, `failed` or `not_sent` with `delivery_reason`.
+- **Off without** `APPROVAL_HANDOFF_ENCRYPTION_KEY` (no address opens) or
+  `BACKPLANE_URL` (no link).
 
 ## Saved channels
 
@@ -169,5 +207,6 @@ never chained to MEHO's error.
 Tests: `tests/test_chatops_webhooks.py` (real TLS handshakes with a local
 server), `tests/test_redaction_webhook_secret.py`,
 `tests/test_api_v1_approval_chatops_channels.py` (the routes),
+`tests/test_chatops_notify.py` (the notice),
 `tests/test_ui_approvals_notifications.py` (the console page) and
 `cli/internal/cmd/approvals/notifications_test.go`.

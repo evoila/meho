@@ -74,7 +74,14 @@ def _stub_embedding() -> Iterator[None]:
 def _stub_operations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer preview and call without a connector; recall is what is tested."""
 
-    async def preview(_operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def preview(
+        _operator: Operator,
+        arguments: dict[str, Any],
+        *,
+        restricted_preview: bool = False,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        del restricted_preview
         return {"status": "ok", "op_id": arguments["op_id"], "connector_id": "c-1"}
 
     async def call(_operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:

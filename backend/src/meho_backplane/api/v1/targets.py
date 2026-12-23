@@ -155,7 +155,7 @@ import hashlib
 import sys
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Final, NoReturn
+from typing import Any, Final, NoReturn, cast
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -225,6 +225,7 @@ from meho_backplane.operations._handler_resolve import (
 from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS, compute_target_hash
 from meho_backplane.operations.live_read_gate import LiveReadDeniedError, ensure_live_read_allowed
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.background_login import same_stored_secret
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
 from meho_backplane.targets.field_rules import target_has_unsafe_names
 from meho_backplane.targets.high_risk import (
@@ -514,6 +515,7 @@ def _to_full(t: TargetORM, *, hide_secret_ref: bool = False) -> Target:
         tls_ca_pin=t.tls_ca_pin,
         tls_server_name=t.tls_server_name,
         secret_field_map=t.secret_field_map or {},
+        background_secret_ref=None if hide_secret_ref else t.background_secret_ref,
         extras=t.extras,
         notes=t.notes,
         fingerprint=t.fingerprint,
@@ -1405,6 +1407,56 @@ def _enforce_secret_ref_tenant_scope(
     )
 
 
+def _enforce_background_ref_scope(
+    background_ref: str, operator: Operator, target_name: str
+) -> None:
+    """Run the path checks of ``secret_ref`` on a sent ``background_secret_ref`` (#7447).
+
+    Raises the 422 of :func:`_enforce_secret_ref_tenant_scope` with ``field``
+    set to ``background_secret_ref`` and a message of its own.
+    """
+    try:
+        _enforce_secret_ref_tenant_scope(background_ref, operator, target_name)
+    except HTTPException as exc:
+        found = cast("dict[str, object]", exc.detail)
+        # Not ``expected_secret_ref``: that is the path of the main login.
+        shown = {k: found[k] for k in ("tenant_prefix", "project", "setting") if k in found}
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={
+                "kind": found["kind"],
+                "field": "background_secret_ref",
+                "background_secret_ref": background_ref,
+                **shown,
+                "message": (
+                    "background_secret_ref must be a plain path inside the credential "
+                    "store places this tenant may read, by the same rules as secret_ref. "
+                    "See docs/codebase/connectors-vault-tenant-scope.md."
+                ),
+            },
+        ) from exc
+
+
+def _enforce_separate_background_secret(background_ref: str | None, secret_ref: str | None) -> None:
+    """Reject two paths of one target that MEHO reads as the same stored secret (#7447).
+
+    The hourly refresh would then read the main login without a person's token.
+    """
+    if same_stored_secret(background_ref, secret_ref):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "kind": "background_secret_ref_same_as_secret_ref",
+                "field": "background_secret_ref",
+                "message": (
+                    "background_secret_ref must not be the same stored secret as "
+                    "secret_ref. Store a separate read-only login for the hourly "
+                    "topology refresh and use its path."
+                ),
+            },
+        )
+
+
 #: Minimum batch size when scanning targets for ``?unsafe_names=true``.
 _UNSAFE_NAMES_SCAN_BATCH_SIZE: Final[int] = 200
 
@@ -1935,6 +1987,19 @@ def _resolve_create_secret_ref(body: TargetCreate, operator: Operator) -> str | 
     return body.secret_ref
 
 
+def _resolve_create_secret_refs(body: TargetCreate, operator: Operator) -> str | None:
+    """Check both credential paths of a new target; return its ``secret_ref``.
+
+    The background path is checked against the ``secret_ref`` MEHO stores,
+    also when MEHO derives that path from the name.
+    """
+    secret_ref = _resolve_create_secret_ref(body, operator)
+    if body.background_secret_ref is not None:
+        _enforce_background_ref_scope(body.background_secret_ref, operator, body.name)
+        _enforce_separate_background_secret(body.background_secret_ref, secret_ref)
+    return secret_ref
+
+
 def _validate_create_body_fields(body: TargetCreate, operator: Operator) -> str:
     """Run the write-time validators for a target POST; return the product token.
 
@@ -2014,7 +2079,7 @@ async def create_target(
     # #1723 / #2872: an omitted ``secret_ref`` derives the per-tenant
     # default; an explicit ``{"secret_ref": null}`` persists verbatim. See
     # :func:`_resolve_create_secret_ref`.
-    create_fields["secret_ref"] = _resolve_create_secret_ref(body, operator)
+    create_fields["secret_ref"] = _resolve_create_secret_refs(body, operator)
     # #3711: an empty map is stored as NULL ("no map").
     create_fields["secret_field_map"] = body.secret_field_map or None
     t = TargetORM(
@@ -2076,6 +2141,7 @@ _CONNECTION_FIELDS = frozenset(
         "fqdn",
         "secret_ref",
         "secret_field_map",
+        "background_secret_ref",
         "auth_model",
         "verify_tls",
         "tls_ca_pin",
@@ -2164,7 +2230,7 @@ def _validate_update_body_fields(
 
     Extracted from :func:`update_target` so the handler stays within the
     function-size budget while the validation phase reads as one unit.
-    Five checks, all raising *before* the row is mutated:
+    The checks all raise *before* the row is mutated:
 
     * **product** — G0.14-T4 (#1145) / G0.18-T2 (#1355). Reject
       ``{"product": null}`` and validate a changed product against the
@@ -2180,6 +2246,10 @@ def _validate_update_body_fields(
       for an explicit non-null ``secret_ref``; an explicit null (clear)
       and an absent field pass through. See
       :func:`_enforce_secret_ref_tenant_scope`.
+    * **background_secret_ref** — #7447. The same path checks when it is
+      sent. When either of the two is sent, they must not be the same
+      stored secret after the change. See
+      :func:`_enforce_separate_background_secret`.
     * **secret_field_map** — #3711. The sent entries are merged into the
       stored map (``null`` entry removes, ``null`` map clears) and
       ``updates`` is rewritten to the merged result; a merged map above
@@ -2211,6 +2281,13 @@ def _validate_update_body_fields(
     _validate_preferred_impl_id(updates.get("preferred_impl_id"), effective_product)
     if updates.get("secret_ref") is not None:
         _enforce_secret_ref_tenant_scope(updates["secret_ref"], operator, t.name)
+    if updates.get("background_secret_ref") is not None:
+        _enforce_background_ref_scope(updates["background_secret_ref"], operator, t.name)
+    if "secret_ref" in updates or "background_secret_ref" in updates:
+        _enforce_separate_background_secret(
+            updates.get("background_secret_ref", t.background_secret_ref),
+            updates.get("secret_ref", t.secret_ref),
+        )
     if "extras" in updates:
         enforce_vault_login_extras_platform_admin(
             operator, before=t.extras, after=updates["extras"], target_name=t.name
@@ -2539,7 +2616,7 @@ async def create_target_route(
     if runs_at_once(operator):
         return await create_target(body=body, operator=operator, session=session)
     _validate_create_body_fields(body, operator)
-    _resolve_create_secret_ref(body, operator)
+    _resolve_create_secret_refs(body, operator)
     await _raise_if_name_taken(session, operator.tenant_id, body.name)
     return await _dispatch_targets_write(
         operator, "targets.register", body.model_dump(mode="json", exclude_unset=True)

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -39,7 +40,6 @@ from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations import reset_dispatcher_caches
-from meho_backplane.operations._search import agent_reads_custom_description
 from meho_backplane.operations.ingest import ReviewService
 from meho_backplane.operations.meta_tools import search_operations
 from meho_backplane.settings import get_settings
@@ -57,20 +57,12 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("AGENT_READS_CUSTOM_DESCRIPTION", raising=False)
     get_settings.cache_clear()
     reset_dispatcher_caches()
     clear_registry()
     yield
     reset_dispatcher_caches()
     clear_registry()
-    get_settings.cache_clear()
-
-
-@pytest.fixture
-def switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Turn ``AGENT_READS_CUSTOM_DESCRIPTION`` on for one test."""
-    monkeypatch.setenv("AGENT_READS_CUSTOM_DESCRIPTION", "true")
     get_settings.cache_clear()
 
 
@@ -167,7 +159,7 @@ def _hit(result: dict[str, Any], op_id: str = _OP) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_custom_description_is_the_description_in_hit_and_contract(switch_on: None) -> None:
+async def test_custom_description_is_the_description_in_hit_and_contract() -> None:
     await _seed()
     await _edit(_CUSTOM)
 
@@ -182,7 +174,7 @@ async def test_custom_description_is_the_description_in_hit_and_contract(switch_
 
 
 @pytest.mark.asyncio
-async def test_query_matching_only_custom_words_is_a_keyword_match(switch_on: None) -> None:
+async def test_query_matching_only_custom_words_is_a_keyword_match() -> None:
     await _seed()
     await _edit(_CUSTOM)
 
@@ -195,7 +187,7 @@ async def test_query_matching_only_custom_words_is_a_keyword_match(switch_on: No
 
 
 @pytest.mark.asyncio
-async def test_clearing_custom_description_brings_back_the_original(switch_on: None) -> None:
+async def test_clearing_custom_description_brings_back_the_original() -> None:
     await _seed()
     await _edit(_CUSTOM)
     await _edit(None)
@@ -208,7 +200,7 @@ async def test_clearing_custom_description_brings_back_the_original(switch_on: N
 
 
 @pytest.mark.asyncio
-async def test_empty_custom_description_falls_back_to_the_original(switch_on: None) -> None:
+async def test_empty_custom_description_falls_back_to_the_original() -> None:
     """An empty string is no override, the same as the SQL ``nullif`` rule."""
     await _seed()
     async with get_sessionmaker()() as session:
@@ -225,19 +217,36 @@ async def test_empty_custom_description_falls_back_to_the_original(switch_on: No
     assert (await _contract())["description"] == _ORIGINAL
 
 
-def test_switch_is_off_when_the_env_var_is_unset() -> None:
-    assert agent_reads_custom_description() is False
-
-
 @pytest.mark.asyncio
-async def test_switch_off_agent_reads_the_original_text() -> None:
-    """A saved override changes nothing while the switch is off (the default)."""
+async def test_removed_env_false_still_reads_custom_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With removed AGENT_READS_CUSTOM_DESCRIPTION=false, agents still read custom text."""
+    monkeypatch.setenv("AGENT_READS_CUSTOM_DESCRIPTION", "false")
+    get_settings.cache_clear()
     await _seed()
     await _edit(_CUSTOM)
 
-    result = await _search("gadget records")
+    result = await _search("widget serial")
     assert result["outcome"] == "matched"
-    assert _hit(result)["description"] == _ORIGINAL
-    assert (await _contract())["description"] == _ORIGINAL
-    # The admin's words are not keyword matches while the switch is off.
-    assert (await _search("widget serial"))["outcome"] == "no_match"
+    assert _hit(result)["description"] == _CUSTOM
+    assert (await _contract())["description"] == _CUSTOM
+
+
+def test_guard_no_file_under_backend_src_names_retired_agent_and_netdiag_switches() -> None:
+    """No file under backend/src/ may name the retired switches."""
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "AGENT_OPERATION_TOOLS_FROM_MCP",
+        "AGENT_READS_CUSTOM_DESCRIPTION",
+        "MEHO_NETDIAG_TIMEOUT_HINT",
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file() or path.suffix not in {".py", ".txt", ".md", ".json", ".yaml"}:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for var in retired:
+            if var in text:
+                hits.append(f"{path.relative_to(src_root)}: {var}")
+    assert not hits, f"Retired switch names found in backend/src/: {hits}"

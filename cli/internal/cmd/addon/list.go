@@ -95,11 +95,11 @@ func printListTable(w io.Writer, r *api.PairedAddonListResponse) {
 		fmt.Fprintln(w, "no add-ons paired in this tenant")
 		return
 	}
-	fmt.Fprintf(w, "%-24s %-30s %-9s %-11s %-21s %s\n",
-		"NAME", "CLIENT ID", "CONTRACT", "OPERATIONS", "PAIRED AT", "LAST SEEN")
+	fmt.Fprintf(w, "%-24s %-30s %-9s %-11s %-21s %-21s %s\n",
+		"NAME", "CLIENT ID", "CONTRACT", "OPERATIONS", "PAIRED AT", "LAST SEEN", "LOGIN SUB")
 	for _, e := range r.Items {
-		fmt.Fprintf(w, "%-24s %-30s %-9d %-11s %-21s %s\n",
+		fmt.Fprintf(w, "%-24s %-30s %-9d %-11s %-21s %-21s %s\n",
 			e.Name, e.KeycloakClientId, e.ContractVersion, yesNo(e.OperationsAccess),
-			formatTime(e.PairedAt), formatLastSeen(e.LastSeenAt))
+			formatTime(e.PairedAt), formatLastSeen(e.LastSeenAt), formatLoginSub(e.ServiceAccountSub))
 	}
 }

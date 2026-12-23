@@ -25,7 +25,8 @@ import yaml
 from meho_backplane.operations import dispatcher as dispatcher_module
 from meho_backplane.operations._secret_values import hide_secret_values
 from meho_backplane.redaction.middleware import RedactionMiddlewareResult
-from meho_backplane.redaction.secret_text import hide_secret_text
+from meho_backplane.redaction.secret_markup import _xml_text
+from meho_backplane.redaction.secret_text import _anchors, hide_secret_text
 from meho_backplane.settings import get_settings
 from tests._time_limits import coverage_time_limit
 
@@ -203,3 +204,21 @@ def test_yaml_text_after_many_byte_order_marks_is_hidden_in_time() -> None:
     shown = _shown_text(f"{marks}key: value\npassword: {_FAKE}\n")
     assert time.monotonic() - started < coverage_time_limit(_TIME_LIMIT_S)
     assert shown == f'{marks}key: value\npassword: "{_MARKER}"\n'
+
+
+def test_xml_text_with_many_unclosed_cdata_markers_stays_linear() -> None:
+    raw = "<![CDATA[a" * 5_000 + "&amp;"
+    started = time.monotonic()
+    decoded = _xml_text(raw)
+    assert time.monotonic() - started < coverage_time_limit(2.0)
+    assert decoded == "<![CDATA[a" * 5_000 + "&"
+    assert _xml_text("a&amp;<![CDATA[&lt;]]>&gt;") == "a&&lt;>"
+
+
+def test_yaml_anchors_with_many_spaces_stays_linear() -> None:
+    span = "&a" + " " * 100_000 + "!!str" + " " * 100_000 + "&b   value"
+    started = time.monotonic()
+    assert _anchors(span) == "&a &b "
+    assert _anchors("&a" + " " * 100_000 + "&unterminated") == "&a "
+    assert _anchors("&only") == ""
+    assert time.monotonic() - started < coverage_time_limit(2.0)

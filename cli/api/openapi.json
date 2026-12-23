@@ -15724,6 +15724,71 @@
         }
       }
     },
+    "/api/v1/addons/pairings/{name}/operations-access": {
+      "put": {
+        "tags": [
+          "addon-pairing"
+        ],
+        "summary": "Set Operations Access",
+        "description": "Ask to turn the operations access of a paired add-on on or off.\n\nThe add-on keeps its login, its secret, its read limits, its standing\ngrants and its open requests. Nothing changes until an Admin approves the\nrequest in the web console (202 with the approval request id). An add-on\nthat is not paired in the caller's tenant answers 404, and no request is\nmade.",
+        "operationId": "set_operations_access_api_v1_addons_pairings__name__operations_access_put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOperationsAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The call came with a token, so it waits for approval. Nothing is written until a person approves the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteAwaitingApproval"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/addons/pairings/{name}/heartbeat": {
       "post": {
         "tags": [
@@ -17337,6 +17402,103 @@
         }
       }
     },
+    "/ui/topology/api/expand": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Expand",
+        "description": "One page of the nodes inside a group or a node, with their edges.",
+        "operationId": "ui_topology_expand_ui_topology_api_expand_get",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "const": "unassigned",
+                  "type": "string"
+                }
+              ],
+              "nullable": true,
+              "title": "Group"
+            }
+          },
+          {
+            "name": "parent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "title": "Parent"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 250,
+              "minimum": 1,
+              "default": 150,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "nullable": true,
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyExpansion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor was changed, or is for another group or node."
+          },
+          "404": {
+            "description": "The group or node is not in this tenant's live graph."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/focus": {
       "get": {
         "tags": [
@@ -17502,6 +17664,79 @@
           },
           "503": {
             "description": "The database cannot answer. No total is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/api/status": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Status",
+        "description": "Health, discovery freshness and sensor gaps of the tenant and the named nodes.",
+        "operationId": "ui_topology_status_ui_topology_api_status_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 100,
+              "title": "Node"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  {
+                    "const": "unassigned",
+                    "type": "string"
+                  }
+                ]
+              },
+              "maxItems": 50,
+              "title": "Group"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyStatus"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. No status is known."
           },
           "422": {
             "description": "Validation Error",
@@ -38562,6 +38797,82 @@
         "title": "DiscardTemplateResponse",
         "description": "Response for ``meho_runbook_discard_template`` -- the discarded draft's coordinates.\n\n``status`` is the synthetic terminal marker ``\"discarded\"`` -- unlike\nthe other lifecycle verbs it is **not** a stored\n:class:`~meho_backplane.db.models.RunbookTemplate` status (the row is\ndeleted, not transitioned), it signals to the caller that the draft\nwas removed. Only unpublished drafts are discardable; published /\ndeprecated versions are retired via ``deprecate`` (preserving history),\nnever discarded."
       },
+      "DiscoveryCounts": {
+        "properties": {
+          "targets": {
+            "type": "integer",
+            "title": "Targets"
+          },
+          "fresh": {
+            "type": "integer",
+            "title": "Fresh"
+          },
+          "stale": {
+            "type": "integer",
+            "title": "Stale"
+          },
+          "never": {
+            "type": "integer",
+            "title": "Never"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          },
+          "oldest_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Oldest Success At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "targets",
+          "fresh",
+          "stale",
+          "never",
+          "skipped",
+          "oldest_success_at"
+        ],
+        "title": "DiscoveryCounts",
+        "description": "The tenant's targets (without deleted ones) by discovery state."
+      },
+      "DiscoveryStatus": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "never",
+              "skipped",
+              "removed",
+              "not_applicable"
+            ],
+            "title": "State"
+          },
+          "last_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Success At",
+            "description": "Not set for ``never`` and ``skipped``."
+          },
+          "last_run_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Run At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "DiscoveryStatus",
+        "description": "When MEHO last read one target."
+      },
       "DocCollection": {
         "properties": {
           "id": {
@@ -39484,6 +39795,27 @@
         "title": "EqualsCompare",
         "description": "Strict-equality comparator: ``ok`` on match, ``critical`` otherwise.\n\nEquality is type-strict for booleans -- ``True`` never equals ``1`` -- so\nthe ``value`` operand keeps whatever JSON scalar type it was given (Pydantic\nsmart-union preserves it) and the evaluator compares with matching strictness."
       },
+      "EstateStatus": {
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "sensors": {
+            "$ref": "#/components/schemas/SensorCounts"
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/DiscoveryCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "health",
+          "sensors",
+          "discovery"
+        ],
+        "title": "EstateStatus",
+        "description": "The whole tenant."
+      },
       "EventIngestResponse": {
         "properties": {
           "event_id": {
@@ -39788,6 +40120,101 @@
         "type": "object",
         "title": "EventSourceUpdate",
         "description": "PATCH body. Every field optional; ``name`` / ``slug`` are absent.\n\n``name`` and ``slug`` are immutable (rename or re-slug = delete +\nre-create) because ``slug`` is a live routing key external senders are\nalready pointed at. Sending ``secret`` rotates the Vault secret in\nplace at the source's existing ``secret_ref`` -- a new KV-v2 version at\nthe same path, so the ingest path reads the new value on its next\nlookup with no downtime (#2880 acceptance criterion 2). Omitting\n``secret`` leaves the stored secret untouched."
+      },
+      "ExpandedEdge": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          },
+          "crosses_boundary": {
+            "type": "boolean",
+            "title": "Crosses Boundary",
+            "description": "One end is not inside the opened group or node, at any depth."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "from_node_id",
+          "to_node_id",
+          "kind",
+          "relation_class",
+          "crosses_boundary"
+        ],
+        "title": "ExpandedEdge",
+        "description": "One live edge with at least one end on this page."
+      },
+      "ExpandedNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "parent_state": {
+            "type": "string",
+            "enum": [
+              "one",
+              "none",
+              "many",
+              "loop",
+              "missing"
+            ],
+            "title": "Parent State",
+            "description": "Why the node is where it is. `many`, `loop` and `missing` mean that MEHO knows of a parent but cannot nest the node in it."
+          },
+          "child_count": {
+            "type": "integer",
+            "title": "Child Count",
+            "description": "Nodes directly inside this one. Open it to list them."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "parent_state",
+          "child_count"
+        ],
+        "title": "ExpandedNode",
+        "description": "One node directly inside the opened place."
       },
       "ExplainApprovers": {
         "properties": {
@@ -40592,6 +41019,7 @@
               "$ref": "#/components/schemas/EffectAuditRecord"
             },
             "type": "array",
+            "maxItems": 1000,
             "title": "Effect Records",
             "description": "Tamper-evident store-and-forward effect audit records to ingest."
           }
@@ -40709,6 +41137,37 @@
         "title": "GroupSafetyDistribution",
         "description": "Risk levels of the enabled ops in one group (#3671).\n\nCounts only ops with ``is_enabled=True``. One count per value of the\nclosed ``safety_level`` set, plus how many of those ops need approval\nand how many ops are enabled in total. Disabled ops are not counted."
       },
+      "GroupStatus": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Id"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/DiscoveryStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "health",
+          "discovery"
+        ],
+        "title": "GroupStatus",
+        "description": "One group the caller asked for."
+      },
       "GroupSummaryModel": {
         "properties": {
           "group_key": {
@@ -40813,6 +41272,63 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthCounts": {
+        "properties": {
+          "nodes": {
+            "type": "integer",
+            "title": "Nodes"
+          },
+          "critical": {
+            "type": "integer",
+            "title": "Critical"
+          },
+          "warning": {
+            "type": "integer",
+            "title": "Warning"
+          },
+          "unknown": {
+            "type": "integer",
+            "title": "Unknown"
+          },
+          "healthy": {
+            "type": "integer",
+            "title": "Healthy"
+          },
+          "unmonitored": {
+            "type": "integer",
+            "title": "Unmonitored"
+          },
+          "impacted_critical": {
+            "type": "integer",
+            "title": "Impacted Critical",
+            "description": "Nodes with no failure of their own that depend on a critical node."
+          },
+          "impacted_warning": {
+            "type": "integer",
+            "title": "Impacted Warning",
+            "description": "Nodes with no failure of their own that depend on a node with a warning."
+          },
+          "old_observations": {
+            "type": "integer",
+            "title": "Old Observations",
+            "description": "Discovered nodes MEHO last saw more than two refresh cycles ago."
+          }
+        },
+        "type": "object",
+        "required": [
+          "nodes",
+          "critical",
+          "warning",
+          "unknown",
+          "healthy",
+          "unmonitored",
+          "impacted_critical",
+          "impacted_warning",
+          "old_observations"
+        ],
+        "title": "HealthCounts",
+        "description": "Live nodes by what their own sensors say; the five states add up to ``nodes``."
       },
       "HealthResponse": {
         "properties": {
@@ -42900,6 +43416,79 @@
         "title": "NextStepRequest",
         "description": "Request body for ``meho_runbook_next`` -- advance the run.\n\n:attr:`last_verified` is the caller's *claim* that the previous\nstep's verify gate was satisfied. It is **informational only**:\nthe substrate (engine, G12.3-T2) is the verify oracle, and a\nrequest from a caller whose previous-step state is not\n``verified`` returns 400 *regardless* of what\n:attr:`last_verified` says. The field exists so the wire log\ncaptures the caller's belief alongside the substrate's decision\n-- useful for diagnosing a client that thinks it advanced when\nthe substrate did not.\n\n:attr:`verify_response` carries the operator's answer for a\n``confirm`` step or the engine's captured result for an\n``operation_call`` step. ``None`` is valid only on the very first\n``meho_runbook_next`` call (when no prior step exists to verify).\n\n:attr:`retry` ``= True`` asks MEHO to run the check of a ``failed``\ncurrent step again. Without it, a ``failed`` step refuses to\nadvance, as before. On a step that is not ``failed`` the flag has\nno effect."
       },
+      "NodeStatus": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "unknown",
+              "healthy",
+              "unmonitored"
+            ],
+            "title": "Status"
+          },
+          "impact": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning"
+            ],
+            "nullable": true,
+            "title": "Impact",
+            "description": "The worst failure that reaches the node from what it depends on."
+          },
+          "impact_from": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Impact From"
+          },
+          "sensor_count": {
+            "type": "integer",
+            "title": "Sensor Count"
+          },
+          "failing_count": {
+            "type": "integer",
+            "title": "Failing Count"
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "old_observation",
+              "stale",
+              "asserted"
+            ],
+            "title": "Freshness"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Seen"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "impact",
+          "impact_from",
+          "sensor_count",
+          "failing_count",
+          "freshness",
+          "last_seen"
+        ],
+        "title": "NodeStatus",
+        "description": "One node the caller asked for."
+      },
       "OpAllowlistEntry": {
         "properties": {
           "method": {
@@ -43760,6 +44349,54 @@
         "title": "OrderBy",
         "description": "One ``ORDER BY`` term: a known column plus a direction."
       },
+      "OtherNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Parent Id",
+            "description": "The node it is inside; null is the group."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "group",
+          "parent_id"
+        ],
+        "title": "OtherNode",
+        "description": "The end of a listed edge that is not on this page."
+      },
       "OutcomeCheckRequestBody": {
         "properties": {
           "verdict": {
@@ -44281,6 +44918,12 @@
             "type": "string",
             "title": "Keycloak Client Id"
           },
+          "service_account_sub": {
+            "type": "string",
+            "nullable": true,
+            "title": "Service Account Sub",
+            "description": "The sub of the add-on's login. Read limits and standing grants are set for it. null for a pairing from before MEHO kept it."
+          },
           "owner_sub": {
             "type": "string",
             "title": "Owner Sub"
@@ -44328,6 +44971,7 @@
           "tenant_id",
           "name",
           "keycloak_client_id",
+          "service_account_sub",
           "owner_sub",
           "contract_version",
           "addon_contract_version",
@@ -47277,6 +47921,7 @@
               "$ref": "#/components/schemas/RunnerResult"
             },
             "type": "array",
+            "maxItems": 1000,
             "title": "Results"
           },
           "set_aside": {
@@ -48066,6 +48711,49 @@
         ],
         "title": "SensorConnectorFit",
         "description": "How a Sensor's connector fits its target, checked each time it is read.\n\nMEHO reads the target's detected product and version (the last probe,\nelse the version an operator set) and checks it against the version\nrange the connector declares, with the same match the dispatcher uses\nto pick a connector for a target. ``warning`` is ``None`` when the\nconnector fits, or when MEHO cannot tell (no known product or version,\nor a connector MEHO does not know). Otherwise it says in plain words\nwhat does not match, and ``matching_connector_id`` names the connector\nthat fits the target, when there is one."
+      },
+      "SensorCounts": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "no_answer": {
+            "type": "integer",
+            "title": "No Answer",
+            "description": "The last result is unknown, and the sensor is not late."
+          },
+          "late": {
+            "type": "integer",
+            "title": "Late",
+            "description": "The next run is overdue."
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "description": "The last run was skipped."
+          },
+          "paused": {
+            "type": "integer",
+            "title": "Paused"
+          },
+          "not_on_map": {
+            "type": "integer",
+            "title": "Not On Map",
+            "description": "On no live node, so no node shows their state."
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "no_answer",
+          "late",
+          "skipped",
+          "paused",
+          "not_on_map"
+        ],
+        "title": "SensorCounts",
+        "description": "Every sensor of the tenant, and how many give no usable answer."
       },
       "SensorCreate": {
         "properties": {
@@ -49367,6 +50055,22 @@
         "title": "SetAsideNotice",
         "description": "A result of a batch that MEHO refused every time, so the runner set it aside.\n\nThe runner keeps the batch in its set-aside folder and sends only this\nnotice: which check, which result, the status and the code MEHO answered\nwith (never the free text of the answer), and the runner time of the result."
       },
+      "SetOperationsAccessRequest": {
+        "properties": {
+          "operations_access": {
+            "type": "boolean",
+            "title": "Operations Access",
+            "description": "True: the add-on may use operations (its login gets the Operator role). False: no operations (its login gets the Reader role)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operations_access"
+        ],
+        "title": "SetOperationsAccessRequest",
+        "description": "Body of the request to turn the operations access of a paired add-on on or off."
+      },
       "SettingsImportResponse": {
         "properties": {
           "preview": {
@@ -50148,6 +50852,12 @@
             "type": "object",
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
+          },
           "extras": {
             "additionalProperties": true,
             "type": "object",
@@ -50351,6 +51061,11 @@
             "type": "object",
             "maxProperties": 50,
             "title": "Secret Field Map"
+          },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref"
           },
           "extras": {
             "additionalProperties": true,
@@ -50637,6 +51352,12 @@
             "type": "object",
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
+          },
           "fingerprint": {
             "additionalProperties": true,
             "type": "object",
@@ -50788,6 +51509,11 @@
             "nullable": true,
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref"
+          },
           "extras": {
             "additionalProperties": true,
             "type": "object",
@@ -50907,6 +51633,12 @@
             },
             "type": "object",
             "title": "Secret Field Map"
+          },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
           },
           "extras": {
             "additionalProperties": true,
@@ -51596,6 +52328,121 @@
         "title": "TopologyEdgeEndpoint",
         "description": "One endpoint of a :class:`TopologyEdge` \u2014 the ``from`` or ``to`` node.\n\nCompact node identity for the flat edge-listing helper. Carries the\nthree fields a human-readable edge summary needs: the node ``id``\n(caller may follow it back to the full :class:`TopologyNode`), the\n``kind`` (the closed enum from migration ``0007``), and the\n``name`` (unique within ``(tenant_id, kind)``). The full node\n``properties`` bag is intentionally **not** included \u2014 an edge\nlisting is a survey of relationships, not a node dump; callers that\nneed the bag look the node up separately via\n:func:`meho_backplane.topology.resolvers.resolve_node`.\n\n``source_scope`` (#3760) is the node's stored source scope, so an\nedge answer says which source each end came from."
       },
+      "TopologyExpansion": {
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Parent Id",
+            "description": "The opened node; null for a whole group."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ExpandedNode"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count",
+            "description": "Nodes on this page."
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Nodes directly inside the opened place now."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True only when this page and the ones before it hold every node and edge."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "page_limit",
+              "changed",
+              "edge_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Gets the next page. Null on the last page."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/ExpandedEdge"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "edges_returned_count": {
+            "type": "integer",
+            "title": "Edges Returned Count"
+          },
+          "edges_total_count": {
+            "type": "integer",
+            "title": "Edges Total Count",
+            "description": "Edges of this page's nodes, also those left out."
+          },
+          "edges_complete": {
+            "type": "boolean",
+            "title": "Edges Complete",
+            "description": "False when edges of this page were left out."
+          },
+          "other_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/OtherNode"
+            },
+            "type": "array",
+            "title": "Other Nodes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group",
+          "group_label",
+          "parent_id",
+          "nodes",
+          "returned_count",
+          "total_count",
+          "complete",
+          "limit_reason",
+          "next_cursor",
+          "edges",
+          "edges_returned_count",
+          "edges_total_count",
+          "edges_complete",
+          "other_nodes"
+        ],
+        "title": "TopologyExpansion",
+        "description": "One page of what is directly inside a group or a node."
+      },
       "TopologyFocus": {
         "properties": {
           "root_id": {
@@ -51928,6 +52775,69 @@
         ],
         "title": "TopologyPath",
         "description": "An ordered shortest path between two nodes.\n\n``nodes`` runs from the ``from`` node (``depth == 0``) to the\n``to`` node (``depth == total_hops``) inclusive. ``total_hops`` is\nthe number of edges traversed, i.e. ``len(nodes) - 1``. v0.2 is\nunweighted: every edge costs one hop. ``direction`` (#3760) is the\nedge direction the search applied."
+      },
+      "TopologyStatus": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "estate": {
+            "$ref": "#/components/schemas/EstateStatus"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GroupStatus"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeStatus"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "missing_groups": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "string",
+                  "const": "unassigned"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Missing Groups",
+            "description": "Asked for, but not a group of this tenant."
+          },
+          "missing_nodes": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Missing Nodes",
+            "description": "Asked for, but not a live node of this tenant."
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "estate",
+          "groups",
+          "nodes",
+          "missing_groups",
+          "missing_nodes"
+        ],
+        "title": "TopologyStatus",
+        "description": "The answer of ``GET /ui/topology/api/status``."
       },
       "TopologyTimelineEntry": {
         "properties": {
@@ -52493,7 +53403,7 @@
             "type": "string",
             "format": "uuid",
             "title": "Approval Request Id",
-            "description": "Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST."
+            "description": "Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST. A change of rights is approved by an Admin in the web console only."
           },
           "message": {
             "type": "string",

@@ -188,6 +188,17 @@ TARGETS_REGISTER_PARAMETER_SCHEMA: dict[str, Any] = {
                 "Field names only, never values."
             ),
         },
+        "background_secret_ref": {
+            "type": ["string", "null"],
+            "description": (
+                "Optional Vault path of a second, read-only login that only the "
+                "hourly topology refresh uses. Must lie within the tenant's "
+                "secret path and must not be the secret of `secret_ref`. The account "
+                "must be read-only in the vendor system; MEHO cannot check that. "
+                "An agent or service login may give it only when a person "
+                "approves the call."
+            ),
+        },
         "flight_recorder_capture": {
             "type": ["boolean", "null"],
             "description": (

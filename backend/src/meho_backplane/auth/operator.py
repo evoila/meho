@@ -97,9 +97,11 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
 * ``check_runner_dispatch`` — internal-only marker that this operator is the
   in-process check-runner's synthetic *background-dispatch* identity
   (#2757). Set to ``True`` by
-  :func:`~meho_backplane.checks.runner._sensor_operator` and by the inbound
+  :func:`~meho_backplane.checks.runner._sensor_operator`, by the inbound
   event intake's :func:`~meho_backplane.events.ingest.service._build_ingest_operator`
-  (both present the check runner's token, so both log in under its role);
+  and by the topology refresh with a background login
+  (:func:`~meho_backplane.topology.scheduler._background_operator`)
+  (all present the check runner's token, so all log in under its role);
   defaults ``False`` for every other construction site (fail-closed). It
   selects the dedicated
   :attr:`~meho_backplane.settings.Settings.vault_check_runner_role`, when one
@@ -413,6 +415,11 @@ class Operator(BaseModel):
     #: ``None`` for an Operator that MEHO builds without a token. An open
     #: ``GET /api/v1/feed`` stream ends at this time (plus the JWT leeway).
     token_exp: int | None = None
+    #: The ``iat`` claim: when the token was issued (seconds since the epoch).
+    #: ``None`` when absent or for an Operator built without a token. Used by
+    #: :mod:`meho_backplane.auth.addon_routes` to refuse stale add-on tokens
+    #: issued before an operations-access change.
+    token_iat: int | None = None
     #: Every tenant the person is in, with the login group in each, in
     #: token order (#5236). Empty when the token has no ``meho_tenants``
     #: claim, and always empty for a machine login. The current tenant is

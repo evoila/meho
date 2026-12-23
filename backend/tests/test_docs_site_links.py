@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_CODE = ("backend/src", "cli")
-_SUFFIXES = {".go", ".py", ".html", ".js", ".yaml", ".yml", ".json", ".toml"}
+_CODE = ("backend/src", "cli", "deploy/charts/meho/templates")
+_SUFFIXES = {".go", ".py", ".html", ".js", ".yaml", ".yml", ".json", ".toml", ".txt"}
 _LINK = re.compile(r"https://evoila\.github\.io/meho([^\s\"'`<>()\\]*)")
 #: The end of one string and the start of the next, in Python and in Go.
 _SPLIT_STRING = re.compile(r"[\"`]\s*\+?\s*\n\s*f?[\"`]")
@@ -70,6 +70,7 @@ def test_every_docs_site_link_in_the_code_has_a_version_and_a_page() -> None:
     files = {path for path, _ in links}
     assert "cli/internal/cmd/doctor.go" in files
     assert "backend/src/meho_backplane/ui/routes/connectors/credential.py" in files
+    assert "deploy/charts/meho/templates/NOTES.txt" in files
     problems = [f"{path}: {link}: {why}" for path, link in links if (why := _problem(link))]
     assert not problems, "\n".join(problems)
 

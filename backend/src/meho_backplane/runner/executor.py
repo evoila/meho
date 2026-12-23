@@ -102,27 +102,13 @@ def _result(
     error: str | None,
     error_code: str | None = None,
 ) -> RunnerResult:
-    """Build the result of *item*.
+    """Build the result of *item* with secret values taken out.
 
-    The result of a check that MEHO counts (it has a ``next_due_at``) is
-    cleaned of secret values here, so neither the retry file nor the post
-    holds them.
+    Every result's answer and error text are cleaned before they go anywhere:
+    the retry file, the file of run commands, and the post never hold a secret
+    value.
     """
-    result = _raw_result(item, status, payload=payload, error=error, error_code=error_code)
-    if item.next_due_at is None:
-        return result
-    return clean_result(result, connector_id=None, tenant=str(item.principal.tenant_id))
-
-
-def _raw_result(
-    item: RunnerWorkItem,
-    status: str,
-    *,
-    payload: dict[str, Any] | list[Any] | None,
-    error: str | None,
-    error_code: str | None,
-) -> RunnerResult:
-    return RunnerResult(
+    result = RunnerResult(
         result_uid=uuid.uuid4().hex,
         check_ref=item.check_ref,
         op_id=item.op_id,
@@ -132,6 +118,7 @@ def _raw_result(
         produced_at=datetime.now(UTC),
         error_code=error_code,
     )
+    return clean_result(result, connector_id=None, tenant=str(item.principal.tenant_id))
 
 
 def _screen_item(

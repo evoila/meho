@@ -801,20 +801,15 @@ macOS has no `shred`. There, use `rm -P first-login.txt`.
 
 OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret
-`meho-core-vault-unseal`, so OpenBao unseals itself. Copy the key to
-your own key store now, for the day the Secret is lost:
+`meho-core-vault-unseal`, so OpenBao unseals itself. Do not copy the
+key and do not delete the Secret.
 
-```bash
-umask 077
-kubectl -n meho get secret meho-core-vault-unseal \
-  -o jsonpath='{.data.key}' | base64 -d > unseal-key.txt
-```
-
-Copy the key from `unseal-key.txt` into your key store, then delete the
-file with `shred -u unseal-key.txt` (on macOS: `rm -P unseal-key.txt`).
-Keep the Secret in the cluster. To
-copy the key without a file, and to choose who unseals OpenBao, see
-[OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
+Include the Secret `meho-core-vault-unseal` and the OpenBao disk (its
+PVC) together in your encrypted cluster backup. To restore, put the
+Secret back first, then the disk. If either one is missing, every
+password stored in MEHO is lost and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy) for backup
+details and how to switch to keyholder at boot.
 
 **MEHO now runs.** Go on with
 [the setup page and the settings file](setup-page.md). Then

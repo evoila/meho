@@ -1593,6 +1593,56 @@ jobs:
           path: ~/.cache/meho-ci-locale-debs
           key: ${{ steps.locale-debs.outputs.key }}
 
+      - &unit-awk-install
+        name: Install gawk and busybox
+        id: awk-install
+        # The log-read limit tests (tests/test_connectors_logs_read_limits.py)
+        # run the log-read awk scripts under gawk, mawk, and busybox awk.
+        # Without gawk or busybox they skip, and tests/_skip_limits.json allows
+        # 0 skips for that file. Every shard needs both tools: the file split
+        # can put the test file in any shard, and alternate runner site images
+        # may ship only mawk.
+        #
+        # Fast path: when both gawk and busybox are already installed on the
+        # runner image, do nothing and exit 0. Otherwise install them with the
+        # same short per-file apt timeouts and 2-try pattern as Install PHP CLI,
+        # keep /usr/bin/mawk as the default awk alternative (matching the main
+        # runner image), and check gawk, mawk, and `busybox awk`.
+        #
+        # Time limits: 150 s for each update and each install, so at most
+        # 2 * (150 + 150) = 600 s. The step limit is above that sum so both
+        # tries can finish and print "SETUP FAILURE".
+        shell: bash
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          if command -v gawk >/dev/null 2>&1 && command -v busybox >/dev/null 2>&1; then
+            echo "awk tools ready (gawk, busybox)"
+            exit 0
+          fi
+          apt_opts=(-o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0)
+          for attempt in 1 2; do
+            echo "try ${attempt} of 2: apt-get update, then install gawk and busybox"
+            if ! timeout 150 sudo -n DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update -y; then
+              echo "::warning::apt-get update could not refresh every package index (try ${attempt} of 2); installing gawk and busybox from the indexes that did download"
+            fi
+            if timeout 150 sudo -n DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" \
+                install -y --fix-broken --no-install-recommends gawk busybox; then
+              break
+            fi
+            if [ "${attempt}" = "2" ]; then
+              echo "::error::SETUP FAILURE, not a test failure: gawk and busybox install failed after 2 tries (package mirror problem on the runner)"
+              exit 1
+            fi
+            echo "::warning::gawk and busybox install failed or timed out; trying once more"
+          done
+          sudo -n update-alternatives --set awk /usr/bin/mawk || true
+          command -v gawk
+          command -v mawk
+          awk_ok="$(busybox awk 'BEGIN{print "ok"}')"
+          [ "${awk_ok}" = "ok" ]
+          echo "awk tools ready (gawk, mawk, busybox)"
+
       - &unit-download-picked
         name: Download the picked unit tests
         # Test map run (#5642): the list the `changes` job stored.
@@ -2124,6 +2174,7 @@ jobs:
       - *unit-locale-name
       - *unit-locale-restore
       - *unit-locale-install
+      - *unit-awk-install
       - *unit-download-picked
       - *unit-pull-images
       - *unit-pytest
@@ -2240,6 +2291,7 @@ jobs:
       - *unit-locale-name
       - *unit-locale-restore
       - *unit-locale-install
+      - *unit-awk-install
       - *unit-download-picked
       - *unit-pull-images
       - *unit-pytest
@@ -2332,6 +2384,7 @@ jobs:
       - *unit-locale-name
       - *unit-locale-restore
       - *unit-locale-install
+      - *unit-awk-install
       - *unit-download-picked
       - *unit-pull-images
       - *unit-pytest

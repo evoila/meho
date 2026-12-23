@@ -36,12 +36,7 @@ does not check the arguments against the schema:
 * an unknown ``op_id`` in exact-op mode goes back to the model as a failed
   tool result with ``reason: unknown_op``, so the run goes on.
 
-The toolset uses these tools only when the setting
-``agent_operation_tools_from_mcp`` is on (off by default). With the setting
-off, the hand-written copies run :func:`check_arguments` against their own
-schema, and their two discovery tools carry the ``include_raw`` input and
-its line too (:func:`with_include_raw_input`), so a hosted run can follow
-the note that names the flag.
+The toolset always uses these tools built from the registered MCP tools.
 """
 
 from __future__ import annotations
@@ -61,12 +56,8 @@ from meho_backplane.mcp.registry import ToolDefinition, get_tool
 # tools, so get_tool can resolve them below.
 from meho_backplane.mcp.tools import operations as _operations_mcp_tools  # noqa: F401
 from meho_backplane.mcp.tools._group_operations import group_operations_for_settings
-from meho_backplane.mcp.tools._include_raw import (
-    INCLUDE_RAW_INPUT_PROPERTY,
-    include_raw_for_settings,
-)
+from meho_backplane.mcp.tools._include_raw import include_raw_for_settings
 from meho_backplane.operations import meta_tools as _meta_tools
-from meho_backplane.operations._search_typed_first import INCLUDE_RAW_LINE
 from meho_backplane.operations.meta_tools import UnknownOperationError
 
 __all__ = [
@@ -75,7 +66,6 @@ __all__ = [
     "OPERATION_TOOL_NAMES",
     "build_operation_meta_tools",
     "check_arguments",
-    "with_include_raw_input",
 ]
 
 
@@ -188,15 +178,16 @@ def _description(definition: ToolDefinition) -> str:
     return kept + _HOSTED_CALL_NOTE
 
 
-def _build(name: str) -> MetaToolSpec:
+def _build(name: str, *, apply_settings: bool = True) -> MetaToolSpec:
     entry = get_tool(name)
     if entry is None:  # pragma: no cover - defensive; the import registers all three
         raise RuntimeError(f"hosted operation tools need MCP tool {name!r} to be registered")
     definition, _mcp_handler = entry
-    if name in INCLUDE_RAW_TOOLS:
-        definition = include_raw_for_settings(definition)
-    if name == _LIST_OPERATION_GROUPS:
-        definition = group_operations_for_settings(definition)
+    if apply_settings:
+        if name in INCLUDE_RAW_TOOLS:
+            definition = include_raw_for_settings(definition)
+        if name == _LIST_OPERATION_GROUPS:
+            definition = group_operations_for_settings(definition)
     left_out = LEFT_OUT_FIELDS[name]
     return MetaToolSpec(
         name=name,
@@ -210,27 +201,11 @@ def _build(name: str) -> MetaToolSpec:
     )
 
 
-def build_operation_meta_tools() -> tuple[MetaToolSpec, ...]:
-    """Build the three hosted operation tools from the registered MCP tools."""
-    return tuple(_build(name) for name in OPERATION_TOOL_NAMES)
+def build_operation_meta_tools(*, apply_settings: bool = True) -> tuple[MetaToolSpec, ...]:
+    """Build the three hosted operation tools from the registered MCP tools.
 
-
-def with_include_raw_input(spec: MetaToolSpec) -> MetaToolSpec:
-    """Return a hand-written discovery tool with the ``include_raw`` input.
-
-    Adds the same input and description line as the MCP tool. The shared
-    handler reads the flag. *spec* has no argument check yet; the caller
-    adds it, so the check uses the new schema.
+    Pass ``apply_settings=False`` at module import time when environment
+    settings are not yet loaded; :func:`_active_catalog` calls this with
+    ``apply_settings=True`` for each run.
     """
-    schema = spec.parameter_schema
-    return MetaToolSpec(
-        name=spec.name,
-        handler=spec.handler,
-        description=spec.description + INCLUDE_RAW_LINE,
-        parameter_schema={
-            **schema,
-            "properties": {**schema["properties"], **INCLUDE_RAW_INPUT_PROPERTY},
-        },
-        required_role=spec.required_role,
-        required_capability=spec.required_capability,
-    )
+    return tuple(_build(name, apply_settings=apply_settings) for name in OPERATION_TOOL_NAMES)

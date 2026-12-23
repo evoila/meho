@@ -30,8 +30,13 @@ Design
   has no access to operations. An Operator login may use operations; every
   change waits for a person unless a standing grant or a run approval covers
   it. Either way the add-on reaches only its short list of routes
-  (:mod:`meho_backplane.auth.addon_routes`). To change the choice, unpair
-  and pair again.
+  (:mod:`meho_backplane.auth.addon_routes`).
+* **The choice can change later, on the same login**
+  (:meth:`AddonPairingService.set_operations_access`). To turn
+  access on, MEHO gives the login the Operator role and then stores the
+  choice; to turn it off, MEHO stores the choice and then takes the role
+  away. So a failure between the two writes leaves the add-on with no access
+  to operations.
 * **``keycloak_client_id`` convention** — ``addon:<name>`` (forward-slash
   forbidden in Keycloak client ids), keeping add-on clients visually
   distinct from agent / runner / user clients in the Admin Console.
@@ -45,6 +50,8 @@ Error contract
   ``(tenant_id, name)`` or ``keycloak_client_id``.
 * :class:`AddonNotPairedError` — heartbeat on an absent pairing (unpair
   reports absence via a ``False`` return, not this error).
+* :class:`AddonPairingChangedError` — the pairing is not the one the
+  approver saw; the operations choice was not changed.
 * :class:`~meho_backplane.operations.addon_pairing_contract.ContractSkewError`
   — the contract versions cannot pair (both directions pinned).
 * :class:`~meho_backplane.auth.keycloak_admin.KeycloakAdminNotConfiguredError`
@@ -84,7 +91,10 @@ from meho_backplane.settings import get_settings
 __all__ = [
     "AddonAlreadyPairedError",
     "AddonNotPairedError",
+    "AddonPairingChangedError",
     "AddonPairingService",
+    "access_line",
+    "pairing_state",
     "resolve_owned_pairing",
 ]
 
@@ -103,10 +113,15 @@ _ACCESS_LINES: dict[bool, str] = {
         "Every change waits for a person unless a standing grant or a run approval covers it."
     ),
     False: (
-        "This add-on has no access to operations. To give it access, unpair it and "
-        "pair it again with operations access."
+        "This add-on has no access to operations. To ask for it, run "
+        "`meho addon set-operations <name> --on`; an Admin approves the request."
     ),
 }
+
+
+def access_line(operations_access: bool) -> str:
+    """One plain line: what the operations choice means."""
+    return _ACCESS_LINES[operations_access]
 
 
 def _tenant_role(operations_access: bool) -> str:
@@ -140,6 +155,29 @@ class AddonNotPairedError(Exception):
     def __init__(self, name: str) -> None:
         self.name = name
         super().__init__(f"add-on {name!r} is not paired")
+
+
+class AddonPairingChangedError(Exception):
+    """Raised when the pairing is not the one the change was approved for."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        super().__init__(f"the pairing of add-on {name!r} changed")
+
+
+def pairing_state(row: AddonPairing | PairedAddonRead) -> dict[str, object]:
+    """The values that name one pairing and its login, and the choice it has now.
+
+    The approval card shows them, and an approved change compares them. A
+    pairing made anew under the same name has another id and another login.
+    """
+    return {
+        "id": str(row.id),
+        "name": row.name,
+        "client_id": row.keycloak_client_id,
+        "login_sub": row.service_account_sub,
+        "operations_access": row.operations_access,
+    }
 
 
 async def resolve_owned_pairing(
@@ -276,7 +314,7 @@ class AddonPairingService:
             client_secret=client_secret,
             backplane_contract_version=negotiated.backplane_contract_version,
             negotiated_contract_version=negotiated.negotiated_version,
-            access=_ACCESS_LINES[payload.operations_access],
+            access=access_line(payload.operations_access),
         )
 
     async def _provision_keycloak_client(
@@ -431,10 +469,12 @@ class AddonPairingService:
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             result = await session.execute(
-                select(AddonPairing).where(
+                select(AddonPairing)
+                .where(
                     AddonPairing.tenant_id == tenant_id,
                     AddonPairing.name == name,
                 )
+                .with_for_update()
             )
             row = result.scalar_one_or_none()
             if row is None:
@@ -442,19 +482,18 @@ class AddonPairingService:
             keycloak_internal_id = row.keycloak_internal_id
             row_id = row.id
 
-        kc_client = KeycloakAdminClient.from_settings()
-        try:
-            async with kc_client:
-                await kc_client.delete_client(keycloak_internal_id)
-        except KeycloakClientNotFoundError:
-            self._log.warning(
-                "addon_unpair_keycloak_not_found",
-                tenant_id=str(tenant_id),
-                name=name,
-                keycloak_internal_id=keycloak_internal_id,
-            )
+            kc_client = KeycloakAdminClient.from_settings()
+            try:
+                async with kc_client:
+                    await kc_client.delete_client(keycloak_internal_id)
+            except KeycloakClientNotFoundError:
+                self._log.warning(
+                    "addon_unpair_keycloak_not_found",
+                    tenant_id=str(tenant_id),
+                    name=name,
+                    keycloak_internal_id=keycloak_internal_id,
+                )
 
-        async with sessionmaker() as session:
             await session.execute(delete(AddonPairing).where(AddonPairing.id == row_id))
             await session.commit()
 
@@ -465,6 +504,93 @@ class AddonPairingService:
             keycloak_internal_id=keycloak_internal_id,
         )
         return True
+
+    async def set_operations_access(
+        self,
+        tenant_id: uuid.UUID,
+        name: str,
+        operations_access: bool,
+        *,
+        expected: dict[str, object] | None = None,
+    ) -> PairedAddonRead:
+        """Turn the operations access of a paired add-on on or off, on the same login.
+
+        Changes the role of the add-on's login in Keycloak and the stored
+        choice. The login, its secret, its read limits, its standing grants
+        and its open requests stay. *expected* is the :func:`pairing_state`
+        the approver saw; the pairing must still have it.
+
+        The order never widens access when a step fails:
+
+        * **Off:** the stored choice is committed first, so the operations
+          routes are closed at once, also for a token with the Operator role.
+          Then the login gets the Reader role.
+        * **On:** the login gets the Operator role first; then the choice is
+          stored. If Keycloak fails, the stored choice is left unchanged.
+
+        The row stays locked while MEHO calls Keycloak, so two changes of one
+        pairing, and an unpair of it, run one after the other. The Keycloak
+        call is made also when the choice is already stored: a second request
+        finishes a change that failed in Keycloak.
+
+        Raises
+        ------
+        AddonNotPairedError
+            No pairing ``(tenant_id, name)``.
+        AddonPairingChangedError
+            The pairing is not as in *expected*, or another change came in
+            between.
+        KeycloakAdminError
+            Keycloak is not set up or refused the change. When access was
+            being turned off, the stored choice is already "no operations".
+        """
+        sessionmaker = get_sessionmaker()
+        if not operations_access:
+            async with sessionmaker() as session:
+                row = await self._locked_pairing(session, tenant_id, name)
+                if expected is not None and pairing_state(row) != expected:
+                    raise AddonPairingChangedError(name)
+                row.operations_access = False
+                row.updated_at = datetime.now(UTC)
+                expected = pairing_state(row)
+                await session.commit()
+
+        async with sessionmaker() as session:
+            row = await self._locked_pairing(session, tenant_id, name)
+            if expected is not None and pairing_state(row) != expected:
+                raise AddonPairingChangedError(name)
+            async with KeycloakAdminClient.from_settings() as kc_client:
+                await kc_client.set_client_tenant_role(
+                    row.keycloak_internal_id, _tenant_role(operations_access)
+                )
+            row.operations_access = operations_access
+            row.updated_at = datetime.now(UTC)
+            await session.flush()
+            await session.refresh(row)
+            entry = PairedAddonRead.model_validate(row)
+            await session.commit()
+        self._log.info(
+            "addon_set_operations_access",
+            tenant_id=str(tenant_id),
+            name=name,
+            operations_access=operations_access,
+        )
+        return entry
+
+    async def _locked_pairing(
+        self, session: AsyncSession, tenant_id: uuid.UUID, name: str
+    ) -> AddonPairing:
+        """The pairing ``(tenant_id, name)``, locked until the transaction ends."""
+        row = (
+            await session.execute(
+                select(AddonPairing)
+                .where(AddonPairing.tenant_id == tenant_id, AddonPairing.name == name)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise AddonNotPairedError(name)
+        return row
 
     async def list_(
         self,
@@ -563,7 +689,9 @@ class AddonPairingService:
                 requested_name=name,
             )
             row.last_seen_at = datetime.now(UTC)
-            row.updated_at = datetime.now(UTC)
+            # Keep ``updated_at`` scoped to pairing configuration/rights changes
+            # (pair / set_operations_access); operations routes compare token
+            # ``iat`` against ``updated_at`` so heartbeats must not bump it.
             await session.flush()
             await session.refresh(row)
             entry = PairedAddonRead.model_validate(row)

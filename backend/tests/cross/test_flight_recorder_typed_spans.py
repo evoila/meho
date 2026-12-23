@@ -463,6 +463,7 @@ async def test_ssh_span_capture_off_is_noop() -> None:
 #: by the composite + vendor_call seams, not the typed handler seam.
 _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
     {
+        "addon-registry",
         "argocd-api",
         "audit-integrity",
         "azure-arm",

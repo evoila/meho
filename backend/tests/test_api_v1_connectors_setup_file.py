@@ -684,6 +684,10 @@ async def test_a_refusal_for_a_guidance_key_holds_neither_the_value_nor_the_key(
         ({"hint": "TARGET_ID"}, "the id of a target"),
         ({"hint": "TENANT_ID"}, "the tenant id"),
         ({"steps": [{"hint": "Read secret/example/creds first."}]}, "the secret path of a target"),
+        (
+            {"steps": [{"hint": "Read secret/example/bg-creds first."}]},
+            "the secret path of a target",
+        ),
     ],
 )
 async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export(
@@ -699,6 +703,7 @@ async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export
         name="example-target-01",
         host="vc.example.test",
         secret_ref="secret/example/creds",
+        background_secret_ref="secret/example/bg-creds",
     )
     text = json.dumps(instructions).replace("TARGET_ID", str(target_id))
     await _set_description(
@@ -708,7 +713,13 @@ async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
     assert _refusal(response) == _said("operation 1 of the file", "llm_instructions", kind)
-    for value in ("example-target-01", str(target_id), str(tenant), "secret/example/creds"):
+    for value in (
+        "example-target-01",
+        str(target_id),
+        str(tenant),
+        "secret/example/creds",
+        "secret/example/bg-creds",
+    ):
         assert value not in response.text.lower(), value
 
 
@@ -1852,3 +1863,393 @@ async def test_redaction_marker_with_extra_value_or_wide_spoof_still_stops_expor
         "operation 1 of the file", "llm_instructions", "what looks like a credential"
     )
     _holds_none(response_spoof, wide_fake, "/items")
+
+
+@pytest.mark.asyncio
+async def test_internal_non_human_sentinels_do_not_stop_the_export(
+    client: TestClient,
+) -> None:
+    """Built-in internal audit rows (both v0.50 ``system`` and pre-0.50 NULL) do not block."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    current_rows = (
+        ("system", "INTERNAL", "memory.expire"),
+        ("system:test-mode", "INTERNAL", "yolo_mode"),
+        ("system:topology-scheduler", "REFRESH", "topology.refresh"),
+        ("system:boot-profile-stamp", "SERVICE", "meho_connector_profile_stamp"),
+        ("system:topology-scope-repair", "CUTOVER", "topology.scope_repair.cutover"),
+        ("__sensor__", "DISPATCH", "linux.host.status"),
+        ("__ingest__", "INGEST", "events.ingest"),
+        ("__checks_investigator__", "INTERNAL", "checks.persist_finding"),
+    )
+    legacy_rows = (
+        ("system", "INTERNAL", "memory.expire"),
+        ("system:topology-scheduler", "REFRESH", "topology.refresh"),
+        ("system:ingested-profile-restore", "SERVICE", "meho_connector_profile_stamp"),
+        ("system:topology-scope-repair", "CUTOVER", "topology.scope_repair.cutover"),
+        ("__sensor__", "DISPATCH", "linux.host.status"),
+        ("__ingest__", "INGEST", "events.ingest"),
+        ("__checks_investigator__", "INTERNAL", "checks.persist_finding"),
+    )
+    async with get_sessionmaker()() as session:
+        session.add_all(
+            [
+                AuditLog(
+                    tenant_id=tenant,
+                    operator_sub=sub,
+                    caller_kind="system",
+                    method=method,
+                    path=path,
+                    status_code=200,
+                )
+                for sub, method, path in current_rows
+            ]
+        )
+        legacy_objs = [
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=sub,
+                caller_kind="system",
+                method=method,
+                path=path,
+                status_code=200,
+            )
+            for sub, method, path in legacy_rows
+        ]
+        session.add_all(legacy_objs)
+        await session.flush()
+        await session.execute(
+            update(AuditLog)
+            .where(AuditLog.id.in_([row.id for row in legacy_objs]))
+            .values(caller_kind=None)
+        )
+        await session.execute(
+            update(OperationGroup)
+            .where(OperationGroup.tenant_id == tenant, OperationGroup.group_key == "reads")
+            .values(
+                name="System Inventory",
+                when_to_use="Use for system checks and status reads.",
+            )
+        )
+        await session.commit()
+
+    await _set_description(
+        tenant,
+        "GET:/items",
+        custom_description="List system widgets (__sensor__ / system:test-mode).",
+        llm_instructions={
+            "when_to_call": (
+                "Inspect system status from __ingest__ or __checks_investigator__ "
+                "(not system:topology-scheduler)."
+            )
+        },
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    reads_group = next(g for g in body["groups"] if g["key"] == "reads")
+    assert reads_group["name"] == "System Inventory"
+    ops = _by_path(body)
+    assert ops[("GET", "/items")]["custom_description"].startswith("List system widgets")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sentinel_sub", "caller_kind", "method", "text"),
+    [
+        ("system", "person", "GET", "List system widgets."),
+        ("system", "personal_agent", "POST", "List system widgets."),
+        ("system", "service_agent", "DISPATCH", "List system widgets."),
+        ("system", "runner", "INTERNAL", "List system widgets."),
+        ("system", "person", "SERVICE", "List system widgets."),
+        ("system", "personal_agent", "REFRESH", "List system widgets."),
+        ("system", None, "GET", "List system widgets."),
+        ("system", None, "MCP", "List system widgets."),
+        ("__sensor__", "person", "DISPATCH", "Ask __sensor__ first."),
+        ("__sensor__", "service_agent", "DISPATCH", "Ask __sensor__ first."),
+        ("__sensor__", None, "GET", "Ask __sensor__ first."),
+        ("__sensor__", "system", "GET", "Ask __sensor__ first."),
+        ("__ingest__", "person", "INGEST", "Ask __ingest__ first."),
+        ("__ingest__", "system", "POST", "Ask __ingest__ first."),
+        ("__checks_investigator__", "person", "INTERNAL", "Ask __checks_investigator__."),
+        ("__checks_investigator__", "system", "GET", "Ask __checks_investigator__."),
+        ("system:test-mode", "service_agent", "INTERNAL", "Owned by system:test-mode."),
+        ("unknown", "person", "GET", "Returns unknown on error."),
+        ("unknown", None, "INTERNAL", "Returns unknown on error."),
+    ],
+    ids=[
+        "system-person-get",
+        "system-personal-agent-post",
+        "system-service-agent-dispatch",
+        "system-runner-internal",
+        "system-person-service",
+        "system-personal-agent-refresh",
+        "system-null-get",
+        "system-null-mcp",
+        "sensor-person-dispatch",
+        "sensor-service-agent-dispatch",
+        "sensor-null-get",
+        "sensor-system-get",
+        "ingest-person-ingest",
+        "ingest-system-post",
+        "investigator-person-internal",
+        "investigator-system-get",
+        "system-colon-service-agent",
+        "unknown-person-get",
+        "unknown-null-internal",
+    ],
+)
+async def test_real_or_ambiguous_actor_matching_a_sentinel_still_stops_the_export(
+    client: TestClient,
+    sentinel_sub: str,
+    caller_kind: str | None,
+    method: str,
+    text: str,
+) -> None:
+    """Real or non-internal-method rows matching a sentinel stay protected next to internal rows."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        # Also seed a trusted internal row with the exact same sub: the non-internal row must win.
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=sentinel_sub,
+                caller_kind="system",
+                method="DISPATCH" if sentinel_sub == "__sensor__" else "INTERNAL",
+                path="/internal/test",
+                status_code=200,
+            )
+        )
+        real_row = AuditLog(
+            tenant_id=tenant,
+            operator_sub=sentinel_sub,
+            caller_kind=caller_kind or "person",
+            method=method,
+            path="/api/v1/example",
+            status_code=200,
+        )
+        session.add(real_row)
+        await session.flush()
+        if caller_kind is None:
+            # Simulate a pre-0.50 row with caller_kind IS NULL (bypassing ORM listener).
+            await session.execute(
+                update(AuditLog).where(AuditLog.id == real_row.id).values(caller_kind=None)
+            )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description=text)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, sentinel_sub, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST", "MCP", "DISPATCH"])
+async def test_historical_misclassified_system_sub_user_row_still_stops_the_export(
+    client: TestClient, method: str
+) -> None:
+    """A historical HTTP/MCP/DISPATCH row mislabelled caller_kind='system' still blocks export."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub="system",
+                caller_kind="system",
+                method=method,
+                path="/api/v1/targets",
+                status_code=200,
+            )
+        )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description="System Inventory overview.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, "/items")
+
+
+@pytest.mark.asyncio
+async def test_sentinel_sub_in_non_audit_metadata_tables_still_stops_the_export(
+    client: TestClient,
+) -> None:
+    """Non-audit tables lack caller_kind evidence, so a sentinel-named sub stays protected."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(SpecProvenance)
+            .where(SpecProvenance.tenant_id == tenant)
+            .values(operator_sub="system")
+        )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description="List system widgets.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, "/items")
+
+
+@pytest.mark.asyncio
+async def test_non_sentinel_login_on_system_caller_kind_audit_row_still_stops_the_export(
+    client: TestClient,
+) -> None:
+    """An in-code dispatch (``caller_kind='system'``) with a real user sub stays protected."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    person = "real-user-7c4d"
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=person,
+                caller_kind="system",
+                method="INTERNAL",
+                path="/internal/check",
+                status_code=200,
+            )
+        )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description=f"Ask {person} first.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, person, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_login", "written_text"),
+    [
+        ("bob", "Ask BOB before calling."),
+        ("9d3b6a4e-8f12-4c7a-9b21-3e5f7a8c1d02", "Owner 9d3b6a4e-8f12-4c7a-9b21-3e5f7a8c1d02."),
+        ("service-account-ci-bot", "Managed by service-account-ci-bot."),
+        ("System", "Ask System admin first."),
+        ("SystemAdmin", "Ask systemadmin before changes."),
+        ("__custom_user__", "Ask __custom_user__ for access."),
+    ],
+    ids=[
+        "short-user-mixed-case",
+        "uuid-user",
+        "service-account",
+        "mixed-case-system-user",
+        "mixed-case-real-user",
+        "non-builtin-dunder-user",
+    ],
+)
+async def test_real_user_and_service_account_login_ids_still_stop_the_export(
+    client: TestClient, stored_login: str, written_text: str
+) -> None:
+    """Real human, UUID, service-account, mixed-case, and unknown dunder logins stay blocked."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub="system",
+                caller_kind="system",
+                method="INTERNAL",
+                path="/internal/test",
+                status_code=200,
+            )
+        )
+        await session.commit()
+    await _login_id(tenant, stored_login)
+    await _set_description(tenant, "GET:/items", custom_description=written_text)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, stored_login, "/items")
+
+
+@pytest.mark.asyncio
+async def test_cross_tenant_login_id_isolation_with_internal_sentinels(
+    client: TestClient,
+) -> None:
+    """Internal sentinels do not leak or block across tenants, and each tenant blocks its own."""
+    tenant_a = uuid.uuid4()
+    tenant_b = uuid.uuid4()
+    await _seed(tenant_a)
+    group_b = _group("reads", tenant_id=tenant_b)
+    async with get_sessionmaker()() as session:
+        session.add(group_b)
+        await session.flush()
+        session.add(_op(group_b.id, "items", tenant_id=tenant_b, enabled=True))
+        session.add_all(
+            [
+                AuditLog(
+                    tenant_id=tenant_a,
+                    operator_sub="system",
+                    caller_kind="system",
+                    method="INTERNAL",
+                    path="/internal/test",
+                    status_code=200,
+                ),
+                AuditLog(
+                    tenant_id=tenant_a,
+                    operator_sub="__sensor__",
+                    caller_kind="system",
+                    method="DISPATCH",
+                    path="linux.host.status",
+                    status_code=200,
+                ),
+                AuditLog(
+                    tenant_id=tenant_b,
+                    operator_sub="system",
+                    caller_kind="system",
+                    method="INTERNAL",
+                    path="/internal/test",
+                    status_code=200,
+                ),
+            ]
+        )
+        await session.commit()
+    tenant_a_user = "tenant-a-user-9c2f"
+    tenant_b_user = "tenant-b-user-8a1e"
+    await _login_id(tenant_a, tenant_a_user)
+    await _login_id(tenant_b, tenant_b_user)
+
+    # Tenant A's text mentions "system" and Tenant B's user id (not a login of Tenant A): exports.
+    await _set_description(
+        tenant_a,
+        "GET:/items",
+        custom_description=f"System Inventory note referencing {tenant_b_user}.",
+    )
+    resp_a = _get(client, tenant_id=tenant_a)
+    assert resp_a.status_code == 200, resp_a.text
+
+    # Tenant B's text mentions Tenant B's own login id: refused.
+    await _set_description(
+        tenant_b,
+        "GET:/items",
+        custom_description=f"System Inventory owned by {tenant_b_user}.",
+    )
+    resp_b = _get(client, tenant_id=tenant_b)
+    assert _refusal(resp_b) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(resp_b, tenant_b_user, "/items")

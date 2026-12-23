@@ -52,7 +52,7 @@ __all__ = [
 ]
 
 # Does the text hold any word of the query? The text is the one the keyword
-# index is built on (``BM25_ORIGINAL_DOCUMENT_SQL`` in ``_search.py``): the
+# index is built on (``BM25_CUSTOM_DOCUMENT_SQL`` in ``_search.py``): the
 # summary, a space, the description the agent reads. The query is the words
 # ``plainto_tsquery`` keeps (stemmed, without stop words), joined by OR
 # (``|``) in place of AND (``&``). ``plainto_tsquery`` puts `` & `` only

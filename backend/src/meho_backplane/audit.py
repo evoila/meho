@@ -595,13 +595,13 @@ async def _resolve_request_payload(
 
 
 async def commit_with_request_audit_row(
-    session: AsyncSession, scope: Scope, audit_id: uuid.UUID
+    session: AsyncSession, scope: Scope, audit_id: uuid.UUID, *, status_code: int = 200
 ) -> None:
     """Add the request's audit row to *session*, then commit both together.
 
     For a route that owns its transaction, so its change and the audit row
     commit together or not at all. The row is the one this middleware
-    would write for a 200 answer: the same class (``legacy_request``, or
+    would write for a *status_code* answer: the same class (``legacy_request``, or
     ``operation_execution`` after the cutover), columns and payload,
     including ``target_id``, the ``client`` block and the time since the
     request started. After the commit the middleware writes no row of its
@@ -613,7 +613,6 @@ async def commit_with_request_audit_row(
     if not isinstance(operator_sub, str) or not operator_sub:
         raise RuntimeError("commit_with_request_audit_row needs an authenticated request")
     method, path, request_id = _resolve_request_metadata(scope)
-    status_code = 200
     event_class = (
         wrapper_row_class(status_code=status_code, routine=False, operator_sub=operator_sub)
         or AuditEventClass.OPERATION_EXECUTION

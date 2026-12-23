@@ -395,9 +395,9 @@ async def test_soft_scope_rides_the_body_as_scope_only_when_given(
 
 
 @pytest.mark.asyncio
-async def test_timeout_is_bounded_by_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The AsyncClient is built with the configured corpus timeout."""
-    _pin_settings(monkeypatch, corpus_url=_CORPUS_URL, corpus_timeout_seconds=3.5)
+async def test_timeout_is_the_search_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AsyncClient is built with the fixed search limit."""
+    _pin_settings(monkeypatch, corpus_url=_CORPUS_URL)
     captured_timeout: list[httpx.Timeout] = []
     transport = _transport_capturing([], httpx.Response(200, json={"chunks": []}))
     _patch_async_client(monkeypatch, transport, captured_timeout)
@@ -406,8 +406,8 @@ async def test_timeout_is_bounded_by_setting(monkeypatch: pytest.MonkeyPatch) ->
 
     assert captured_timeout, "AsyncClient was not built with an httpx.Timeout"
     # httpx.Timeout(x) sets connect/read/write/pool all to x.
-    assert captured_timeout[0].read == 3.5
-    assert captured_timeout[0].connect == 3.5
+    assert captured_timeout[0].read == 10.0
+    assert captured_timeout[0].connect == 10.0
 
 
 @pytest.mark.asyncio
@@ -1474,31 +1474,17 @@ async def test_ask_corpus_forwards_audience(monkeypatch: pytest.MonkeyPatch) -> 
     assert json.loads(captured[0].content.decode())["audience"] == "meho-corpus"
 
 
-def test_answer_timeout_setting_defaults_to_60(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``CORPUS_ANSWER_TIMEOUT_SECONDS`` defaults to 60 s, independent of search's 10 s."""
-    monkeypatch.delenv("CORPUS_ANSWER_TIMEOUT_SECONDS", raising=False)
-    get_settings.cache_clear()
-    settings = get_settings()
-    assert settings.corpus_answer_timeout_seconds == 60.0
-    assert settings.corpus_timeout_seconds == 10.0
-
-    monkeypatch.setenv("CORPUS_ANSWER_TIMEOUT_SECONDS", "45")
-    get_settings.cache_clear()
-    assert get_settings().corpus_answer_timeout_seconds == 45.0
-
-
 @pytest.mark.asyncio
-async def test_ask_corpus_timeout_is_the_answer_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ask_corpus_timeout_is_the_answer_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """The answer client is bounded by the answer timeout, not the search one."""
-    _pin_settings(monkeypatch, corpus_timeout_seconds=10.0, corpus_answer_timeout_seconds=42.0)
     captured_timeout: list[httpx.Timeout] = []
     transport = _transport_capturing([], httpx.Response(200, json=_ANSWER_BODY))
     _patch_async_client(monkeypatch, transport, captured_timeout)
 
     await ask_corpus(_make_operator(), "q", answer_url=_ANSWER_URL)
 
-    assert captured_timeout[0].read == 42.0
-    assert captured_timeout[0].connect == 42.0
+    assert captured_timeout[0].read == 60.0
+    assert captured_timeout[0].connect == 60.0
 
 
 @pytest.mark.parametrize(
@@ -1850,7 +1836,7 @@ async def test_read_corpus_posts_handle_with_service_token_and_hashed_caller(
     assert "op-1" not in caller
     assert _JWT not in str(request.headers)
     # The search timeout bounds the read.
-    assert captured_timeout[0].read == get_settings().corpus_timeout_seconds
+    assert captured_timeout[0].read == 10.0
 
 
 @pytest.mark.asyncio

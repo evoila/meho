@@ -231,7 +231,7 @@ func (o BootstrapOptions) validate() error {
 	if strings.HasSuffix(o.MCPResourceURI, "/") {
 		return errors.New(
 			"--mcp-resource-uri must not have a trailing slash " +
-				"(MEHO normalises MCP_RESOURCE_URI server-side; the " +
+				"(MEHO expects BACKPLANE_URL + /mcp; the " +
 				"audience claim in the token must match the no-slash form)")
 	}
 	for _, t := range toolMCPClients {

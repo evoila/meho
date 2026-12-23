@@ -33,9 +33,10 @@ but the ``meho_tenants`` claim of the shipped realm still lists the tenant
 once per inherited MEHO group, so MEHO refuses a person in two SG-* groups
 without any ``JWT_ROLE_GROUPS`` setting.
 
-The login is the password grant on ``meho-cli`` (switched on by the
-``baseline`` fixture); Keycloak checks the password against LDAP. The
-federation is set up with the master admin the customer-IdP test adds.
+The login is the authorization-code + PKCE sign-in on ``meho-cli`` (the
+client's own standard flow, with no password grant switched on); Keycloak
+checks the password against LDAP. The federation is set up with the master
+admin the customer-IdP test adds.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import PrincipalKind, TenantRole
 from tests._container_ready import start_test_container
 from tests.integration.test_keycloak_customer_idp_e2e import (  # noqa: F401 -- fixtures
     _OurSite,
@@ -62,9 +63,8 @@ from tests.integration.test_keycloak_role_groups_e2e import (
     _LOGIN_CLIENT,
     _ROLE_GROUPS,
     _TENANT_ID,
-    _allow_password_grant_on_cli,
+    _browser_login,
     _claims,
-    _password_login,
     _token,
     _user_groups,
     _verify,
@@ -244,11 +244,7 @@ def _meho_groups_by_name(kc: _OurSite) -> dict[str, dict[str, Any]]:
 
 @pytest.fixture(scope="module")
 def baseline(site: _OurSite) -> dict[str, dict[str, list[str]]]:  # noqa: F811 -- fixture
-    """Our top-level groups and their attributes before any federation exists.
-
-    Also switches on the password grant on ``meho-cli`` for the logins.
-    """
-    _allow_password_grant_on_cli(site)
+    """Our top-level groups and their attributes before any federation exists."""
     groups = _meho_groups_by_name(site)
     assert set(_MEHO_GROUPS) <= set(groups)
     return {name: group["attributes"] for name, group in groups.items()}
@@ -479,7 +475,7 @@ async def test_a_directory_member_gets_the_groups_tenant_and_role(
     username = f"a-{group.lower()}"
     password = ldap.add_person(_PEOPLE_A, username, _GROUPS_A, [group, "staff"])
 
-    access_token = _password_login(site, username, password)["access_token"]
+    access_token = _browser_login(site, username, password)["access_token"]
     claims = _claims(access_token)
     assert claims.get("tenant_id") == _TENANT_ID
     assert claims.get("tenant_role") == want_role.value
@@ -493,6 +489,8 @@ async def test_a_directory_member_gets_the_groups_tenant_and_role(
 
     operator = await _verify(site, access_token, monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
+    assert operator.principal_kind is PrincipalKind.USER
+    assert operator.auth_time is not None
     assert operator.tenant_role is want_role
     # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
     assert operator.approver is False
@@ -507,7 +505,7 @@ async def test_a_two_directory_groups_are_refused(
 ) -> None:
     username = "a-two-groups"
     password = ldap.add_person(_PEOPLE_A, username, _GROUPS_A, ["MEHO-Operators", "MEHO-Admins"])
-    access_token = _password_login(site, username, password)["access_token"]
+    access_token = _browser_login(site, username, password)["access_token"]
     assert sorted(_claims(access_token)["groups"]) == ["MEHO-Admins", "MEHO-Operators"]
     await _assert_refused(site, access_token, "multiple_role_groups", monkeypatch)
 
@@ -520,7 +518,7 @@ async def test_a_leaving_the_directory_group_removes_the_tenant(
 ) -> None:
     username = "a-leaver"
     password = ldap.add_person(_PEOPLE_A, username, _GROUPS_A, ["MEHO-Operators"])
-    before = _password_login(site, username, password)
+    before = _browser_login(site, username, password)
     operator = await _verify(site, before["access_token"], monkeypatch)
     assert operator.tenant_role is TenantRole.OPERATOR
 
@@ -536,7 +534,7 @@ async def test_a_leaving_the_directory_group_removes_the_tenant(
         site, refreshed.json()["access_token"], "missing_tenant_claim", monkeypatch
     )
 
-    after = _password_login(site, username, password)
+    after = _browser_login(site, username, password)
     claims = _claims(after["access_token"])
     for claim in _TENANT_CLAIMS:
         assert claim not in claims, claim
@@ -555,7 +553,7 @@ def _set_cache_policy(kc: _OurSite, provider_id: str, **config: str) -> None:
 
 
 def _tenant_after_login(kc: _OurSite, username: str, password: str) -> str | None:
-    tenant = _claims(_password_login(kc, username, password)["access_token"]).get("tenant_id")
+    tenant = _claims(_browser_login(kc, username, password)["access_token"]).get("tenant_id")
     return None if tenant is None else str(tenant)
 
 
@@ -635,7 +633,7 @@ async def test_b_directory_member_gets_the_parent_groups_tenant_and_role(
     username = f"b-{directory_group.lower()}"
     password = ldap.add_person(_PEOPLE_B, username, _GROUPS_B, [directory_group, "staff"])
 
-    access_token = _password_login(site, username, password)["access_token"]
+    access_token = _browser_login(site, username, password)["access_token"]
     claims = _claims(access_token)
     assert claims.get("tenant_id") == _TENANT_ID
     assert claims.get("tenant_role") == want_role.value
@@ -650,6 +648,8 @@ async def test_b_directory_member_gets_the_parent_groups_tenant_and_role(
 
     operator = await _verify(site, access_token, monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
+    assert operator.principal_kind is PrincipalKind.USER
+    assert operator.auth_time is not None
     assert operator.tenant_role is want_role
     # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
     assert operator.approver is False
@@ -664,7 +664,7 @@ async def test_b_two_directory_groups_need_the_sg_names_in_jwt_role_groups(
 ) -> None:
     username = "b-two-groups"
     password = ldap.add_person(_PEOPLE_B, username, _GROUPS_B, ["SG-MEHO-Ops", "SG-MEHO-Admin"])
-    access_token = _password_login(site, username, password)["access_token"]
+    access_token = _browser_login(site, username, password)["access_token"]
     claims = _claims(access_token)
     assert sorted(claims["groups"]) == ["SG-MEHO-Admin", "SG-MEHO-Ops"]
     assert claims.get("tenant_role") in {"operator", "tenant_admin"}
@@ -685,7 +685,7 @@ async def test_b_two_directory_groups_need_the_sg_names_in_jwt_role_groups(
     # A member of one SG group passes.
     monkeypatch.delenv("JWT_ROLE_GROUPS", raising=False)
     single = ldap.add_person(_PEOPLE_B, "b-one-group", _GROUPS_B, ["SG-MEHO-Ops"])
-    one_token = _password_login(site, "b-one-group", single)["access_token"]
+    one_token = _browser_login(site, "b-one-group", single)["access_token"]
     assert (await _verify(site, one_token, monkeypatch)).tenant_role is TenantRole.OPERATOR
 
 
@@ -697,7 +697,7 @@ async def test_b_leaving_the_directory_group_removes_the_tenant(
 ) -> None:
     username = "b-leaver"
     password = ldap.add_person(_PEOPLE_B, username, _GROUPS_B, ["SG-MEHO-Ops"])
-    before = _password_login(site, username, password)
+    before = _browser_login(site, username, password)
     operator = await _verify(site, before["access_token"], monkeypatch)
     assert operator.tenant_role is TenantRole.OPERATOR
 
@@ -712,7 +712,7 @@ async def test_b_leaving_the_directory_group_removes_the_tenant(
         site, refreshed.json()["access_token"], "missing_tenant_claim", monkeypatch
     )
 
-    after = _password_login(site, username, password)
+    after = _browser_login(site, username, password)
     claims = _claims(after["access_token"])
     for claim in _TENANT_CLAIMS:
         assert claim not in claims, claim

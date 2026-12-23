@@ -467,7 +467,8 @@ def test_sub_issue_add_refuses_a_near_name_as_an_unknown_field(name: str) -> Non
         _ADD_OP_ID, params, validate_params(SUB_ISSUE_ADD_PARAMETER_SCHEMA, params)
     )
     assert [p["validator"] for p in problems] == ["additionalProperties"]
-    assert name in problems[0]["expected"]
+    assert "undeclared property: <key>" in problems[0]["expected"]
+    assert name not in problems[0]["expected"]
 
 
 @pytest.mark.asyncio

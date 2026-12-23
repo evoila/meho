@@ -177,13 +177,6 @@ class StorageSettings(BaseModel):
         running as a cheap heartbeat; ``enabled=False`` skips starting the
         loop entirely (no audit-row noise, no log line). Read once at
         lifespan startup; toggling post-start requires a pod restart.
-    feed_stream_max_seconds:
-        Longest time, in seconds, one ``GET /api/v1/feed`` stream stays
-        open. The stream ends when its token expires (``exp`` plus
-        ``keycloak_jwt_leeway_seconds``), and after this time at the
-        latest, also for a token that lasts longer. The client then opens
-        a new stream with a fresh token and ``Last-Event-Id``, so it
-        misses no announcement. Default 3600 (one hour).
     request_usage_retention_days:
         How many days request usage events are kept (#3734). These are the
         privacy-bounded ``request_usage_event`` rows written at the REST and
@@ -211,16 +204,6 @@ class StorageSettings(BaseModel):
         first and then the broadcast store, so turn this on only after every
         backplane replica runs that reader code. Env
         ``RESULT_CACHE_WRITER_ENABLED``.
-    topology_refresh_interval_seconds:
-        Cadence of the G9.1-T3 background topology-refresh loop, in
-        seconds. The scheduler (registered in the FastAPI lifespan)
-        sleeps this long between full sweeps of every tenant's
-        targets. Default 3600 (1 h) matches Initiative #363's stated
-        cadence; operators on fast-moving inventories tighten it via
-        ``TOPOLOGY_REFRESH_INTERVAL_SECONDS``. Per-target failure
-        backoff is derived from this value (2x, capped at 4 h) inside
-        the scheduler, not a separate knob. Read once per loop
-        iteration through :func:`get_settings`'s cache.
     memory_user_default_ttl_days:
         Default time-to-live for user-scoped (``kind="memory-user"``)
         memory entries, in days. G5.2-T2 (#624) consumes this on the
@@ -258,14 +241,6 @@ class StorageSettings(BaseModel):
         :func:`~meho_backplane.memory._internal.is_expired` until the
         external job reaps them. Read once at lifespan startup; toggling
         post-start requires a pod restart to take effect.
-    knowledge_upkeep_interval_seconds:
-        How often the knowledge upkeep job runs, in seconds
-        (:mod:`meho_backplane.lessons.upkeep`). Default 604800 (one
-        week). The job merges duplicate knowledge entries, retires
-        expired ones, sets ``confirmed_at`` again on used confirmed
-        entries and writes one report per tenant. Its window for "used"
-        is the same length. The interval counts from the last recorded
-        run, so a restart does not start it again. Range ``[60, 604800]``.
     knowledge_upkeep_enabled:
         Whether to start the knowledge upkeep job in the FastAPI
         lifespan. Default ``False``: the job changes which entries
@@ -429,20 +404,16 @@ class StorageSettings(BaseModel):
     broadcast_announcement_retention_days: int = Field(default=90, ge=0, le=3650)
     broadcast_announcement_prune_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     broadcast_announcement_prune_enabled: bool = True
-    # Longest life of one ``GET /api/v1/feed`` stream (see the docstring).
-    feed_stream_max_seconds: int = Field(default=3600, gt=0)
     # Request usage events (#3734). ``None`` = collection off. There is no
     # default window on purpose: the operator chooses how long to keep them.
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: SecretStr | None = None
     result_cache_writer_enabled: bool = Field(default=False)
-    topology_refresh_interval_seconds: int = Field(default=3600, gt=0)
     memory_user_default_ttl_days: int = Field(default=7, ge=1, le=365)
     memory_expiry_tick_interval_seconds: int = Field(default=86400, ge=60, le=86400)
     memory_expiry_enabled: bool = True
     # Weekly knowledge upkeep and its report (lessons/upkeep.py).
-    knowledge_upkeep_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     knowledge_upkeep_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     # Spaces (spaces/); see the docstring.
     spaces_enabled: bool = False
@@ -587,15 +558,11 @@ def storage_env() -> dict[str, Any]:
         broadcast_announcement_prune_enabled=parse_bool_env(
             os.environ.get("BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED", "true"),
         ),
-        feed_stream_max_seconds=int(os.environ.get("FEED_STREAM_MAX_SECONDS", "3600")),
         request_usage_retention_days=request_usage_retention_days,
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,
         result_cache_writer_enabled=parse_bool_env(
             os.environ.get("RESULT_CACHE_WRITER_ENABLED", "false"),
-        ),
-        topology_refresh_interval_seconds=int(
-            os.environ.get("TOPOLOGY_REFRESH_INTERVAL_SECONDS", "3600"),
         ),
         memory_user_default_ttl_days=int(
             os.environ.get("MEMORY_USER_DEFAULT_TTL_DAYS", "7"),
@@ -605,9 +572,6 @@ def storage_env() -> dict[str, Any]:
         ),
         memory_expiry_enabled=parse_bool_env(
             os.environ.get("MEMORY_EXPIRY_ENABLED", "true"),
-        ),
-        knowledge_upkeep_interval_seconds=int(
-            os.environ.get("KNOWLEDGE_UPKEEP_INTERVAL_SECONDS", "604800"),
         ),
         knowledge_upkeep_enabled=parse_bool_env(
             os.environ.get("KNOWLEDGE_UPKEEP_ENABLED", "false"),

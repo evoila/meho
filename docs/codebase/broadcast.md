@@ -66,7 +66,7 @@ was closed as not planned).
 
    **A stream ends when its login ends.** `/api/v1/feed` ends the
    stream at the token's `exp` plus the JWT leeway, and after
-   `FEED_STREAM_MAX_SECONDS` (default 3600) at the latest. At this end
+   3600 seconds at the latest. At this end
    the stream stops waiting for an archive read that is still running:
    a slow Valkey call is cancelled, and a read error after the end
    sends no `feed_error` frame. A database read is not stopped in the
@@ -122,7 +122,7 @@ was closed as not planned).
   history list).
 - *Recent operations.* The dashboard tray (`GET /ui/dashboard/recent-operations`,
   newest 50 via the audit reader) and the connector card
-  (`GET /ui/connectors/{name}/recent-operations`, newest 10) render on
+  (`GET /ui/connectors/target/{name}/recent-operations`, newest 10) render on
   the server from `operation_execution` audit rows. `recent-ops-refresh.js`
   swaps in a fresh copy every 5 seconds while the page is visible; the
   card shows when it was updated. Both need the `operator` role, the

@@ -61,8 +61,8 @@ from meho_backplane.redaction.secret_markup import _keeps
 
 __all__ = ["hide_secret_key_value_leaves", "hide_secret_key_values"]
 
-#: The shell's names for the working folder.
-_FOLDER_NAMES: Final[frozenset[str]] = frozenset({"pwd", "oldpwd"})
+#: The shell's names for the working folder (always upper case in ``env``).
+_FOLDER_NAMES: Final[frozenset[str]] = frozenset({"PWD", "OLDPWD"})
 
 _KEY: Final[str] = r"(?P<key>[A-Za-z_][A-Za-z0-9_.\-]{0,127})"
 
@@ -142,7 +142,13 @@ def _is_secret_name(name: str) -> bool:
     return is_secret_param_name(name)
 
 
-def _marker(key: str, value: str | None) -> str | None:
+def _marker(
+    key: str,
+    value: str | None,
+    *,
+    spaced: bool = False,
+    commented: bool = False,
+) -> str | None:
     """Return what stands for *value* of *key*, or ``None`` when it stays."""
     if value is None or not _is_secret_name(key):
         return None
@@ -150,15 +156,20 @@ def _marker(key: str, value: str | None) -> str | None:
     # inside a JSON string still reads the same on a second pass.
     escaped = value[:2] if value[:2] in ('\\"', "\\'") else ""
     core = value[2:-2] if escaped and len(value) >= 4 and value.endswith(escaped) else value
-    if key.lower() in _FOLDER_NAMES and core.startswith("/"):
+    if not spaced and not commented and key in _FOLDER_NAMES and core.startswith("/"):
         return None
     if _keeps(core):
         return None
     return f"{escaped}{SECRET_FIELD_MARKER}{escaped}"
 
 
-def _hide(match: re.Match[str]) -> str:
-    marker = _marker(match["key"], match["value"])
+def _has_comment_prefix(match: re.Match[str]) -> bool:
+    prefix = match.group(0)[: match.start("key") - match.start()] if match["key"] else ""
+    return "#" in prefix or ";" in prefix
+
+
+def _hide(match: re.Match[str], *, spaced: bool = False, commented: bool = False) -> str:
+    marker = _marker(match["key"], match["value"], spaced=spaced, commented=commented)
     if marker is None:
         return match.group(0)
     return match.group(0)[: match.start("value") - match.start()] + marker
@@ -167,14 +178,32 @@ def _hide(match: re.Match[str]) -> str:
 def _hide_in_sentences(text: str) -> str:
     parts: list[str] = []
     done = 0
+    scan_pos = 0
+    line_commented = False
     for key in _KEY_ANYWHERE.finditer(text):
         if key.start() < done or not _is_secret_name(key["key"]):
             continue
         value = _VALUE.match(text, key.end())
         if value is None:
             continue
+        commented = False
+        if key["key"] in _FOLDER_NAMES:
+            chunk = text[scan_pos : key.start()]
+            nl = max(chunk.rfind("\n"), chunk.rfind("\r"))
+            if nl != -1:
+                chunk = chunk[nl + 1 :]
+                line_commented = False
+            enl = max(chunk.rfind("\\n"), chunk.rfind("\\r"))
+            if enl != -1:
+                chunk = chunk[enl + 2 :]
+                line_commented = False
+            if not line_commented and ("#" in chunk or ";" in chunk):
+                line_commented = True
+            scan_pos = key.start()
+            commented = line_commented
         # A kept value is passed over too, so each part is read once.
-        marker = _marker(key["key"], value["value"])
+        spaced = " " in key.group(0) or "\t" in key.group(0)
+        marker = _marker(key["key"], value["value"], spaced=spaced, commented=commented)
         parts += (text[done : key.end()], value.group(0) if marker is None else marker)
         done = value.end()
     parts.append(text[done:])
@@ -189,7 +218,7 @@ def hide_secret_key_values(text: str, *, in_sentences: bool = False) -> str:
     """
     if "=" not in text:
         return text
-    text = _SPACED_LINE.sub(_hide, text)
+    text = _SPACED_LINE.sub(lambda match: _hide(match, spaced=True), text)
     if in_sentences:
         return _hide_in_sentences(text)
     parts: list[str] = []
@@ -197,10 +226,11 @@ def hide_secret_key_values(text: str, *, in_sentences: bool = False) -> str:
     for match in _WORD_LINE.finditer(text):
         if match.start() < done:
             continue
-        parts += (text[done : match.start()], _hide(match))
+        commented = _has_comment_prefix(match)
+        parts += (text[done : match.start()], _hide(match, commented=commented))
         done = match.end()
         while following := _NEXT_WORD.match(text, done):
-            parts.append(_hide(following))
+            parts.append(_hide(following, commented=commented))
             done = following.end()
     parts.append(text[done:])
     return "".join(parts)

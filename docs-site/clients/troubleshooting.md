@@ -255,9 +255,9 @@ first, then match the row:
 
 | `detail` code | What it means | Fix |
 |---|---|---|
-| `invalid_audience` | The token's `aud` does not include the MCP resource URI (`MCP_RESOURCE_URI`, i.e. `https://<host>/mcp`). | Confirm the `meho-mcp-audience` mapper is on the client that issues the operator's token (**W2**). A reverse proxy that rewrites the request path can also leave the audience pointing at the wrong URI — capture the issued token via the realm's introspection endpoint and read `aud`. |
+| `invalid_audience` | The token's `aud` does not include the MCP resource URI (`BACKPLANE_URL` + `/mcp`, i.e. `https://<host>/mcp`). | Confirm the `meho-mcp-audience` mapper is on the client that issues the operator's token (**W2**). A reverse proxy that rewrites the request path can also leave the audience pointing at the wrong URI — capture the issued token via the realm's introspection endpoint and read `aud`. |
 | `missing_sub` | The token has no `sub` claim. Keycloak 25+ moved `sub` into a mapper inside the `basic` client scope, and clients created via the admin REST API do not auto-inherit realm default scopes. RFC 9068 makes `sub` required, so rejection is correct — the opacity is the problem. | Assign `basic` (and `roles`, `web-origins`, `acr`) as **default** client scopes, then log out and back in (**W3** — the deepest wall). |
-| `missing_tenant_claim` / `missing_tenant_role_claim` | The person is in none of the MEHO role groups, or the `tenant-id` / `tenant-role` mapper is absent, so the backplane cannot place the caller in a tenant. | Put the person in one group ([Keycloak realm setup § groups](../install/keycloak-realm.md#step-5-create-the-three-groups), or [Add a tenant](../guides/tenant-bootstrap.md) for a new tenant), or add the tenant mappers (**W2**, [§ mappers](../install/keycloak-realm.md#step-3-add-the-protocol-mappers)). |
+| `missing_tenant_claim` / `missing_tenant_role_claim` | The person is in none of the MEHO role groups, or the `tenant-id` / `tenant-role` mapper is absent, so the backplane cannot place the caller in a tenant. | Put the person in one group ([Keycloak realm setup § groups](../install/keycloak-realm.md#step-5-create-the-three-groups), or [Add a tenant](../guides/tenant-bootstrap.md) for a new tenant), or add the tenant mappers (**W2**, [§ mappers](../install/keycloak-realm.md#step-3-add-the-protocol-mappers)). To see what is missing, [look at the token in Keycloak](../install/keycloak-realm.md#look-at-a-login-token-in-keycloak). |
 | `multiple_role_groups: …` | The person is in two or more of the MEHO role groups. Keycloak then copies the role from whichever group it finds first, so the role would be unpredictable. The message names the groups it found. | Keep the person in exactly one group ([Keycloak realm setup § groups](../install/keycloak-realm.md#step-5-create-the-three-groups)), then log out and back in. A site that renamed the groups sets `JWT_ROLE_GROUPS` on the backplane to the new names (comma-separated). Upper and lower case do not count. |
 | `multiple_role_groups: … of the same tenant …` | The login lists tenants, and the person is in two role groups of one tenant. This includes a group whose tenant value MEHO cannot read but that starts with the UUID of a listed tenant. The role in that tenant would not be clear. Groups of two different tenants are fine. | Keep the person in one role group of that tenant, then log out and back in. |
 | `invalid_issuer` | The token's `iss` does not match the configured realm. | Point the client at the same realm `KEYCLOAK_ISSUER_URL` names; a stale OAuth state from a previous realm can survive across config changes. |
@@ -288,14 +288,14 @@ ID). These answers come after a valid login:
 The full steps for an admin are in
 [One person in several tenants](../guides/several-tenants.md).
 
-## `meho login` times out before you can approve (W4)
+## `meho login` times out before you can sign in (W4)
 
 **Symptom.** `meho: token exchange failed: context deadline exceeded`,
-often before you have finished approving in the browser.
+often before you have finished signing in through the browser.
 
 **Wall.** Not the device-code TTL (10 minutes). An ambient **parent
 deadline** — a CI step timeout, an IDE task wrapper, an agent
-bash-tool timeout — truncates the approval wait.
+bash-tool timeout — truncates the wait for the sign-in.
 
 **Fix.** Run `meho login` in a real interactive terminal without a short
 wrapper deadline, or raise the wrapper timeout above the device-code

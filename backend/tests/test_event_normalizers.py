@@ -390,3 +390,23 @@ def test_forged_terminator_cannot_escape_the_envelope() -> None:
     # the forged one cannot close the block early.
     assert prompt.rstrip().endswith(BLOCK_END)
     assert prompt.count(BLOCK_START) == 1
+
+
+def test_json_block_switches_to_compact_for_deeply_nested_payloads() -> None:
+    """Deeply nested payloads stay linear in size instead of O(depth^2) indentation."""
+    from meho_backplane.events.normalizers.base import json_block
+
+    shallow = {"a": {"b": [1, 2]}}
+    assert "\n  " in json_block(shallow)
+
+    deep: Any = "leaf"
+    for _ in range(12_900):
+        deep = [deep]
+    rendered = json_block(deep)
+    assert "\n" not in rendered
+    assert len(rendered) < 40_000
+    prompt = synthesize_event_prompt(
+        "external.generic-json.event",
+        {"event_type": "event", "raw": deep},
+    )
+    assert len(prompt) < 50_000

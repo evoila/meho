@@ -39,13 +39,13 @@ The default agent surface. No elevation required.
 | `meho_runbook_start` | beta | — | Start a new runbook run. |
 | `meho_status` | — | — | Returns the operator's identity (sub, name, email, tenant_id, tenant_role) and MEHO's dependency status: Vault (reachable + KV read OK?; for a read_only caller it is not checked, with checked=false and a detail that says the operator role is needed), the database's revision and the one this build expects, the /ready checks (name, ok, detail), the approval settings (approval key state, whether a second person must approve), the gated features and the settings they still need, this session's OAuth scopes, the working-surface tools it should see versus the ones it lists, and the server's time in UTC (server_time; use it when you must write down the time). |
 | `preview_operation` | ga | — | Preview an operation WITHOUT running it. |
-| `query_topology` | beta | — | Read the topology graph: what depends on what, in your tenant. |
+| `query_topology` | beta | — | Read the tenant topology graph (what depends on what). |
 | `read_docs` | experimental | capability `meho-docs` | Read more around a vendor-document hit: the text before and after it, the whole page, or the section it sits in. |
 | `result_query` | ga | — | Read the full data behind a result handle. |
 | `search_docs` | experimental | capability `meho-docs` | Search a vendor-document collection (manuals, KB articles, guides) for a vendor fact, e.g. 'NSX config maximums for 9.0' or 'vSphere 8.0 supported snapshot depth'. |
 | `search_knowledge` | ga | — | Search the tenant's knowledge base: vendor API patterns, lab conventions, known-good runbooks, post-incident learnings. |
 | `search_memory` | ga | — | Search the memories this operator can read. |
-| `search_operations` | ga | — | Hybrid BM25 + cosine retrieval over a connector's enabled operations. |
+| `search_operations` | ga | — | Hybrid BM25 + semantic search over a connector's enabled operations (narrow with `group` from `list_operation_groups` when broad). |
 
 ### Add-on working tools
 
@@ -115,7 +115,7 @@ Connector lifecycle, principals and grants, scheduler, sensors, topology mutatio
 | `meho_topology_bulk_import` | beta | — | Batch-assert curated `graph_edge` rows in one atomic pass (tenant_admin only). |
 | `meho_topology_create_node` | beta | — | Manually seed a `graph_node` row in the operator's tenant (tenant_admin only). |
 | `meho_topology_delete_node` | beta | — | Hard-delete a manually-seeded `graph_node` row by `node_id` (tenant_admin only), writing a `removed` history tombstone so the delete stays visible in `query_topology {kind: timeline}`. |
-| `meho_topology_refresh` | beta | — | Refresh the live topology snapshot for one registered target on demand; listed only when `TOPOLOGY_ESTATE_GRAPH=true` (read-only discovery against the target's connector, followed by identity indexing and cross-layer auto-stitching). |
+| `meho_topology_refresh` | beta | — | Refresh the live topology snapshot for one registered target on demand; listed while `TOPOLOGY_ESTATE_GRAPH` is on (on by default; read-only discovery against the target's connector, followed by identity indexing and cross-layer auto-stitching). |
 | `meho_topology_unannotate` | beta | — | Hard-delete a curated `graph_edge` and clear its reciprocal conflict markers (tenant_admin only). |
 | `query_audit` | ga | — | Query the audit log for forensic reconstruction. |
 | `update_doc_collections` | experimental | capability `meho-docs` | Update an existing documentation collection's mutable fields in place — the in-place repoint half of the doc-collection registry (tenant_admin only). |

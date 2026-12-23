@@ -341,12 +341,10 @@ async def _mcp_call(
 def _mcp_admin_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the MCP audience env the ``/mcp`` transport requires.
 
-    Without ``BACKPLANE_URL`` / ``MCP_RESOURCE_URI`` every ``/mcp`` request
-    401s with ``audience_not_configured``. Same pin the G8.1-T5 MCP
-    scenarios use.
+    Without ``BACKPLANE_URL`` every ``/mcp`` request 401s with
+    ``audience_not_configured``. Same pin the G8.1-T5 MCP scenarios use.
     """
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", MCP_RESOURCE_URI)
     get_settings.cache_clear()
 
 

@@ -44,8 +44,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # (`503 ui_oauth_not_configured`) without touching `/api/*` or the CLI's
   # `KEYCLOAK_CLI_CLIENT_ID` device-code flow.
   UI_KEYCLOAK_CLIENT_ID: {{ $kc.uiClientId | quote }}
-  KEYCLOAK_JWKS_CACHE_TTL_SECONDS: {{ .Values.config.keycloakJwksCacheTtlSeconds | quote }}
-  KEYCLOAK_JWT_LEEWAY_SECONDS: {{ .Values.config.keycloakJwtLeewaySeconds | quote }}
   # Emitted only for a Vault-backend install (Initiative #2227). A
   # GCP-native (`config.credentialBackend: gsm`) deploy leaves
   # `config.vaultAddr` empty and runs no Vault, so the key is omitted
@@ -64,7 +62,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # default keeps each tenant inside secret/tenants/<tenant_id>/.
   VAULT_SCHEDULER_TOKEN_FILE: /var/run/meho/vault-scheduler/token
   {{- end }}
-  VAULT_TIMEOUT_SECONDS: {{ .Values.config.vaultTimeoutSeconds | quote }}
   # Credential backend surface (Initiative #2227). `CREDENTIAL_BACKEND`
   # names the store a schemeless target `secret_ref` and the
   # `/api/v1/health` federation proof resolve through (`vault` default,
@@ -245,40 +242,17 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: {{ .Values.config.kbSharedTenantIds | quote }}
   KNOWLEDGE_UPKEEP_ENABLED: {{ .Values.config.knowledgeUpkeepEnabled | quote }}
-  KNOWLEDGE_UPKEEP_INTERVAL_SECONDS: {{ .Values.config.knowledgeUpkeepIntervalSeconds | int | quote }}
-  # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
-  # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
-  # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that
-  # sets neither the resolved audience is empty and every /mcp request
-  # 401s with no signal. These keys are only emitted when an effective
-  # value resolves — explicit `config.backplaneUrl` / `config.mcpResourceUri`,
-  # or derived from the Ingress host for the common ingress-fronted
-  # deploy (see `meho.backplaneUrl` / `meho.mcpResourceUri` helpers).
-  # #2394 — when nothing resolves we `fail` at render time (mirroring the
-  # eso/agent guards in externalsecrets.yaml + _helpers.tpl) instead of
-  # emitting an empty audience and letting the pod crash-loop at startup on
-  # `audience_not_configured` (`_assert_mcp_resource_uri_configured` in
-  # main.py). The guard fires only on the ingress-less, nothing-set path —
-  # the ingress-derived default and explicit-value installs both resolve a
-  # non-empty URI and render unchanged. There is deliberately no
-  # `allowNoMcpResourceUri` escape hatch: an operator who wants a
-  # bring-up before ingress/DNS exists sets a placeholder
-  # `config.backplaneUrl` (the documented workaround), which keeps /mcp
-  # per-request fail-closed without a new chart tunable.
+  # The public address of the backplane (#633, #2394): `config.backplaneUrl`,
+  # or made from the Ingress host (see the `meho.backplaneUrl` helper). MEHO
+  # makes the MCP audience from it: a token at /mcp must carry
+  # `aud == ${BACKPLANE_URL}/mcp`. With no address the audience is empty and
+  # the backplane does not start, so the render stops here. For a bring-up
+  # before ingress and DNS exist, set a placeholder `config.backplaneUrl`.
   {{- $backplaneUrl := include "meho.backplaneUrl" . }}
-  {{- $mcpResourceUri := include "meho.mcpResourceUri" . }}
-  {{- if not $mcpResourceUri }}
-  {{- fail "MCP resource URI is unresolvable: the /mcp audience is empty, so every /mcp request would fail closed and the backplane refuses to boot (audience_not_configured). Resolve it one of three ways: set config.backplaneUrl=<https://your-host> (audience derived as <url>/mcp), set config.mcpResourceUri=<https://your-host/mcp> explicitly, or enable ingress with ingress.host set (audience derived from the ingress host). For a deliberate MCP-less bring-up before ingress/DNS exists, set a placeholder config.backplaneUrl — /mcp stays per-request fail-closed regardless." }}
+  {{- if not $backplaneUrl }}
+  {{- fail "BACKPLANE_URL is unresolvable: the MCP audience is always ${BACKPLANE_URL}/mcp, so with no address every /mcp request would fail closed and the backplane refuses to boot (audience_not_configured). Resolve it one of two ways: set config.backplaneUrl=<https://your-host>, or enable ingress with ingress.host set (the address is then made from the ingress host). For a bring-up before ingress/DNS exists, set a placeholder config.backplaneUrl." }}
   {{- end }}
-  {{- if $backplaneUrl }}
   BACKPLANE_URL: {{ $backplaneUrl | quote }}
-  {{- end }}
-  {{- if $mcpResourceUri }}
-  MCP_RESOURCE_URI: {{ $mcpResourceUri | quote }}
-  {{- end }}
-  # #3997 — most output tokens the agent asks the model for in one answer.
-  # Rendered always; it only matters when the agent runtime is in use.
-  AGENT_MAX_OUTPUT_TOKENS: {{ .Values.agent.maxOutputTokens | quote }}
   # G5.2-T1 (#623) — memory layer knobs. `userDefaultTtlDays` is consumed
   # by G5.2-T2 (#624) on `POST /api/v1/memory`; `expiryTickIntervalSeconds`
   # + `expiryEnabled` gate the in-process memory-expiry sweeper started

@@ -36,8 +36,7 @@ operator (or an agent, before recommending a destructive op) can ask
   mid-reconcile crash never leaves the graph half-applied). The
   scheduled loop is `start_topology_refresh_scheduler()`
   (`topology/scheduler.py`), a lifespan-owned `asyncio` task that
-  sweeps every tenant's targets on the
-  `TOPOLOGY_REFRESH_INTERVAL_SECONDS` cadence (default 3600), per-target
+  sweeps every tenant's targets on a fixed 3600 s cadence, per-target
   guarded by a PG advisory lock so two replicas don't stampede the same
   target, with per-target exponential backoff on failure.
   **The scheduled loop does not update Kubernetes targets whose
@@ -179,7 +178,7 @@ the verb is supposed to make safer.
 | `runs-on` | execution placement | VM `runs-on` ESXi host; pod `runs-on` node |
 | `mounts` | storage attachment | VM `mounts` datastore; pod `mounts` PV |
 | `routes-through` | network path | VM `routes-through` portgroup; service `routes-through` to pod |
-| `belongs-to` | containment / ownership | cluster `belongs-to` member host; namespace `belongs-to` pod |
+| `belongs-to` | containment / ownership (from the inner thing to the outer one) | pod `belongs-to` namespace; namespace `belongs-to` cluster |
 
 **Six curated-only kinds** — operator-asserted via
 `meho topology annotate` (CLI), `POST /api/v1/topology/edges` (REST),

@@ -461,6 +461,7 @@ _CONSOLE_AREAS: Final[frozenset[str]] = frozenset(
         "dashboard",
         "event-sources",
         "first-start",
+        "get-started",
         "grants",
         "kb",
         "keycloak",

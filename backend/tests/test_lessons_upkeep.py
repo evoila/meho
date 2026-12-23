@@ -17,7 +17,6 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -391,21 +390,42 @@ async def test_a_tick_writes_one_report_per_tenant_and_a_total() -> None:
     assert by_tenant[UPKEEP_SYSTEM_TENANT_ID]["retired_count"] == 1
 
 
-def test_settings_default_off_weekly_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_settings_default_off_and_fixed_weekly_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    from meho_backplane.lessons import upkeep as lessons_upkeep
+
     monkeypatch.delenv("KNOWLEDGE_UPKEEP_ENABLED", raising=False)
+    monkeypatch.setenv("KNOWLEDGE_UPKEEP_INTERVAL_SECONDS", "60")
     get_settings.cache_clear()
     settings = get_settings()
     assert settings.knowledge_upkeep_enabled is False
     assert Settings.model_fields["knowledge_upkeep_enabled"].default is False
-    assert settings.knowledge_upkeep_interval_seconds == 604800
+    assert not hasattr(settings, "knowledge_upkeep_interval_seconds")
+    assert lessons_upkeep.UPKEEP_INTERVAL_SECONDS == 604800
     monkeypatch.setenv("KNOWLEDGE_UPKEEP_ENABLED", "true")
     get_settings.cache_clear()
     assert get_settings().knowledge_upkeep_enabled is True
-    for bad in ("59", "604801"):
-        monkeypatch.setenv("KNOWLEDGE_UPKEEP_INTERVAL_SECONDS", bad)
-        get_settings.cache_clear()
-        with pytest.raises(ValidationError):
-            get_settings()
+
+
+@pytest.mark.asyncio
+async def test_upkeep_loop_waits_one_week_even_when_removed_interval_env_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``KNOWLEDGE_UPKEEP_ENABLED=true`` and ``KNOWLEDGE_UPKEEP_INTERVAL_SECONDS=60`` wait 7d."""
+    from meho_backplane.lessons import upkeep as lessons_upkeep
+
+    monkeypatch.setenv("KNOWLEDGE_UPKEEP_ENABLED", "true")
+    monkeypatch.setenv("KNOWLEDGE_UPKEEP_INTERVAL_SECONDS", "60")
+    get_settings.cache_clear()
+    seen: list[int] = []
+
+    async def _fake_wait(**kwargs: Any) -> None:
+        seen.append(int(kwargs["interval_seconds"]))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(lessons_upkeep, "wait_until_first_run", _fake_wait)
+    with pytest.raises(asyncio.CancelledError):
+        await lessons_upkeep._upkeep_loop()
+    assert seen == [604800]
 
 
 @pytest.mark.asyncio

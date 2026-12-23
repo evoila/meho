@@ -58,6 +58,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.grant_touch import GRANT_TOUCH_URL
 from meho_backplane.operations.run_approval_touch import run_touch_page
 from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.flow import (
     OAuthFlowError,
     _verify_browser_binding,
@@ -258,7 +259,7 @@ async def handle_touch_callback(request: Request, *, state: str, idp_error: str 
             url=login_location(_back_page(touch)), status_code=status.HTTP_302_FOUND
         )
     await require_ui_operator(request, session)
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     result, nonce, presence = await _touch_result(
         request, pending=pending, state=state, idp_error=idp_error, operator=operator
     )
@@ -307,7 +308,9 @@ async def finish_touch(
        as its proof (method ``passkey_touch``, presence and binding), and
        ``approve_request`` refuses it without a good touch for this
        request.
-    4. Approved: send the browser to the result page. Not approved: show
+    4. Approved with a good touch: send the browser to the approvals list,
+       with the request open. Approved after a failed touch (``observe``):
+       send it to the result page. Not approved: show
        the result page at once, with the reason and the HTTP status of the
        refusal (``401``, ``403`` or ``409``). When the login that asked is
        blocked, or the block list cannot be read, the page says the
@@ -321,7 +324,7 @@ async def finish_touch(
     if session.session_id != session_id:
         log.warning("ui_approval_touch_other_session", session_ref=session_ref(session_id))
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_OTHER_SESSION_DETAIL)
-    operator = await _routes._resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     assert touch.result is not None
     recorded = [touch.result]
 
@@ -401,6 +404,12 @@ async def finish_touch(
         # The approval is saved. The run goes to the background, as after
         # a normal console approve.
         await start_approved_run(operator, approval)
-        response = RedirectResponse(url=touch_page(request_id), status_code=status.HTTP_302_FOUND)
+        # A good touch goes back to the approvals list, with the window of the
+        # request open. A touch that failed (``observe``) has something to say.
+        done = recorded[0] == TOUCH_OK
+        response = RedirectResponse(
+            url=f"/ui/approvals?open={request_id}" if done else touch_page(request_id),
+            status_code=status.HTTP_302_FOUND,
+        )
     clear_login_binding_cookie(response, state, path=BINDING_COOKIE_PATH)
     return response

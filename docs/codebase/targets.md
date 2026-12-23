@@ -977,7 +977,7 @@ it, and what an operator sets up, is in
 
 The rules are in `targets/background_login.py` and
 `_enforce_separate_background_secret` in `api/v1/targets.py`. The column is
-added by migration `0216`.
+added by migration `0218`.
 
 ## Name and host rules for new and changed targets
 

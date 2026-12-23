@@ -448,7 +448,7 @@ agent) is what guarantees single-fire: `next_fire_at` is already
 persisted at the next scheduled instant by the time the agent run
 starts, so a missed/duplicated claim cannot replay it. The wait on
 the agent loop itself is separately bounded inside `run_scheduled`
-(`AGENT_SYNC_TIMEOUT_SECONDS`, default 30 s) so a hung or
+(`SYNC_TIMEOUT_SECONDS` in `agent/limits.py`, 30 s) so a hung or
 approval-gated run cannot stall later ticks or strand the advisory
 lock — see "Known issues / limitations" (#1502).
 
@@ -470,20 +470,19 @@ lock — see "Known issues / limitations" (#1502).
 - **`SELECT ... FOR UPDATE SKIP LOCKED`** — SQLAlchemy 2.0
   `with_for_update(skip_locked=True)`; emitted only on PG.
 
-## Settings
+## Cadence
 
-| Setting (env var) | Default | Notes |
-|---|---|---|
-| `SCHEDULER_ENABLED` | `true` | Lifespan skips starting the loop when `false`. Operators with an external orchestrator can opt out. |
-| `SCHEDULER_TICK_INTERVAL_SECONDS` | `30` | Cadence of the scan-for-due loop. Floor 1 s, ceiling 3600 s. 30 s is the consumer-doc-accepted granularity (cron's finest field is a minute). |
+The scheduler loop always runs in the FastAPI lifespan on a fixed 30 s tick
+(`TICK_INTERVAL_SECONDS` in `scheduler/loop.py`), matching cron's one-minute
+finest granularity.
 
 ## Fire-time latency contract (#2245)
 
 `fire_at` / `next_fire_at` are a **floor, not an exact dispatch time**. The
-loop scans on a fixed grid every `SCHEDULER_TICK_INTERVAL_SECONDS` (default
-30 s) and claims rows whose `next_fire_at <=` the tick instant, so a trigger
-fires on the **first tick at or after** its requested time and dispatch can
-trail that time by **up to one whole tick interval** (worst case).
+loop scans on a fixed 30 s grid and claims rows whose `next_fire_at <=` the
+tick instant, so a trigger fires on the **first tick at or after** its
+requested time and dispatch can trail that time by **up to one whole 30 s
+tick interval** (worst case).
 `last_fired_at` is stamped with the *claiming tick instant*, not with
 `fire_at`/`next_fire_at`, so two consecutive fires read back exactly
 tick-aligned. That quantization — not failure fallout — is what produced the
@@ -498,11 +497,6 @@ The window is now part of the **API contract**, not just this internal doc:
 `ScheduledTriggerRead.{fire_at,next_fire_at,last_fired_at}` carry it in their
 OpenAPI field `description` (`scheduler/schemas.py`), so consumers can plan
 SLAs against it directly from the generated client/spec.
-
-**Tuning knob.** An SLA-sensitive deployment that needs tighter fire
-resolution lowers `SCHEDULER_TICK_INTERVAL_SECONDS` per deployment (floor
-1 s, e.g. via the chart's `extraEnv`); worst-case latency drops to the chosen
-interval at the cost of one extra scan query per elapsed tick.
 
 ## A scheduled run's requests and the people behind them
 
@@ -534,13 +528,13 @@ your own change. See [The people behind a request](approvals.md#the-people-behin
   `AgentInvoker.run_scheduled` when it creates the run row. Audit queries that filter by
   trigger see scheduled runs distinctly from direct invocations.
 - **A blocking run is abandoned, not reclaimed, by this loop** (#1502) —
-  `run_scheduled` bounds its wait by `AGENT_SYNC_TIMEOUT_SECONDS`
-  (default 30 s) and, on timeout, returns the still-running handle
+  `run_scheduled` bounds its wait by `SYNC_TIMEOUT_SECONDS`
+  (30 s) and, on timeout, returns the still-running handle
   (`converted_to_async`) while the agent loop keeps running in the
   background. This is what keeps the serial tick non-blocking and frees
   the advisory lock each tick even when a run hangs or blocks on a
-  `requires_approval` wait (up to `AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS`,
-  default 30 min). The lock is therefore held at most one bounded wait
+  `requires_approval` wait (up to `APPROVAL_WAIT_TIMEOUT_SECONDS`,
+  30 min). The lock is therefore held at most one bounded wait
   per blocking run per tick, not for the run's whole lifetime. Driving
   the abandoned background run to a terminal state (lease/heartbeat
   reaper) is a separate concern (T1 #1501), not this loop's job.

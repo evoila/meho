@@ -137,12 +137,9 @@ config:
   # keep v0.3.1 behaviour: the backplane still serves the endpoint
   # but `meho login` surfaces an actionable public-client error.
   keycloakCliClientId: meho-cli
-  keycloakJwksCacheTtlSeconds: "300"
-  keycloakJwtLeewaySeconds: "30"
   vaultAddr: https://vault.example.lab
   vaultOidcRole: meho-mcp
   vaultOidcMountPath: jwt
-  vaultTimeoutSeconds: "10.0"
   databasePoolSize: "10"
   # Reverse-proxy trust list. uvicorn's default `127.0.0.1` fails closed
   # in a cluster: the ingress controller's pod address is never the loopback.

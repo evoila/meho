@@ -70,7 +70,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     # The targets below log in from gsm:my-project/..., which must be allowed.
     monkeypatch.setenv("GSM_PARAM_ALLOWED_PROJECTS", "my-project")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)

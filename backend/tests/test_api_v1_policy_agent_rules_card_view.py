@@ -71,7 +71,7 @@ _FILE_BIG = (
 
 def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_URI)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     get_settings.cache_clear()
 
 

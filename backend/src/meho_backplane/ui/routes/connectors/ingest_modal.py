@@ -41,7 +41,7 @@ point is soft-hidden from non-admins on the T1 list.
 
 Route ordering is load-bearing (first-match-wins): the literal
 ``/ui/connectors/registry/ingest`` routes register **before** the
-``/ui/connectors/{name}`` catch-all AND before the
+old address ``/ui/connectors/{name}`` AND before the
 ``/ui/connectors/registry/{connector_id}/...`` param routes (so
 ``ingest`` is never captured as a ``connector_id``); the include order in
 :func:`~meho_backplane.ui.routes.connectors.build_router` enforces it.

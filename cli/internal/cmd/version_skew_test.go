@@ -137,6 +137,28 @@ func TestStatus_NoWarningWithinSupportedSkew(t *testing.T) {
 	}
 }
 
+// TestStatus_NoWarningForUnstampedSourceChart — a backplane installed
+// from the chart's source folder reports the placeholder chart_version
+// (0.2.0 or 0.1.0). Never emit a warning telling the operator to
+// downgrade to v0.2.0 (#8182).
+func TestStatus_NoWarningForUnstampedSourceChart(t *testing.T) {
+	for _, chartVersion := range []string{"0.2.0", "0.1.0"} {
+		t.Run(chartVersion, func(t *testing.T) {
+			withCLIVersion(t, "v0.49.0")
+			url := fakeVersionedBackplane(t, chartVersion)
+			seedStatusCreds(t, url)
+
+			_, stderr, err := runStatus(t)
+			if err != nil {
+				t.Fatalf("status returned error: %v", err)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("want no warning for unstamped chart %q, got %q", chartVersion, stderr.String())
+			}
+		})
+	}
+}
+
 // TestPrintVersionSkew_IgnoresMissingRoute — a backplane without a
 // usable /version (404) never breaks login or status: no output.
 func TestPrintVersionSkew_IgnoresMissingRoute(t *testing.T) {

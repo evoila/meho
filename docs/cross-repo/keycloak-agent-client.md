@@ -66,8 +66,8 @@ carry the custom claim:
 { "principal_kind": "agent" }
 ```
 
-The MEHO backplane reads this claim (default claim name:
-`principal_kind`; override: `JWT_PRINCIPAL_KIND_CLAIM_NAME`) and sets
+The MEHO backplane reads this claim (always named
+`principal_kind`) and sets
 `Operator.principal_kind = PrincipalKind.AGENT`. Tokens without the
 claim default to `PrincipalKind.USER` — all pre-G11.2 human-operator
 tokens continue to work unchanged.

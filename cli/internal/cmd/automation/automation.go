@@ -203,7 +203,7 @@ func renderHTTPStatus(
 			)
 		}
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(decodeDetailString(bodyStr)),
+			output.InsufficientRole(decodeDetailString(bodyStr)).WithRefusal(http.StatusForbidden, bodyStr),
 			jsonOut,
 		)
 	default:

@@ -52,6 +52,7 @@ from meho_backplane.connectors.linux.ops import (
     confine_read_path,
     normalise_json_rows,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.linux.connector import LinuxSshConnector, Target
@@ -585,6 +586,10 @@ _LOG_TAIL_OP = LinuxOp(
     caller_address=False,
 )
 
+
+# Both read the same log files. ``rows`` is the list of log lines itself.
+register_untrusted_text_fields(_FILE_READ_OP.op_id, ("content",))
+register_untrusted_text_fields(_LOG_TAIL_OP.op_id, ("rows",))
 
 #: The file-content read tier composed onto ``LINUX_OPS``.
 FILE_OPS: tuple[LinuxOp, ...] = (_FILE_READ_OP, _LOG_TAIL_OP)

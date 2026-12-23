@@ -22,9 +22,9 @@ library quotes (a tagged-union tag, a JSON Schema message).
 * :func:`refusal_entries` — the error list of a pydantic or FastAPI
   refusal, for a structured answer such as the REST 422 body.
 * :func:`refusal_path` / :func:`cut_key` — the path rule alone.
-* :func:`placed_path` — the path rule for a text that MEHO stores: a map
-  key that the caller sent is named by its place (``<key 2>``), not by its
-  text. :func:`key_place` names one such key.
+* :func:`marked_path` — the path rule for a text that MEHO stores: a map
+  key that the caller sent is one fixed mark (:data:`KEY_MARK`), not its
+  text.
 * :func:`error_text` — the text of any caught error, with this rule for a
   refused input.
 
@@ -41,19 +41,22 @@ import jsonschema
 from pydantic import ValidationError
 
 __all__ = [
+    "KEY_MARK",
     "PATH_CAP",
     "PATH_PART_CAP",
     "FixedMessageError",
     "cut_key",
     "error_text",
-    "key_place",
-    "placed_path",
+    "marked_path",
     "refusal_entries",
     "refusal_lines",
     "refusal_path",
     "refusal_text",
 ]
 
+#: Stands for a map key that the caller sent and the schema does not declare.
+#: No number: the database can store the keys of a map in another order.
+KEY_MARK: Final[str] = "<key>"
 #: Most characters one part of a field path keeps.
 PATH_PART_CAP: Final[int] = 40
 #: Most characters a whole field path keeps.
@@ -242,20 +245,15 @@ def refusal_entries(errors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]
     return entries
 
 
-def key_place(node: Mapping[Any, Any], key: object) -> str:
-    """Name *key* of the map *node* by its place (``<key 2>``), not by its text."""
-    return f"<key {list(node).index(key) + 1}>"
-
-
-def placed_path(loc: Sequence[object], sent: Mapping[str, Any], *, kind: str = "") -> str:
-    """:func:`refusal_path`, with each map key that the caller sent named by its place.
+def marked_path(loc: Sequence[object], sent: Mapping[str, Any], *, kind: str = "") -> str:
+    """:func:`refusal_path`, with each map key that the caller sent as :data:`KEY_MARK`.
 
     *sent* is the input that was checked. A part of *loc* that is a key of a
-    map in *sent* is written as ``<key N>`` (N counted from 1, in the order
-    the caller sent the keys), not as its text. A key of *sent* itself stays
-    as it is, because it is a field name, except for an ``extra_forbidden``
-    *kind*: then it is a name the schema does not know. Any other part comes
-    from the schema (a field name, or a pydantic mark such as ``[key]``).
+    map in *sent* is written as the mark, not as its text. A key of *sent*
+    itself stays as it is, because it is a field name, except for an
+    ``extra_forbidden`` *kind*: then it is a name the schema does not know.
+    Any other part comes from the schema (a field name, or a pydantic mark
+    such as ``[key]``).
     """
     parts: list[object] = []
     node: object = sent
@@ -266,7 +264,7 @@ def placed_path(loc: Sequence[object], sent: Mapping[str, Any], *, kind: str = "
             node = node[part] if isinstance(node, list | tuple) and listed else None
         elif isinstance(node, Mapping) and part in node:
             field = depth == 0 and kind != "extra_forbidden"
-            parts.append(part if field else key_place(node, part))
+            parts.append(part if field else KEY_MARK)
             node = node[part]
         else:
             parts.append(part)
@@ -277,8 +275,8 @@ def placed_path(loc: Sequence[object], sent: Mapping[str, Any], *, kind: str = "
 def refusal_lines(exc: ValidationError, *, sent: Mapping[str, Any] | None = None) -> list[str]:
     """One line per error of a pydantic refusal: ``<path>: <message> (<kind>)``.
 
-    With *sent* (the checked input), a map key the caller sent is named by
-    its place (:func:`placed_path`): use it for a text that MEHO stores.
+    With *sent* (the checked input), a map key the caller sent is the fixed
+    mark (:func:`marked_path`): use it for a text that MEHO stores.
     """
     lines = []
     for error in exc.errors(include_input=False, include_url=False):
@@ -286,7 +284,7 @@ def refusal_lines(exc: ValidationError, *, sent: Mapping[str, Any] | None = None
         path = (
             refusal_path(error["loc"])
             if sent is None
-            else placed_path(error["loc"], sent, kind=kind)
+            else marked_path(error["loc"], sent, kind=kind)
         )
         lines.append(f"{path}: {_safe_message(error)} ({kind})")
     return lines
@@ -296,7 +294,7 @@ def _schema_text(exc: jsonschema.ValidationError) -> str:
     # The import is here: ``_param_errors`` imports ``_errors``, which imports this module.
     from meho_backplane.operations._param_errors import describe_violation
 
-    entry = describe_violation(exc)
+    entry = describe_violation(exc, name_sent_keys=True)
     return f"{refusal_path(exc.absolute_path)}: {entry['expected']} ({entry['validator']})"
 
 
@@ -309,8 +307,8 @@ def refusal_text(
 
     A pydantic refusal lists every error; a JSON Schema refusal is the one
     error the validator raised. ``str()`` of either holds the input. With
-    *sent*, a pydantic path names a sent map key by its place
-    (:func:`placed_path`).
+    *sent*, a pydantic path holds the fixed mark for a sent map key
+    (:func:`marked_path`).
     """
     if isinstance(exc, ValidationError):
         return _cut("; ".join(refusal_lines(exc, sent=sent)), _TEXT_CAP)

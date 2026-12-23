@@ -6,8 +6,8 @@
 Covers G0.5-T2 (#247) acceptance criteria for the discovery surface:
 
 * The metadata document is unauthenticated (no Bearer required).
-* The ``resource`` field matches the canonical MCP URI derived from
-  ``MCP_RESOURCE_URI`` or, falling back, from ``BACKPLANE_URL``.
+* The ``resource`` field matches the canonical MCP URI:
+  ``BACKPLANE_URL`` + ``/mcp``.
 * ``authorization_servers`` contains the configured issuer exactly as
   set, trailing slash included when the operator set one.
 * ``scopes_supported`` advertises the MCP scopes plus ``offline_access``.
@@ -32,14 +32,13 @@ from meho_backplane.settings import get_settings
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """``TestClient`` with the MCP settings pinned for the well-known route.
 
-    The metadata document reads ``BACKPLANE_URL`` /
-    ``MCP_RESOURCE_URI`` / ``KEYCLOAK_ISSUER_URL`` at request time.
+    The metadata document reads ``BACKPLANE_URL`` and
+    ``KEYCLOAK_ISSUER_URL`` at request time.
     The shared conftest sets KEYCLOAK_* defaults; the MCP-specific
     pieces are pinned here per-test so the asserts below can verify
     the wire shape against known values.
     """
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
@@ -82,30 +81,6 @@ def test_well_known_does_not_require_authentication(client: TestClient) -> None:
     assert response.status_code == 200
 
 
-def test_well_known_honors_explicit_mcp_resource_uri_override(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An explicit ``MCP_RESOURCE_URI`` setting overrides the derived URI.
-
-    Operators with non-default MCP mounts (e.g. ``/api/mcp``) set
-    ``MCP_RESOURCE_URI`` explicitly; the metadata document echoes it
-    verbatim per RFC 9728 §3 / MCP §"Resource Parameter Implementation".
-    """
-    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "https://meho.test/api/mcp")
-    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
-    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
-    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    get_settings.cache_clear()
-    try:
-        client = TestClient(app)
-        response = client.get("/.well-known/oauth-protected-resource")
-        assert response.status_code == 200
-        assert response.json()["resource"] == "https://meho.test/api/mcp"
-    finally:
-        get_settings.cache_clear()
-
-
 def test_well_known_strips_trailing_slash_on_backplane_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -119,7 +94,6 @@ def test_well_known_strips_trailing_slash_on_backplane_url(
     a double-slash ``https://meho.test//mcp``.
     """
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test/")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
@@ -146,7 +120,6 @@ def test_well_known_keeps_issuer_trailing_slash_as_configured(
     untouched rather than passing trivially.
     """
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://authentik.test/application/o/meho/")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")

@@ -132,7 +132,7 @@ _HX_HEADERS = {"HX-Request": "true"}
 
 #: The route-module symbol patched so the handlers get a reconstructed
 #: operator without a live JWKS round-trip.
-_RESOLVE_OPERATOR = "meho_backplane.ui.routes.approvals.routes._resolve_operator"
+_RESOLVE_OPERATOR = "meho_backplane.ui.roles.lift_ui_operator"
 
 #: The route-module symbol the approve handler calls after committing the
 #: decision; mocked so the test does not drive the live dispatcher.
@@ -4709,8 +4709,8 @@ def test_bell_script_shows_the_line_from_the_polled_count_only() -> None:
     assert script.count("setInterval(") == 1
     assert "htmx:afterSwap" in script
     assert "data-approvals-new-notice" in script
-    # The starting count comes from the server; the script never sets one.
-    assert re.search(r"dataset\.baseline\s*=[^=]", script) is None
+    # The starting count and mark come from the server; the script never sets one.
+    assert re.search(r"dataset\.baseline\w*\s*=[^=]", script) is None
     for request_marker in ("fetch(", "XMLHttpRequest", "htmx.ajax", "hx-get"):
         assert request_marker not in script.split("// Show the new-requests line", 1)[1]
 

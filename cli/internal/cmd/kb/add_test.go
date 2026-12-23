@@ -492,3 +492,116 @@ func TestRunAdd409WithoutDetailFallsBack(t *testing.T) {
 		t.Errorf("expected raw 409 body; got %q", stderr.String())
 	}
 }
+
+// TestRunAddSendsTagsAsJSONArray — both `--metadata 'tags=a b c'` and
+// repeatable `--tag` flags send `metadata.tags` as a JSON list of
+// strings on the wire so the backplane lesson-header check accepts them
+// (#8159).
+func TestRunAddSendsTagsAsJSONArray(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		wantTags []string
+		wantType string
+	}{
+		{
+			name:     "metadata tags space separated",
+			args:     []string{"lesson-1", "--body", "text", "--metadata", "tags=a b c"},
+			wantTags: []string{"a", "b", "c"},
+		},
+		{
+			name:     "repeatable --tag flag",
+			args:     []string{"lesson-2", "--body", "text", "--tag", "harbor", "--tag", "digest"},
+			wantTags: []string{"harbor", "digest"},
+		},
+		{
+			name:     "metadata plus --tag merged",
+			args:     []string{"lesson-3", "--body", "text", "--metadata", "type=lesson,tags=a b", "--tag", "b", "--tag", "c"},
+			wantTags: []string{"a", "b", "c"},
+			wantType: "lesson",
+		},
+		{
+			name:     "empty metadata tags sends empty JSON array",
+			args:     []string{"lesson-4", "--body", "text", "--metadata", "tags="},
+			wantTags: []string{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var rawBody []byte
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/v1/kb", func(w http.ResponseWriter, r *http.Request) {
+				rawBody, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(newKbEntry(t, tc.args[0], "text"))
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			seedXDGAndToken(t, srv.URL)
+
+			cmd := newAddCmd()
+			var stdout, stderr bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetIn(bytes.NewBufferString(""))
+			cmd.SetArgs(append(tc.args, "--backplane", srv.URL))
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("execute kb add: %v; stderr=%s", err, stderr.String())
+			}
+
+			var decoded struct {
+				Metadata map[string]any `json:"metadata"`
+			}
+			if err := json.Unmarshal(rawBody, &decoded); err != nil {
+				t.Fatalf("unmarshal wire body: %v (%s)", err, string(rawBody))
+			}
+			rawTags, exists := decoded.Metadata["tags"]
+			if !exists {
+				t.Fatalf("wire metadata missing tags key: %s", string(rawBody))
+			}
+			tagList, ok := rawTags.([]any)
+			if !ok {
+				t.Fatalf("wire metadata.tags must be a JSON array, got %T (%s)", rawTags, string(rawBody))
+			}
+			if len(tagList) != len(tc.wantTags) {
+				t.Fatalf("wire tags = %v, want %v", tagList, tc.wantTags)
+			}
+			for i, want := range tc.wantTags {
+				if tagList[i] != want {
+					t.Errorf("wire tags[%d] = %v, want %q", i, tagList[i], want)
+				}
+			}
+			if tc.wantType != "" && decoded.Metadata["type"] != tc.wantType {
+				t.Errorf("wire metadata.type = %v, want %q", decoded.Metadata["type"], tc.wantType)
+			}
+		})
+	}
+}
+
+// TestRunAddAllEmptyTagFlagLeavesMetadataUnset — `--tag ""` alone does
+// not send an empty metadata object.
+func TestRunAddAllEmptyTagFlagLeavesMetadataUnset(t *testing.T) {
+	var rawBody bytes.Buffer
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/kb", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = rawBody.ReadFrom(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(newKbEntry(t, "x", "b"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	seedXDGAndToken(t, srv.URL)
+
+	cmd, _, stderr := newRunCmd(t)
+	cmd.SetIn(bytes.NewBufferString(""))
+	if err := runAdd(cmd, addOptions{
+		Slug: "x", BodyArg: "b", TagsArg: []string{"", "   "}, BackplaneOverride: srv.URL,
+	}); err != nil {
+		t.Fatalf("runAdd: %v; stderr=%s", err, stderr.String())
+	}
+	if strings.Contains(rawBody.String(), `"tags"`) {
+		t.Errorf("expected no tags on wire for all-empty --tag; got %s", rawBody.String())
+	}
+}

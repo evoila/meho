@@ -39,8 +39,13 @@ from meho_backplane.connectors.vault.ops_sys import (
     vault_sys_seal_status,
 )
 from meho_backplane.connectors.vault.ops_sys_bootstrap import (
+    SYS_AUTH_ENABLE_OP,
+    SYS_AUTH_TUNE_OP,
+    SYS_MOUNTS_ENABLE_OP,
+    SYS_MOUNTS_TUNE_OP,
     vault_sys_auth_enable,
     vault_sys_auth_tune,
+    vault_sys_bootstrap_capability_preflight,
     vault_sys_mounts_enable,
     vault_sys_mounts_tune,
 )
@@ -89,7 +94,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.delenv("VAULT_CHECK_RUNNER_ROLE", raising=False)
     monkeypatch.delenv("VAULT_OIDC_ROLE_BY_TENANT", raising=False)
@@ -319,3 +323,226 @@ async def test_delete_with_rights_waits_for_approval(
     assert result.status == "awaiting_approval", result.error
     assert await _approval_rows() == 1
     assert fake.sys.policy_delete_calls == []
+
+
+_BOOTSTRAP_AUTH_CASES = [
+    pytest.param(
+        SYS_AUTH_ENABLE_OP,
+        {"method_type": "oidc", "path": "oidc"},
+        "sys/auth/oidc",
+        id="auth-enable",
+    ),
+    pytest.param(
+        SYS_AUTH_TUNE_OP,
+        {"path": "oidc", "listing_visibility": "unauth"},
+        "sys/auth/oidc/tune",
+        id="auth-tune",
+    ),
+]
+
+_BOOTSTRAP_MOUNTS_CASES = [
+    pytest.param(
+        SYS_MOUNTS_ENABLE_OP,
+        {"backend_type": "kv", "path": "kv2"},
+        "sys/mounts/kv2",
+        id="mounts-enable",
+    ),
+    pytest.param(
+        SYS_MOUNTS_TUNE_OP,
+        {"path": "kv2", "description": "tuned"},
+        "sys/mounts/kv2/tune",
+        id="mounts-tune",
+    ),
+]
+
+_BOOTSTRAP_PREFLIGHT_CASES = [
+    pytest.param(
+        SYS_AUTH_ENABLE_OP,
+        {"method_type": "oidc", "path": "oidc"},
+        "sys/auth/oidc",
+        ["sudo", "update"],
+        ["read", "update", "sudo"],
+        id="auth-enable",
+    ),
+    pytest.param(
+        SYS_AUTH_TUNE_OP,
+        {"path": "oidc", "listing_visibility": "unauth"},
+        "sys/auth/oidc/tune",
+        ["sudo", "update"],
+        ["read", "update", "sudo"],
+        id="auth-tune",
+    ),
+    pytest.param(
+        SYS_MOUNTS_ENABLE_OP,
+        {"backend_type": "kv", "path": "kv2"},
+        "sys/mounts/kv2",
+        ["update"],
+        ["read", "update"],
+        id="mounts-enable",
+    ),
+    pytest.param(
+        SYS_MOUNTS_TUNE_OP,
+        {"path": "kv2", "description": "tuned"},
+        "sys/mounts/kv2/tune",
+        ["update"],
+        ["read", "update"],
+        id="mounts-tune",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("op_id", "params", "auth_path", "required", "granted"),
+    _BOOTSTRAP_PREFLIGHT_CASES,
+)
+async def test_bootstrap_preflight_probes_under_target_role(
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+    params: dict[str, Any],
+    auth_path: str,
+    required: list[str],
+    granted: list[str],
+) -> None:
+    """All four sys bootstrap ops register preflight and probe under target's Vault role (#8070).
+
+    ``sys/auth/*`` requires ``update`` + ``sudo``; ``sys/mounts/*`` requires ``update`` only.
+    """
+    assert op_id in _PERMISSION_PREFLIGHTS
+    fake = install_fake_client(monkeypatch)
+    fake.sys.capabilities_by_path = {auth_path: granted}
+    target = _make_vault_target(vault_role="meho-vault-admin", vault_mount="jwt-meho")
+
+    result = await vault_sys_bootstrap_capability_preflight(
+        _make_operator(), op_id, params, target=target
+    )
+
+    assert result == {
+        "check": "vault.capabilities-self",
+        "path": auth_path,
+        "required": required,
+        "granted": sorted(granted),
+        "will_be_denied": False,
+        "principal_sub": "test-operator",
+    }
+    assert fake.sys.get_capabilities_calls == [
+        {"paths": [auth_path], "token": None, "accessor": None}
+    ]
+    assert fake.auth.jwt.login_calls == [_TARGET_LOGIN]
+
+
+@pytest.mark.parametrize(
+    "granted", [["read"], ["update"], ["sudo"], ["deny", "update", "sudo"], []]
+)
+@pytest.mark.parametrize(("op_id", "params", "auth_path"), _BOOTSTRAP_AUTH_CASES)
+async def test_bootstrap_auth_without_update_and_sudo_refused_before_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+    params: dict[str, Any],
+    auth_path: str,
+    granted: list[str],
+    _registered_vault_sys_ops: None,
+) -> None:
+    """Missing update or sudo (or explicit deny) on sys/auth/* refuses before approval (#8070)."""
+    fake = install_fake_client(monkeypatch)
+    fake.sys.capabilities_by_path = {auth_path: granted}
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vault-1.x",
+        op_id=op_id,
+        target=None,
+        params=params,
+    )
+
+    assert result.status == "denied"
+    assert result.extras["error_code"] == "write_capability_denied"
+    assert result.extras["path"] == auth_path
+    assert result.extras["required"] == ["sudo", "update"]
+    async with get_sessionmaker()() as session:
+        count = (
+            await session.execute(
+                select(func.count())
+                .select_from(ApprovalRequest)
+                .where(ApprovalRequest.op_id == op_id)
+            )
+        ).scalar_one()
+    assert count == 0
+
+
+@pytest.mark.parametrize("granted", [["read"], ["sudo"], ["deny", "update"], []])
+@pytest.mark.parametrize(("op_id", "params", "auth_path"), _BOOTSTRAP_MOUNTS_CASES)
+async def test_bootstrap_mounts_without_update_refused_before_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+    params: dict[str, Any],
+    auth_path: str,
+    granted: list[str],
+    _registered_vault_sys_ops: None,
+) -> None:
+    """Missing update (or explicit deny) on sys/mounts/* refuses before approval (#8070)."""
+    fake = install_fake_client(monkeypatch)
+    fake.sys.capabilities_by_path = {auth_path: granted}
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vault-1.x",
+        op_id=op_id,
+        target=None,
+        params=params,
+    )
+
+    assert result.status == "denied"
+    assert result.extras["error_code"] == "write_capability_denied"
+    assert result.extras["path"] == auth_path
+    assert result.extras["required"] == ["update"]
+    async with get_sessionmaker()() as session:
+        count = (
+            await session.execute(
+                select(func.count())
+                .select_from(ApprovalRequest)
+                .where(ApprovalRequest.op_id == op_id)
+            )
+        ).scalar_one()
+    assert count == 0
+
+
+@pytest.mark.parametrize(("op_id", "params", "auth_path"), _BOOTSTRAP_MOUNTS_CASES)
+async def test_bootstrap_mounts_with_update_only_waits_for_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+    params: dict[str, Any],
+    auth_path: str,
+    _registered_vault_sys_ops: None,
+) -> None:
+    """sys/mounts/* is not root-protected in Vault, so update alone (no sudo) parks cleanly."""
+    fake = install_fake_client(monkeypatch)
+    fake.sys.capabilities_by_path = {auth_path: ["update"]}
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vault-1.x",
+        op_id=op_id,
+        target=None,
+        params=params,
+    )
+
+    assert result.status == "awaiting_approval", result.error
+
+
+async def test_bootstrap_preflight_probe_fault_is_fail_soft_and_rejects_bad_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Vault probe fault is fail-soft (returns None); a traversal path raises ValueError."""
+    configure_logging()
+    fake = install_fake_client(monkeypatch)
+    fake.sys.raise_on_get_capabilities = hvac.exceptions.VaultDown("sealed")
+
+    result = await vault_sys_bootstrap_capability_preflight(
+        _make_operator(), SYS_AUTH_TUNE_OP, {"path": "oidc"}
+    )
+    assert result is None
+
+    with pytest.raises(ValueError):
+        await vault_sys_bootstrap_capability_preflight(
+            _make_operator(), SYS_AUTH_TUNE_OP, {"path": "../escape"}
+        )

@@ -4,8 +4,7 @@
 """Tick loop -- fire cron + one-off agent triggers (G11.3-T2 #823).
 
 The lifespan-owned background ``asyncio`` task at the heart of the
-scheduler. On each cadence (default 30s, settable via
-``SCHEDULER_TICK_INTERVAL_SECONDS``):
+scheduler. On each fixed 30 s cadence (:data:`TICK_INTERVAL_SECONDS`):
 
 1. **Claim the process-wide advisory lock**
    (``pg_try_advisory_lock``) so only one replica's loop is running the
@@ -41,7 +40,7 @@ scheduler. On each cadence (default 30s, settable via
    :meth:`~meho_backplane.agent.invocation.AgentInvoker.run_scheduled`.
    The actual agent loop runs as a background task in the invoker's run
    store; ``run_scheduled`` waits on it **bounded** by
-   ``AGENT_SYNC_TIMEOUT_SECONDS`` (default 30s) and, on timeout, returns
+   ``agent.limits.SYNC_TIMEOUT_SECONDS`` (30s) and, on timeout, returns
    the still-running handle (``converted_to_async``) while the loop keeps
    going in the background. This bound is what keeps the serial tick
    returning promptly — and the advisory lock released each tick — even
@@ -130,6 +129,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Final
 
 import structlog
 from pydantic import SecretStr
@@ -166,7 +166,6 @@ from meho_backplane.scheduler.repository import (
     claim_due_triggers,
     mark_one_off_fired,
 )
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "run_one_tick",
@@ -947,6 +946,10 @@ async def _renew_scheduler_vault_token(*, reason: str) -> None:
         _log.warning("scheduler_vault_token_renew_errored", reason=reason, exc_info=True)
 
 
+#: Fixed scheduler tick interval in seconds (30 s).
+TICK_INTERVAL_SECONDS: Final[int] = 30
+
+
 async def _scheduler_loop() -> None:
     """The forever loop: sleep one cadence, tick, repeat.
 
@@ -964,8 +967,7 @@ async def _scheduler_loop() -> None:
     independent of agent-secret traffic, so an idle scheduler never ages
     its periodic token out.
     """
-    interval = get_settings().scheduler_tick_interval_seconds
-    _log.info("scheduler_started", interval_seconds=interval)
+    _log.info("scheduler_started", interval_seconds=TICK_INTERVAL_SECONDS)
     await _check_scheduler_vault_token(reason="startup")
     await _renew_scheduler_vault_token(reason="startup")
     last_token_check = time.monotonic()
@@ -973,7 +975,7 @@ async def _scheduler_loop() -> None:
     while True:
         # Sleep first so the very first tick does not race the rest of
         # the lifespan startup; CancelledError here unwinds cleanly.
-        await asyncio.sleep(get_settings().scheduler_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await run_one_tick()
         except asyncio.CancelledError:
@@ -988,17 +990,16 @@ async def _scheduler_loop() -> None:
         if time.monotonic() - last_token_renew >= _TOKEN_RENEW_INTERVAL_SECONDS:
             last_token_renew = time.monotonic()
             await _renew_scheduler_vault_token(reason="periodic")
-        note_loop_tick("scheduler", get_settings().scheduler_tick_interval_seconds)
+        note_loop_tick("scheduler", TICK_INTERVAL_SECONDS)
 
 
 def start_scheduler() -> asyncio.Task[None]:
     """Start the background scheduler loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind the
-    ``SCHEDULER_ENABLED`` setting. The returned task is cancelled on
-    lifespan shutdown; the caller awaits the cancellation so the loop
-    unwinds cleanly. Returning the task (rather than fire-and-forget)
-    keeps a strong reference alive -- an un-referenced
+    Always started in :func:`meho_backplane.main.lifespan`. The returned
+    task is cancelled on lifespan shutdown; the caller awaits the
+    cancellation so the loop unwinds cleanly. Returning the task (rather
+    than fire-and-forget) keeps a strong reference alive -- an un-referenced
     :class:`asyncio.Task` can be GC'd mid-flight, producing the "Task
     was destroyed but it is pending!" warnings pytest-asyncio shutdown
     fails on.

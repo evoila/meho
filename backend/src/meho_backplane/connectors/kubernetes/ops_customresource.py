@@ -80,6 +80,7 @@ from meho_backplane.connectors.kubernetes.redaction import (
     SECRET_KIND,
     redact_kubernetes_payload,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 from meho_backplane.operations._secret_values import reveal_requested
 from meho_backplane.redaction.secret_text import hide_secret_text, hide_secret_text_leaves
 
@@ -805,6 +806,13 @@ CUSTOM_RESOURCE_OPS: tuple[KubernetesOp, ...] = (
         llm_instructions=K8S_CR_INFO_LLM_INSTRUCTIONS,
     ),
 )
+
+# The excerpts and the asked-for ``fields`` mix ids and prose (a condition's
+# message, a description), so each of their values is wrapped whole.
+for _op_id in ("k8s.cr.list", "k8s.cr.info"):
+    register_untrusted_text_fields(
+        _op_id, ("annotations", "spec_excerpt", "status_excerpt", "fields")
+    )
 
 #: Collected by :func:`~meho_backplane.connectors.kubernetes.ops.collect_ops`.
 OPS: tuple[KubernetesOp, ...] = CUSTOM_RESOURCE_OPS

@@ -5,9 +5,9 @@
 
 Initiative #363 (G9.1), Task #450 (T3). :func:`start_topology_refresh_scheduler`
 returns an :class:`asyncio.Task` the FastAPI lifespan owns: it sweeps
-every tenant's targets on the
-:attr:`~meho_backplane.settings.Settings.topology_refresh_interval_seconds`
-cadence, calling :func:`~meho_backplane.topology.refresh.refresh_target_topology`
+every tenant's targets on the fixed 3600 s
+(:data:`REFRESH_INTERVAL_SECONDS`) cadence, calling
+:func:`~meho_backplane.topology.refresh.refresh_target_topology`
 per target.
 
 Why ``asyncio.create_task`` and not APScheduler 4.x
@@ -104,6 +104,7 @@ import hashlib
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import Final
 
 import structlog
 from sqlalchemy import select, text
@@ -369,6 +370,10 @@ def _classify_expected_refusal(exc: Exception, target: Target) -> tuple[str, str
     return None
 
 
+#: Fixed topology refresh cadence in seconds (3600 s = 1 h).
+REFRESH_INTERVAL_SECONDS: Final[int] = 3600
+
+
 def _record_failure(target: Target, state: _SchedulerState, exc: Exception) -> None:
     """Put *target* on backoff and report the failure.
 
@@ -384,7 +389,7 @@ def _record_failure(target: Target, state: _SchedulerState, exc: Exception) -> N
     """
     bo = state.backoff.setdefault(target.id, _TargetBackoff())
     bo.consecutive_failures += 1
-    interval = get_settings().topology_refresh_interval_seconds
+    interval = REFRESH_INTERVAL_SECONDS
     delay = min(interval * (2**bo.consecutive_failures), _MAX_BACKOFF_SECONDS)
     bo.skip_until = time.monotonic() + delay
 
@@ -471,7 +476,7 @@ async def _scheduler_loop() -> None:
     state = _SchedulerState()
     _log.info(
         "topology_refresh_scheduler_started",
-        interval_seconds=get_settings().topology_refresh_interval_seconds,
+        interval_seconds=REFRESH_INTERVAL_SECONDS,
     )
     while True:
         try:
@@ -480,8 +485,8 @@ async def _scheduler_loop() -> None:
             raise
         except Exception:
             _log.exception("topology_refresh_sweep_failed")
-        note_loop_tick("topology_scheduler", get_settings().topology_refresh_interval_seconds)
-        await asyncio.sleep(get_settings().topology_refresh_interval_seconds)
+        note_loop_tick("topology_scheduler", REFRESH_INTERVAL_SECONDS)
+        await asyncio.sleep(REFRESH_INTERVAL_SECONDS)
 
 
 def start_topology_refresh_scheduler() -> asyncio.Task[None]:

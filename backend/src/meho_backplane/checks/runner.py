@@ -4,7 +4,7 @@
 """Deterministic, no-LLM sensor check-runner (#2505).
 
 The lifespan-owned background loop at the heart of Initiative #2416's check
-layer. On each cadence (default 10 s, ``SENSOR_RUNNER_TICK_INTERVAL_SECONDS``)
+layer. On each fixed 10 s cadence (:data:`TICK_INTERVAL_SECONDS`)
 it claims every due :class:`~meho_backplane.db.models.Sensor` row (#2503),
 resolves each sensor's stored ``target`` through the shared ``call_operation``
 seam and dispatches its ``safe`` read-only op through the operations
@@ -22,9 +22,9 @@ sensors ride the tick grid directly; ``>=1``-minute *cron* sensors advance via
 :func:`~meho_backplane.scheduler.cron.next_fire_after`. Both share the durable
 claim/advance discipline the #804 scheduler proved out. **Sub-tick cadences
 quantize to the tick grid**: a sensor whose ``interval_seconds`` is below
-``SENSOR_RUNNER_TICK_INTERVAL_SECONDS`` fires at most once per tick, not once
+:data:`TICK_INTERVAL_SECONDS` (10 s) fires at most once per tick, not once
 per its nominal interval (the precedent #2245 documented for the scheduler's
-30 s grid). Operators wanting finer granularity lower the tick interval.
+30 s grid).
 
 Replica-safety (copied from ``scheduler/loop.py``'s belt-and-braces)
 ===================================================================
@@ -1067,6 +1067,10 @@ def sensor_runner_refusal() -> str | None:
     )
 
 
+#: Fixed check-runner tick interval in seconds (10 s).
+TICK_INTERVAL_SECONDS: Final[int] = 10
+
+
 async def _runner_loop() -> None:
     """The forever loop: sleep one cadence, tick, repeat.
 
@@ -1086,28 +1090,26 @@ async def _runner_loop() -> None:
     if refusal is not None:
         _log().error("sensor_runner_refused", reason=refusal)
         return
-    interval = get_settings().sensor_runner_tick_interval_seconds
-    _log().info("sensor_runner_started", interval_seconds=interval)
+    _log().info("sensor_runner_started", interval_seconds=TICK_INTERVAL_SECONDS)
     while True:
-        await asyncio.sleep(get_settings().sensor_runner_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await run_one_sensor_tick()
         except asyncio.CancelledError:
             raise
         except Exception:
             _log().warning("sensor_runner_tick_failed", exc_info=True)
-        note_loop_tick("sensor_runner", get_settings().sensor_runner_tick_interval_seconds)
+        note_loop_tick("sensor_runner", TICK_INTERVAL_SECONDS)
 
 
 def start_sensor_runner() -> asyncio.Task[None]:
     """Start the background runner loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind the
-    ``SENSOR_RUNNER_ENABLED`` setting. The returned task is cancelled on
-    lifespan shutdown; :func:`stop_sensor_runner` awaits the cancellation.
-    Returning the task keeps a strong reference alive so it is not GC'd
-    mid-flight (the "Task was destroyed but it is pending!" warning the
-    lifecycle test bars). Mould:
+    Always started in :func:`meho_backplane.main.lifespan`. The returned
+    task is cancelled on lifespan shutdown; :func:`stop_sensor_runner`
+    awaits the cancellation. Returning the task keeps a strong reference
+    alive so it is not GC'd mid-flight (the "Task was destroyed but it is
+    pending!" warning the lifecycle test bars). Mould:
     :func:`meho_backplane.memory.expiry.start_memory_expiry_sweeper`.
     """
     return asyncio.create_task(_runner_loop(), name="sensor-runner")

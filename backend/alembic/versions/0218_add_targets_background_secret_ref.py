@@ -3,8 +3,8 @@
 
 """Add ``targets.background_secret_ref`` (#7447).
 
-Revision ID: 0216
-Revises: 0215
+Revision ID: 0218
+Revises: 0217
 Create Date: 2026-12-22
 
 One nullable text column. It is the path of a second, read-only login in the
@@ -22,8 +22,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0216"
-down_revision: str | None = "0215"
+revision: str = "0218"
+down_revision: str | None = "0217"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

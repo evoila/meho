@@ -136,6 +136,7 @@ __all__ = [
     "TargetSecretForbiddenError",
     "TargetSecretNotFoundError",
     "TargetSecretReadFailedError",
+    "TargetSecretUnconfiguredError",
     "VaultCredentialBackend",
     "VaultCredentialsReadError",
     "check_param_secret_ref",
@@ -266,6 +267,25 @@ class OperatorTokenRequiredError(VaultCredentialsReadError):
     expected outcome (#4952) catch this class; every other read-phase
     failure stays a plain :class:`VaultCredentialsReadError`.
     """
+
+
+class TargetSecretUnconfiguredError(VaultCredentialsReadError):
+    """The target has no ``secret_ref`` configured, so MEHO has no login to read.
+
+    Raised by :func:`_require_secret_ref` before any secret-store call when
+    ``target.secret_ref`` is ``None`` or blank. Subclasses
+    :class:`VaultCredentialsReadError` (and thus :class:`CredentialsReadError`)
+    so callers that catch the generic read-phase error keep working, while
+    probe and dispatch surfaces answer ``target_no_login`` (HTTP 422 on
+    probes) uniformly across every connector instead of HTTP 500.
+    """
+
+    def __init__(self, *, target_name: str) -> None:
+        self.target_name = target_name
+        self.secret_ref = ""
+        super().__init__(
+            f"target {target_name!r} has no secret_ref configured; cannot resolve its credentials"
+        )
 
 
 class TargetSecretReadFailedError(Exception):
@@ -440,9 +460,7 @@ def _require_secret_ref(target: BasicCredentialsTargetLike) -> str:
     """
     ref = (target.secret_ref or "").strip()
     if not ref:
-        raise VaultCredentialsReadError(
-            f"target {target.name!r} has no secret_ref configured; cannot resolve its credentials"
-        )
+        raise TargetSecretUnconfiguredError(target_name=target.name)
     return ref
 
 

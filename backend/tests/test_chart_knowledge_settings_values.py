@@ -85,20 +85,18 @@ def _config_map_data(rendered: str) -> dict[str, Any]:
     raise AssertionError("no ConfigMap with KB_SHARED_TENANT_IDS rendered")
 
 
-def test_values_set_render_all_three_keys() -> None:
+def test_values_set_render_both_keys() -> None:
     result = _helm_template(
         "--set-string",
         f"config.kbSharedTenantIds={_TENANT_A}\\,{_TENANT_B}",
         "--set-string",
         "config.knowledgeUpkeepEnabled=true",
-        "--set",
-        "config.knowledgeUpkeepIntervalSeconds=3600",
     )
     assert result.returncode == 0, result.stderr
     data = _config_map_data(result.stdout)
     assert data["KB_SHARED_TENANT_IDS"] == f"{_TENANT_A},{_TENANT_B}"
     assert data["KNOWLEDGE_UPKEEP_ENABLED"] == "true"
-    assert data["KNOWLEDGE_UPKEEP_INTERVAL_SECONDS"] == "3600"
+    assert "KNOWLEDGE_UPKEEP_INTERVAL_SECONDS" not in data
 
 
 def test_no_values_give_the_backplane_defaults() -> None:
@@ -107,7 +105,7 @@ def test_no_values_give_the_backplane_defaults() -> None:
     data = _config_map_data(result.stdout)
     assert data["KB_SHARED_TENANT_IDS"] == ""
     assert data["KNOWLEDGE_UPKEEP_ENABLED"] == "false"
-    assert data["KNOWLEDGE_UPKEEP_INTERVAL_SECONDS"] == "604800"
+    assert "KNOWLEDGE_UPKEEP_INTERVAL_SECONDS" not in data
 
     fields = Settings.model_fields
     with_chart = Settings(
@@ -116,35 +114,10 @@ def test_no_values_give_the_backplane_defaults() -> None:
         keycloak_audience="meho-backplane",
         kb_shared_tenant_ids=data["KB_SHARED_TENANT_IDS"],
         knowledge_upkeep_enabled=data["KNOWLEDGE_UPKEEP_ENABLED"] == "true",
-        knowledge_upkeep_interval_seconds=int(data["KNOWLEDGE_UPKEEP_INTERVAL_SECONDS"]),
     )
     assert with_chart.kb_shared_tenant_ids == fields["kb_shared_tenant_ids"].default
     assert with_chart.kb_shared_tenant_set == frozenset()
     assert with_chart.knowledge_upkeep_enabled == fields["knowledge_upkeep_enabled"].default
-    assert (
-        with_chart.knowledge_upkeep_interval_seconds
-        == fields["knowledge_upkeep_interval_seconds"].default
-    )
-
-
-@pytest.mark.parametrize("interval", ["59", "604801", "0"])
-def test_interval_out_of_range_fails_the_schema(interval: str) -> None:
-    result = _helm_template("--set", f"config.knowledgeUpkeepIntervalSeconds={interval}")
-    assert result.returncode != 0
-    assert "knowledgeUpkeepIntervalSeconds" in result.stderr
-
-
-@pytest.mark.parametrize("interval", ["60", "604800"])
-def test_interval_at_the_limits_renders(interval: str) -> None:
-    result = _helm_template("--set", f"config.knowledgeUpkeepIntervalSeconds={interval}")
-    assert result.returncode == 0, result.stderr
-    assert _config_map_data(result.stdout)["KNOWLEDGE_UPKEEP_INTERVAL_SECONDS"] == interval
-
-
-def test_interval_as_text_fails_the_schema() -> None:
-    result = _helm_template("--set-string", "config.knowledgeUpkeepIntervalSeconds=weekly")
-    assert result.returncode != 0
-    assert "knowledgeUpkeepIntervalSeconds" in result.stderr
 
 
 def test_upkeep_switch_takes_only_true_or_false() -> None:

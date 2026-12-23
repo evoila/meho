@@ -405,6 +405,15 @@ class ChartRenderTests(InstallTestCase):
         self.assertIn("meho-core-postgres-meho", result.stdout)
         self.assertIn('VAULT_ADDR: "http://meho-vault:8200"', result.stdout)
 
+    def test_a_fresh_install_may_turn_on_a_company_login_later(self) -> None:
+        # Keycloak reads the roles of meho-admin only at its first start, so
+        # meho-host company-login needs this role from the install (#8512).
+        result = self.render_chart()
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('"manage-identity-providers"', result.stdout)
+        self.assertNotIn("MEHO_COMPANY_LOGIN_CLIENT_SECRET", result.stdout)
+
     def test_the_backplane_gets_the_console_and_approval_hand_off_keys(self) -> None:
         # Without them the console login answers 503 and MEHO refuses every
         # credential write that must wait for an approval (#5630).

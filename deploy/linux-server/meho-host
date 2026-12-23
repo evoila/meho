@@ -35,17 +35,21 @@
 #                     route the Keycloak admin console on the MEHO address,
 #                     and copy the login of the console admin to a file for
 #                     root only; or close the console and delete the file
+#   company-login on|redirect|off|status
+#                     connect a company login (Entra ID, authentik) to
+#                     Keycloak, show it, or turn it off (#8512)
 #
 # keyholder and unseal read the unseal key from a hidden prompt, or from
 # standard input when it is not a terminal. The key is never an argument of
 # a command, so it is not in the process list or the shell history, and
-# meho-host never prints it.
+# meho-host never prints it. company-login on reads the client secret the
+# same way, or from a file.
 #
 # Every command that changes the machine takes the lock of install.sh first
 # (take_host_lock, #6870). So while install.sh runs, for example during an
 # update, it stops with a [FAIL] line and changes nothing. unseal takes no
-# lock: in keyholder mode, a keyholder runs it during an update. check and
-# support-bundle only read.
+# lock: in keyholder mode, a keyholder runs it during an update. check,
+# support-bundle and company-login status only read.
 #
 # meho-host sources three files of lib/, the files install.sh uses too:
 # lib/firewall.sh and lib/cis.sh, for their read-only functions
@@ -310,6 +314,21 @@ readonly CONSOLE_ADMIN_FILE=/var/lib/meho/console-admin-password
 readonly CONSOLE_ADMIN_TEMPLATE='{{with index .data "username"}}username={{base64decode .}}{{"\n"}}{{end}}{{with index .data "password"}}password={{base64decode .}}{{"\n"}}{{end}}'
 readonly CONSOLE_ADMIN_HELP='https://evoila.github.io/meho/latest/install/keycloak-realm/#console-admin-on-an-older-install'
 
+# company-login (#8512) runs this module in the backplane container, like
+# reset-second-factor. Its exit code 3 means: it failed and printed a [FAIL]
+# line. off asks Keycloak about each person of the mapped groups, so it may
+# take longer than the reset.
+readonly COMPANY_MODULE=meho_backplane.core.company_login_host
+readonly COMPANY_FAILED=3
+readonly COMPANY_TIMEOUT=10m
+readonly COMPANY_COMMAND="sudo meho-host company-login"
+# The Secret and its key are the ones that the values file names
+# (SECRET_NAME and SECRET_KEY in the module). install.sh gives the values
+# file to Helm (install_core in lib/core.sh).
+readonly COMPANY_SECRET_NAME=meho-company-login
+readonly COMPANY_SECRET_KEY=client_secret
+readonly MEHO_COMPANY_LOGIN_VALUES=/etc/meho/values-company-login.json
+
 COMMAND=""
 BUNDLE_WORK=""
 BUNDLE_SECRETS=""
@@ -320,6 +339,9 @@ LOG_SERVER_TEMPS=()
 CONSOLE_TEMPS=()
 CONSOLE_NEW_RECORD=""
 CONSOLE_NEW_VALUES=""
+# The client secret of company-login, and its new values file.
+COMPANY_SECRET=""
+COMPANY_NEW_VALUES=""
 # check_node sets it when RKE2 does not answer, so check_keycloak_console
 # makes no kubectl call that would only wait.
 RKE2_DOWN=0
@@ -351,6 +373,7 @@ Run it as root:
   sudo meho-host unseal
   sudo meho-host reset-second-factor admin
   sudo meho-host keycloak-console on
+  sudo meho-host company-login status
 
 Commands:
   check [--json]    Check the built-in Kubernetes (RKE2) and the hardening
@@ -457,12 +480,38 @@ Commands:
                     off closes the console, and an update keeps it
                     closed. It deletes that file. Keep the console open
                     only while you need it: check warns while it is open.
+  company-login on --discovery-url <address> --client-id <id>
+                   --group <company group>=<MEHO group> [--group ...]
+                   [--client-secret-file <file>]
+                   [--groups-claim <name>] [--name <text>]
+                    Let people log in with your company login, such as
+                    Entra ID or authentik. Give one --group for each
+                    company group that may use MEHO; for Entra ID the
+                    company group is the Object ID. Without a file, it
+                    asks for the client secret. Nothing restarts. Local
+                    accounts still log in with their password. An update
+                    keeps the setting. To change it, run the command again
+                    with all options. When a check fails, nothing changes.
+  company-login redirect on
+  company-login redirect off
+                    on sends everyone straight to the company login. off
+                    shows the login page with the password form again,
+                    also when the company login is down.
+  company-login off
+                    Turn the company login off, and take its people out of
+                    their MEHO groups. Their accounts stay in Keycloak. A
+                    person who also has a Keycloak password keeps the
+                    groups.
+  company-login status
+                    Show whether the company login is on, its settings and
+                    the redirect address for your login system.
   -h, --help        Show this help and stop.
 
 The unseal key: keyholder and unseal ask for it with a hidden prompt. When
 standard input is not a terminal, they read one line of it instead, for
 example from a script. Never give the key on the command line: it would
-stay in the shell history.
+stay in the shell history. The same is true for the client secret of
+company-login on.
 
 Exit codes:
   0  check: every line is ok or a warning; the other commands: done
@@ -539,11 +588,12 @@ check_root() {
 # of take_host_lock in lib/common.sh, which install.sh takes for its whole
 # run. Every command that changes the machine takes it right after its root
 # check: admin-network, target-networks, log-server, uninstall, certificate,
-# keyholder, reset-second-factor and keycloak-console. So an update that waits for its backup
+# keyholder, reset-second-factor, keycloak-console and company-login. So an update that waits for its backup
 # answer cannot write an old list of target networks back after
 # target-networks changed it, and certificate and the update never both
-# write the CA file. check and support-bundle only read, and unseal must
-# run during an update (see command_unseal), so these three take no lock.
+# write the CA file. check, support-bundle and company-login status only
+# read, and unseal must run during an update (see command_unseal), so these
+# take no lock.
 # A second run does not wait: it stops at once, before it reads or changes
 # anything. flock holds the lock on the open folder, so it ends with the
 # process, also after a crash. The processes that meho-host starts end
@@ -1905,6 +1955,222 @@ command_keycloak_console() {
     fi
 }
 
+# company_login_core <argument>...: run COMPANY_MODULE in the core pod with
+# these arguments. It prints what it did. Exit code 3 means that it printed
+# its own [FAIL] line, so meho-host stops with exit code 1.
+company_login_core() {
+    local rc=0 changed="A part of the change may be made."
+    [[ $1 != values && $1 != status ]] || changed="Nothing was changed."
+    rke2_kubectl --request-timeout="$COMPANY_TIMEOUT" -n "$MEHO_NAMESPACE" exec -i "deploy/$CORE_DEPLOYMENT" -c "$CORE_CONTAINER" -- \
+        python -m "$COMPANY_MODULE" "$@" || rc=$?
+    case $rc in
+        0) ;;
+        "$COMPANY_FAILED") exit 1 ;;
+        *)
+            fail "the step '$1' did not run to its end in the MEHO core (exit code $rc). $changed" \
+                "check the node and pods lines: sudo meho-host check. Then run the command again: it is safe to run twice. If it fails again, $SUPPORT_HINT"
+            ;;
+    esac
+}
+
+# company_login_redirect_address: the address that the company login system
+# sends people back to. The chart's notes print the same one.
+company_login_redirect_address() {
+    local host
+    host=$(install_hostname) || host=""
+    [[ -n $host ]] ||
+        fail "$MEHO_INSTALL_RECORD names no host name, so meho-host cannot name the redirect address. Nothing was changed." "$SUPPORT_HINT"
+    printf 'https://%s%s/broker/company/endpoint' "$host" "$KEYCLOAK_REALM_PATH"
+}
+
+# company_login_kept_redirect: on or off, as the values file says. The core
+# module writes the file with one key per line, and a company group can only
+# be on a line with more spaces in front. off when there is no file. Stops
+# when the line is not there exactly once.
+company_login_kept_redirect() {
+    local file="${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}" found
+    if [[ ! -e $file ]]; then
+        printf 'off'
+        return 0
+    fi
+    found=$(sed -n -E 's/^      "autoRedirect": (true|false)$/\1/p' "$file" 2>/dev/null) || found=""
+    case $found in
+        true) printf 'on' ;;
+        false) printf 'off' ;;
+        *) fail "$MEHO_COMPANY_LOGIN_VALUES is not in the form meho-host writes, so it cannot be changed. Nothing was changed." "$SUPPORT_HINT" ;;
+    esac
+}
+
+# new_company_values: an empty file next to the values file, into
+# COMPANY_NEW_VALUES, for root only. The EXIT trap removes it unless it moved
+# into place.
+new_company_values() {
+    COMPANY_NEW_VALUES=$(mktemp "${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}.XXXXXX")
+    trap 'rm -f "$COMPANY_NEW_VALUES"' EXIT
+}
+
+# read_company_secret <file or "">: the client secret into COMPANY_SECRET,
+# from the file, a hidden prompt or one line of standard input. meho-host
+# never prints it.
+read_company_secret() {
+    local file=$1
+    if [[ -n $file ]]; then
+        [[ -f $file && -r $file ]] ||
+            fail "the file of the client secret cannot be read. Nothing was changed." "give the path of a file that holds only the client secret."
+        COMPANY_SECRET=$(<"$file")
+    else
+        IFS= read -r -s -p "Client secret (it is not shown): " COMPANY_SECRET || true
+        if [[ -t 0 ]]; then
+            printf '\n' >&2
+        fi
+    fi
+    COMPANY_SECRET=${COMPANY_SECRET%$'\r'}
+    [[ -n $COMPANY_SECRET && ! $COMPANY_SECRET =~ [[:space:]] ]] ||
+        fail "the client secret is empty or holds a space or a line break. Nothing was changed." \
+            "copy the client secret again from your login system, with nothing before or after it."
+}
+
+# write_company_secret: COMPANY_SECRET goes into the Secret COMPANY_SECRET_NAME,
+# which the chart's bootstrap Job reads at the next update. The request goes
+# to kubectl on standard input, in base64, and kubectl's messages are not
+# shown: an error text could quote it. kubectl create and patch keep no copy
+# in an annotation (kubectl apply would).
+write_company_secret() {
+    local found data
+    found=$(rke2_kubectl -n "$MEHO_NAMESPACE" get secret "$COMPANY_SECRET_NAME" --ignore-not-found -o name 2>/dev/null) || return 1
+    data="\"data\":{\"$COMPANY_SECRET_KEY\":\"$(printf '%s' "$COMPANY_SECRET" | base64 -w 0)\"}"
+    if [[ -n $found ]]; then
+        printf '{%s}\n' "$data" |
+            rke2_kubectl -n "$MEHO_NAMESPACE" patch secret "$COMPANY_SECRET_NAME" \
+                --type=merge --patch-file=/dev/stdin >/dev/null 2>&1
+    else
+        printf '{"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"%s"},%s}\n' "$COMPANY_SECRET_NAME" "$data" |
+            rke2_kubectl -n "$MEHO_NAMESPACE" create -f - >/dev/null 2>&1
+    fi
+}
+
+# company_login_on <option>...: connect the company login, or change it. The
+# core module checks the options and prints the values file first; then it
+# checks the address and the groups in Keycloak and changes Keycloak. Only
+# after that come the Secret and the values file, so wrong input changes
+# nothing. The Secret comes before the file: an update with the file but
+# without the Secret would stop.
+company_login_on() {
+    local options=() secret_file="" discovery=0 client=0 groups=0 redirect address
+    while (($# > 0)); do
+        # The option is named without its value: a secret given by mistake
+        # would show.
+        [[ $1 == --* ]] || usage_error "company-login on: a value has no option in front of it. The client secret is never given on the command line."
+        case $1 in
+            --discovery-url | --client-id | --client-secret-file | --group | --groups-claim | --name)
+                [[ -n ${2-} ]] || usage_error "company-login on: $1 needs a value."
+                ;;
+            *) usage_error "unknown option of company-login on: ${1%%=*}" ;;
+        esac
+        case $1 in
+            --client-secret-file) secret_file=$2 ;;
+            --discovery-url) discovery=1 ;;&
+            --client-id) client=1 ;;&
+            --group) groups=1 ;;&
+            *) options+=("$1=$2") ;;
+        esac
+        shift 2
+    done
+    ((discovery && client && groups)) ||
+        usage_error "company-login on needs --discovery-url <address>, --client-id <id> and at least one --group <company group>=<MEHO group>."
+    check_root
+    take_host_lock
+    address=$(company_login_redirect_address) || exit 1
+    redirect=$(company_login_kept_redirect) || exit 1
+    read_company_secret "$secret_file"
+    options+=("--auto-redirect=$redirect")
+    new_company_values
+    company_login_core values "${options[@]}" </dev/null >"$COMPANY_NEW_VALUES"
+    company_login_core on "${options[@]}" < <(printf '%s' "$COMPANY_SECRET")
+    write_company_secret ||
+        fail "the company login works now, but its client secret could not be kept for the next update." \
+            "run the command again: it is safe to run twice. If it fails again, $SUPPORT_HINT"
+    mv -f "$COMPANY_NEW_VALUES" "${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}"
+    ok "wrote the company login to $MEHO_COMPANY_LOGIN_VALUES, so an update keeps it"
+    ok "the redirect address for your login system is $address"
+    if [[ $redirect == on ]]; then
+        note "everyone goes straight to the company login. To see the password form again: $COMPANY_COMMAND redirect off"
+    else
+        note "local accounts such as the first admin still log in with their password on the same page."
+    fi
+}
+
+# company_login_redirect <on|off>: skip or show Keycloak's own login page.
+# It needs no input and no answer of the company login, so it is the way
+# back to the password form when that system is down.
+company_login_redirect() {
+    local file="${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}" value=false
+    [[ $1 == off ]] || value=true
+    [[ -f $file ]] ||
+        fail "the company login is not on. Nothing was changed." "turn it on first: $COMPANY_COMMAND on"
+    company_login_kept_redirect >/dev/null
+    new_company_values
+    sed -E "s/^      \"autoRedirect\": (true|false)\$/      \"autoRedirect\": $value/" "$file" >"$COMPANY_NEW_VALUES"
+    company_login_core redirect "$1" </dev/null
+    mv -f "$COMPANY_NEW_VALUES" "$file"
+    ok "wrote it to $MEHO_COMPANY_LOGIN_VALUES, so an update keeps it"
+}
+
+# company_login_off: Keycloak first, then the values file, then the Secret.
+# The file goes before the Secret: an update with the file but without the
+# Secret would stop.
+company_login_off() {
+    company_login_core off </dev/null
+    rm -f "${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES}"
+    ok "deleted $MEHO_COMPANY_LOGIN_VALUES, so an update does not turn the company login on again"
+    if rke2_kubectl -n "$MEHO_NAMESPACE" delete secret "$COMPANY_SECRET_NAME" --ignore-not-found >/dev/null 2>&1; then
+        ok "deleted the client secret from the built-in Kubernetes. Keycloak keeps its own copy with the settings of the login"
+    else
+        warn "the Secret $COMPANY_SECRET_NAME with the client secret could not be deleted. Run the command again."
+    fi
+}
+
+# company_login_status: what Keycloak has now, the address for the login
+# system, and what the next update does. It only reads, so it takes no lock.
+company_login_status() {
+    local address
+    address=$(company_login_redirect_address) || exit 1
+    printf 'Redirect address:   %s\n' "$address"
+    company_login_core status </dev/null
+    if [[ -f ${HOST_ROOT}${MEHO_COMPANY_LOGIN_VALUES} ]]; then
+        printf 'Next update:        sets up the login of %s again\n' "$MEHO_COMPANY_LOGIN_VALUES"
+    else
+        printf 'Next update:        does not change the company login\n'
+    fi
+}
+
+# command_company_login <on|redirect|off|status>: connect Entra ID,
+# authentik or another OpenID Connect login (#8512). COMPANY_MODULE changes
+# the running Keycloak with the code of the chart's bootstrap Job, so
+# nothing restarts and people can log in all the time. The values file and
+# the Secret keep the setting for the next update, whose Job then finds
+# everything in place.
+command_company_login() {
+    local action=${1-}
+    shift || true
+    case $action in
+        on) company_login_on "$@" ;;
+        redirect)
+            [[ $# == 1 && ($1 == on || $1 == off) ]] || usage_error "company-login redirect takes one value: on or off."
+            check_root
+            take_host_lock
+            company_login_redirect "$1"
+            ;;
+        off | status)
+            (($# == 0)) || usage_error "company-login $action takes no other value."
+            check_root
+            [[ $action == status ]] || take_host_lock
+            "company_login_$action"
+            ;;
+        *) usage_error "company-login takes one of: on, redirect, off, status." ;;
+    esac
+}
+
 # rules_with_log_server <rules file> <host name, or "" for none> <rule>:
 # print the MEHO firewall file without the two lines of log-server in the
 # chain output, and with the new ones in front of the counter of that chain.
@@ -2797,6 +3063,7 @@ main() {
         unseal) command_unseal "$@" ;;
         reset-second-factor) command_reset_second_factor "$@" ;;
         keycloak-console) command_keycloak_console "$@" ;;
+        company-login) command_company_login "$@" ;;
         *) usage_error "unknown command: $COMMAND" ;;
     esac
 }

@@ -4,8 +4,14 @@ Use this when your people log in with Microsoft Entra ID. Keycloak
 sends them to Entra. Entra checks who they are and sends back their
 groups. Keycloak puts each person into the matching MEHO group.
 
-You set this up with Helm values (`coreKeycloak.companyLogin`), not by
-hand in the Keycloak admin console. The install sets it up again at
+**On a Linux server (install form 2) or the VMware appliance (form 1)** you
+set this up with one command, `sudo meho-host company-login on`. Do steps 1
+and 2 here. Then go to
+[Connect Entra ID or authentik](../form-2-linux-server.md#connect-entra-id-or-authentik)
+in place of steps 3 and 4.
+
+**On your own Kubernetes** you set this up with Helm values
+(`coreKeycloak.companyLogin`), not by hand in the Keycloak admin console. The install sets it up again at
 every `helm upgrade`. The page
 [Company login with authentik](../company-login-authentik.md) explains
 the same values in more detail.
@@ -18,8 +24,8 @@ the same values in more detail.
 - You know the address of your MEHO, for example
   `https://meho.example.com`. This page writes it as `<meho-host>`.
 
-The Helm values use the alias `company` by default. The alias is part
-of the redirect URI:
+The Helm values use the alias `company` by default, and the `meho-host`
+command always does. The alias is part of the redirect URI:
 
 ```text
 https://<meho-host>/auth/realms/meho/broker/company/endpoint
@@ -56,6 +62,8 @@ step 2, and assign the MEHO groups to the app under **Enterprise
 applications → MEHO Keycloak → Users and groups**.
 
 ## 3. Store the client secret
+
+Steps 3 and 4 are for your own Kubernetes only.
 
 Put the Entra client secret into a Kubernetes Secret in MEHO's
 namespace. The chart reads it by name and never prints it.

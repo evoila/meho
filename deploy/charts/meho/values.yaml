@@ -1628,6 +1628,12 @@ coreKeycloak:
   # `autoRedirect: false`.
   companyLogin:
     enabled: false
+    # -- Give the Job's Keycloak account the right to set up a company login
+    # (`manage-identity-providers`) at the first start, also while `enabled`
+    # is off, so that the login can be turned on later. Keycloak reads this
+    # only at its first start. Install forms 1 and 2 set it for
+    # `meho-host company-login`.
+    allowLater: false
     # -- Short name of the login in Keycloak. It is part of the redirect
     # address. Letters, digits, `-` and `_`.
     alias: company

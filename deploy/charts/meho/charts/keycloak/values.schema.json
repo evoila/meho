@@ -322,6 +322,9 @@
         "enabled": {
           "type": "boolean"
         },
+        "allowLater": {
+          "type": "boolean"
+        },
         "alias": {
           "type": "string"
         },

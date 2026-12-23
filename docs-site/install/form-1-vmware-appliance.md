@@ -461,6 +461,7 @@ All commands run as `admin` with `sudo`.
 | `sudo meho-host reset-second-factor <user>` | For a person who lost the one-time code app and the recovery codes. See [A person lost the one-time code app](form-2-linux-server.md#a-person-lost-the-one-time-code-app). |
 | `sudo meho-host keycloak-console on` | Opens the Keycloak admin console, where you add people. See [Add more people](#add-more-people). From v0.52.0. |
 | `sudo meho-host keycloak-console off` | Closes the Keycloak admin console again. From v0.52.0. |
+| `sudo meho-host company-login on` | Lets people log in with Entra ID or authentik. `status` shows the settings, and `off` turns it off. See [Connect Entra ID or authentik](#connect-entra-id-or-authentik). From v0.53.0. |
 | `sudo meho doctor` | Shows the same check list, after its own checks. |
 
 **The password of `admin`** expires after 365 days. When the VM starts in
@@ -481,6 +482,15 @@ Linux server: see
 [Add more people](form-2-linux-server.md#add-more-people) in the form-2
 chapter. An appliance with a MEHO version before v0.52.0 has no
 `meho-host keycloak-console`: update it first.
+
+### Connect Entra ID or authentik
+
+People can log in with the login of your company. The command is
+`sudo meho-host company-login on`, and the steps are the same as on a Linux
+server: see
+[Connect Entra ID or authentik](form-2-linux-server.md#connect-entra-id-or-authentik)
+in the form-2 chapter. An appliance with a MEHO version before v0.53.0 has
+no `meho-host company-login`: update it first.
 
 ### Send the logs to your log server
 

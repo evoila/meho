@@ -240,7 +240,12 @@ which only `meho-host keycloak-console on` and `off` change
 ([linux-server-meho-host.md](linux-server-meho-host.md#keycloak-console-on-and-keycloak-console-off)).
 So an update keeps an open console open and a closed console closed.
 
-The file also holds the outgoing rule of the MEHO pod, as
+A second values file, `/etc/meho/values-company-login.json`, exists only
+while a company login is on. `meho-host company-login` writes it, and
+`install_core` gives it to Helm after this one
+([linux-server-meho-host.md](linux-server-meho-host.md#company-login)).
+
+The file `values-place.yaml` also holds the outgoing rule of the MEHO pod, as
 `networkPolicy.extraEgress` (#6612, `render_egress_values`). The chart's
 NetworkPolicy lets the pod reach only the built-in parts and DNS. Without
 this rule, MEHO on form 2 reaches none of the systems it manages and not

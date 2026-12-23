@@ -88,6 +88,9 @@ from meho_backplane.core.company_login import (
     MAPPER_PREFIX,
     ROLES,
     SECRET_ENV,
+    read_company_login,
+    set_company_redirect,
+    turn_off_company_login,
 )
 from meho_backplane.core.keycloak import (
     ADMIN_SECRET_ENV,
@@ -95,6 +98,7 @@ from meho_backplane.core.keycloak import (
     Plan,
     RealmStageError,
     finish_realm,
+    group_lookup,
 )
 from meho_backplane.settings import get_settings
 from tests._container_ready import start_test_container
@@ -801,6 +805,39 @@ async def test_auto_redirect_off_works_while_the_company_login_does_not_answer(
     assert after["provider"] == before["provider"]
     assert after["redirect"] is None
     _login_form_shows(keycloak)
+
+
+async def test_redirect_and_off_on_a_running_install(
+    keycloak: _Keycloak, store: _FakeStore
+) -> None:
+    """``meho-host company-login`` (#8512): the redirect alone, off, and on again."""
+    mapped = {"acme-ops": "MEHO-Admins"}
+    async with httpx.AsyncClient(base_url=keycloak.base_url, timeout=30) as http:
+        admin = HttpAdmin(http)
+        assert await admin.login("meho", "meho-admin", keycloak.env[ADMIN_SECRET_ENV])
+
+        assert await set_company_redirect(admin, "company", True)
+        assert _company_login(keycloak)["groups"] == ["MEHO-Admins"]
+        before = _snapshot(keycloak)
+        state = await read_company_login(admin, "company")
+        assert state is not None
+        assert (state.enabled, state.auto_redirect, state.group_map) == (True, True, mapped)
+
+        for _ in range(2):
+            assert await turn_off_company_login(admin, "company", group_lookup(admin))
+            after = _snapshot(keycloak)
+            # Only "enabled" changed: Keycloak keeps the rules and the client secret.
+            assert after["provider"] == {**before["provider"], "enabled": False}
+            assert after["mappers"] == before["mappers"]
+            assert after["redirect"] is None
+            assert _meho_groups(keycloak) == []
+        _login_form_shows(keycloak)
+        assert await set_company_redirect(admin, "company", True) is False
+
+    # On again: the same person comes back and gets the group again.
+    await _run_stage(keycloak, store, group_map=mapped)
+    assert _company_login(keycloak)["groups"] == ["MEHO-Admins"]
+    await _run_stage(keycloak, store, group_map=mapped, auto_redirect=False)
 
 
 def _start_approval_sign_in(

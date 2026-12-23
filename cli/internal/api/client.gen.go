@@ -527,12 +527,40 @@ const (
 	FocusEdgeRelationClassUnknown     FocusEdgeRelationClass = "unknown"
 )
 
+// Defines values for FocusPathLimitReason.
+const (
+	FocusPathLimitReasonFrontierLimit FocusPathLimitReason = "frontier_limit"
+	FocusPathLimitReasonHopLimit      FocusPathLimitReason = "hop_limit"
+	FocusPathLimitReasonTimeLimit     FocusPathLimitReason = "time_limit"
+)
+
+// Defines values for FocusPathStatus.
+const (
+	FocusPathStatusFound        FocusPathStatus = "found"
+	FocusPathStatusLimitReached FocusPathStatus = "limit_reached"
+	FocusPathStatusNoPath       FocusPathStatus = "no_path"
+)
+
 // Defines values for FocusSideLimitReason.
 const (
 	FocusSideLimitReasonEdgeLimit FocusSideLimitReason = "edge_limit"
 	FocusSideLimitReasonHopLimit  FocusSideLimitReason = "hop_limit"
 	FocusSideLimitReasonNodeLimit FocusSideLimitReason = "node_limit"
 	FocusSideLimitReasonTimeLimit FocusSideLimitReason = "time_limit"
+)
+
+// Defines values for FocusUnhealthyLimitReason.
+const (
+	FocusUnhealthyLimitReasonEdgeLimit FocusUnhealthyLimitReason = "edge_limit"
+	FocusUnhealthyLimitReasonNodeLimit FocusUnhealthyLimitReason = "node_limit"
+	FocusUnhealthyLimitReasonTimeLimit FocusUnhealthyLimitReason = "time_limit"
+)
+
+// Defines values for FocusUnhealthySensorHealth.
+const (
+	FocusUnhealthySensorHealthAvailable   FocusUnhealthySensorHealth = "available"
+	FocusUnhealthySensorHealthPartial     FocusUnhealthySensorHealth = "partial"
+	FocusUnhealthySensorHealthUnavailable FocusUnhealthySensorHealth = "unavailable"
 )
 
 // Defines values for GatewayResultBodyOutcome.
@@ -1198,6 +1226,21 @@ const (
 	TopologyPathDirectionUndirected TopologyPathDirection = "undirected"
 )
 
+// Defines values for UnhealthyNodeImpact.
+const (
+	UnhealthyNodeImpactCritical UnhealthyNodeImpact = "critical"
+	UnhealthyNodeImpactWarning  UnhealthyNodeImpact = "warning"
+)
+
+// Defines values for UnhealthyNodeStatus.
+const (
+	UnhealthyNodeStatusCritical    UnhealthyNodeStatus = "critical"
+	UnhealthyNodeStatusHealthy     UnhealthyNodeStatus = "healthy"
+	UnhealthyNodeStatusUnknown     UnhealthyNodeStatus = "unknown"
+	UnhealthyNodeStatusUnmonitored UnhealthyNodeStatus = "unmonitored"
+	UnhealthyNodeStatusWarning     UnhealthyNodeStatus = "warning"
+)
+
 // Defines values for WebhookProvider.
 const (
 	WebhookProviderMattermost     WebhookProvider = "mattermost"
@@ -1476,6 +1519,8 @@ const (
 const (
 	UiTopologyFocusUiTopologyApiFocusGetParamsModeBlastRadius  UiTopologyFocusUiTopologyApiFocusGetParamsMode = "blast_radius"
 	UiTopologyFocusUiTopologyApiFocusGetParamsModeDependencies UiTopologyFocusUiTopologyApiFocusGetParamsMode = "dependencies"
+	UiTopologyFocusUiTopologyApiFocusGetParamsModePath         UiTopologyFocusUiTopologyApiFocusGetParamsMode = "path"
+	UiTopologyFocusUiTopologyApiFocusGetParamsModeUnhealthy    UiTopologyFocusUiTopologyApiFocusGetParamsMode = "unhealthy"
 )
 
 // Defines values for UiTopologyFocusUiTopologyApiFocusGetParamsDirection.
@@ -7467,6 +7512,48 @@ type FocusNode struct {
 	Upstream FocusReach `json:"upstream"`
 }
 
+// FocusPath The shortest connection between two nodes, or why there is none to show.
+type FocusPath struct {
+	// Edges In the order of the path. `from` depends on `to`, so an edge can point against the direction of the path.
+	Edges      []FocusEdge        `json:"edges"`
+	FromNodeId openapi_types.UUID `json:"from_node_id"`
+
+	// LimitReason Which limit stopped the search. Set only with `limit_reached`.
+	LimitReason *FocusPathLimitReason `json:"limit_reason"`
+	MaxHops     int                   `json:"max_hops"`
+	Mode        string                `json:"mode"`
+
+	// Nodes From the first node to the second one. Empty when no path was found.
+	Nodes []FocusPathNode `json:"nodes"`
+
+	// Relations Only edges of these kinds were followed. Null is every kind.
+	Relations *[]string `json:"relations"`
+
+	// Status `no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell.
+	Status   FocusPathStatus    `json:"status"`
+	ToNodeId openapi_types.UUID `json:"to_node_id"`
+
+	// TotalHops Edges on the path. Set only with `found`.
+	TotalHops *int `json:"total_hops"`
+}
+
+// FocusPathLimitReason Which limit stopped the search. Set only with `limit_reached`.
+type FocusPathLimitReason string
+
+// FocusPathStatus `no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell.
+type FocusPathStatus string
+
+// FocusPathNode One node on the path.
+type FocusPathNode struct {
+	Id   openapi_types.UUID `json:"id"`
+	Kind string             `json:"kind"`
+	Name string             `json:"name"`
+
+	// TargetId Null when the node is on no target.
+	TargetId   *openapi_types.UUID `json:"target_id"`
+	TargetName *string             `json:"target_name"`
+}
+
 // FocusReach How the walk of one side came to a node.
 type FocusReach struct {
 	// Explanation The chain of edges between the root and this node, as a sentence. It says what the graph holds, not that a failure happened.
@@ -7494,6 +7581,34 @@ type FocusSide struct {
 
 // FocusSideLimitReason Why `complete` is false.
 type FocusSideLimitReason string
+
+// FocusUnhealthy The part of the graph where something fails.
+type FocusUnhealthy struct {
+	// Complete True when nothing is left out of the lists.
+	Complete bool `json:"complete"`
+
+	// Counts All nodes with a failure, also those that are not listed. Each counts once.
+	Counts UnhealthyCounts `json:"counts"`
+
+	// Edges What each listed node is in, runs on or depends on. `from` depends on `to`.
+	Edges []FocusEdge `json:"edges"`
+
+	// LimitReason Why `complete` is false.
+	LimitReason *FocusUnhealthyLimitReason `json:"limit_reason"`
+	Mode        string                     `json:"mode"`
+
+	// Nodes Own failures first, then the worst, then by name. Context nodes last.
+	Nodes []UnhealthyNode `json:"nodes"`
+
+	// SensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well.
+	SensorHealth FocusUnhealthySensorHealth `json:"sensor_health"`
+}
+
+// FocusUnhealthyLimitReason Why `complete` is false.
+type FocusUnhealthyLimitReason string
+
+// FocusUnhealthySensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well.
+type FocusUnhealthySensorHealth string
 
 // ForkInfo Surfaced by “meho_runbook_edit_template“ when editing a published template forks.
 //
@@ -14109,6 +14224,52 @@ type UnblockResponse struct {
 	Sub     string `json:"sub"`
 }
 
+// UnhealthyCounts All nodes with a failure, also those that are not listed. Each counts once.
+type UnhealthyCounts struct {
+	// Critical Nodes whose own sensors say critical.
+	Critical int `json:"critical"`
+
+	// ImpactedCritical Nodes with no failure of their own that depend on a critical node.
+	ImpactedCritical int `json:"impacted_critical"`
+
+	// ImpactedWarning Nodes with no failure of their own that depend on a node with a warning.
+	ImpactedWarning int `json:"impacted_warning"`
+
+	// Monitored Nodes with a sensor, healthy or not.
+	Monitored int `json:"monitored"`
+
+	// NoAnswer Nodes with a sensor that gives no answer.
+	NoAnswer int `json:"no_answer"`
+
+	// Warning Nodes whose own sensors say warning.
+	Warning int `json:"warning"`
+}
+
+// UnhealthyNode A node with a failure, or one that such a node is on.
+type UnhealthyNode struct {
+	// Context True when the node is here only because a listed node is on it. Its `status` can still be a failure when `limit_reason` is `node_limit`.
+	Context bool               `json:"context"`
+	Id      openapi_types.UUID `json:"id"`
+
+	// Impact The worst failure that reaches the node from what it depends on.
+	Impact *UnhealthyNodeImpact `json:"impact"`
+	Kind   string               `json:"kind"`
+	Name   string               `json:"name"`
+
+	// Status What the node's own sensors say.
+	Status UnhealthyNodeStatus `json:"status"`
+
+	// TargetId Null when the node is on no target.
+	TargetId   *openapi_types.UUID `json:"target_id"`
+	TargetName *string             `json:"target_name"`
+}
+
+// UnhealthyNodeImpact The worst failure that reaches the node from what it depends on.
+type UnhealthyNodeImpact string
+
+// UnhealthyNodeStatus What the node's own sensors say.
+type UnhealthyNodeStatus string
+
 // UsageReport Top-level shape returned by :func:`compute_usage` + the API route.
 //
 // “buckets“ is sorted by “(date, surface)“ ascending — the text
@@ -16586,15 +16747,23 @@ type UiTopologyTableUiTopologyGetParams struct {
 
 // UiTopologyFocusUiTopologyApiFocusGetParams defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
 type UiTopologyFocusUiTopologyApiFocusGetParams struct {
-	// Node Id of the node to start at.
-	Node openapi_types.UUID `form:"node" json:"node"`
-
-	// Mode `blast_radius` looks downstream, `dependencies` upstream.
+	// Mode `blast_radius` looks downstream of `node`, `dependencies` upstream. `path` connects `node` and `to`. `unhealthy` takes no other parameter.
 	Mode UiTopologyFocusUiTopologyApiFocusGetParamsMode `form:"mode" json:"mode"`
 
-	// Direction Names the side itself, whatever the mode.
+	// Node Id of the node to start at. Every mode but `unhealthy` needs it.
+	Node *openapi_types.UUID `form:"node,omitempty" json:"node,omitempty"`
+
+	// To Id of the node at the other end. Only for `path`, which needs it.
+	To *openapi_types.UUID `form:"to,omitempty" json:"to,omitempty"`
+
+	// Direction Names the side itself, whatever the mode. Not for `path`.
 	Direction *UiTopologyFocusUiTopologyApiFocusGetParamsDirection `form:"direction,omitempty" json:"direction,omitempty"`
-	Hops      *int                                                 `form:"hops,omitempty" json:"hops,omitempty"`
+
+	// Hops Not for `path`.
+	Hops *int `form:"hops,omitempty" json:"hops,omitempty"`
+
+	// MaxHops The longest path. Only for `path`.
+	MaxHops *int `form:"max_hops,omitempty" json:"max_hops,omitempty"`
 
 	// Relation Follow only edges of this kind. Repeat it for more kinds.
 	Relation *[]string `form:"relation,omitempty" json:"relation,omitempty"`
@@ -59545,7 +59714,7 @@ func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTop
 	if params != nil {
 		queryValues := queryURL.Query()
 
-		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, params.Node); err != nil {
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "mode", runtime.ParamLocationQuery, params.Mode); err != nil {
 			return nil, err
 		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 			return nil, err
@@ -59557,16 +59726,36 @@ func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTop
 			}
 		}
 
-		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "mode", runtime.ParamLocationQuery, params.Mode); err != nil {
-			return nil, err
-		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-			return nil, err
-		} else {
-			for k, v := range parsed {
-				for _, v2 := range v {
-					queryValues.Add(k, v2)
+		if params.Node != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, *params.Node); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
 				}
 			}
+
+		}
+
+		if params.To != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "to", runtime.ParamLocationQuery, *params.To); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
 		}
 
 		if params.Direction != nil {
@@ -59588,6 +59777,22 @@ func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTop
 		if params.Hops != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "hops", runtime.ParamLocationQuery, *params.Hops); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.MaxHops != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "max_hops", runtime.ParamLocationQuery, *params.MaxHops); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -74094,8 +74299,10 @@ func (r UiTopologyTableUiTopologyGetResponse) StatusCode() int {
 type UiTopologyFocusUiTopologyApiFocusGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *TopologyFocus
-	JSON422      *HTTPValidationError
+	JSON200      *struct {
+		union json.RawMessage
+	}
+	JSON422 *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -95493,7 +95700,9 @@ func ParseUiTopologyFocusUiTopologyApiFocusGetResponse(rsp *http.Response) (*UiT
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest TopologyFocus
+		var dest struct {
+			union json.RawMessage
+		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

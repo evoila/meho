@@ -41,7 +41,7 @@ Module layout:
   never binds them as a node id.
 * :mod:`~meho_backplane.ui.routes.topology.focus` -- the
   ``GET /ui/topology/api/focus`` JSON route: what one node depends on and
-  what depends on it, a few hops far.
+  what depends on it, how two nodes are connected, or only what fails.
 * :mod:`~meho_backplane.ui.routes.topology.overview` -- the
   ``GET /ui/topology/api/overview`` JSON route: exact totals of the whole
   estate and the links between targets.

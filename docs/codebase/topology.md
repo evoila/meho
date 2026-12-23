@@ -1327,7 +1327,9 @@ the full rows, snapshots included, are read through `result_query`.
 
 `GET /ui/topology/api/focus?node=<node id>&mode=...` (console sign-in, role
 `operator`) answers two questions about one node. It is JSON for the console,
-not a public API, and the console does not call it yet.
+not a public API, and the console does not call it yet. `mode=path` and
+`mode=unhealthy` are in the two sections below. A parameter that the mode does
+not use gets 422.
 
 | Side | What is on it | Asked with |
 |---|---|---|
@@ -1378,6 +1380,59 @@ All hops of one answer see one database snapshot. Each hop is one statement
 that reads edges by index. On PostgreSQL 16 with two tenants of 10,000 nodes
 and 30,000 edges, an answer with both sides takes 15 to 32 ms at the median
 and took 159 ms at most.
+
+### The connection between two nodes (`topology/focus_path.py`)
+
+`GET /ui/topology/api/focus?mode=path&node=<node id>&to=<node id>` gives a
+shortest connection. An edge counts in both directions, whatever it means.
+`max_hops` is 1 to 16 (8 if left out). `relation` works as above.
+
+| `status` | What it means |
+|---|---|
+| `found` | `nodes` and `edges` are a shortest connection, in order from `node` to `to`. |
+| `no_path` | Everything around one of the two nodes was read, and the other one is not there. |
+| `limit_reached` | The search stopped before it could tell. There may be a connection. |
+
+`limit_reason` says why the search stopped: `hop_limit` (there is more of the
+graph behind `max_hops`), `frontier_limit` (see below) or `time_limit`
+(3 seconds).
+
+- **Search:** from both ends, one statement for each step, always at the end
+  with fewer nodes to go on from.
+- **Limit per step:** one step gives at most 1000 new nodes. An end that would
+  get more stops, and the other end goes on. A node where the two ends meet
+  comes first in the statement, so a connection through a very busy node is
+  still found. When both ends have stopped, the reason is `frontier_limit`.
+- **Live rows only:** both nodes, and every node and edge on the way, by the
+  same rules as above. `no_path` speaks for what the caller may see.
+- **Links by name:** `/ui/topology?view=graph&from=<name>&to=<name>` still
+  works (`ui/routes/topology/path_queries.py`). It finds the two nodes by name
+  and runs the same search with the same limits. It also walks rows that the
+  latest refresh no longer reported, as `find_path` does. The page says "not
+  connected" only for `no_path`.
+
+### Only what fails (`topology/focus_unhealthy.py`)
+
+`GET /ui/topology/api/focus?mode=unhealthy` takes no other parameter. It lists
+the nodes with a failure and what each of them is on.
+
+- **Which nodes:** `status` is `critical` or `warning` (a check calls this
+  `degraded`) from the node's own sensors, or `impact` is set because such a
+  failure reaches it from something it depends on. The rules are those of
+  `load_estate_health`.
+- **Context:** the edges from each listed node to what it is in, runs on or
+  depends on, one hop far. A node that is there only for this has
+  `context: true`.
+- **Can the sensors tell?** `sensor_health` is `available`, `partial` (some
+  nodes with a sensor have no answer) or `unavailable` (no sensor gives an
+  answer). An empty list with `unavailable` does not mean that all is well.
+- **Is it all?** `counts` is always exact. At most 250 nodes with a failure are
+  listed, own failures first, then the worst, then by name. `limit_reason` is
+  `node_limit`, `edge_limit` (1000) or `time_limit`.
+- **Who sees what:** a failure of a node that the caller may not see is not
+  counted, also not as `impact` on a node that the caller sees.
+- **Errors:** 503 `topology_health_unavailable` when the sensor health cannot
+  be read, `topology_focus_unavailable` for any other failed read.
 
 ## Annotation control flow (write half — G9.2-T3 #595)
 

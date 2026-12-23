@@ -4580,13 +4580,8 @@ def _params_error(
     op_id: str,
     params: dict[str, Any],
     started: float,
-    *,
-    stored: bool = False,
 ) -> OperationResult | None:
     """Validate *params* against the descriptor's schema; ``None`` when they pass.
-
-    With *stored* (a run after an approval: its refusal is stored), a map key
-    the caller sent is named by its place in the error entries.
 
     #293 (security review S05): for an ingested (generic-connector) op,
     validate against a schema that forbids undeclared params. Freshly
@@ -4600,7 +4595,7 @@ def _params_error(
     if descriptor.source_kind == "ingested":
         schema_to_validate = ingested_schema_for_validation(schema_to_validate)
     try:
-        validation_errors = validate_params(schema_to_validate, params, stored=stored)
+        validation_errors = validate_params(schema_to_validate, params)
     except InvalidOpSchemaError as exc:
         # #3095: the stored schema itself is broken (dangling $ref) --
         # the descriptor is at fault, not the caller. Structured error
@@ -4674,7 +4669,7 @@ async def stop_before_gate(
     is counted as one request by the per-minute limit, as the call is. It
     takes no slot: it only reads the count of calls at the same time.
     """
-    params_error = _params_error(descriptor, op_id, params, started, stored=approved)
+    params_error = _params_error(descriptor, op_id, params, started)
     if params_error is not None:
         return GateStop("params", params_error), None
     # Every path (direct, a step, a run after approval, runbook, scheduler,

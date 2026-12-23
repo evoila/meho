@@ -44,8 +44,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # (`503 ui_oauth_not_configured`) without touching `/api/*` or the CLI's
   # `KEYCLOAK_CLI_CLIENT_ID` device-code flow.
   UI_KEYCLOAK_CLIENT_ID: {{ $kc.uiClientId | quote }}
-  KEYCLOAK_JWKS_CACHE_TTL_SECONDS: {{ .Values.config.keycloakJwksCacheTtlSeconds | quote }}
-  KEYCLOAK_JWT_LEEWAY_SECONDS: {{ .Values.config.keycloakJwtLeewaySeconds | quote }}
   # Emitted only for a Vault-backend install (Initiative #2227). A
   # GCP-native (`config.credentialBackend: gsm`) deploy leaves
   # `config.vaultAddr` empty and runs no Vault, so the key is omitted
@@ -64,7 +62,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # default keeps each tenant inside secret/tenants/<tenant_id>/.
   VAULT_SCHEDULER_TOKEN_FILE: /var/run/meho/vault-scheduler/token
   {{- end }}
-  VAULT_TIMEOUT_SECONDS: {{ .Values.config.vaultTimeoutSeconds | quote }}
   # Credential backend surface (Initiative #2227). `CREDENTIAL_BACKEND`
   # names the store a schemeless target `secret_ref` and the
   # `/api/v1/health` federation proof resolve through (`vault` default,
@@ -256,9 +253,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   {{- fail "BACKPLANE_URL is unresolvable: the MCP audience is always ${BACKPLANE_URL}/mcp, so with no address every /mcp request would fail closed and the backplane refuses to boot (audience_not_configured). Resolve it one of two ways: set config.backplaneUrl=<https://your-host>, or enable ingress with ingress.host set (the address is then made from the ingress host). For a bring-up before ingress/DNS exists, set a placeholder config.backplaneUrl." }}
   {{- end }}
   BACKPLANE_URL: {{ $backplaneUrl | quote }}
-  # #3997 — most output tokens the agent asks the model for in one answer.
-  # Rendered always; it only matters when the agent runtime is in use.
-  AGENT_MAX_OUTPUT_TOKENS: {{ .Values.agent.maxOutputTokens | quote }}
   # G5.2-T1 (#623) — memory layer knobs. `userDefaultTtlDays` is consumed
   # by G5.2-T2 (#624) on `POST /api/v1/memory`; `expiryTickIntervalSeconds`
   # + `expiryEnabled` gate the in-process memory-expiry sweeper started

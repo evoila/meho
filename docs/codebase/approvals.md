@@ -8010,7 +8010,7 @@ it. On a rejection, the agent tells the model. For a direct operator op
 (#1503), the decide surface runs it inline with the stored params. See
 [agent-runtime.md § Awaiting-approval resume](agent-runtime.md#awaiting-approval-resume-t9-1117)
 for the agent-run side, including the wait timeout
-(`Settings.agent_approval_wait_timeout_seconds`, default 30 min). The wait
+(30 min, fixed in `agent/limits.py`). The wait
 reads the stored row every few seconds; it no longer listens to Broadcast
 (#3758).
 

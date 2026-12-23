@@ -28,8 +28,7 @@ tier's ``$10 / day`` row.
 After seeding, the runtime's
 :func:`meho_backplane.operations.budget_enforcement.evaluate_pre_run_budget`
 pre-execution gate reads these rows on every invocation. When
-``cost_consumed`` crosses ``AGENT_BUDGET_DEGRADE_THRESHOLD`` (default
-``0.8``) of ``cost_limit``, the gate downgrades the requested tier to
+``cost_consumed`` crosses 80% of ``cost_limit`` (fixed in MEHO), the gate downgrades the requested tier to
 ``fast`` (the cheap-tier remains ``fast`` so it is a no-op for the
 cheap tier; the deep tier degrades to fast, which preserves operability
 under cost pressure). When ``cost_consumed >= cost_limit`` the gate

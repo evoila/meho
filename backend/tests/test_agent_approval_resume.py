@@ -49,6 +49,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.approval_wait import (
     AWAITING_APPROVAL_TIMEOUT_ERROR_CODE,
     resume_or_surface_awaiting_approval,
@@ -95,7 +96,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("APPROVAL_HANDOFF_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
     # Short wait timeout so the timeout-path test doesn't slow the suite.
-    monkeypatch.setenv("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "0.5")
+    monkeypatch.setattr(limits, "APPROVAL_WAIT_TIMEOUT_SECONDS", 0.5)
     get_settings.cache_clear()
     reset_broadcast_client_for_testing()
     yield

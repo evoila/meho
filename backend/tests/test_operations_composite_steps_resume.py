@@ -40,6 +40,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.broadcast import reset_broadcast_client_for_testing
@@ -81,7 +82,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
-    monkeypatch.setenv("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "2.0")
+    monkeypatch.setattr(limits, "APPROVAL_WAIT_TIMEOUT_SECONDS", 2.0)
     get_settings.cache_clear()
     reset_broadcast_client_for_testing()
     yield

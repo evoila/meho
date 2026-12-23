@@ -357,6 +357,7 @@ __all__ = [
     "SelfApprovalForbiddenError",
     "UnauthorizedApprovalError",
     "WithdrawForbiddenError",
+    "approval_deadline_passed",
     "approval_expired_reason",
     "approval_relation",
     "approval_release_changed",
@@ -5425,6 +5426,20 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
+def _deadline_passed_values(
+    expires_at: datetime | None,
+    created_at: datetime,
+    cutoff: datetime,
+    default_ttl: timedelta | None,
+) -> bool:
+    cutoff = _as_utc(cutoff)
+    if expires_at is not None:
+        return _as_utc(expires_at) <= cutoff
+    if default_ttl is None:
+        return False
+    return _as_utc(created_at) <= cutoff - default_ttl
+
+
 def _deadline_has_passed(
     request: ApprovalRequest,
     cutoff: datetime,
@@ -5442,12 +5457,22 @@ def _deadline_has_passed(
     lock-step with :func:`_deadline_passed_clause` means an overdue request
     the approve path refuses is exactly one the sweep would expire.
     """
-    cutoff = _as_utc(cutoff)
-    if request.expires_at is not None:
-        return _as_utc(request.expires_at) <= cutoff
-    if default_ttl is None:
-        return False
-    return _as_utc(request.created_at) <= cutoff - default_ttl
+    return _deadline_passed_values(request.expires_at, request.created_at, cutoff, default_ttl)
+
+
+def approval_deadline_passed(
+    *,
+    expires_at: datetime | None,
+    created_at: datetime,
+    now: datetime | None = None,
+) -> bool:
+    """True when a pending request has passed its expiry deadline."""
+    return _deadline_passed_values(
+        expires_at,
+        created_at,
+        now if now is not None else _now(),
+        _resolve_default_ttl(),
+    )
 
 
 async def expire_stale_requests(
@@ -6645,7 +6670,10 @@ async def record_approval_step_event(
     It also starts the push messages to the browsers of the people who may
     approve the request (:func:`~meho_backplane.web_push.send.notify_approval_step`).
     Every caller runs this after its commit, so a message never goes out
-    for a request whose audit row did not commit.
+    for a request whose audit row did not commit. Next to it, and
+    independent of it, starts the notice to the tenant's chat channels for
+    a new request
+    (:func:`~meho_backplane.chatops_notify.dispatcher.notify_approval_waits`).
 
     An ``approved`` event also carries ``reviewed_by`` (who approved),
     ``self_approved`` and, when :func:`approve_request` set it,
@@ -6658,6 +6686,7 @@ async def record_approval_step_event(
     other pending requests also carries ``chain_step`` / ``chain_total``
     (#3596): "this is step k of N waiting under this change ticket".
     """
+    from meho_backplane.chatops_notify.dispatcher import notify_approval_waits
     from meho_backplane.operations.addon_step_events import AddonStepEventService
     from meho_backplane.web_push.send import notify_approval_step
 
@@ -6665,6 +6694,10 @@ async def record_approval_step_event(
     # only starts a background task, so it never slows the caller, and
     # never raises.
     notify_approval_step(tenant_id=tenant_id, request=request, decision=decision)
+    # The same for the chat channels (chatops_notify/dispatcher.py).
+    notify_approval_waits(
+        tenant_id=tenant_id, request=request, decision=decision, audit_id=audit_id
+    )
     payload: dict[str, object] = {
         "approval_request_id": str(request.id),
         "decision": decision,

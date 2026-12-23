@@ -405,6 +405,20 @@ def approval_step_counter(monkeypatch: pytest.MonkeyPatch) -> Any:
     return fake
 
 
+@pytest.fixture(autouse=True)
+def chat_notices_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No chat notice starts when a test makes an approval request.
+
+    The notice reads the database in a background task. A test that ends
+    first closes the event loop under that read, and a later test of the
+    same worker hangs on the dead SQLite connection.
+    ``test_chatops_notify.py`` has its own fixture with this name.
+    """
+    monkeypatch.setattr(
+        "meho_backplane.chatops_notify.dispatcher.notify_approval_waits", lambda **_: None
+    )
+
+
 @pytest.fixture
 def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace ``_start_background_tasks`` so lifespan starts no background loop."""

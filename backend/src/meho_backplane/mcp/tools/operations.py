@@ -135,6 +135,7 @@ from meho_backplane.operations.meta_tools import (
 from meho_backplane.operations.operation_run_service import MAX_RUN_WAIT_SECONDS
 from meho_backplane.operations.requester_run_text import RUN_APPROVED_REQUEST, with_mcp_step
 from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_TEXT
+from meho_backplane.operations.untrusted_fields import agent_answer
 from meho_backplane.recall import RECALL_KEY
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
@@ -247,7 +248,9 @@ async def _call_operation_handler(
     ``async``, ``run_id`` and ``wait_seconds`` are MCP controls, not
     dispatch arguments, so they are taken out before the call reaches
     :func:`call_operation`. Every answer carries ``data_notice``: the
-    result holds text a vendor system returned, and that text is data.
+    result holds text a vendor system returned, and that text is data. The
+    fields an operation declared as free text also come in their envelope
+    (:func:`~meho_backplane.operations.untrusted_fields.agent_answer`).
     With the ``TEAM_KNOWLEDGE_RECALL`` setting on (off by default), a call
     that names a target also carries ``team_knowledge``
     (:mod:`meho_backplane.mcp.tools._operation_recall`), also when it
@@ -288,7 +291,7 @@ async def _call_operation_handler(
                 "send either `async: true` (start a call) or `run_id` (check a call), not both",
                 data={"reason": "async_with_run_id"},
             )
-        return with_data_notice(
+        return agent_answer(
             with_mcp_step(
                 await poll_call(
                     operator, call_arguments, str(run_id), wait_seconds=wait_seconds or 0
@@ -313,7 +316,7 @@ async def _call_operation_handler(
             transport="mcp",
             run=lambda: call_operation(operator, call_arguments),
         )
-    answer = with_data_notice(with_mcp_step(result))
+    answer = agent_answer(with_mcp_step(result))
     return await with_recall(
         operator,
         call_arguments,
@@ -327,7 +330,11 @@ async def _preview_operation_handler(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Shim over :func:`preview_operation` (#1683), plus ``team_knowledge`` when it is on."""
-    return await with_recall(operator, arguments, await preview_operation(operator, arguments))
+    return await with_recall(
+        operator,
+        arguments,
+        await preview_operation(operator, arguments, restricted_preview=True),
+    )
 
 
 # ---------------------------------------------------------------------------

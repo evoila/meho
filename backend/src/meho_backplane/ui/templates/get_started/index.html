@@ -1,0 +1,163 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  "Get started" page (``GET /ui/get-started``): five steps from the install
+  checks to the first read. Each step shows its state and a button that opens
+  the page or form that does it. The page itself changes nothing.
+
+  Context (``ui/routes/get_started.py``):
+    * ``is_admin``   -- a person with the admin role: may add and test a target
+    * ``install``    -- step 1: ``state`` and ``lines``
+    * ``choices``    -- step 2: ``product``, ``summary``, ``command_line_only``
+    * ``picked``     -- the choice picked in step 2, or None
+    * ``target``, ``target_page`` -- the target of steps 3 to 5, or None
+    * ``credential`` -- step 4: ``state`` and ``lines``, or None without a target
+    * ``tested``     -- step 5: an operation on the target worked
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Get started &middot; MEHO Operator Console{% endblock %}
+
+{% macro step(number, key, title, state) %}
+<li id="step-{{ number }}" class="card bg-base-100 border-base-300 border shadow-sm" data-step="{{ key }}" data-state="{{ state }}">
+  <div class="card-body space-y-2 p-4">
+    <h2 class="flex flex-wrap items-center gap-2 text-base font-medium">
+      <span>{{ number }}. {{ title }}</span>
+      <span class="badge badge-sm {% if state == 'done' %}badge-success{% elif state == 'unknown' %}badge-warning{% else %}badge-ghost{% endif %}">
+        {% if state == 'done' %}done{% elif state == 'unknown' %}not known{% else %}not done{% endif %}
+      </span>
+    </h2>
+    {{ caller() }}
+  </div>
+</li>
+{% endmacro %}
+
+{% macro add_target_button(label, product="") %}
+<button
+  type="button"
+  class="btn btn-primary btn-sm"
+  hx-get="/ui/connectors/create{% if product %}?product={{ product | urlencode }}{% endif %}"
+  hx-target="#connectors-modal-container"
+  hx-swap="innerHTML"
+  data-action="add-target"
+>
+  {{ label }}
+</button>
+{% endmacro %}
+
+{% block content %}
+<section class="mx-auto max-w-3xl space-y-6" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <header class="space-y-1">
+    <h1 class="text-xl font-semibold">Get started</h1>
+    <p class="text-sm text-muted">
+      Five steps lead you to the first read of a system. This page only shows where you are;
+      each button opens the page that does the step.
+    </p>
+  </header>
+
+  {# The target form opens here, as on the Targets page. #}
+  <div id="connectors-modal-container"></div>
+
+  <ol class="space-y-3">
+    {% call step(1, "install", "Check the install", install.state) %}
+      {% for line in install.lines %}<p class="text-sm">{{ line }}</p>{% endfor %}
+      {% if is_admin %}
+        <div><a href="/ui/first-start" class="btn btn-outline btn-sm">Open the first-start checks</a></div>
+      {% endif %}
+    {% endcall %}
+
+    {% call step(2, "product", "Pick a product", "done" if picked or target else "not_done") %}
+      {% if picked %}
+        <p class="text-sm">You picked <span class="font-medium">{{ picked.product }}</span>.</p>
+      {% endif %}
+      {% if choices %}
+        <details{% if not picked and not target %} open{% endif %}>
+          <summary class="cursor-pointer text-sm">Products this MEHO can connect to ({{ choices | length }})</summary>
+          <ul class="mt-2 max-h-72 space-y-2 overflow-y-auto">
+            {% for choice in choices %}
+              <li class="flex items-start justify-between gap-4 text-sm" data-product="{{ choice.product }}">
+                <div>
+                  <span class="font-medium">{{ choice.product }}</span>
+                  {% if choice.summary %}<p class="text-xs text-muted">{{ choice.summary }}</p>{% endif %}
+                  {% if choice.command_line_only %}
+                    <p class="text-xs text-subtle">Its credential is set up with the command line for now.</p>
+                  {% endif %}
+                </div>
+                {% if is_admin %}
+                  <a
+                    href="/ui/get-started?product={{ choice.product | urlencode }}#step-3"
+                    class="btn btn-outline btn-xs"
+                    aria-label="Pick {{ choice.product }}"
+                  >Pick</a>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </details>
+      {% else %}
+        <p class="text-sm">No connector is installed.</p>
+      {% endif %}
+    {% endcall %}
+
+    {% call step(3, "target", "Add a target", "done" if target else "not_done") %}
+      {% if target %}
+        <p class="text-sm">
+          This guide follows the target
+          <a class="link font-medium" href="{{ target_page }}">{{ target.name }}</a>.
+        </p>
+      {% else %}
+        <p class="text-sm">A target is one system: its product, its address and where its credential is.</p>
+      {% endif %}
+      {% if not is_admin %}
+        <p class="text-sm">An Admin of this tenant adds targets.</p>
+      {% elif picked %}
+        <div>{{ add_target_button("Add a " ~ picked.product ~ " target", picked.product) }}</div>
+      {% elif not target %}
+        <div>{{ add_target_button("Add a target") }}</div>
+      {% endif %}
+    {% endcall %}
+
+    {% call step(4, "credential", "Store its credential", credential.state if credential else "not_done") %}
+      {% if credential %}
+        {% for line in credential.lines %}<p class="text-sm">{{ line }}</p>{% endfor %}
+        <div>
+          <a href="{{ target_page }}#credential-card-slot" class="btn btn-outline btn-sm">Open the credential card</a>
+        </div>
+      {% else %}
+        <p class="text-sm">Add a target first.</p>
+      {% endif %}
+    {% endcall %}
+
+    {% call step(5, "test", "Test the connection", "done" if tested else "not_done") %}
+      {% if tested %}
+        <p class="text-sm">MEHO knows the product and version of this target, and an operation on it worked.</p>
+      {% elif target %}
+        <p class="text-sm">MEHO signs in, detects the product and version, and runs one read.</p>
+      {% else %}
+        <p class="text-sm">Add a target first.</p>
+      {% endif %}
+      {% if target and is_admin %}
+        <div>
+          <a href="{{ target_page }}#test-connection-card" class="btn btn-outline btn-sm">Test the connection</a>
+        </div>
+      {% elif target and not tested %}
+        <p class="text-sm">An Admin of this tenant tests the connection.</p>
+      {% endif %}
+    {% endcall %}
+  </ol>
+
+  {% if tested %}
+    <section class="meho-card space-y-2 p-4" data-field="next">
+      <h2 class="text-base font-semibold">What is next</h2>
+      <ul class="space-y-2 text-sm">
+        <li><a class="link" href="/ui/operations">Run an operation on the Operations page</a></li>
+        <li>
+          <a class="link" href="{{ agent_docs_url }}" target="_blank" rel="noopener noreferrer">Connect your AI agent to MEHO</a>
+        </li>
+        {% if is_admin %}<li>{{ add_target_button("Add the next target") }}</li>{% endif %}
+      </ul>
+    </section>
+  {% endif %}
+</section>
+{% endblock %}

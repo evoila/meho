@@ -64,11 +64,7 @@ from sqlalchemy.orm import aliased, defer
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import AuditLog, GraphEdge, GraphNode, GraphNodeIdentity
-from meho_backplane.topology.health import (
-    NodeHealth,
-    compute_propagated_health,
-    load_tenant_node_health,
-)
+from meho_backplane.topology.health import NodeHealth, load_estate_health
 from meho_backplane.topology.identity_mode import not_legacy_scope
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
@@ -360,38 +356,6 @@ async def _fetch_identities(
     return [(r.key_type, r.key_value) for r in rows]
 
 
-async def _fetch_node_health(
-    db_session: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    node: GraphNode,
-) -> NodeHealth:
-    name_rows = (
-        await db_session.execute(
-            select(GraphNode.id, GraphNode.name).where(
-                GraphNode.tenant_id == tenant_id,
-                GraphNode.last_seen.is_not(None),
-                not_legacy_scope(GraphNode.source_scope),
-            )
-        )
-    ).all()
-    all_edges = list(
-        (
-            await db_session.execute(
-                select(GraphEdge).where(
-                    GraphEdge.tenant_id == tenant_id,
-                    GraphEdge.last_seen.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    hmap = await load_tenant_node_health(db_session, tenant_id)
-    compute_propagated_health(hmap, all_edges, {row.id: row.name for row in name_rows})
-    return hmap.get(node.id) or NodeHealth(node.id)
-
-
 async def _render_node_detail(
     request: Request,
     node_id: uuid.UUID,
@@ -453,11 +417,8 @@ async def _render_node_detail(
         tenant_id=session_ctx.tenant_id,
         node_id=node.id,
     )
-    node_health = await _fetch_node_health(
-        db_session,
-        tenant_id=session_ctx.tenant_id,
-        node=node,
-    )
+    estate_health = await load_estate_health(db_session, session_ctx.tenant_id)
+    node_health = estate_health.by_node.get(node.id)
 
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = _build_drawer_context(

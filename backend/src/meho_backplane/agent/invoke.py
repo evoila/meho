@@ -25,7 +25,7 @@ hits first:
 * **Depth** -- the *height* of the invocation tree. A per-task contextvar
   (:data:`agent_invoke_depth_var`) tracks how many ``invoke_agent`` frames the
   current :mod:`asyncio` task is nested inside. :func:`make_invoke_agent_tool`'s
-  tool pre-increments + checks it against :attr:`Settings.agent_invoke_max_depth`
+  tool pre-increments + checks it against :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`
   *before* the child run starts, so an over-depth invocation never spends. This
   mirrors the composite-recursion cap exactly
   (:data:`~meho_backplane.operations.composite.composite_depth_var` +
@@ -100,11 +100,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 import structlog
 from pydantic_ai import ModelRetry, RunContext, Tool
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.principal_block_gate import PrincipalBlockedRunError
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations._audit import agent_session_id_var
 from meho_backplane.operations.identity_budget import TokenUsage
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:  # pragma: no cover - typing-only imports
     from pydantic_ai.usage import RunUsage
@@ -134,14 +134,14 @@ _log = structlog.get_logger(__name__)
 #: Sentinel depth for a top-level run -- nothing has entered an
 #: ``invoke_agent`` frame yet. The first ``invoke_agent`` call advances
 #: depth to ``1``; an agent invoked *by* that child (invoke-inside-invoke)
-#: advances to ``2``; and so on, until :attr:`Settings.agent_invoke_max_depth`.
+#: advances to ``2``; and so on, until :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`.
 AGENT_INVOKE_DEPTH_TOP_LEVEL: int = 0
 
 
 #: ContextVar tracking how deep the current :mod:`asyncio` task is into an
 #: agent-invokes-agent cascade. Top-level runs see the default (``0``). The
 #: ``invoke_agent`` tool pre-increments this before each child run and compares
-#: the result against :attr:`Settings.agent_invoke_max_depth`, raising
+#: the result against :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`, raising
 #: :class:`AgentInvocationDepthExceeded` *before* the child loop starts when the
 #: next level would breach the cap. Per the asyncio contextvar contract the
 #: value is per-task, not per-process -- two concurrent cascades see independent
@@ -340,14 +340,14 @@ def _check_invoke_depth(child_agent_name: str) -> int:
     """Read + check the per-task invocation depth; return the next depth.
 
     Pre-increments the would-be depth from :data:`agent_invoke_depth_var` and
-    compares against :attr:`Settings.agent_invoke_max_depth`. Raises
+    compares against :data:`~meho_backplane.agent.limits.INVOKE_MAX_DEPTH`. Raises
     :class:`AgentInvocationDepthExceeded` when the next call would breach the
     cap, with the agent-name chain that led there. Returns the validated next
     depth so the caller can pass it to :func:`agent_invoke_depth_var.set`.
     """
     current_depth = agent_invoke_depth_var.get()
     attempted_depth = current_depth + 1
-    max_depth = get_settings().agent_invoke_max_depth
+    max_depth = limits.INVOKE_MAX_DEPTH
     if attempted_depth > max_depth:
         current_chain = _agent_name_chain_var.get()
         raise AgentInvocationDepthExceeded(

@@ -77,14 +77,14 @@ inviting the browser to repeat the original request.
 
 The target is percent-encoded on its way into ``Location``. ASGI hands
 this middleware ``scope["path"]`` already **decoded**, and a target name
-is a path segment, so ``/ui/connectors/caf%C3%A9/edit`` arrives carrying
+is a path segment, so ``/ui/connectors/target/caf%C3%A9/edit`` arrives carrying
 a literal ``é`` and ``…/na%23me/edit`` a literal ``#``. Writing either
 straight out is wrong in two different ways: a non-ASCII byte cannot be
 encoded into a header at all (``UnicodeEncodeError``, a 500 raised after
 the inner app already answered), and a reserved character silently
 *changes where the browser goes* -- ``#`` starts a fragment identifier,
-``?`` a query string, so ``/ui/connectors/na#me`` navigates to
-``/ui/connectors/na``. The second is the worse failure: no error, just
+``?`` a query string, so ``/ui/connectors/target/na#me`` navigates to
+``/ui/connectors/target/na``. The second is the worse failure: no error, just
 the wrong page.
 """
 

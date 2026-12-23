@@ -1199,6 +1199,7 @@ async def preview_dispatch(
     target: Any,
     params: dict[str, Any],
     console_value_page: bool = False,
+    restricted_preview: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the would-be request (or a synthetic preview), redacted.
 
@@ -1304,6 +1305,7 @@ async def preview_dispatch(
         descriptor=descriptor,
         target=target,
         params=params,
+        restricted_preview=restricted_preview,
     )
 
 
@@ -1315,6 +1317,7 @@ async def _preview_with_governance(
     descriptor: EndpointDescriptor,
     target: Any,
     params: dict[str, Any],
+    restricted_preview: bool = False,
 ) -> dict[str, Any]:
     """The preview of a resolved op, with the governance fields."""
     # A param that makes the call wait does not open the preview: whether
@@ -1336,6 +1339,7 @@ async def _preview_with_governance(
         target=target,
         params=params,
         previewable=previewable,
+        restricted_preview=restricted_preview,
     )
     governance = await _governance_fields(
         operator=operator,
@@ -1375,6 +1379,7 @@ async def _preview_resolved_op(
     target: Any,
     params: dict[str, Any],
     previewable: bool,
+    restricted_preview: bool = False,
 ) -> dict[str, Any]:
     """The preview envelope for a resolved descriptor, before the governance fields."""
     fault = _gate_and_validate(
@@ -1419,6 +1424,7 @@ async def _preview_resolved_op(
             descriptor=descriptor,
             target=target,
             params=params,
+            restricted_preview=restricted_preview,
         )
     return await _build_ingested_preview(
         operator=operator,

@@ -745,7 +745,8 @@ implementations. `NewTokenStore` picks the backend at runtime:
 Every file the CLI writes for one person only goes through
 `internal/privatefile`: the token file, the config file, the
 migration marker, `settings export --out`, `targets export --out`,
-`dashboard export`, `policy export`, `sessions get`, the receipt of
+`dashboard export`, `policy export`, `sessions get`, the text that
+`conventions edit` opens in the editor, the receipt of
 `sessions push` (`meho-receipt.json`) and
 `connector ingest --save-converted`.
 
@@ -766,6 +767,9 @@ migration marker, `settings export --out`, `targets export --out`,
   kind of file (a named pipe, or a device such as `/dev/stdout`) gives
   an error and nothing is changed. The export commands then say that
   leaving out `--out` (or `--output`) prints the file to standard output.
+- An export command refuses `--out ""` (or `--output ""`) before it calls
+  MEHO (`privatefile.CheckOutFlag`), so a script with an unset variable
+  does not print the file into a log.
 - A link at `path` is checked through to its target. The write goes on
   when the target does not exist. Any other failure of that check (for
   example a target in a folder the person may not search) gives an
@@ -1267,7 +1271,8 @@ versions:
   The CLI and the backplane share release tags, so the backplane's
   version names the CLI release to install.
 - No warning when the comparison makes no sense: a `dev` CLI build, a
-  backplane without `chart_version`, or any version that is not a plain
+  backplane without `chart_version`, an unstamped source chart
+  placeholder (`0.1.0` or `0.2.0`), or any version that is not a plain
   `X.Y.Z` release (a release candidate, a main-branch build such as
   `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`, or a number too large
   to read).
@@ -1831,6 +1836,15 @@ own structured code:
 - **400** → `unexpected_response` (exit 4) with the body's detail
   string. The only realistic 400 today is an invalid SSE cursor
   the operator hand-edited in a wrapper script.
+
+A `403` can carry a plain sentence next to its code, for example for a
+Reader who asks for a change: `{"detail": "insufficient_role", "message":
+"You have the Reader role. ..."}`. Every command prints that sentence
+after the code, and with `--json` the error object has it as `message`.
+The error codes and the exit codes stay. One helper does it for all
+commands: `StructuredError.WithRefusal` (`internal/output/format.go`). A
+new command that prints a server refusal must call it;
+`internal/cmd/refusal_message_test.go` checks the source.
 
 ### Output discipline
 
@@ -3412,7 +3426,7 @@ boundary:
   `meho-backplane` is the confidential resource-server client and is
   out of scope.
 - `--mcp-resource-uri` with a trailing slash → refuses, because the
-  backplane normalises `MCP_RESOURCE_URI` server-side and the
+  backplane expects `BACKPLANE_URL` + `/mcp`, and the
   audience claim in the token must match the no-slash form.
 - `--skip-user-provisioning` omitted but `--admin-user-username` /
   password unset → refuses with the specific missing-flag name.

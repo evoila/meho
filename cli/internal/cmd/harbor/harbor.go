@@ -15,7 +15,7 @@
 //   - `meho harbor repository info <project> <repo> [--target T]` — harbor.repository.info
 //   - `meho harbor artifact list <project> <repo> [--target T]`   — harbor.artifact.list
 //   - `meho harbor artifact info <project> <repo> <ref> [--target T]` — harbor.artifact.info
-//   - `meho harbor robot list [--target T]`                    — harbor.robot.list
+//   - `meho harbor robot list [--project <p>] [--target T]`    — harbor.robot.list
 //   - `meho harbor robot create --name <n> --project <p> --duration <d> --vault-target <t>` — harbor.robot.create
 //   - `meho harbor robot delete --project <p> --id <id>`       — harbor.robot.delete
 //   - `meho harbor operation search "<query>"`                  — search pre-scoped
@@ -99,7 +99,7 @@ func renderRequestError(
 	if errors.As(err, &apiErr) {
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected(fmt.Sprintf("call %s: HTTP %d: %s",
-				backplaneURL, apiErr.StatusCode, apiErr.Body)),
+				backplaneURL, apiErr.StatusCode, apiErr.Body)).WithRefusal(apiErr.StatusCode, apiErr.Body),
 			jsonOut,
 		)
 	}

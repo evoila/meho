@@ -932,6 +932,15 @@ without its body. A per-call `follow_redirects=False` on that client runs
 the same block; a per-call `True` stays ignored. A read that uses a query to
 keep secret fields out of the answer must use it.
 
+From kit 1.23 the kit has the check for a value in a vendor URL path
+(`connectors/_shared/url_safety.py`). `vendor_path("api", "vms", vm_id)`
+builds the path and refuses a part with `/`, `%`, `?`, `#`, a space or a
+control character, and a part that is `..`, `.` or empty. `vendor_segment`
+checks one part. Both raise `UnsafePathSegmentError`, whose text never holds
+the value. The Semgrep rule `meho-url-path-from-params`
+(`.semgrep/rules/meho-url-path.yaml`) flags an input that goes into a URL
+path without a check.
+
 From kit 1.22 the kit has the two readers for input from a caller or a
 vendor. `safe_yaml_load` (`connectors/_shared/yaml_text.py`) reads one YAML
 document like `yaml.safe_load`, through `load_yaml_text`: it refuses text
@@ -949,6 +958,16 @@ from 64 KiB up), then checks the stated size and checksum. Every error is a
 `meho-connector-unbounded-parse` (`.semgrep/rules/meho-connector-parse.yaml`)
 flags a direct YAML load, a YAML loader built in place, `zipfile.ZipFile`,
 `zipfile.Path` and `shutil.unpack_archive` under `connectors/`.
+
+From kit 1.23 the kit has `register_untrusted_text_fields`
+(`operations/untrusted_fields.py`). A package names the answer fields of an
+operation that hold free text somebody else wrote. An agent then gets those
+values in an envelope; the stored result and the REST answer stay plain.
+Declare the text that people or outside systems write: the notes of a virtual
+machine, the message of a firewall log, the description and the command line
+of an alert. Do not declare its id, name or time. See
+[untrusted-text-envelope.md](untrusted-text-envelope.md), "Declared free-text
+fields".
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,

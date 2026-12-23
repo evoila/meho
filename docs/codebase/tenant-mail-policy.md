@@ -26,7 +26,10 @@ flight-recorder policy, [`flight-recorder-policy.md`](flight-recorder-policy.md)
   `mail_recipient_allowlist` field. **Tenant-scoped to the caller's own tenant**
   (`operator.tenant_id` from the JWT); it accepts no tenant id in the path or
   body, so a cross-tenant write is not expressible.
-  `require_role(TenantRole.TENANT_ADMIN)` (`operator` / `read_only` → 403).
+  `require_human_admin`: a person with `tenant_admin`. A machine login gets
+  403 `human_principal_required`, a person with a lower role 403
+  `insufficient_role`
+  ([`admin-routes-human-only.md`](admin-routes-human-only.md)).
   Body `TenantMailRecipientPolicyUpdate` (optional-partial, `extra='forbid'`);
   returns the resolved `TenantMailRecipientPolicy`.
 

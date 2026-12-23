@@ -484,6 +484,11 @@ class Target(Base):
         nullable=True,
         default=None,
     )
+    # Path of a second, read-only login that only the hourly topology refresh
+    # uses (#7447, :mod:`meho_backplane.targets.background_login`). A path,
+    # never a value. ``NULL`` means no background login. Added by migration
+    # ``0218``; nullable, so no backfill.
+    background_secret_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     extras: Mapped[dict[str, object]] = mapped_column(
         _PORTABLE_JSON,
         nullable=False,

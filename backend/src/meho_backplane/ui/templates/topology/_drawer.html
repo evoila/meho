@@ -166,7 +166,7 @@
     {% if _nh and (_nh.sensor_count > 0 or _nh.propagated_state != "none") %}
       <section
         aria-label="Live sensor health"
-        class="rounded-box border p-3 text-xs space-y-2 {% if _nh.effective_state == 'critical' %}border-error/40 bg-error/5{% elif _nh.effective_state == 'warning' %}border-warning/40 bg-warning/5{% else %}border-success/30 bg-success/5{% endif %}"
+        class="rounded-box border p-3 text-xs space-y-2 {% if _nh.effective_state == 'critical' %}border-error/40 bg-error/5{% elif _nh.effective_state == 'warning' %}border-warning/40 bg-warning/5{% elif _nh.effective_state == 'ok' %}border-success/30 bg-success/5{% else %}border-base-300{% endif %}"
       >
         <div class="flex items-center justify-between gap-2">
           <span class="font-semibold uppercase tracking-wide text-subtle">Live health</span>

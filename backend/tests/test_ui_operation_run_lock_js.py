@@ -59,7 +59,14 @@ const listeners = {};
 const timers = [];
 const body = { addEventListener: (name, fn) => { listeners[name] = fn; } };
 const window = { setTimeout: (fn) => { timers.push(fn); } };
-vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { document: { body }, window });
+// Only ``textContent`` can be set, so the text of an answer cannot become HTML.
+const createElement = (tag) => {
+  const attributes = {};
+  return { tag, attributes, className: "", textContent: "",
+    setAttribute: (name, value) => { attributes[name] = value; } };
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"),
+  { document: { body, createElement }, window });
 
 function node(name, parent) {
   const el = { name, parent };
@@ -77,6 +84,9 @@ const button = node("button", form);
 button.disabled = false;
 const region = node("#operations-run-result-region", dialog);
 region.html = "";
+region.id = "operations-run-result-region";
+region.shown = [];
+region.replaceChildren = (...children) => { region.shown = children; region.html = ""; };
 region.querySelector = (selector) =>
   selector === "[data-run-lock]" && region.html.includes("data-run-lock") ? {} : null;
 dialog.querySelector = (selector) =>
@@ -90,14 +100,15 @@ function request(elt, target) {
   return stopped;
 }
 
-function xhr(status, contentType) {
-  return { status, getResponseHeader: (name) =>
+function xhr(status, contentType, responseText) {
+  return { status, responseText, getResponseHeader: (name) =>
     name.toLowerCase() === "content-type" ? contentType : null };
 }
 
 // One answer from the server, swapped the way htmx would.
 function answer(target, status, text, contentType) {
-  const detail = { elt: target, target, xhr: xhr(status, contentType || "text/html; charset=utf-8"),
+  const type = contentType || "text/html; charset=utf-8";
+  const detail = { elt: target, target, xhr: xhr(status, type, text),
     shouldSwap: status < 400, isError: status >= 400 };
   listeners["htmx:beforeSwap"]({ detail });
   if (detail.shouldSwap) {
@@ -124,6 +135,14 @@ function ask(status, text, contentType) {
 }
 
 const steps = {};
+// A Run answered with 403: what the region shows, and what htmx still does.
+steps.refusals = (html.refusals || []).map((text) => {
+  region.shown = [];
+  button.disabled = true;
+  const after = answer(region, 403, text, "application/json");
+  button.disabled = false;  // hx-disabled-elt ends
+  return { isError: after.isError, swapped: after.swapped, shown: region.shown };
+});
 steps.firstClick = clickRun(200, html.running);
 steps.secondClickOnDisabled = clickRun(200, html.running);
 button.disabled = false;  // even when the button is enabled by hand
@@ -175,7 +194,7 @@ def _real_views(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     return {"running": running.text, "formError": poll.text, "finished": finished.text}
 
 
-def _drive(views: dict[str, str]) -> dict[str, Any]:
+def _drive(views: dict[str, Any]) -> dict[str, Any]:
     node_bin = shutil.which("node")
     assert node_bin is not None
     done = subprocess.run(
@@ -233,3 +252,4 @@ def test_script_source_contract() -> None:
         assert f'document.body.addEventListener("{event}"' in source
     assert "detail.xhr.status !== 400" in source
     assert "eval(" not in source
+    assert "innerHTML" not in source

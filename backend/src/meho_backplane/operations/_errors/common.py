@@ -18,6 +18,7 @@ from meho_backplane.auth.store_errors import (
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
+from meho_backplane.redaction.target_secrets import scrub_login_secrets
 
 #: Cap on the exception-message length recorded in the ``connector_error``
 #: extras payload. A misbehaving connector could embed a credential into
@@ -86,6 +87,8 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     *cap* defaults to :data:`_EXC_MESSAGE_CAP`; upstream body text passes
     the larger :data:`_UPSTREAM_MESSAGE_CAP` (#3567).
 
+    The login secrets of the call go first
+    (:func:`~meho_backplane.redaction.target_secrets.scrub_login_secrets`).
     The configured secret store address (full address and host) is replaced
     with a fixed mark, so no text of a store error shows where the store is.
 
@@ -96,7 +99,8 @@ def _sanitize_free_text(text: str, *, cap: int = _EXC_MESSAGE_CAP) -> str:
     """
     try:
         redacted = redact(
-            hide_store_address(scrub_secret_fields_in_text(text)), get_default_policy()
+            hide_store_address(scrub_secret_fields_in_text(scrub_login_secrets(text))),
+            get_default_policy(),
         ).redacted
     except Exception:  # fail-closed: never leak, never raise on the error path
         return _TEXT_WITHHELD

@@ -45,6 +45,11 @@ from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
 )
 from meho_backplane.connectors._shared.token_cache import BaseTokenCache as _BaseTokenCache
+from meho_backplane.connectors._shared.url_safety import (
+    UnsafePathSegmentError,
+    vendor_path,
+    vendor_segment,
+)
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
@@ -104,6 +109,7 @@ from meho_backplane.operations.typed_register import (
 from meho_backplane.operations.typed_register import (
     register_typed_operation as _register_typed_operation,
 )
+from meho_backplane.operations.untrusted_fields import register_untrusted_text_fields
 from meho_backplane.retrieval.embedding import EmbeddingService
 
 
@@ -364,6 +370,7 @@ __all__ = [
     "RetiredOp",
     "Target",
     "TargetField",
+    "UnsafePathSegmentError",
     "VaultClientError",
     "VaultCredentialsReadError",
     "YamlTextError",
@@ -391,12 +398,15 @@ __all__ = [
     "register_retired_operations",
     "register_typed_op_registrar",
     "register_typed_operation",
+    "register_untrusted_text_fields",
     "require_authenticated_tls",
     "safe_yaml_load",
     "send_login_request",
     "strip_credential_value",
     "synthesise_system_operator",
     "target_cache_key",
+    "vendor_path",
+    "vendor_segment",
 ]
 
 #: The parts of a class that the kit promises. For any other class in

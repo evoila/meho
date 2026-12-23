@@ -19,6 +19,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    LargeBinary,
     Text,
     Uuid,
 )
@@ -30,6 +31,9 @@ from meho_backplane.db.models._base import _PORTABLE_JSON, Base, _ck_in
 __all__ = [
     "APPROVAL_PRESENCE_CHANNELS",
     "APPROVAL_PRESENCE_NOT_STARTED_REASONS",
+    "CHATOPS_MIN_RISK_LEVELS",
+    "CHATOPS_PROVIDERS",
+    "ApprovalChatopsChannel",
     "ApprovalPresenceChallenge",
     "ApprovalPresenceFailedStart",
     "ApprovalRequest",
@@ -893,5 +897,56 @@ class ApprovalPresenceFailedStart(Base):
         sa.CheckConstraint(
             _ck_in("reason", APPROVAL_PRESENCE_NOT_STARTED_REASONS),
             name="ck_approval_presence_failed_start_reason",
+        ),
+    )
+
+
+#: The chat products of ``approval_chatops_channel.provider``.
+CHATOPS_PROVIDERS: tuple[str, ...] = ("slack", "teams_workflows", "mattermost")
+#: The values of ``approval_chatops_channel.min_risk_level``.
+CHATOPS_MIN_RISK_LEVELS: tuple[str, ...] = ("safe", "caution", "dangerous", "destructive")
+
+
+class ApprovalChatopsChannel(Base):
+    """A shared chat channel of one tenant for "An approval waits" notices.
+
+    Columns
+    -------
+
+    * ``label`` -- the name people see, unique in the tenant.
+    * ``provider`` -- one of :data:`CHATOPS_PROVIDERS`.
+    * ``webhook_ciphertext`` -- the webhook address, encrypted. The
+      plaintext also names the tenant, the channel and the provider, so a
+      value copied to another row does not open
+      (:mod:`meho_backplane.chatops.channels`). No answer shows it.
+    * ``enabled`` -- whether the channel gets notices.
+    * ``min_risk_level`` -- the lowest risk level that causes a notice.
+      NULL means every level.
+
+    A delete removes the row, so the encrypted address goes too. Added by
+    migration ``0216``.
+    """
+
+    __tablename__ = "approval_chatops_channel"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey("tenant.id"), nullable=False)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    webhook_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False)
+    min_risk_level: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_sub: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        sa.UniqueConstraint("tenant_id", "label", name="approval_chatops_channel_label_key"),
+        sa.CheckConstraint(
+            _ck_in("provider", CHATOPS_PROVIDERS), name="ck_approval_chatops_channel_provider"
+        ),
+        sa.CheckConstraint(
+            _ck_in("min_risk_level", CHATOPS_MIN_RISK_LEVELS),
+            name="ck_approval_chatops_channel_min_risk_level",
         ),
     )

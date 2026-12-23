@@ -60,7 +60,7 @@ const approveSignInHelp = "An approval is a person's decision, so it needs a " +
 const noRequestRead = "MEHO did not answer with the request, so it was not shown and nothing was approved."
 
 // severalIDsHelp explains `meho approvals approve <id> <id> ...`.
-const severalIDsHelp = "With several ids, approve shows each request (what it " +
+const severalIDsHelp = "With several ids, approve shows each request (the server, what it " +
 	"does, the operation, the connector and its version, the target, the " +
 	"risk level and the parameters) and asks you about each one on its " +
 	"own. Type yes to approve that request; anything else skips it. Each " +
@@ -88,7 +88,7 @@ const scriptStepHelp = "A request that runs a script (its operation is " +
 	"a file), several ids stop there, the same as --in-order: approve " +
 	"prints every result so far and sends no decision for that request " +
 	"or the ones after it. " +
-	"With one id, approve shows the script's size and SHA-256 and where " +
+	"With one id, approve shows the server, the script's size and SHA-256 and where " +
 	"to read the whole script (`meho approvals show <id>` and the " +
 	"approvals page of the console). Then it asks: Type yes, or the " +
 	"script's SHA-256, to approve. Anything else stops, and nothing is " +
@@ -344,7 +344,7 @@ func beforeApprove(
 	}
 	// A request that runs a script is shown, and the person is asked,
 	// before the decision goes out.
-	if why := confirmScript(cmd, idArg, before); why != "" {
+	if why := confirmScript(cmd, backplaneURL, idArg, before); why != "" {
 		return nil, true, output.RenderError(cmd.ErrOrStderr(), output.Usage(why), jsonOut)
 	}
 	// A passkey touch is made in the web console; the approval

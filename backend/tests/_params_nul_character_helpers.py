@@ -36,7 +36,7 @@ TOOL_ROW_PATH = "/mcp/tools/call/call_operation"
 #: The params each handler run got, oldest first.
 ran: list[dict[str, Any]] = []
 
-_SCHEMA: dict[str, Any] = {
+PARAMS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "name": {"type": "string"},
@@ -86,7 +86,7 @@ async def register_stand_in_ops() -> None:
             handler=_handler,
             summary="A stand-in operation.",
             description="Used by the NUL character tests.",
-            parameter_schema=_SCHEMA,
+            parameter_schema=PARAMS_SCHEMA,
             when_to_use=None,
             safety_level=level,
             requires_approval=waits,

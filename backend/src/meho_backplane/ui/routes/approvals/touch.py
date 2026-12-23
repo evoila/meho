@@ -45,8 +45,9 @@ The steps:
   decision, for the console session that started the touch
   (:mod:`.touch_return` has both steps and says why there are two).
 
-A person with a MEHO passkey (added on ``/ui/account``) gets the touch
-right on the card instead, with no trip to Keycloak
+A person with a MEHO passkey (added on ``/ui/account``) takes none of
+these steps: **Approve** in the approval window asks the browser for the
+passkey at once, and so does the card of a command-line link
 (:mod:`.passkey_touch`).
 
 With ``APPROVAL_PRESENCE_TOUCH=required`` (#6216) the touch decides: the
@@ -82,6 +83,10 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.webauthn_service import PasskeyError, list_passkeys
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalPresenceChallenge, ApprovalRequest
+from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
+    ReviewerContext,
+)
 from meho_backplane.operations.approval_presence import open_touch, start_touch, touch_applies
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
@@ -92,6 +97,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.approved_reveal import runs_when_called_again, waits_for_requester
+from meho_backplane.operations.op_policy import SAFETY_RANK
 from meho_backplane.settings import get_settings
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.flow import OAuthFlowConfigurationError, prepare_authorization_request
@@ -109,6 +115,7 @@ from meho_backplane.ui.routes.approvals.step_limit import (
     mark_refused,
     refuse_touch_start,
     refused_step_page,
+    refused_step_window,
 )
 from meho_backplane.ui.routes.approvals.touch_attempts import (
     NOT_STARTED_NOT_CONFIGURED,
@@ -184,6 +191,47 @@ async def _make_challenge(
         return challenge
 
 
+async def may_start_touch(operator: Operator, approval: ApprovalRequest) -> bool:
+    """Whether *operator* can approve *approval* with a passkey touch now."""
+    if not touch_applies(approval):
+        return False
+    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
+    needs_sign_in, _sign_in_url = approve_sign_in_state(operator, approval, _routes._APPROVALS_PATH)
+    return right.may_approve and not needs_sign_in
+
+
+async def touch_from_window(session: UISessionContext) -> bool:
+    """Whether Approve in the approval window asks for the passkey at once.
+
+    True when the person has a MEHO passkey in this tenant. When MEHO
+    cannot tell, the window offers the touch card, which looks again and
+    fails closed.
+    """
+    if not passkeys_ready():
+        return False
+    try:
+        return await _has_passkey(session)
+    except PasskeyError:
+        return False
+
+
+def _composite_risk_unavailable(
+    request: Request,
+    exc: CompositeRiskLookupError,
+    *,
+    reason: str = "",
+    as_page: bool = False,
+) -> HTMLResponse:
+    """Fail closed with 503 and no approval button when composite risk lookup fails."""
+    refusal = StepRefusal(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        text=str(exc),
+    )
+    if as_page or not _routes._is_htmx(request):
+        return refused_step_page(request, refusal, reason=reason)
+    return refused_step_window(request, refusal, reason=reason)
+
+
 async def _render_card(
     request: Request,
     session: UISessionContext,
@@ -201,18 +249,17 @@ async def _render_card(
     is too old.
     """
     operator = await ui_roles.lift_ui_operator(session)
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
-    if not touch_applies(approval):
-        return await _routes._render_detail_modal(request, session, request_id)
-    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
-    needs_sign_in, _sign_in_url = approve_sign_in_state(operator, approval, _routes._APPROVALS_PATH)
-    if not right.may_approve or needs_sign_in:
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, reason=reason)
+    if not await may_start_touch(operator, approval):
         return await _routes._render_detail_modal(request, session, request_id)
     challenge = await _make_challenge(operator, request_id)
     if challenge is None:
@@ -222,8 +269,7 @@ async def _render_card(
         session,
         approval,
         challenge,
-        target_name=reviewer_context.target_name,
-        part_of=reviewer_context.parent_composite_op_id,
+        reviewer_context,
         reason=reason,
         notice=notice,
     )
@@ -254,13 +300,16 @@ async def _link_card(
         )
     if challenge is None:
         return None
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, as_page=True)
     if not touch_applies(approval):
         return None
     return await _card(
@@ -268,8 +317,7 @@ async def _link_card(
         session,
         approval,
         challenge,
-        target_name=reviewer_context.target_name,
-        part_of=reviewer_context.parent_composite_op_id,
+        reviewer_context,
         reason="",
         as_page=True,
     )
@@ -293,9 +341,8 @@ async def _card(
     session: UISessionContext,
     approval: ApprovalRequest,
     challenge: ApprovalPresenceChallenge,
+    reviewer_context: ReviewerContext,
     *,
-    target_name: str | None,
-    part_of: str | None,
     reason: str,
     notice: str | None = None,
     refused: StepRefusal | None = None,
@@ -306,7 +353,8 @@ async def _card(
     *refused* is the refusal of a start that was not allowed: the card
     shows its sentence. *as_page* renders the card as a whole page, open,
     with a field for the reason: the page of a link from the command line.
-    *part_of* is the composite operation the request is one step of.
+    A request that is one step of a composite operation shows that
+    operation, and the higher of the two risk levels.
 
     A person with a MEHO passkey touches it right on the card
     (:mod:`.passkey_touch`); the way through Keycloak shows only when the
@@ -332,12 +380,17 @@ async def _card(
     context: dict[str, object] = {
         "approval": approval,
         "asked_by": asked_by_name(approval),
-        "part_of": part_of,
+        "part_of": reviewer_context.parent_composite_op_id,
+        "composite_level": reviewer_context.parent_composite_level,
         "passkeys_ready": ready,
         "inline_touch": inline_touch,
         "no_way_to_approve": lookup_failed is not None,
-        "risk_level": approval_risk_level(approval),
-        "target_name": target_name,
+        "risk_level": max(
+            approval_risk_level(approval),
+            reviewer_context.parent_composite_level or "safe",
+            key=lambda level: SAFETY_RANK.get(level, 0),
+        ),
+        "target_name": reviewer_context.target_name,
         "match_code": challenge.match_code,
         "challenge_id": str(challenge.id),
         "valid_seconds": get_settings().approval_presence_touch_valid_seconds,
@@ -509,20 +562,22 @@ async def _refused_start(
     )
     if not _routes._is_htmx(request):
         return refused_step_page(request, refusal, reason=reason)
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, reason=reason)
     card = await _card(
         request,
         session,
         approval,
         challenge,
-        target_name=reviewer_context.target_name,
-        part_of=reviewer_context.parent_composite_op_id,
+        reviewer_context,
         reason=reason,
         refused=refusal,
     )

@@ -65,7 +65,9 @@ from typing import Any, Final
 
 import structlog
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.agent_admission import is_agent_caller
+from meho_backplane.auth.delegation import resolve_actor_sub
+from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.connectors.base import Connector
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._preview import (
@@ -75,6 +77,7 @@ from meho_backplane.operations._preview import (
     build_proposed_effect,
     card_param_echoes,
     describe_preview_provenance,
+    filter_restricted_direct_preview,
     preview_reads_target,
     preview_target_read_audit_fields,
 )
@@ -421,6 +424,17 @@ def _redacted_body(
     return {**body, **card_param_echoes(ctx)}
 
 
+def _reads_whole_direct_preview(operator: Operator, *, restricted_preview: bool) -> bool:
+    """True when the caller reads an unrestricted direct preview (human over REST/Console)."""
+    if restricted_preview:
+        return False
+    return (
+        is_human_principal(operator)
+        and not is_agent_caller(operator)
+        and resolve_actor_sub() is None
+    )
+
+
 async def build_composite_preview(
     *,
     operator: Operator,
@@ -429,6 +443,7 @@ async def build_composite_preview(
     descriptor: EndpointDescriptor,
     target: Any,
     params: dict[str, Any],
+    restricted_preview: bool = False,
 ) -> dict[str, Any]:
     """Assemble the synthetic preview for a governed-tier non-ingested op (#3198/#3312).
 
@@ -503,4 +518,6 @@ async def build_composite_preview(
     else:
         envelope["plan_shown"] = False
         envelope["plan_note"] = note or PLAN_NOT_SHOWN_NOTE
+    if not _reads_whole_direct_preview(operator, restricted_preview=restricted_preview):
+        envelope = filter_restricted_direct_preview(op_id, envelope)
     return envelope

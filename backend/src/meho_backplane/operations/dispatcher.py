@@ -301,6 +301,7 @@ import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple
 
 import httpx
@@ -342,6 +343,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
@@ -452,7 +454,10 @@ from meho_backplane.operations._errors import (
     result_write_capability_denied,
     wrap_ok_result,
 )
-from meho_backplane.operations._errors_target_secret import result_target_secret_not_found
+from meho_backplane.operations._errors_target_secret import (
+    result_target_no_login,
+    result_target_secret_not_found,
+)
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -651,8 +656,10 @@ from meho_backplane.redaction import (
     RedactionMiddlewareResult,
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
+    normalize_for_audit,
 )
 from meho_backplane.redaction.call_secrets import call_secrets_scope
+from meho_backplane.redaction.target_secrets import scrub_login_secrets, use_kept_login_secrets
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
@@ -979,6 +986,36 @@ def _maybe_bind_method(
     return bound
 
 
+@dataclass(frozen=True, slots=True)
+class _ScrubbedBranchPayload:
+    """Scrubbed handler payload paired with any composite error code detected before scrubbing."""
+
+    payload: Any
+    terminal_error_code: str | None = None
+
+
+def _scrub_branch_output(descriptor: EndpointDescriptor, raw: Any) -> Any:
+    """Detect composite terminal errors before scrubbing target login secrets."""
+    if isinstance(raw, OperationResult):
+        return scrub_login_secrets(raw)
+    normalized = normalize_for_audit(raw)
+    terminal_error_code = _composite_terminal_error_code(descriptor, normalized)
+    scrubbed = scrub_login_secrets(normalized)
+    if terminal_error_code is None:
+        return scrubbed
+    scrubbed_code = scrub_login_secrets(terminal_error_code)
+    if scrubbed_code != terminal_error_code:
+        terminal_error_code = (
+            "composite_error"
+            if scrub_login_secrets("composite_error") == "composite_error"
+            else scrubbed_code
+        )
+    return _ScrubbedBranchPayload(
+        payload=scrubbed,
+        terminal_error_code=terminal_error_code,
+    )
+
+
 async def _run_source_kind_branch(
     *,
     descriptor: EndpointDescriptor,
@@ -992,6 +1029,8 @@ async def _run_source_kind_branch(
 
     Raises that refusal (:exc:`PrincipalBlockedStepError`) also when the
     handler caught the error of the step and went on or failed another way.
+    The login secrets of the call are removed from the answer
+    (:func:`~meho_backplane.redaction.target_secrets.scrub_login_secrets`).
     """
     try:
         raw = await _run_source_kind_handler(
@@ -1006,7 +1045,8 @@ async def _run_source_kind_branch(
         raise_if_step_was_refused()
         raise
     raise_if_step_was_refused()
-    return raw
+    # In a worker thread: a large answer takes time to read.
+    return await asyncio.to_thread(_scrub_branch_output, descriptor, raw)
 
 
 #: The handlers of the Vault connector note each request they send: every
@@ -1227,6 +1267,7 @@ async def _execute_and_audit(
                 agent_name=acting_agent_name(operator),
             ),
         ):
+            use_kept_login_secrets(target)
             result = await _execute_and_audit_inner(
                 op_id=op_id,
                 connector_id=connector_id,
@@ -1294,7 +1335,12 @@ async def _execute_and_audit_inner(
     )
     if isinstance(branch_result, OperationResult):
         return branch_result
-    raw = branch_result
+    pre_scrub_terminal_error_code: str | None = None
+    if isinstance(branch_result, _ScrubbedBranchPayload):
+        raw = branch_result.payload
+        pre_scrub_terminal_error_code = branch_result.terminal_error_code
+    else:
+        raw = branch_result
 
     # Step 7a -- connector-boundary redaction (G11.4-T2 #1071). The raw
     # payload is captured for the audit row before the engine runs;
@@ -1334,7 +1380,9 @@ async def _execute_and_audit_inner(
     # per-item list (``vm.power.bulk`` over hundreds of VMs) comes back as a
     # result handle, not inline (postulate 6). ``status`` / ``summary`` /
     # ``issues`` always stay inline so the caller can see why it failed.
-    terminal_error_code = _composite_terminal_error_code(descriptor, redaction.redacted)
+    terminal_error_code = pre_scrub_terminal_error_code or _composite_terminal_error_code(
+        descriptor, redaction.redacted
+    )
     if terminal_error_code is not None:
         return await _reduce_and_audit_composite_error(
             op_id=op_id,
@@ -2214,6 +2262,24 @@ async def _run_branch_with_error_handling(
                 op_id,
                 ref_exc,
                 duration_ms,
+                hide_secret_ref=_hide_secret_ref(operator),
+            ),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except TargetSecretUnconfiguredError as no_login_exc:
+        # Target has no secret_ref configured; MEHO did not call the secret store.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_target_no_login(
+                op_id,
+                no_login_exc,
+                duration_ms=duration_ms,
                 hide_secret_ref=_hide_secret_ref(operator),
             ),
             audit_id=audit_id,
@@ -4039,6 +4105,11 @@ def _log_unmarked_blast_radius(op_id: str, effect: dict[str, Any]) -> None:
         _log.warning("preview_blast_radius_without_mark", op_id=op_id)
 
 
+def needs_preview_first(descriptor: EndpointDescriptor) -> bool:
+    """True when a call of *descriptor* needs a preview before it can wait or run."""
+    return descriptor.safety_level == "destructive"
+
+
 async def _destructive_binding_refusal(
     *,
     op_id: str,
@@ -4356,7 +4427,7 @@ async def _handle_needs_approval(
             )
             stamp_card_levels(proposed_effect, descriptor.safety_level, level_in_force)
             blocked = await _block_refusal_while_preparing(op_id, duration_ms)
-        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+        if blocked is None and refusal is None and needs_preview_first(descriptor):
             # #3197: the destructive tier refuses to park (fail-closed, no
             # approval row) unless the caller presented a matching
             # preview_hash and the blast-radius statement is present.
@@ -4553,13 +4624,8 @@ def _params_error(
     op_id: str,
     params: dict[str, Any],
     started: float,
-    *,
-    stored: bool = False,
 ) -> OperationResult | None:
     """Validate *params* against the descriptor's schema; ``None`` when they pass.
-
-    With *stored* (a run after an approval: its refusal is stored), a map key
-    the caller sent is named by its place in the error entries.
 
     #293 (security review S05): for an ingested (generic-connector) op,
     validate against a schema that forbids undeclared params. Freshly
@@ -4573,7 +4639,7 @@ def _params_error(
     if descriptor.source_kind == "ingested":
         schema_to_validate = ingested_schema_for_validation(schema_to_validate)
     try:
-        validation_errors = validate_params(schema_to_validate, params, stored=stored)
+        validation_errors = validate_params(schema_to_validate, params)
     except InvalidOpSchemaError as exc:
         # #3095: the stored schema itself is broken (dangling $ref) --
         # the descriptor is at fault, not the caller. Structured error
@@ -4647,7 +4713,7 @@ async def stop_before_gate(
     is counted as one request by the per-minute limit, as the call is. It
     takes no slot: it only reads the count of calls at the same time.
     """
-    params_error = _params_error(descriptor, op_id, params, started, stored=approved)
+    params_error = _params_error(descriptor, op_id, params, started)
     if params_error is not None:
         return GateStop("params", params_error), None
     # Every path (direct, a step, a run after approval, runbook, scheduler,

@@ -296,7 +296,7 @@ func renderHTTPStatus(
 			output.InsufficientRole(fmt.Sprintf(
 				"call %s: HTTP 403: %s",
 				backplaneURL, decodeDetailString(bodyStr),
-			)),
+			)).WithRefusal(http.StatusForbidden, bodyStr),
 			jsonOut,
 		)
 	case http.StatusBadRequest:

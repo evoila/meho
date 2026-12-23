@@ -111,8 +111,8 @@ from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
 from meho_backplane.operations.requester_run_text import mcp_step
 from meho_backplane.operations.reveal_console_only import reveal_refusal
 from meho_backplane.operations.secondary_target_policy import MCP_PROFILE_KEY
+from meho_backplane.operations.untrusted_fields import agent_answer
 from meho_backplane.settings import get_settings
-from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = [
     "APPROVAL_REQUEST_ID",
@@ -522,7 +522,7 @@ async def read_own_request_over_mcp(
     request_id = _parse_request_id(arguments[APPROVAL_REQUEST_ID])
     connector_id = str(arguments.get("connector_id", ""))
     op_id = str(arguments.get("op_id", ""))
-    return with_data_notice(
+    return agent_answer(
         await read_own_request_by_id(
             operator, connector_id=connector_id, op_id=op_id, request_id=request_id
         )

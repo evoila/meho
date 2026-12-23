@@ -520,12 +520,9 @@ config:
   # Ignored when `coreKeycloak.enabled` is true: the built-in realm has
   # `meho-cli-approve`.
   keycloakCliApproveClientId: "meho-cli-approve"
-  keycloakJwksCacheTtlSeconds: "300"
-  keycloakJwtLeewaySeconds: "30"
   vaultAddr: ""
   vaultOidcRole: "meho-mcp"
   vaultOidcMountPath: "jwt"
-  vaultTimeoutSeconds: "10.0"
   # Credential backend a schemeless target `secret_ref` (and the
   # `/api/v1/health` federation proof) resolves through (#2227). `vault`
   # (the default) keeps every existing install on today's Vault KV-v2 read
@@ -552,22 +549,15 @@ config:
   # service-account JSON key is ever used. Rendered as `GSM_IMPERSONATE_SA`.
   gsmImpersonateSa: ""
   databasePoolSize: "10"
-  # MCP audience binding (G0.8-T4 #633). The `/mcp` router is mounted
-  # unconditionally; every `/mcp` Bearer token must carry
-  # `aud == MCP_RESOURCE_URI`. Leave both blank for the common
-  # ingress-fronted deploy: the chart derives
-  # `BACKPLANE_URL=https://<ingress.host>` (scheme follows
-  # `ingress.tls.enabled`) and `MCP_RESOURCE_URI=${BACKPLANE_URL}/mcp`
-  # so the documented default actually materialises. Set `backplaneUrl`
-  # explicitly when the public URL differs from the Ingress host (split
-  # horizon, external LB). Set `mcpResourceUri` explicitly only for a
-  # non-default MCP mount point. When neither is set AND no Ingress is
-  # configured, the backend fails loudly at startup with the remediation
-  # (it does NOT serve a dark, silent `/mcp`). The operator must still
-  # add a matching Keycloak oidc-audience-mapper — see
-  # `docs/cross-repo/mcp-client-setup.md` Step 1.
+  # The public address of the backplane, with no trailing slash. Leave it
+  # blank for the common ingress-fronted deploy: the chart then uses
+  # `https://<ingress.host>` (`http` when `ingress.tls.enabled` is false).
+  # Set it when the public address is not the Ingress host (split horizon,
+  # external LB). Every `/mcp` Bearer token must carry
+  # `aud == ${BACKPLANE_URL}/mcp`, so add a matching Keycloak
+  # oidc-audience-mapper: see `docs/cross-repo/mcp-client-setup.md` Step 1.
+  # With no address and no Ingress host, the chart does not render.
   backplaneUrl: ""
-  mcpResourceUri: ""
   # Retrieval substrate (G0.4-T2 #259). The default model is BAKED INTO
   # THE IMAGE at /opt/meho/model-cache (backend/Dockerfile warm step,
   # evoila/meho#574) so first boot is offline + version-locked and does
@@ -1246,13 +1236,6 @@ agent:
   # matches the ESO target rendered by `eso.agent` when that path is
   # enabled, so operators who opt into both don't have to reconcile names.
   secretKey: api_key
-  # -- Most output tokens the agent asks the model for in one answer
-  # (`AGENT_MAX_OUTPUT_TOKENS`). Output tokens are the text the model writes
-  # back. Used by the Anthropic backend only. Range 1 to 128000. A higher
-  # value costs more, can make one answer take much longer, and above about
-  # 21000 the request is sent as a stream. The default 4096 keeps requests
-  # as they were before this setting existed.
-  maxOutputTokens: 4096
   # -- Which model backend every agent run uses (`AGENT_MODEL_BACKEND`):
   # `anthropic`, `openai` (the endpoint in `agent.openai` below), `bedrock`
   # or `vcf-paif`. Empty: the chart does not set it, and the backplane uses

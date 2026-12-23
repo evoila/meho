@@ -40,10 +40,7 @@ from meho_backplane.db.engine import get_engine, get_sessionmaker, reset_engine_
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations import reset_dispatcher_caches
-from meho_backplane.operations._search import (
-    BM25_CUSTOM_DOCUMENT_SQL,
-    BM25_ORIGINAL_DOCUMENT_SQL,
-)
+from meho_backplane.operations._search import BM25_CUSTOM_DOCUMENT_SQL
 from meho_backplane.operations.ingest import ReviewService
 from meho_backplane.operations.meta_tools import search_operations
 from meho_backplane.settings import get_settings
@@ -77,15 +74,6 @@ def no_embedding(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_dispatcher_caches()
     yield
     reset_dispatcher_caches()
-
-
-@pytest.fixture
-def switch_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Turn ``AGENT_READS_CUSTOM_DESCRIPTION`` on; ``integration_env`` pins the rest."""
-    monkeypatch.setenv("AGENT_READS_CUSTOM_DESCRIPTION", "true")
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
 
 
 def _operator() -> Operator:
@@ -157,7 +145,6 @@ async def _search(query: str) -> dict[str, Any]:
 async def test_search_reads_custom_description_and_its_clear(
     pg_engine: None,  # noqa: F811 -- fixture
     no_embedding: None,
-    switch_on: None,
 ) -> None:
     await _seed()
     service = ReviewService(_operator())
@@ -178,51 +165,45 @@ async def test_search_reads_custom_description_and_its_clear(
 
 
 @pytest.mark.asyncio
-async def test_switch_off_search_reads_the_original_text(
+async def test_removed_env_false_still_reads_custom_description_pg(
     pg_engine: None,  # noqa: F811 -- fixture
     no_embedding: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A saved override changes nothing while the switch is off (the default)."""
+    """Removed AGENT_READS_CUSTOM_DESCRIPTION=false is ignored on PostgreSQL too."""
+    monkeypatch.setenv("AGENT_READS_CUSTOM_DESCRIPTION", "false")
+    get_settings.cache_clear()
     await _seed()
     service = ReviewService(_operator())
     await service.edit_op(_CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=_CUSTOM)
 
-    found = await _search("gadget records")
+    found = await _search("widget serial")
     assert found["outcome"] == "matched", found
     assert found["hits"][0]["bm25_score"] is not None
-    assert found["hits"][0]["description"] == _ORIGINAL
-    assert (await _search("widget serial"))["outcome"] == "no_match"
+    assert found["hits"][0]["description"] == _CUSTOM
+    assert (await _search("gadget records"))["outcome"] == "no_match"
 
 
 def _plan_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
     return [node, *(n for child in node.get("Plans", []) for n in _plan_nodes(child))]
 
 
-@pytest.mark.parametrize(
-    ("document_sql", "index_name"),
-    [
-        pytest.param(BM25_ORIGINAL_DOCUMENT_SQL, _ORIGINAL_INDEX, id="switch-off"),
-        pytest.param(BM25_CUSTOM_DOCUMENT_SQL, _CUSTOM_INDEX, id="switch-on"),
-    ],
-)
 @pytest.mark.asyncio
-async def test_each_keyword_expression_uses_its_index(
+async def test_custom_keyword_expression_uses_its_index(
     pg_engine: None,  # noqa: F811 -- fixture
-    document_sql: str,
-    index_name: str,
 ) -> None:
     async with get_engine().connect() as conn:
         await conn.execute(text("SET enable_seqscan = off"))
         raw = (
             await conn.exec_driver_sql(
                 "EXPLAIN (FORMAT JSON) SELECT id FROM endpoint_descriptor WHERE "
-                + document_sql
+                + BM25_CUSTOM_DOCUMENT_SQL
                 + " @@ plainto_tsquery('english', 'widget')"
             )
         ).scalar_one()
     plan = raw if isinstance(raw, list) else json.loads(raw)
     names = {node.get("Index Name") for node in _plan_nodes(plan[0]["Plan"])}
-    assert index_name in names, json.dumps(plan, indent=1)
+    assert _CUSTOM_INDEX in names, json.dumps(plan, indent=1)
 
 
 def _index_definitions(url: str) -> dict[str, str]:

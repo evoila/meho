@@ -43,6 +43,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations import register_untrusted_text_fields
 from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = ["LOKI_OPS", "LOKI_WHEN_TO_USE_BY_GROUP", "LokiOp"]
@@ -608,6 +609,15 @@ _GET = LokiOp(
         "output_shape": "The endpoint's raw JSON body.",
     },
 )
+
+
+# ``values`` holds the ``[time, line]`` pairs of each stream. The times are
+# numbers, so they stay plain and page on. The labels under ``stream`` stay
+# plain too: they are the input of the next selector. The passthrough can reach
+# the same query paths and ``/patterns``, whose ``pattern`` is cut from lines.
+for _op in (_QUERY, _QUERY_RANGE):
+    register_untrusted_text_fields(_op.op_id, ("values",))
+register_untrusted_text_fields(_GET.op_id, ("values", "pattern"))
 
 
 #: The ops :class:`LokiConnector` registers at lifespan startup. Ordered

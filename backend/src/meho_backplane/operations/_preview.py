@@ -137,6 +137,7 @@ __all__ = [
     "build_proposed_effect",
     "card_with_params_echo_hidden",
     "describe_preview_provenance",
+    "filter_restricted_direct_preview",
     "has_blast_radius_preview",
     "has_permission_preflight",
     "has_preview_builder",
@@ -153,6 +154,7 @@ __all__ = [
     "register_preview_failure_keys",
     "register_preview_last_step",
     "register_preview_target_read",
+    "register_restricted_direct_preview_filter",
     "stored_requester_record",
     "without_internal_effect_keys",
     "without_person_only_effect_keys",
@@ -601,6 +603,12 @@ _PERSON_ONLY_PREVIEW_KEYS: dict[str, tuple[Callable[[], bool], frozenset[str]]] 
 #: preview a caller reads (:func:`register_agent_preview_filter`).
 _AGENT_PREVIEW_FILTERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
+#: ``op_id`` -> a function that projects a direct ``preview_operation``
+#: envelope for a restricted caller (MCP, agent, hosted run, service/runner)
+#: after ``preview_hash`` is computed
+#: (:func:`register_restricted_direct_preview_filter`).
+_RESTRICTED_DIRECT_PREVIEW_FILTERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
 #: ``op_id`` -> a function that gives the keys a failed preview of the op
 #: still shows a person (:func:`register_preview_failure_keys`).
 _PREVIEW_FAILURE_KEYS: dict[str, Callable[[PreviewContext, Exception], dict[str, Any]]] = {}
@@ -769,6 +777,32 @@ def register_agent_preview_filter(
     switch and gives back a new dict; it never changes the stored one.
     """
     _AGENT_PREVIEW_FILTERS[op_id] = preview_filter
+
+
+def register_restricted_direct_preview_filter(
+    op_id: str,
+    envelope_filter: Callable[[dict[str, Any]], dict[str, Any]],
+) -> None:
+    """Filter the direct ``preview_operation`` envelope of *op_id* for restricted callers.
+
+    Runs in
+    :func:`~meho_backplane.operations._composite_preview.build_composite_preview`
+    after ``preview_hash`` is computed whenever the caller is restricted
+    (any MCP preview, or any non-human, agent, hosted-run, or delegated
+    caller over REST/Python). Gives back a new dict; never mutates the input.
+    """
+    _RESTRICTED_DIRECT_PREVIEW_FILTERS[op_id] = envelope_filter
+
+
+def filter_restricted_direct_preview(
+    op_id: str,
+    envelope: dict[str, Any],
+) -> dict[str, Any]:
+    """Apply the registered restricted direct-preview filter for *op_id*, if any."""
+    envelope_filter = _RESTRICTED_DIRECT_PREVIEW_FILTERS.get(op_id)
+    if envelope_filter is None:
+        return envelope
+    return envelope_filter(envelope)
 
 
 #: Top-level keys of a stored ``proposed_effect`` that only a person reads:

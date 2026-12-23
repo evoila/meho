@@ -89,7 +89,7 @@ class AddonPairing(Base):
       re-handshake.
     * ``created_by_sub`` -- Text NOT NULL. Operator ``sub`` who paired.
     * ``operations_access`` -- Boolean NOT NULL, default false. Whether the
-      add-on may use operations (the choice made at pairing).
+      add-on may use operations (chosen at pairing; an Admin can change it).
     * ``paired_at`` / ``updated_at`` -- ``timestamptz`` NOT NULL. PG server
       defaults; ORM ``lambda: datetime.now(UTC)`` for SQLite.
     * ``last_seen_at`` -- ``timestamptz`` NULL. Stamped by the add-on's
@@ -137,7 +137,7 @@ class AddonPairing(Base):
     addon_contract_version: Mapped[int] = mapped_column(Integer, nullable=False)
     addon_min_backplane_version: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by_sub: Mapped[str] = mapped_column(Text, nullable=False)
-    # The choice made at pairing: ``True`` gives the add-on login the
+    # Chosen at pairing, changed in place later: ``True`` gives the add-on login the
     # Operator role and the operations part of its short list of routes
     # (:mod:`meho_backplane.auth.addon_routes`). Migration ``0208``.
     operations_access: Mapped[bool] = mapped_column(

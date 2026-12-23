@@ -17,7 +17,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from meho_backplane.auth.runner_principals import NAME_MAX_LENGTH
 
@@ -26,6 +26,7 @@ __all__ = [
     "PairAddonResult",
     "PairedAddonListResponse",
     "PairedAddonRead",
+    "SetOperationsAccessRequest",
 ]
 
 
@@ -53,6 +54,19 @@ class PairAddonRequest(BaseModel):
     )
 
 
+class SetOperationsAccessRequest(BaseModel):
+    """Body of the request to turn the operations access of a paired add-on on or off."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operations_access: StrictBool = Field(
+        description=(
+            "True: the add-on may use operations (its login gets the Operator role). "
+            "False: no operations (its login gets the Reader role)."
+        ),
+    )
+
+
 class PairedAddonRead(BaseModel):
     """Row representation returned by list / get / heartbeat accessors."""
 
@@ -62,6 +76,12 @@ class PairedAddonRead(BaseModel):
     tenant_id: uuid.UUID
     name: str
     keycloak_client_id: str
+    service_account_sub: str | None = Field(
+        description=(
+            "The sub of the add-on's login. Read limits and standing grants are set for it. "
+            "null for a pairing from before MEHO kept it."
+        ),
+    )
     owner_sub: str
     contract_version: int
     addon_contract_version: int

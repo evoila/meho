@@ -4,7 +4,7 @@
 """Where the waiting credential write of the card is now.
 
 After a submit waits for approval, the credential card asks the server every
-few seconds (``GET /ui/connectors/{name}/credential?approval=<id>&seen=<state>``).
+few seconds (``GET /ui/connectors/target/{name}/credential?approval=<id>&seen=<state>``).
 :func:`follow_approval` reads the approval request and its run, the same way
 the approvals page does (:func:`live_runs_for`), and names one state:
 

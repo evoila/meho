@@ -109,9 +109,6 @@ _MAX_TEXT_DEPTH: Final[int] = 3
 
 _QUOTED_MARKER: Final[str] = f'"{SECRET_FIELD_MARKER}"'
 
-#: The anchor and tag in front of a node's text (``&name !!str``).
-_NODE_PROPERTIES: Final[re.Pattern[str]] = re.compile(r"(?:[&!]\S*\s+)+")
-
 
 def _is_secret_name(name: str) -> bool:
     # Imported here: the broadcast package imports the redaction package.
@@ -168,9 +165,22 @@ def _anchors(span: str) -> str:
     the text still points at it. A tag (``!!binary``) is dropped: the
     marker would not fit it.
     """
-    properties = _NODE_PROPERTIES.match(span)
-    names = properties.group(0).split() if properties else []
-    return "".join(f"{name} " for name in names if name.startswith("&"))
+    n = len(span)
+    pos = 0
+    anchors: list[str] = []
+    while pos < n and span[pos] in ("&", "!"):
+        token_end = pos + 1
+        while token_end < n and not span[token_end].isspace():
+            token_end += 1
+        ws_end = token_end
+        while ws_end < n and span[ws_end].isspace():
+            ws_end += 1
+        if ws_end == token_end:
+            break
+        if span[pos] == "&":
+            anchors.append(f"{span[pos:token_end]} ")
+        pos = ws_end
+    return "".join(anchors)
 
 
 class _Finder:

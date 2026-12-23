@@ -27,6 +27,7 @@ import msgspec
 import structlog
 
 from meho_backplane.flight_recorder.store import SpanInput
+from meho_backplane.redaction.url_secret import hide_url_secrets
 
 __all__ = [
     "MAX_SPAN_BODY_BYTES",
@@ -135,7 +136,8 @@ def safe_url(url: Any) -> str:
 
     Query strings and userinfo can carry tokens / signed-URL material, so the
     capture seam strips them here, for a parsed URL and for a plain string
-    alike: only the non-secret request line survives.
+    alike: only the non-secret request line survives. The path of a chat
+    webhook address is its key, so it is hidden too.
     """
     try:
         scheme = getattr(url, "scheme", None)
@@ -144,11 +146,11 @@ def safe_url(url: Any) -> str:
         if scheme and isinstance(netloc, bytes) and netloc:
             # ``netloc`` is the host and port as sent: a port that is not the
             # scheme's default stays, and an IPv6 host keeps its brackets.
-            return f"{scheme}://{netloc.decode('ascii')}{path or ''}"
+            return hide_url_secrets(f"{scheme}://{netloc.decode('ascii')}{path or ''}")
         text = str(url)
         scheme_end = text.find("://")
         if scheme_end == -1:
-            return text.split("?", 1)[0].split("#", 1)[0]
+            return hide_url_secrets(text.split("?", 1)[0].split("#", 1)[0])
         # The host part ends at the first ``/``, ``?`` or ``#`` (RFC 3986);
         # only what follows its last ``@`` is the host.
         rest = text[scheme_end + 3 :]
@@ -156,7 +158,7 @@ def safe_url(url: Any) -> str:
         authority_end = len(rest) if end_mark is None else end_mark.start()
         host = rest[:authority_end].rpartition("@")[2]
         path = rest[authority_end:].split("?", 1)[0].split("#", 1)[0]
-        return f"{text[:scheme_end]}://{host}{path}"
+        return hide_url_secrets(f"{text[:scheme_end]}://{host}{path}")
     except Exception:
         return "?"
 
@@ -172,7 +174,7 @@ def encoded_safe_url(url: Any) -> str:
         netloc = getattr(url, "netloc", None)
         if isinstance(raw_path, bytes) and isinstance(netloc, bytes):
             path = raw_path.split(b"?", 1)[0].decode("ascii")
-            return f"{url.scheme}://{netloc.decode('ascii')}{path}"
+            return hide_url_secrets(f"{url.scheme}://{netloc.decode('ascii')}{path}")
     except Exception:
         return "?"
     return safe_url(url)

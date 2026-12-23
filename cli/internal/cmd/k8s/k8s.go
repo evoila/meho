@@ -151,7 +151,7 @@ func renderRequestError(
 	if errors.As(err, &apiErr) {
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected(fmt.Sprintf("call %s: HTTP %d: %s",
-				backplaneURL, apiErr.StatusCode, apiErr.Body)),
+				backplaneURL, apiErr.StatusCode, apiErr.Body)).WithRefusal(apiErr.StatusCode, apiErr.Body),
 			jsonOut,
 		)
 	}

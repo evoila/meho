@@ -26,15 +26,6 @@ class AgentSurfaceSettings(BaseModel):
 
     Attributes
     ----------
-    agent_operation_tools_from_mcp:
-        Off by default. When on, a hosted agent run gets
-        ``list_operation_groups``, ``search_operations`` and
-        ``call_operation`` with the input schema and text of the MCP tools
-        of the same name (:mod:`meho_backplane.agent.toolset_operations`):
-        exact-op mode on ``search_operations``, and ``preview_hash`` and
-        ``idempotency_key`` on ``call_operation``. When off, hosted runs
-        keep the older hand-written copies. It stays off until model tests
-        show it helps. Env ``AGENT_OPERATION_TOOLS_FROM_MCP``.
     mcp_topology_off_default_list:
         Whether ``query_topology`` leaves the default MCP tool list.
         Default ``False``: every session lists it, as before. Set
@@ -122,8 +113,6 @@ class AgentSurfaceSettings(BaseModel):
     # with a few key words, and its answer has `word_match` (some / none).
     # Set via ``KB_SEARCH_WORD_HINT``.
     kb_search_word_hint: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    # #4754 — hosted operation tools from the MCP tools; see the docstring.
-    agent_operation_tools_from_mcp: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     topology_estate_graph: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -166,23 +155,6 @@ class AgentSurfaceSettings(BaseModel):
     #: address does not count. Empty ("") allows the host of ``corpus_url``
     #: alone. Read via :func:`~meho_backplane.auth.corpus.corpus_allowed_hosts`.
     corpus_allowed_hosts: str = ""
-    #: Bound on the corpus HTTP request (connect / read / write), in
-    #: seconds. A slow corpus raises ``CorpusUnavailable`` rather than
-    #: blocking the event loop.
-    corpus_timeout_seconds: float = Field(default=10.0, gt=0)
-    #: Bound on the corpus **answer** request (connect / read / write), in
-    #: seconds (#3911). Separate from ``corpus_timeout_seconds`` because a
-    #: grounded answer runs retrieval plus one or more model calls on the
-    #: backend: a collection that opts in to the backend's answer endpoint
-    #: (``backend.ref["answer"] == "upstream"``) would time out at the 10 s
-    #: search bound. Keep it below any proxy read timeout in front of the
-    #: corpus, so the backplane gives up first and maps it to a typed 503.
-    corpus_answer_timeout_seconds: float = Field(default=60.0, gt=0)
-    #: Whether the ``search_docs`` route (T3, #1521) must reject a query
-    #: that carries no product/version filter (REQUIRE_FILTERS). Default
-    #: ``True`` — fail-closed scope discipline. Consumed by T3, not by the
-    #: transport in this Task.
-    corpus_require_filters: bool = True
     #: Keep the words of a search question (#3915, #4750). Off by default:
     #: MEHO keeps only a SHA-256 hash of the question, because the words
     #: can show what someone was working on. When true, the record of a
@@ -193,15 +165,6 @@ class AgentSurfaceSettings(BaseModel):
     #: (:func:`~meho_backplane.docs_search.call_log.log_query_text`). Set via
     #: ``KEEP_SEARCH_QUESTION_TEXT``.
     keep_search_question_text: bool = False
-    #: Whether the agent reads an admin's ``custom_description`` (#4753).
-    #: ``False`` (default): ``search_operations`` hits, the exact-op contract
-    #: and the keyword half of search use the original ``description``, as
-    #: before. ``True``: when an admin set a non-empty ``custom_description``
-    #: with ``meho_connector_edit_op``, it takes the place of ``description``
-    #: in all three. The keyword half then uses the index of migration
-    #: ``0148`` (``endpoint_descriptor_bm25_custom_idx``). Set via
-    #: ``AGENT_READS_CUSTOM_DESCRIPTION``.
-    agent_reads_custom_description: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Word half of the knowledge search (#6784). ``False``: a passage
     #: needs every word of the question. ``True`` (default): only
     #: when that finds no passage, a second word search keeps passages that
@@ -302,9 +265,6 @@ def agent_surface_env() -> dict[str, Any]:
         kb_shared_tenant_ids=os.environ.get("KB_SHARED_TENANT_IDS", "").strip(),
         kb_similar_check=parse_bool_env(os.environ.get("KB_SIMILAR_CHECK")),
         kb_search_word_hint=parse_bool_env(os.environ.get("KB_SEARCH_WORD_HINT", "true")),
-        agent_operation_tools_from_mcp=parse_bool_env(
-            os.environ.get("AGENT_OPERATION_TOOLS_FROM_MCP", "false"),
-        ),
         mcp_topology_off_default_list=parse_bool_env(
             os.environ.get("MCP_TOPOLOGY_OFF_DEFAULT_LIST"),
         ),
@@ -336,20 +296,8 @@ def agent_surface_env() -> dict[str, Any]:
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
         corpus_service_token=SecretStr(os.environ.get("CORPUS_SERVICE_TOKEN", "").strip()),
         corpus_allowed_hosts=os.environ.get("CORPUS_ALLOWED_HOSTS", "").strip(),
-        corpus_timeout_seconds=float(
-            os.environ.get("CORPUS_TIMEOUT_SECONDS", "10.0"),
-        ),
-        corpus_answer_timeout_seconds=float(
-            os.environ.get("CORPUS_ANSWER_TIMEOUT_SECONDS", "60.0"),
-        ),
-        corpus_require_filters=parse_bool_env(
-            os.environ.get("CORPUS_REQUIRE_FILTERS", "true"),
-        ),
         keep_search_question_text=parse_bool_env(
             os.environ.get("KEEP_SEARCH_QUESTION_TEXT"),
-        ),
-        agent_reads_custom_description=parse_bool_env(
-            os.environ.get("AGENT_READS_CUSTOM_DESCRIPTION"),
         ),
         kb_search_plain_sentences=parse_bool_env(
             os.environ.get("KB_SEARCH_PLAIN_SENTENCES", "true"),

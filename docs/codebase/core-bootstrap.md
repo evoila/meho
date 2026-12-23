@@ -99,8 +99,13 @@ ignored, and the install notes say so when it is set. The install
 notes show the `kubectl get secret … -o jsonpath | base64 -d` command with
 a pipe into the clipboard (`pbcopy`, `xclip -selection clipboard` or
 `wl-copy`) for each password, and warn that the command without the pipe
-shows the password on screen. They never print a value. The OpenBao unseal
-key line works the same way. The Secret is the source on later runs: if a person is missing but
+shows the password on screen. They never print a value. For OpenBao's
+unseal key (`<release>-core-vault-unseal`), the install notes show no
+read or delete command and do not list it under "Read once": OpenBao
+unseals itself while the Secret exists, the cluster backup holds the
+Secret and the OpenBao disk together in an encrypted backup store
+(restore the Secret first, then the disk), and the notes link to
+`docs-site/install/openbao-unseal-key.md`. The Secret is the source on later runs: if a person is missing but
 the Secret exists, the Job makes the person again with the stored password.
 Changing a user name in values after the first install has no effect.
 

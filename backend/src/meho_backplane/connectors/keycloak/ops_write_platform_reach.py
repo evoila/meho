@@ -4,8 +4,7 @@
 """Which Keycloak writes in MEHO's own login realm reach platform admin rights.
 
 MEHO gives a person platform admin rights from their login token: the
-``platform_admin`` claim (or the claim in ``JWT_PLATFORM_ADMIN_CLAIM_NAME``)
-or the realm role in ``JWT_PLATFORM_ADMIN_ROLE_NAME``. In MEHO's own login
+``platform_admin`` claim or the realm role in ``JWT_PLATFORM_ADMIN_ROLE_NAME``. In MEHO's own login
 realm, a write that can put either into a token, or that acts on the login
 of a person who has these rights, needs a platform admin as approver. This
 module decides it for each such write and puts the answer on the approval
@@ -192,9 +191,7 @@ def mapper_sets_platform_admin(mapper: Any) -> bool | None:
     ``script-``, or ``oidc-script-based-protocol-mapper``), and, when
     ``JWT_PLATFORM_ADMIN_ROLE_NAME`` is set, a mapper that writes the realm
     roles claim (``realm_access``) or names that role (``role`` or
-    ``new.role.name``). A claim name with escaped dots (``a\\.b``) counts
-    as the same name with plain dots (``a.b``). ``None`` when the settings
-    cannot be read.
+    ``new.role.name``). ``None`` when the settings cannot be read.
     """
     if not isinstance(mapper, dict):
         return False
@@ -206,7 +203,7 @@ def mapper_sets_platform_admin(mapper: Any) -> bool | None:
         return True
     raw = mapper.get("config")
     config: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    claim = (_text(config.get("claim.name")) or "").replace("\\.", ".").casefold()
+    claim = (_text(config.get("claim.name")) or "").casefold()
     if claim in platform_claim_names():
         return True
     if not roles:

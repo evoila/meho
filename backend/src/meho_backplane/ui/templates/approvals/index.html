@@ -45,3 +45,15 @@
   {% include "approvals/_history.html" %}
 </section>
 {% endblock %}
+
+{% block approvals_modal %}
+{% if open_request %}
+<div
+  hx-get="/ui/approvals/{{ open_request }}"
+  hx-trigger="load"
+  hx-target="#meho-approvals-modal-container"
+  hx-swap="innerHTML"
+  data-testid="approvals-open-request"
+></div>
+{% endif %}
+{% endblock %}

@@ -77,12 +77,7 @@ class ReleaseNotesDownloadTest(unittest.TestCase):
             self.assertEqual(2, self.run_script(*args).returncode, args)
         self.assertEqual("**A release.**\n", self.notes.read_text())
 
-    def test_the_workflows_run_it_after_the_files_are_there(self) -> None:
-        build = (WORKFLOWS / "appliance-build.yml").read_text()
-        self.assertLess(
-            build.index("deploy/appliance/upload-release.sh"),
-            build.index('release-notes-download.sh "${TAG}" form-1 "${MEHO_RELEASE_BUCKET}"'),
-        )
+    def test_the_workflow_runs_it_after_the_files_are_there(self) -> None:
         linux = (WORKFLOWS / "linux-download.yml").read_text()
         self.assertLess(
             linux.index("- name: Attach the download to the release"),

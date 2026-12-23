@@ -9,7 +9,7 @@
 #        release-notes-download.sh <tag> form-2
 #
 # form-1 (the VMware appliance): the files in the public release bucket.
-# appliance-build.yml runs it after the upload. form-2 (the Linux server):
+# A person runs it after the upload (docs/RELEASING.md). form-2 (the Linux server):
 # the files on the GitHub release. linux-download.yml runs it after it
 # attached them. Needs gh with a token that may edit the release, and
 # GITHUB_REPOSITORY. Each section starts with a marker line: when the notes

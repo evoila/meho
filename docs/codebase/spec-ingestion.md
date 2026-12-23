@@ -725,7 +725,7 @@ finds the field, and returns a copy of the operation with
     person. A stored `credential_mint` gets the same floor
     (`operations/credential_read.py`).
   - The dispatcher's secret read flag and new-secret flag
-    (`dispatcher.py`). They are read from the row that runs, after any
+    (`_dispatch/find_operation.py`). They are read from the row that runs, after any
     switch to a sibling catalog, so the audit row, the policy and the flags
     use the same row.
   - The audit row of a call (`_audit.py`) and the audit row written when a

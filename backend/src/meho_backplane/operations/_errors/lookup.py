@@ -302,7 +302,7 @@ def result_target_required(op_id: str, duration_ms: float) -> OperationResult:
     connector instance, which the dispatcher reaches *through* the
     ``target``. Invoking it with ``target=None`` is an omitted-argument
     usage error: the dispatcher catches it at connector-resolution time
-    (:func:`~meho_backplane.operations.dispatcher._resolve_connector_instance`)
+    (:func:`~meho_backplane.operations._dispatch.connector_step._resolve_connector_instance`)
     and returns this structured ``target_required`` rather than letting
     the handler proceed unbound and trip the deliberate self-guard
     :exc:`RuntimeError` in

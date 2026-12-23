@@ -51,8 +51,8 @@ from meho_backplane.db.models import (
 from meho_backplane.mcp.tools.approvals import _effect_for
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.operations import _preview, dispatch, effect_sentence, reset_dispatcher_caches
+from meho_backplane.operations._dispatch.approval_card import _build_proposed_effect
 from meho_backplane.operations._request_preview import preview_dispatch
-from meho_backplane.operations.dispatcher import _build_proposed_effect
 from meho_backplane.operations.effect_sentence import SENTENCE_KEY
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.platform_admin_card import card_for_reader
@@ -321,11 +321,14 @@ async def test_the_agent_preview_says_it_sends_nothing_and_shows_no_secret(
     get_settings.cache_clear()
     reset_dispatcher_caches()
     # No connector is made, so no stored credential of the target is read.
-    no_connector = patch(
-        "meho_backplane.operations.dispatcher._resolve_connector_instance",
-        side_effect=AssertionError("the preview made a connector"),
-    )
-    with respx.mock(assert_all_called=False) as router, no_connector:
+    made = AssertionError("the preview made a connector")
+    card = "meho_backplane.operations._dispatch.approval_card._resolve_connector_instance"
+    step = "meho_backplane.operations._dispatch.connector_step._resolve_connector_instance"
+    with (
+        respx.mock(assert_all_called=False) as router,
+        patch(card, side_effect=made),
+        patch(step, side_effect=made),
+    ):
         answer = await preview_dispatch(
             operator=_operator(PrincipalKind.AGENT),
             connector_id=connector_id_of(row),

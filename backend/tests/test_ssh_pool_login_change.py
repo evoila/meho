@@ -46,7 +46,7 @@ from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
-from meho_backplane.operations import dispatcher as dispatcher_module
+from meho_backplane.operations._dispatch import connector_step
 from meho_backplane.operations._handler_resolve import (
     forget_target_in_connectors,
     get_or_create_connector_instance,
@@ -615,7 +615,7 @@ async def test_a_call_held_before_the_dispatcher_check_does_not_log_in_with_earl
     old = harness.target()
     old_answer, new_answer, _ = change.answers
     new = _changed(harness, change, old, 1, minutes=5)
-    forget = dispatcher_module.forget_target_if_changed
+    forget = connector_step.forget_target_if_changed
     before_check = asyncio.Event()
     go_on = asyncio.Event()
 
@@ -625,7 +625,7 @@ async def test_a_call_held_before_the_dispatcher_check_does_not_log_in_with_earl
             await go_on.wait()
         return await forget(target)
 
-    with patch.object(dispatcher_module, "forget_target_if_changed", _held_forget):
+    with patch.object(connector_step, "forget_target_if_changed", _held_forget):
         held = asyncio.create_task(_call(old, alice))
         await asyncio.wait_for(before_check.wait(), timeout=5)
         # The change ran on another server: this process sees only the new row.

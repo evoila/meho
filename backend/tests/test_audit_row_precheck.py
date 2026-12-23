@@ -42,6 +42,7 @@ from meho_backplane.operations import (
     reset_dispatcher_caches,
 )
 from meho_backplane.operations._audit import step_id_var, work_ref_var
+from meho_backplane.operations._dispatch import call_checks
 from meho_backplane.operations._errors import result_audit_row_invalid
 from meho_backplane.operations.audit_row_precheck import (
     AFTER_CALL_JSON_COLUMNS,
@@ -435,16 +436,14 @@ async def test_a_normal_call_sends_no_extra_statement(embedding: AsyncMock) -> N
         assert result.status == "ok", result.error
         return len(seen)
 
-    import meho_backplane.operations.dispatcher as dispatcher_module
-
     await _statements_of_a_call()  # warm the caches, so both counts start equal
     with_check = await _statements_of_a_call()
-    original = dispatcher_module.audit_row_problem
-    dispatcher_module.audit_row_problem = lambda **_kwargs: None  # type: ignore[assignment]
+    original = call_checks.audit_row_problem
+    call_checks.audit_row_problem = lambda **_kwargs: None  # type: ignore[assignment]
     try:
         without_check = await _statements_of_a_call()
     finally:
-        dispatcher_module.audit_row_problem = original
+        call_checks.audit_row_problem = original
     assert with_check == without_check
 
 

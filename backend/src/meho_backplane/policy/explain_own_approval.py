@@ -86,7 +86,7 @@ def request_of_call(
     The fields the approve checks read, set as the park sets them
     (:func:`~meho_backplane.operations.approval_queue.create_pending_request`).
     The card holds the two levels as the dispatcher stamps them
-    (:func:`~meho_backplane.operations.dispatcher.stamp_card_levels`):
+    (:func:`~meho_backplane.operations._dispatch.approval_card.stamp_card_levels`):
     *level_in_force*, the level the call decision worked out, in
     ``safety_level``, and the level of the operation's own row in
     ``registered_level``. So the approve rule is asked at the level in

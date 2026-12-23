@@ -9,7 +9,7 @@ Initiative #805 (G11.4 Safety, C1). This package ships:
   declarative YAML policy + deterministic regex engine targeting
   credential / infra-leak shapes.
 * The connector-boundary **middleware** (#1071) that wires the engine
-  into ``dispatcher._reduce_or_error`` with capture-raw +
+  into ``_dispatch.reduce_answer._reduce_or_error`` with capture-raw +
   audit-storage.
 * The **Tier-2 Microsoft Presidio adapter** for free-text NER
   (#1072), capability-flagged per policy. Policies with no ``tier2``

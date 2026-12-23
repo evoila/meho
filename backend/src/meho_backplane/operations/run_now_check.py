@@ -20,7 +20,7 @@ in the same order:
    connector list of a hosted agent, the fit of target and connector, the
    version range, and the catalog choice. No row means the call is refused.
 3. The call's parameter check
-   (:func:`~meho_backplane.operations.dispatcher._params_error`) on that
+   (:func:`~meho_backplane.operations._dispatch.call_checks._params_error`) on that
    row, with no input.
 4. The call's policy gate
    (:func:`~meho_backplane.operations._request_preview.governance_and_gate`),

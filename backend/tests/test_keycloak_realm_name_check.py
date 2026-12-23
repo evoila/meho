@@ -47,6 +47,7 @@ from meho_backplane.connectors.keycloak.session import (
 )
 from meho_backplane.connectors.targets.ops import targets_register
 from meho_backplane.connectors.targets.update import targets_update
+from meho_backplane.operations._dispatch import approval_card
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm, realm_name_problem
@@ -443,12 +444,11 @@ async def test_targets_ops_answer_with_the_warning_only_when_there_is_one() -> N
 async def test_the_approval_card_of_a_write_shows_the_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from meho_backplane.operations import dispatcher
 
     async def _no_instance(_descriptor: Any, _target: Any) -> tuple[None, None, None]:
         return None, None, None
 
-    monkeypatch.setattr(dispatcher, "_resolve_connector_instance", _no_instance)
+    monkeypatch.setattr(approval_card, "_resolve_connector_instance", _no_instance)
     descriptor = SimpleNamespace(
         op_id="keycloak.user.create",
         safety_level="caution",
@@ -459,7 +459,7 @@ async def test_the_approval_card_of_a_write_shows_the_warning(
     for realm in ("master", "example"):
         target = _StubTarget(extras={"managed_realm": realm})
         effects.append(
-            await dispatcher._build_proposed_effect(
+            await approval_card._build_proposed_effect(
                 op_id="keycloak.user.create",
                 connector_id="keycloak-admin-26.x",
                 descriptor=descriptor,  # type: ignore[arg-type]

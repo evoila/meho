@@ -1527,7 +1527,7 @@ def scrub_secret_named_values(
     ``client_secret``, ``sessionToken``, ...) has its value subtree
     replaced with :data:`_REDACTED_PARAM`.
 
-    The connector-boundary redaction engine (``dispatcher.py`` step 7a)
+    The connector-boundary redaction engine (``_dispatch/redact_answer.py``)
     matches only *labelled* secret shapes inside string leaves, so a
     ``credential_read`` response like ``{"data": {"password": "..."}}``
     passes through it verbatim. The dispatcher runs this scrub on the

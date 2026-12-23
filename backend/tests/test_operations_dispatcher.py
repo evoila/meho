@@ -75,10 +75,10 @@ from meho_backplane.operations import (
     reset_dispatcher_caches,
     set_default_reducer,
 )
+from meho_backplane.operations._dispatch.find_operation import _handler_requires_target
 from meho_backplane.operations._preview import without_internal_effect_keys
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._validate import validate_params
-from meho_backplane.operations.dispatcher import _handler_requires_target
 from meho_backplane.operations.ingest import (
     parse_openapi,
     register_ingested_operations,
@@ -4210,7 +4210,7 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
     )
 
     with patch(
-        "meho_backplane.operations.dispatcher.build_proposed_effect",
+        "meho_backplane.operations._dispatch.approval_card.build_proposed_effect",
         new_callable=AsyncMock,
         side_effect=RecursionError("too deep"),
     ):

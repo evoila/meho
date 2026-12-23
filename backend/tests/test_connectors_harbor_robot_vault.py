@@ -437,7 +437,7 @@ async def test_preflight_does_nothing_without_a_target() -> None:
 @pytest.mark.asyncio
 async def test_denied_preflight_refuses_the_park(monkeypatch: pytest.MonkeyPatch) -> None:
     """The dispatcher refuses a park whose preflight says ``will_be_denied``."""
-    from meho_backplane.operations.dispatcher import _preflight_denied_refusal
+    from meho_backplane.operations._dispatch.approval_card import _preflight_denied_refusal
 
     fake = _install_vault(monkeypatch)
     fake.sys.default_capabilities = []
@@ -455,7 +455,7 @@ async def test_denied_preflight_refuses_the_park(monkeypatch: pytest.MonkeyPatch
 @pytest.mark.asyncio
 async def test_refused_vault_login_refuses_the_park(monkeypatch: pytest.MonkeyPatch) -> None:
     """A Vault login that is refused counts as denied, so no approval request is made."""
-    from meho_backplane.operations.dispatcher import _preflight_denied_refusal
+    from meho_backplane.operations._dispatch.approval_card import _preflight_denied_refusal
 
     _install_vault(monkeypatch, login_exc=hvac.exceptions.Forbidden("role denied"))
     with capture_logs() as logs:

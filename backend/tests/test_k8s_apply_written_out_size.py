@@ -32,7 +32,6 @@ import pytest
 import yaml
 from sqlalchemy import func, select
 
-import meho_backplane.operations.dispatcher as dispatcher
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.kubernetes import KubernetesConnector
 from meho_backplane.connectors.kubernetes import _apply_manifest as apply_manifest
@@ -51,6 +50,7 @@ from meho_backplane.connectors.registry import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PermissionVerdict
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._dispatch import policy_step
 from meho_backplane.operations._preview import _text_entries
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._validate import params_check_errors
@@ -157,7 +157,7 @@ async def _approval_requests() -> int:
 def _runs_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The policy lets the call run at once, as a grant does."""
     gate = AsyncMock(return_value=(PermissionVerdict.AUTO_EXECUTE, None))
-    monkeypatch.setattr(dispatcher, "policy_gate", gate)
+    monkeypatch.setattr(policy_step, "policy_gate", gate)
 
 
 async def _fast_and_small(answer: Any) -> Any:

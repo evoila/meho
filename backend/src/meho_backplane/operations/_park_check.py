@@ -21,7 +21,7 @@ manifest (see ``connectors/kubernetes/_apply_manifest.py``).
 for approval, before anything is stored:
 
 * the dispatcher, before it stores the approval request
-  (``dispatcher._handle_needs_approval``);
+  (``_dispatch.park_call._handle_needs_approval``);
 * the gate of a step of a multi-step operation
   (``composite.enforce_subop_policy``);
 * ``preview_operation``, when the call would wait for approval

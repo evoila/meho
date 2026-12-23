@@ -2321,7 +2321,7 @@ def _build_fetch_more(
     falls back to the unavailable branch. A reduce-time exception
     would otherwise convert into a ``connector_error``
     :class:`~meho_backplane.connectors.OperationResult` via the
-    dispatcher's :func:`~meho_backplane.operations.dispatcher._reduce_or_error`
+    dispatcher's :func:`~meho_backplane.operations._dispatch.reduce_answer._reduce_or_error`
     guard -- failing a real read because an operator-facing metadata
     field had a typo is the wrong fail mode. The validation surfaces
     instead at op-registration time (the connector author writes the

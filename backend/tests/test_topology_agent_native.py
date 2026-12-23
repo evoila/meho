@@ -934,7 +934,7 @@ async def test_dispatcher_passive_harvest_gate(monkeypatch: pytest.MonkeyPatch) 
     import meho_backplane.connectors.kubernetes.op_classes  # noqa: F401
     from meho_backplane.connectors.schemas import OperationResult
     from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
-    from meho_backplane.operations.dispatcher import _maybe_harvest_topology_read
+    from meho_backplane.operations._dispatch.run_operation import _maybe_harvest_topology_read
 
     op = _op(uuid.uuid4())
     target = SimpleNamespace(id=uuid.uuid4(), name="vc-01", product="vmware")

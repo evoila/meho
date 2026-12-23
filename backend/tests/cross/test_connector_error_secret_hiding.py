@@ -53,10 +53,10 @@ from meho_backplane.db.models import AuditLog
 from meho_backplane.operations import (
     _errors,
     dispatch,
-    dispatcher,
     register_typed_operation,
     reset_dispatcher_caches,
 )
+from meho_backplane.operations._dispatch import audit_rows
 from meho_backplane.settings import get_settings
 
 _ROOT = Path(connectors_package.__file__).parent
@@ -462,7 +462,7 @@ async def test_second_tenant_gets_its_own_row_and_neither_secret() -> None:
 @pytest.mark.usefixtures("_dispatch_env")
 async def test_check_fails_when_the_hiding_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Negative test: with the cleaning turned off, the raw body leaks and the check fails."""
-    monkeypatch.setattr(dispatcher, "redact_error_result", lambda result: result)
+    monkeypatch.setattr(audit_rows, "redact_error_result", lambda result: result)
     # The builders live in submodules of operations/_errors/ and each one
     # imports the cleaner by name, so turn it off in every one of them.
     for info in pkgutil.iter_modules(_errors.__path__):

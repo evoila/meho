@@ -15,17 +15,44 @@ from typing import Any
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
-from meho_backplane.connectors import OperationResult, ResolutionLabel, resolve_connector_or_label
+from meho_backplane.connectors import (
+    OperationResult,
+    ResolutionLabel,
+    resolve_connector_or_label,
+    resolve_target_version,
+)
 from meho_backplane.connectors.base import Connector
-from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.operations._dispatch.find_operation import _handler_requires_target
-from meho_backplane.operations._handler_resolve import get_or_create_connector_instance
+from meho_backplane.connectors.resolver import stale_openbao_probe_hint
+from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.operations._audit import policy_decision_var
+from meho_backplane.operations._dispatch.audit_rows import (
+    _audit_denied_and_return,
+    _audit_error_and_return,
+    _elapsed_ms,
+)
+from meho_backplane.operations._dispatch.find_operation import FoundCall, _handler_requires_target
+from meho_backplane.operations._errors import (
+    result_ambiguous_connector,
+    result_denied,
+    result_no_connector,
+    result_target_required,
+)
+from meho_backplane.operations._handler_resolve import (
+    forget_target_if_changed,
+    get_or_create_connector_instance,
+)
 from meho_backplane.operations._ingested_owner import (
     INGESTED_REFUSALS,
     ingested_class_refusal,
     result_ingested_refusal,
 )
-from meho_backplane.operations.target_param import declared_target_param
+from meho_backplane.operations._session_expired_hook import drop_login_before_approved_change
+from meho_backplane.operations._target_freshness import (
+    TARGET_CHANGED_CODE,
+    TARGET_CHANGED_MESSAGE,
+    check_target_unchanged_before_handler,
+)
+from meho_backplane.operations.target_param import declared_target_param, gone_answer
 
 _log = structlog.get_logger(__name__)
 
@@ -203,3 +230,174 @@ async def _ingested_ops_refusal(
     if label not in INGESTED_REFUSALS:
         return None
     return result_ingested_refusal(label, op_id, message or "", duration_ms)
+
+
+async def resolve_connector(call: FoundCall) -> Connector | OperationResult | None:
+    """The connector that runs *call*, or the refusal when no single one fits.
+
+    ``None`` means the operation needs no connector.
+    """
+    descriptor, target, op_id = call.descriptor, call.target, call.op_id
+    connector: Connector | None
+    label: ResolutionLabel | None
+    message: str | None
+    if call.connector_class is None:
+        connector, label, message = await _resolve_connector_instance(descriptor, target)
+    elif descriptor.source_kind == "ingested" and (
+        refusal := _ingested_refusal_of(call.connector_class, descriptor, target)
+    ):
+        connector = None
+        label, message = refusal
+    else:
+        connector, label, message = (
+            get_or_create_connector_instance(call.connector_class),
+            None,
+            None,
+        )
+    if label == "target_required":
+        # G0.20-T6 (#1506): a connector-bound (self-first) typed/composite
+        # handler invoked with ``target=None``. Clean usage error before
+        # the handler proceeds unbound and trips ``dispatch_typed``'s loud
+        # self-guard RuntimeError (preserved for genuine instance-cache
+        # faults, which only arise when a target *was* supplied).
+        return result_target_required(op_id, _elapsed_ms(call.started))
+    if label in INGESTED_REFUSALS:
+        # Also an approved call: nothing reaches the vendor.
+        duration_ms = _elapsed_ms(call.started)
+        return await _audit_denied_and_return(
+            result_ingested_refusal(label, op_id, message or "", duration_ms),
+            operator=call.operator,
+            descriptor=descriptor,
+            target=target,
+            params=call.params,
+            params_hash=call.params_hash,
+            duration_ms=duration_ms,
+        )
+    if label == "no_connector":
+        # #2701: the resolver miss is on the TARGET's product/version,
+        # not the ``connector_id`` the caller passed. That connector_id
+        # already resolved a valid descriptor (else
+        # ``result_unknown_op`` fired), so echoing its parsed
+        # ``(product, version)`` here names the wrong input and reads as
+        # "your connector_id is wrong" -- the exact misattribution that
+        # sent the reporter chasing connector ids. Name the target's
+        # registered product and the version the resolver actually read
+        # (which may be ``None``). Fall back to the connector_id pair
+        # only when there is no target product to name (e.g. an ingested
+        # op dispatched with ``target=None``).
+        target_product = getattr(target, "product", None)
+        if isinstance(target_product, str) and target_product:
+            miss_product = target_product
+            miss_version: str | None = resolve_target_version(target)
+        else:
+            miss_product = call.product
+            miss_version = call.version
+        return result_no_connector(
+            op_id,
+            miss_product,
+            miss_version,
+            _elapsed_ms(call.started),
+            exception_message=message,
+            hint=stale_openbao_probe_hint(target),
+        )
+    if label == "ambiguous_connector":
+        # The exception's message is the single most diagnostic string
+        # the resolver computes (candidate list + remediation step);
+        # surface it verbatim under ``extras["exception_message"]``.
+        # ``message`` is guaranteed non-None for this label
+        # by ``resolve_connector_or_label``'s contract — the empty
+        # string fallback is a defensive type-check guard, never hit.
+        return result_ambiguous_connector(
+            op_id,
+            call.product,
+            call.version,
+            message or "",
+            _elapsed_ms(call.started),
+        )
+    return connector
+
+
+async def refuse_changed_target(
+    call: FoundCall, connector: Connector | None
+) -> OperationResult | None:
+    """Drop logins that are too old, then refuse a target that changed since the decision.
+
+    ``None`` when the handler may start. A check that fails refuses the call.
+    """
+    descriptor, target, op_id = call.descriptor, call.target, call.op_id
+    if target is None:
+        return None
+    # #3879: a target changed on another server (or by this one, before
+    # this process saw it) must not be served with the login kept for its
+    # old values. One dict lookup per dispatch; a drop only on a change,
+    # and also the first time this process sees the target.
+    await forget_target_if_changed(target)
+
+    # An approved change waited for a person, so its kept login may have
+    # ended. It starts with a fresh login, for every connector kind. A
+    # child step of an approved multi-step operation is not dispatched
+    # as approved, so the login is dropped once for the whole run.
+    if call.approved:
+        await drop_login_before_approved_change(descriptor, connector, target)
+
+    # Re-verify the live target row right before handing off to the handler
+    # so an edit or deletion between the policy decision and the run cannot
+    # run the handler against a target the caller may no longer use.
+    gone: OperationResult | None = None
+    try:
+        freshness = await check_target_unchanged_before_handler(call.operator, target)
+        if freshness == "gone" and declared_target_param(op_id) is not None:
+            gone = await gone_answer(call.operator, op_id, call.params)
+    except Exception:
+        _log.exception(
+            "target_freshness_check_failed",
+            op_id=op_id,
+            target_id=str(getattr(target, "id", "")),
+        )
+        duration_ms = _elapsed_ms(call.started)
+        check_failed = OperationResult(
+            status="error",
+            op_id=op_id,
+            error="Could not verify the target before running the call. Run it again.",
+            duration_ms=duration_ms,
+            extras={"error_code": "target_freshness_check_failed"},
+        )
+        return await _audit_error_and_return(
+            check_failed,
+            audit_id=uuid.uuid4(),
+            operator=call.operator,
+            descriptor=descriptor,
+            target=target,
+            params=call.params,
+            params_hash=call.params_hash,
+            duration_ms=duration_ms,
+        )
+    if freshness is None:
+        return None
+    duration_ms = _elapsed_ms(call.started)
+    if gone is not None:
+        return await _audit_error_and_return(
+            gone.model_copy(update={"duration_ms": duration_ms}),
+            audit_id=uuid.uuid4(),
+            operator=call.operator,
+            descriptor=descriptor,
+            target=None,
+            params=call.params,
+            params_hash=call.params_hash,
+            duration_ms=duration_ms,
+        )
+    policy_decision_var.set(PermissionVerdict.DENY.value)
+    return await _audit_denied_and_return(
+        result_denied(
+            op_id,
+            TARGET_CHANGED_MESSAGE,
+            duration_ms,
+            reason_code=TARGET_CHANGED_CODE,
+        ),
+        operator=call.operator,
+        descriptor=descriptor,
+        target=target,
+        params=call.params,
+        params_hash=call.params_hash,
+        duration_ms=duration_ms,
+    )

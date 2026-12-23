@@ -633,7 +633,7 @@ async def test_dispatch_returns_unavailable_delivery_when_reducer_raises(
         changes_rights=False,
     )
 
-    with patch("meho_backplane.operations.dispatcher._log") as mock_log:
+    with patch("meho_backplane.operations._dispatch.reduce_answer._log") as mock_log:
         set_default_reducer(_ExplodingReducer())
         try:
             result = await dispatch(

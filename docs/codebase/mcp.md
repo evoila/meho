@@ -1034,7 +1034,7 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     list gives `[]`.
   - `target_required`: `true` when a call needs a `target`. It uses the
     dispatcher's own rule, `descriptor_requires_target` in
-    `operations/dispatcher.py`, which the exact-op contract's
+    `operations/_dispatch/find_operation.py`, which the exact-op contract's
     `target.required` also uses. So the two always agree. Every generic
     (ingested) operation needs a target; a typed or multi-step operation
     needs one when its handler reaches the connector through the target.

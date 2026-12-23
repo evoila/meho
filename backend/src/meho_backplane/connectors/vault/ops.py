@@ -1404,7 +1404,7 @@ async def vault_kv_write_capability_preflight(
     """Check, via ``sys/capabilities-self``, whether a KV-v2 write will be denied.
 
     G0.20-T4 (#1504). Called at approval-park time (the dispatcher's
-    :func:`~meho_backplane.operations.dispatcher._handle_needs_approval`)
+    :func:`~meho_backplane.operations._dispatch.park_call._handle_needs_approval`)
     so a write Vault would reject surfaces a clear "this write will be
     denied" on the approval row instead of failing only *after* a human
     has spent a four-eyes review approving it.

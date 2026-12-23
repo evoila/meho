@@ -285,7 +285,8 @@ async def test_typed_op_refuses_when_target_changes_before_handler(
         return False
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.forget_target_if_changed", _edit_in_window
+        "meho_backplane.operations._dispatch.connector_step.forget_target_if_changed",
+        _edit_in_window,
     )
 
     result = await dispatch(
@@ -358,7 +359,8 @@ async def test_ingested_op_refuses_when_target_changes_before_handler(
         return False
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.forget_target_if_changed", _edit_in_window
+        "meho_backplane.operations._dispatch.connector_step.forget_target_if_changed",
+        _edit_in_window,
     )
 
     with respx.mock(assert_all_called=False) as mock:
@@ -425,7 +427,8 @@ async def test_targets_probe_refuses_when_target_changes_in_window(
         return False
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.forget_target_if_changed", _edit_in_window
+        "meho_backplane.operations._dispatch.connector_step.forget_target_if_changed",
+        _edit_in_window,
     )
 
     result = await dispatch(
@@ -461,7 +464,8 @@ async def test_targets_probe_hides_target_when_it_leaves_connector_limit_in_wind
         return False
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.forget_target_if_changed", _move_outside_limit
+        "meho_backplane.operations._dispatch.connector_step.forget_target_if_changed",
+        _move_outside_limit,
     )
 
     with connector_limit(frozenset({TARGETS_REGISTRY_CONNECTOR_ID, _CONNECTOR_ID})):
@@ -572,7 +576,8 @@ async def test_typed_op_with_recorded_host_override_allows_unchanged_and_catches
         return False
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.forget_target_if_changed", _bump_conn_time
+        "meho_backplane.operations._dispatch.connector_step.forget_target_if_changed",
+        _bump_conn_time,
     )
     denied = await dispatch(
         operator=_operator(),
@@ -641,9 +646,10 @@ async def test_targets_probe_gone_answer_db_error_returns_structured_audited_err
         raise RuntimeError("gone_answer database error")
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.forget_target_if_changed", _delete_in_window
+        "meho_backplane.operations._dispatch.connector_step.forget_target_if_changed",
+        _delete_in_window,
     )
-    monkeypatch.setattr("meho_backplane.operations.dispatcher.gone_answer", _boom)
+    monkeypatch.setattr("meho_backplane.operations._dispatch.connector_step.gone_answer", _boom)
 
     result = await dispatch(
         operator=_operator(),

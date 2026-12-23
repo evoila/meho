@@ -293,15 +293,15 @@ next call signs in again. Then it decides whether to repeat the call
   operation that sent exactly one request (that request was refused, so
   nothing ran). A write is always one
   request; a read sends more only when the connector follows pages
-  (`dispatcher._retry_after_session_invalidation` for a known status,
-  `dispatcher._retry_after_expired_session_answer` for the hook).
+  (`_dispatch.session_retry._retry_after_session_invalidation` for a known status,
+  `_dispatch.session_retry._retry_after_expired_session_answer` for the hook).
 - **Do not repeat** in every other case: a typed handler or a multi-step
   operation that is not `safe` may have sent a write before the refused
   request. A call that runs after a person's approval and is not `safe` is
   never repeated: one approval is one run of a change. The caller gets `connector_auth_failed` (cause
   `session_ended_<status>_not_resent`) that says the session ended, that the
   change may or may not have been made, and to check the product before a
-  new call (`dispatcher._session_ended_not_resent`).
+  new call (`_dispatch.http_errors._session_ended_not_resent`).
 
 Rules for the repeat:
 

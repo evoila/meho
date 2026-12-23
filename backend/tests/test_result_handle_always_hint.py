@@ -31,14 +31,14 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.operations import jsonflux_reducer as reducer_module
 from meho_backplane.operations import result_query as rq
+from meho_backplane.operations._dispatch.reduce_answer import (
+    _build_reducer_context,
+    _handle_metadata_for_audit,
+)
 from meho_backplane.operations._errors import wrap_ok_result
 from meho_backplane.operations.delivery_budget import (
     bound_complete_response,
     handle_is_readable,
-)
-from meho_backplane.operations.dispatcher import (
-    _build_reducer_context,
-    _handle_metadata_for_audit,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.result_query import ResultQuerySpec, run_result_query

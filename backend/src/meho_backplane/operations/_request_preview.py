@@ -680,7 +680,7 @@ async def _stop_of_the_call(
     """What ends the preview of a call that asks for ``reveal_secret`` before the gate.
 
     The preview asks the call's own function
-    (:func:`~meho_backplane.operations.dispatcher.stop_before_gate`), so the
+    (:func:`~meho_backplane.operations._dispatch.call_checks.stop_before_gate`), so the
     first check that stops the call is the answer, with the ``error`` text
     and the ``extras`` of the call. The per-minute limit counts the preview
     as one request, at the same place as the call. The preview takes no slot
@@ -938,7 +938,7 @@ def _level_fields(descriptor: EndpointDescriptor, level_in_force: str | None) ->
     """``safety_level``, ``registered_level`` and ``requires_approval`` of a preview (#8077).
 
     The levels as the approval card holds them
-    (:func:`~meho_backplane.operations.dispatcher.stamp_card_levels`):
+    (:func:`~meho_backplane.operations._dispatch.approval_card.stamp_card_levels`):
     ``safety_level`` is the level in force the policy gate decided with,
     never below the row's level; ``registered_level`` is the level of the
     operation's own row. With no *level_in_force* both are the row's level.
@@ -996,7 +996,7 @@ def _redact_request_body(
     """Redact a would-be request body through the connector-boundary pipeline.
 
     The exact pipeline the response path uses
-    (``dispatcher._apply_redaction_middleware`` →
+    (``_dispatch.redact_answer._apply_redaction_middleware`` →
     :func:`apply_connector_boundary_redaction`): resolve the
     per-(connector_id, tenant, op) ``RedactionPolicy`` and run the engine.
     A body field the redactor masks in a real response is masked here too --

@@ -71,6 +71,7 @@ from typing import Final
 
 import redis.asyncio as redis
 import structlog
+from pydantic import SecretStr
 
 from meho_backplane.settings import get_settings
 
@@ -80,6 +81,7 @@ __all__ = [
     "dispose_broadcast_client",
     "get_broadcast_blocking_client",
     "get_broadcast_client",
+    "redis_password",
     "reset_broadcast_blocking_client_for_testing",
     "reset_broadcast_client_for_testing",
 ]
@@ -148,12 +150,17 @@ def get_broadcast_client() -> redis.Redis:
             settings.broadcast_redis_url,
             # requirepass for the chart's auth-enabled Valkey store; ``None``
             # (the unset default) leaves the connection unauthenticated.
-            password=settings.broadcast_redis_password,
+            password=redis_password(settings.broadcast_redis_password),
             decode_responses=True,
             socket_timeout=_BROADCAST_FAST_TIMEOUT_SECONDS,
             socket_connect_timeout=_BROADCAST_CONNECT_TIMEOUT_SECONDS,
         )
     return _CLIENT
+
+
+def redis_password(secret: SecretStr | None) -> str | None:
+    """Return the Redis password to send; ``None`` (no password set) sends none."""
+    return secret.get_secret_value() if secret is not None else None
 
 
 def get_broadcast_blocking_client() -> redis.Redis:
@@ -186,7 +193,7 @@ def get_broadcast_blocking_client() -> redis.Redis:
         _BLOCKING_CLIENT = redis.from_url(
             settings.broadcast_redis_url,
             # Same requirepass as the fast client; ``None`` → no auth.
-            password=settings.broadcast_redis_password,
+            password=redis_password(settings.broadcast_redis_password),
             decode_responses=True,
             socket_timeout=BROADCAST_BLOCKING_SOCKET_TIMEOUT_SECONDS,
             socket_connect_timeout=_BROADCAST_CONNECT_TIMEOUT_SECONDS,

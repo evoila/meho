@@ -195,6 +195,13 @@ docs = [
 fuzz = [
     "schemathesis>=4.35",
 ]
+# Real-browser tests (tests/browser/, the topology-browser workflow only).
+# Playwright's Python package brings its own driver; the browser itself is a
+# separate download. scripts/browser-tests.sh installs both; a plain
+# `uv sync` does not.
+browser = [
+    "playwright>=1.66.0",
+]
 # Build backend, pinned into the lock so the image build fetches it through
 # uv's reliable locked-download path (direct wheel URLs) instead of a fresh
 # build-isolation resolution. That fresh resolve — an index query plus a PEP

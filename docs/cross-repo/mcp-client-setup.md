@@ -21,11 +21,11 @@ If a consumer's infrastructure repo sets up your realm, that repo ships the real
 
 ## Step 1 — Register the MCP resource URI as an audience in Keycloak
 
-MEHO validates every `/mcp` request's Bearer token with `aud == MCP_RESOURCE_URI`, distinct from the chassis HTTP-API audience (`KEYCLOAK_AUDIENCE`). Keycloak must know to issue tokens with this audience.
+MEHO validates every `/mcp` request's Bearer token with `aud == ${BACKPLANE_URL}/mcp`, distinct from the chassis HTTP-API audience (`KEYCLOAK_AUDIENCE`). Keycloak must know to issue tokens with this audience.
 
-`MCP_RESOURCE_URI` defaults to `${BACKPLANE_URL}/mcp` if unset. For the standard deployment, `BACKPLANE_URL=https://meho.example.com` produces `MCP_RESOURCE_URI=https://meho.example.com/mcp`.
+The audience is always `BACKPLANE_URL` + `/mcp`; no setting changes it. For example, `BACKPLANE_URL=https://meho.example.com` gives `https://meho.example.com/mcp`.
 
-> **Chart-derived default (G0.8-T4 #633).** When you deploy via the Helm chart with an Ingress configured (the default), you do **not** set `BACKPLANE_URL` or `MCP_RESOURCE_URI` yourself — the chart derives `BACKPLANE_URL=https://<ingress.host>` (scheme follows `ingress.tls.enabled`) and `MCP_RESOURCE_URI=${BACKPLANE_URL}/mcp` into the backplane ConfigMap. Override `config.backplaneUrl` only if the public URL differs from the Ingress host, or `config.mcpResourceUri` only for a non-default MCP mount. If the chart can resolve neither (no Ingress and nothing set), the backplane **fails loudly at startup** (CrashLoopBackOff) with a log line naming `MCP_RESOURCE_URI` / `BACKPLANE_URL` and this step — it does not serve a dark, silent `/mcp`. The same remediation appears in the `/mcp` 401 response `detail` if a token reaches an unconfigured surface. You still must complete the Keycloak audience-mapper step below regardless of how the URI is set.
+> **The chart sets the address (#633).** When you deploy via the Helm chart with an Ingress configured (the default), you do **not** set `BACKPLANE_URL` yourself: the chart uses `https://<ingress.host>` (`http` when `ingress.tls.enabled` is false). Set `config.backplaneUrl` only if the public URL differs from the Ingress host. With no Ingress host and no `config.backplaneUrl`, the chart does not render. Outside the chart, a backplane with no `BACKPLANE_URL` **does not start**, and the log line names `BACKPLANE_URL` and this step. You still must complete the Keycloak audience-mapper step below.
 
 ```bash
 # Add an audience-protocol-mapper to the MCP client (see Step 2 for the
@@ -45,7 +45,7 @@ kcadm.sh create clients/<MCP_CLIENT_INTERNAL_ID>/protocol-mappers/models \
   }'
 ```
 
-A different operator (different MEHO hostname) substitutes the URI accordingly. The trailing-slash discipline matters: MEHO normalises `MCP_RESOURCE_URI` server-side (strips trailing `/` per MCP 2025-06-18 §"Canonical Server URI"), so the audience claim in the token must match the no-trailing-slash form. Keycloak's UI for "Included Client Audience" stores the value verbatim — paste without the slash.
+A different operator (different MEHO hostname) substitutes the URI accordingly. The trailing-slash discipline matters: MEHO strips a trailing `/` from `BACKPLANE_URL` before it adds `/mcp` (per MCP 2025-06-18 §"Canonical Server URI"), so the audience claim in the token must match the no-trailing-slash form. Keycloak's UI for "Included Client Audience" stores the value verbatim — paste without the slash.
 
 ## Step 2 — Register an MCP client in Keycloak
 
@@ -216,7 +216,7 @@ From v0.3.2 the 401 body carries a *specific* `detail` code naming the failed ch
 
 | `detail` code | What it means | Where to look |
 |---|---|---|
-| `invalid_audience` | The token's `aud` claim doesn't match `MCP_RESOURCE_URI`. | Confirm Step 1 wired the audience mapper on the *correct* client (the one that issues the operator's token). Confirm the OAuth `resource` parameter the client sends matches `MCP_RESOURCE_URI` — An MCP client derives `resource` from the URL the operator pasted, but a forwarder / reverse proxy that rewrites the path can leave the audience claim pointing at the wrong URI. Capture the issued token via the realm's token-introspection endpoint and read `aud` to confirm. |
+| `invalid_audience` | The token's `aud` claim doesn't match `BACKPLANE_URL` + `/mcp`. | Confirm Step 1 wired the audience mapper on the *correct* client (the one that issues the operator's token). Confirm the OAuth `resource` parameter the client sends matches it — An MCP client derives `resource` from the URL the operator pasted, but a forwarder / reverse proxy that rewrites the path can leave the audience claim pointing at the wrong URI. Capture the issued token via the realm's token-introspection endpoint and read `aud` to confirm. |
 | `invalid_issuer` | The token's `iss` doesn't match `KEYCLOAK_ISSUER_URL`. A trailing slash on either side is fine: the backplane accepts the configured issuer with or without one, so authentik's `https://<host>/application/o/<slug>/` form works. | Confirm the client is authenticating against the same login server (Keycloak realm or authentik provider) `KEYCLOAK_ISSUER_URL` names; a stale OAuth state from a previous realm survives in some clients across config changes. |
 | `missing_sub` | The token lacks the `sub` claim — the silent killer (Wall #3 in the [consolidated matrix](../../deploy/values-examples/README.md#four-wall-symptom--cause--fix-matrix)). Keycloak 25+ moved `sub` into the `basic` client scope, and clients created via the admin REST API don't auto-inherit realm default-default scopes. | Add the `basic` default scope to the client (see [`deploy/values-examples/README.md` § Auth onramp recipe (CLI + MCP)](../../deploy/values-examples/README.md#auth-onramp-recipe-cli--mcp) Step 2 / Wall #3). |
 | `missing_exp` | The token lacks the `exp` claim entirely. RFC 9068 §2.2.1 makes `exp` REQUIRED on access tokens; the backplane rejects a token with no `exp` rather than treating it as non-expiring. | Configure the issuing client to emit `exp` (Keycloak does by default — a missing `exp` usually means a hand-minted or misconfigured token). |

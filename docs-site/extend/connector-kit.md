@@ -140,6 +140,7 @@ part that starts with an underscore is private by its name too.
 | Input | `vendor_path` | Build a URL path from parts, for example `vendor_path("api", "vms", vm_id)`. It refuses a part with `/`, `%`, `?`, `#`, a space or a control character, and a part that is `..`, `.` or empty. So an input cannot move the request to another path. Pass raw values, not encoded ones. Needs kit 1.23 or higher. |
 | Input | `vendor_segment` | The same check for one part. It gives the part back URL-encoded. Needs kit 1.23 or higher. |
 | Input | `UnsafePathSegmentError` | The refusal of `vendor_path` and `vendor_segment`. Its message never holds the value. Needs kit 1.23 or higher. |
+| Answers | `register_untrusted_text_fields` | Name the answer fields of an operation that hold free text somebody else wrote, for example the notes of a virtual machine, a log message or an alert text. An agent gets each of these values between two markers, so it can tell the text from MEHO's own words. Filters and stored results keep the plain value. A value that is only a number stays plain. Do not name an id that a later call needs. Call it at import. Needs kit 1.23 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
 Inside seven classes, the kit also promises some parts:

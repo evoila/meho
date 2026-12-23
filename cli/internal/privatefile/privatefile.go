@@ -109,6 +109,17 @@ func StdoutHint(path string, err error, flag string) string {
 	return fmt.Sprintf("write %s: %v", path, err)
 }
 
+// CheckOutFlag refuses a file flag that is given with an empty value,
+// for example --out "$REPORT" with REPORT not set. Only a command without
+// the flag prints the file to standard output. given says whether the
+// flag is on the command line.
+func CheckOutFlag(flag string, given bool, path string) error {
+	if given && path == "" {
+		return fmt.Errorf("%s is empty: name a file, or leave out %s to print the file to standard output", flag, flag)
+	}
+	return nil
+}
+
 // createTemp makes a private file in the folder of name. Its name is
 // ".meho-" and 16 random hex characters, so it is short whatever the
 // length of name is.

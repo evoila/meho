@@ -23,13 +23,16 @@ from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.operations._cli_hint import format_meho_command
 from meho_backplane.operations._errors import result_connector_vault_forbidden
 from meho_backplane.operations._errors.vault_access import safe_target_name_for_output
 
 __all__ = [
+    "result_target_no_login",
     "result_target_secret_not_found",
+    "target_no_login_parts",
     "target_secret_error_detail",
     "target_secret_not_found_parts",
 ]
@@ -125,8 +128,70 @@ def result_target_secret_not_found(
     )
 
 
+def target_no_login_parts(
+    exc: TargetSecretUnconfiguredError, *, hide_secret_ref: bool = False
+) -> tuple[str, str]:
+    """Return ``(message, remediation)`` for a target with no login configured.
+
+    Shared by the dispatch result, REST probe, and console probe, so every
+    connector and surface answers with the same plain-English explanation
+    and never blames the secret store when no ``secret_ref`` is set.
+    """
+    if hide_secret_ref:
+        remediation = (
+            f"Ask an operator to set a login for target {exc.target_name!r}, "
+            "then run the operation again."
+        )
+    else:
+        own_line, cmd = format_meho_command(
+            "targets update",
+            value_label="target name",
+            value=exc.target_name,
+            suffix="--secret-ref <path>",
+        )
+        if cmd is not None:
+            remediation = (
+                f"Set a secret path on target {exc.target_name!r} ({cmd}) "
+                "or store a credential in the Credential card, then run the operation again."
+            )
+        else:
+            remediation = (
+                f"Set a secret path on target {exc.target_name!r} "
+                "or store a credential in the Credential card, then run the operation again."
+                f"{own_line}"
+            )
+    message = (
+        f"target_no_login: target {exc.target_name!r} has no login configured "
+        "(this target has no secret path). MEHO did not call the secret store. "
+        f"This connector needs a login to run. {remediation}"
+    )
+    return message, remediation
+
+
+def result_target_no_login(
+    op_id: str,
+    exc: TargetSecretUnconfiguredError,
+    *,
+    duration_ms: float,
+    hide_secret_ref: bool = False,
+) -> OperationResult:
+    """Build the result for a target that has no ``secret_ref`` configured."""
+    message, remediation = target_no_login_parts(exc, hide_secret_ref=hide_secret_ref)
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=message,
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "target_no_login",
+            "target": exc.target_name,
+            "remediation": remediation,
+        },
+    )
+
+
 def target_secret_error_detail(
-    exc: TargetSecretNotFoundError | TargetSecretForbiddenError,
+    exc: TargetSecretNotFoundError | TargetSecretForbiddenError | TargetSecretUnconfiguredError,
     *,
     tenant_id: UUID,
     hide_secret_ref: bool = False,
@@ -134,13 +199,21 @@ def target_secret_error_detail(
     """Return the probe answer for a target secret MEHO cannot read.
 
     The same fields and text as the operation result of a call, so a probe
-    and a call say the same thing: ``error`` (``target_secret_not_found`` or
-    ``connector_vault_forbidden``), ``message``, and the result's extras
-    (``target`` or ``secret_ref``, ``secret_ref_derived``, ...). It has no
-    Vault text and no Vault address. When *hide_secret_ref* is true, store
-    paths are omitted from both text and extras.
+    and a call say the same thing: ``error`` (``target_no_login``,
+    ``target_secret_not_found`` or ``connector_vault_forbidden``), ``message``,
+    and the result's extras (``target`` or ``secret_ref``,
+    ``secret_ref_derived``, ...). It has no Vault text and no Vault address.
+    When *hide_secret_ref* is true, store paths are omitted from both text
+    and extras.
     """
-    if isinstance(exc, TargetSecretNotFoundError):
+    if isinstance(exc, TargetSecretUnconfiguredError):
+        result = result_target_no_login(
+            "targets.probe",
+            exc,
+            duration_ms=0.0,
+            hide_secret_ref=hide_secret_ref,
+        )
+    elif isinstance(exc, TargetSecretNotFoundError):
         result = result_target_secret_not_found(
             "targets.probe",
             exc,

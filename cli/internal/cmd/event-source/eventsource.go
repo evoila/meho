@@ -250,7 +250,7 @@ func renderHTTPStatus(cmd *cobra.Command, backplaneURL string, statusCode int, b
 			output.AuthExpired(fmt.Sprintf("backplane rejected the stored token; run `meho login %s`", backplaneURL)),
 			jsonOut)
 	case http.StatusForbidden:
-		return output.RenderError(cmd.ErrOrStderr(), output.InsufficientRole(detail), jsonOut)
+		return output.RenderError(cmd.ErrOrStderr(), output.InsufficientRole(detail).WithRefusal(http.StatusForbidden, body), jsonOut)
 	case http.StatusNotFound:
 		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected("event source not found"), jsonOut)
 	default:

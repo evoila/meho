@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
 
@@ -58,8 +59,8 @@ import structlog
 from meho_backplane.connectors.schemas import OperationResult, ResultHandle
 from meho_backplane.operations._errors import result_receipt_too_large
 from meho_backplane.operations.answer_ready import too_large_line
+from meho_backplane.operations.untrusted_fields import agent_answer
 from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = [
     "RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES",
@@ -153,11 +154,11 @@ def measure_delivered_wire_bytes(result: Any, *, structured: bool = True) -> int
 def measure_call_operation_bytes(result: OperationResult) -> int:
     """Return the bytes *result* takes on the wire as the ``call_operation`` tool sends it.
 
-    The MCP tool adds the ``data_notice`` field to every answer after the
-    bounding below ran, so the notice is counted here: the answer that is
-    measured is the answer that is delivered.
+    The MCP tool adds the ``data_notice`` field and the envelopes around
+    declared free text after the bounding below ran, so both are counted
+    here: the answer that is measured is the answer that is delivered.
     """
-    return measure_delivered_wire_bytes(with_data_notice(result.model_dump(mode="json")))
+    return measure_delivered_wire_bytes(agent_answer(result.model_dump(mode="json")))
 
 
 def handle_is_readable(handle: ResultHandle | None) -> bool:
@@ -204,6 +205,16 @@ _UNAVAILABLE_REMEDIATION = (
 )
 
 
+def _source_key(result: OperationResult) -> str | None:
+    """Return the reduced list's ``source_key`` when present on *result*."""
+    if isinstance(result.result, Mapping):
+        key = result.result.get("source_key")
+        if isinstance(key, str) and key:
+            return key
+    key = result.extras.get("source_key")
+    return key if isinstance(key, str) and key else None
+
+
 def _trimmed(
     result: OperationResult,
     delivery: Literal["partial", "unavailable"],
@@ -219,6 +230,10 @@ def _trimmed(
     if result.status == "ok":
         # The operation already ran; running it again could repeat a change.
         extras["retry"] = False
+    if delivery == "partial" and result.handle is not None and result.handle.sample_rows:
+        source_key = _source_key(result)
+        if source_key is not None:
+            extras["source_key"] = source_key
     return OperationResult(
         status=result.status,
         op_id=result.op_id,

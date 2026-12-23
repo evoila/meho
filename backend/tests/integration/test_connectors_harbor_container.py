@@ -783,6 +783,45 @@ async def test_robot_create_credential_mint_classification(
 
 
 @pytest.mark.asyncio
+async def test_robot_list_finds_a_project_robot_by_the_project_name(
+    harbor_e2e: tuple[_HarborTarget, str],
+    robot_vault: Any,
+) -> None:
+    """The two reads of ``meho harbor robot list --project`` find a new robot's id."""
+    target, _ = harbor_e2e
+    created = await _create_robot_via_approve_resume(
+        target=target,
+        requester_sub="e2e-robot-find",
+        approver_sub="e2e-robot-find-approver",
+        name="e2e-find-robot",
+        project=_TEST_PROJECT_NAME,
+        duration=7,
+    )
+    assert created.status == "ok", created.error
+
+    async def read(op_id: str, params: dict[str, Any]) -> Any:
+        result = await dispatch(
+            operator=_make_operator(sub="e2e-robot-find"),
+            connector_id=HARBOR_CONNECTOR_ID,
+            op_id=op_id,
+            target=target,
+            params=params,
+        )
+        assert result.status == "ok", result.error
+        return result.result
+
+    project = await read("harbor.project.info", {"project_name": _TEST_PROJECT_NAME})
+    assert project["name"] == _TEST_PROJECT_NAME
+    query = f"Level=project,ProjectID={project['project_id']}"
+    robots = await read("harbor.robot.list", {"q": query})
+    assert created.result["id"] in [robot["id"] for robot in robots]
+    assert all("secret" not in robot for robot in robots)
+
+    system_robots = await read("harbor.robot.list", {})
+    assert created.result["id"] not in [robot["id"] for robot in system_robots]
+
+
+@pytest.mark.asyncio
 async def test_robot_delete_classified_write(
     harbor_e2e: tuple[_HarborTarget, str],
     robot_vault: Any,

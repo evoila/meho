@@ -177,3 +177,24 @@ cosign verify-blob --certificate-identity "$WORKFLOWS/linux-download.yml@refs/ta
 # Then check each file you downloaded against its checksum file, for example:
 sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+## 6. Text from your systems that reaches an AI agent
+
+Anyone who can write a log line, a Kubernetes annotation or a comment on a
+GitHub issue can write an instruction for an AI agent there. From version
+0.53.0, MEHO puts such text between two fixed markers before an agent gets
+it, and removes any copy of the markers inside the text. This covers:
+
+- Kubernetes: event messages, pod log lines, annotations, the messages of
+  pods, deployments and jobs, and custom resource excerpts;
+- Linux: journal and log lines, and file content;
+- Loki: log lines;
+- GitHub: titles, texts, reviews and comments of issues and pull requests.
+
+An automatic test runs before each change to MEHO is merged. It sends an
+attack text through each kind of these answers and checks the markers.
+
+The markers help an agent tell data from instructions. They are not the
+protection itself: MEHO checks its rules, risk levels and approvals on every
+call, whatever the text says. Text from other operations has no markers
+yet. The agent gets a notice with each answer that such text is data.

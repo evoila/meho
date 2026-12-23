@@ -119,6 +119,7 @@ import structlog
 from authlib.common.security import generate_token
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 
+from meho_backplane.auth.jwt import JWKS_CACHE_TTL_SECONDS
 from meho_backplane.settings import Settings, get_settings
 from meho_backplane.ui.auth.verifier_store import (
     AUTHORIZATION_FLOW_TTL_SECONDS,
@@ -229,8 +230,8 @@ class TokenExchangeResult:
 #: Module-level discovery cache. Mirrors the shape of
 #: :mod:`meho_backplane.auth.jwt`'s JWKS cache so the two surfaces
 #: stay grep-compatible. The TTL borrows
-#: :attr:`Settings.keycloak_jwks_cache_ttl_seconds` -- one operator
-#: knob governs "how often do we hit Keycloak's metadata".
+#: :data:`~meho_backplane.auth.jwt.JWKS_CACHE_TTL_SECONDS`, so one value
+#: says how often MEHO reads Keycloak's metadata.
 _discovery_cache: OIDCEndpoints | None = None
 _discovery_fetched_at: float = 0.0
 _discovery_lock: asyncio.Lock = asyncio.Lock()
@@ -279,15 +280,12 @@ async def _fetch_discovery_doc(settings: Settings) -> OIDCEndpoints:
 async def resolve_oidc_endpoints() -> OIDCEndpoints:
     """Return the cached :class:`OIDCEndpoints`, fetching on cache miss.
 
-    The cache TTL is the same one
-    :attr:`Settings.keycloak_jwks_cache_ttl_seconds` governs -- the
-    discovery doc and the JWKS doc rotate on similar cadences, and
-    pinning both surfaces to one operator-tunable knob keeps the
-    operational story uniform.
+    The cache TTL is :data:`~meho_backplane.auth.jwt.JWKS_CACHE_TTL_SECONDS`:
+    the discovery doc and the JWKS doc rotate on similar cadences.
     """
     global _discovery_cache, _discovery_fetched_at
     settings = get_settings()
-    ttl = settings.keycloak_jwks_cache_ttl_seconds
+    ttl = JWKS_CACHE_TTL_SECONDS
     if _discovery_cache is not None and (time.monotonic() - _discovery_fetched_at) < ttl:
         return _discovery_cache
     async with _discovery_lock:
@@ -371,7 +369,7 @@ def _resource_indicator(settings: Settings) -> str:
     Per work-item #2 on Initiative #337, the BFF requests a token
     bound to ``<backplane_url>/api`` -- the chassis API surface,
     distinct from the MCP-bound resource URI
-    (:attr:`Settings.mcp_resource_uri`). Treating the two as separate
+    (:func:`~meho_backplane.mcp.auth.mcp_resource_uri`). Treating the two as separate
     audiences keeps an MCP-bound token from being accepted on a
     ``/api/v1/*`` request and vice versa.
 

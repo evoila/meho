@@ -284,6 +284,78 @@ func TestParseMetadataFlagRejectsMissingEquals(t *testing.T) {
 	}
 }
 
+// TestParseMetadataFlagTagsAsList — `tags=...` splits on spaces or
+// semicolons into a deduplicated string list (#8159), while other keys
+// stay plain strings.
+func TestParseMetadataFlagTagsAsList(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		wantTags []string
+		wantType string
+	}{
+		{"space separated", "tags=a b c", []string{"a", "b", "c"}, ""},
+		{"semicolon separated", "tags=harbor;digest;v2.12", []string{"harbor", "digest", "v2.12"}, ""},
+		{"mixed with other keys", "type=lesson,tags=harbor digest", []string{"harbor", "digest"}, "lesson"},
+		{"deduplicates repeats", "tags=a b a c b", []string{"a", "b", "c"}, ""},
+		{"empty tags value yields empty slice", "tags=", []string{}, ""},
+		{"whitespace-only tags value yields empty slice", "tags=   ", []string{}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseMetadataFlag(tc.raw)
+			if err != nil {
+				t.Fatalf("parseMetadataFlag(%q): %v", tc.raw, err)
+			}
+			tags, ok := got["tags"].([]string)
+			if !ok {
+				t.Fatalf("tags should be []string, got %T (%#v)", got["tags"], got["tags"])
+			}
+			if tags == nil {
+				t.Fatal("tags slice must be non-nil so it marshals as JSON [], not null")
+			}
+			if len(tags) != len(tc.wantTags) {
+				t.Fatalf("tags = %v, want %v", tags, tc.wantTags)
+			}
+			for i := range tags {
+				if tags[i] != tc.wantTags[i] {
+					t.Errorf("tags[%d] = %q, want %q", i, tags[i], tc.wantTags[i])
+				}
+			}
+			if tc.wantType != "" && got["type"] != tc.wantType {
+				t.Errorf("type = %v, want %q", got["type"], tc.wantType)
+			}
+		})
+	}
+}
+
+// TestMergeTagsCombinesAndDeduplicates — `--tag` works alone, adds to
+// existing metadata, and merges with `--metadata tags=...`.
+func TestMergeTagsCombinesAndDeduplicates(t *testing.T) {
+	if got := mergeTags(nil, []string{"", "   "}); got != nil {
+		t.Fatalf("all-empty --tag with nil metadata should stay nil; got %#v", got)
+	}
+	alone := mergeTags(nil, []string{" harbor ", "digest", "", "harbor"})
+	wantAlone := []string{"harbor", "digest"}
+	gotAlone, ok := alone["tags"].([]string)
+	if !ok || len(gotAlone) != len(wantAlone) || gotAlone[0] != "harbor" || gotAlone[1] != "digest" {
+		t.Fatalf("mergeTags alone: got %#v", alone)
+	}
+	md, err := parseMetadataFlag("type=lesson,tags=a b")
+	if err != nil {
+		t.Fatalf("parseMetadataFlag: %v", err)
+	}
+	combined := mergeTags(md, []string{"b", "c"})
+	gotCombined, _ := combined["tags"].([]string)
+	wantCombined := []string{"a", "b", "c"}
+	if len(gotCombined) != len(wantCombined) || gotCombined[0] != "a" || gotCombined[1] != "b" || gotCombined[2] != "c" {
+		t.Fatalf("mergeTags combined: got %#v, want %v", gotCombined, wantCombined)
+	}
+	if combined["type"] != "lesson" {
+		t.Errorf("other metadata keys lost: %#v", combined)
+	}
+}
+
 // TestLoadBodyFlagInlineText — inline text passes through verbatim.
 func TestLoadBodyFlagInlineText(t *testing.T) {
 	cmd := &cobra.Command{}

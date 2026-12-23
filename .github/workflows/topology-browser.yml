@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+# Open /ui/topology in a real browser (headless Chromium, Playwright) on a
+# made-up estate of 10,000 nodes, in every theme.
+#
+# scripts/browser-tests.sh does the work, here and on a developer's
+# computer. See "Browser tests" in docs/codebase/ui.md.
+#
+# Runs on a pull request that changes the console, the topology code or the
+# tests themselves. Not a required check. Runner: GitHub-hosted
+# ubuntu-latest. No secrets; the built-in token only reads the repository.
+
+name: topology-browser
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/topology-browser.yml"
+      - "scripts/browser-tests.sh"
+      - "backend/src/meho_backplane/ui/**"
+      - "backend/src/meho_backplane/topology/**"
+      - "backend/src/meho_backplane/db/models/topology.py"
+      - "backend/tests/browser/**"
+      - "backend/tests/fixtures/topology_estate_10k.py"
+      - "backend/tests/_console_app.py"
+      - "backend/tests/conftest.py"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: topology-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Topology page in a real browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install uv
+        # Same pinned uv as ci.yml. Python comes from backend/.python-version.
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: "0.13.0"
+
+      - name: Get the Tailwind CLI
+        uses: ./.github/actions/stage-tailwind
+
+      - name: Run the browser tests
+        run: ./scripts/browser-tests.sh

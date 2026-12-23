@@ -4,15 +4,17 @@
 
   The result page of the passkey touch of a console approve (#6215).
 
-  The browser lands here after MEHO saved the decision of a touch. The
-  page says where the request is now and how the touch went. Both come
+  The browser lands here when a touch on the sign-in page did not go
+  through, and from a command-line link that can no longer be used. After
+  a good touch the browser goes to the approvals list instead. The page
+  says where the request is now and how the touch went. Both come
   from what MEHO stored, never from the address. It makes no touch
   challenge.
 
   Context:
     approval     -- ApprovalRequest: the stored request, as it is now
     touch_text   -- str | None: one sentence about the result of the touch
-    touch_ok     -- bool: Keycloak confirmed the touch
+    touch_ok     -- bool: the touch was good
     approved     -- bool: the stored request is approved
     own          -- bool: the person who sees the page made the approve
     refused_text -- str | None: one sentence when MEHO did not approve

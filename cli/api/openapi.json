@@ -1652,7 +1652,7 @@
           "targets"
         ],
         "summary": "Probe Target",
-        "description": "Invoke the registered connector's ``fingerprint`` method for a target.\n\nThe probe verb returns the connector's\n:class:`~meho_backplane.connectors.schemas.FingerprintResult` and\npersists it to ``targets.fingerprint`` so the G0.6 resolver (#388)\ncan pick an implementation without re-probing the live target.\nConnector selection uses\n:func:`~meho_backplane.connectors.resolver.resolve_connector_or_label`\nso this route and the dispatcher consult the same v2 registry\nthrough the same tie-break ladder (G0.14-T1 #1142). Returns:\n\n* **501** when the resolver reports ``no_connector``. ``detail``\n  carries the resolver's exception message naming the target's\n  product slug + the absence of a matching candidate.\n* **409** when the resolver reports ``ambiguous_connector``.\n  ``detail`` carries the resolver's exception message naming the\n  candidate set and the remediation step (set\n  ``target.preferred_impl_id`` to one of them).\n* **500** with the structured ``fingerprint_failed`` envelope from\n  :func:`_build_fingerprint_failed_detail` when the resolved\n  connector's :meth:`fingerprint` raises (as in v0.49.0), or when MEHO's\n  own read of the target's secret fails. Nothing is stored.\n* **200** with ``reachable: false`` and a ``reason`` in place of that\n  500 for an error of the target, only when the switch\n  ``TARGETS_PROBE_REASON`` is on; the result is then stored. With the\n  switch off no answer holds ``reason`` or ``refusal``.\n* **422** when MEHO cannot read the target's secret.\n  ``detail.error`` is ``target_secret_not_found`` when Vault has no\n  secret at the target's ``secret_ref``, and\n  ``connector_vault_forbidden`` when Vault refuses the read. The\n  detail names the target and the ref, says whether MEHO built the\n  ref from the target name (``secret_ref_derived``), and gives the\n  fix in ``message``. It has no Vault text and no Vault address.\n\nNo error branch writes to the DB row, so a 4xx or 5xx answer\nkeeps the stored result. The path value is a name,\nan alias or an id (:func:`resolve_route_target`); no match is 404.\nThe work is done by :func:`probe_and_store_fingerprint`, which the\n``targets.probe`` operation calls too.",
+        "description": "Invoke the registered connector's ``fingerprint`` method for a target.\n\nThe probe verb returns the connector's\n:class:`~meho_backplane.connectors.schemas.FingerprintResult` and\npersists it to ``targets.fingerprint`` so the G0.6 resolver (#388)\ncan pick an implementation without re-probing the live target.\nConnector selection uses\n:func:`~meho_backplane.connectors.resolver.resolve_connector_or_label`\nso this route and the dispatcher consult the same v2 registry\nthrough the same tie-break ladder (G0.14-T1 #1142). Returns:\n\n* **501** when the resolver reports ``no_connector``. ``detail``\n  carries the resolver's exception message naming the target's\n  product slug + the absence of a matching candidate.\n* **409** when the resolver reports ``ambiguous_connector``.\n  ``detail`` carries the resolver's exception message naming the\n  candidate set and the remediation step (set\n  ``target.preferred_impl_id`` to one of them).\n* **500** with the structured ``fingerprint_failed`` envelope from\n  :func:`_build_fingerprint_failed_detail` when the resolved\n  connector's :meth:`fingerprint` raises (as in v0.49.0), or when MEHO's\n  own read of the target's secret fails. Nothing is stored.\n* **200** with ``reachable: false`` and a ``reason`` in place of that\n  500 for an error of the target, only when the switch\n  ``TARGETS_PROBE_REASON`` is on; the result is then stored. With the\n  switch off no answer holds ``reason`` or ``refusal``.\n* **422** when MEHO cannot read the target's secret or the target has\n  no login configured. ``detail.error`` is ``target_no_login`` when the\n  target has no ``secret_ref`` (MEHO did not call the secret store),\n  ``target_secret_not_found`` when Vault has no secret at the target's\n  ``secret_ref``, and ``connector_vault_forbidden`` when Vault refuses\n  the read. The detail names the target and the ref (when set), says\n  whether MEHO built the ref from the target name\n  (``secret_ref_derived``), and gives the fix in ``message``. It has no\n  Vault text and no Vault address.\n\nNo error branch writes to the DB row, so a 4xx or 5xx answer\nkeeps the stored result. The path value is a name,\nan alias or an id (:func:`resolve_route_target`); no match is 404.\nThe work is done by :func:`probe_and_store_fingerprint`, which the\n``targets.probe`` operation calls too.",
         "operationId": "probe_target_api_v1_targets__name__probe_post",
         "parameters": [
           {
@@ -4873,10 +4873,10 @@
               "type": "string",
               "maxLength": 256,
               "nullable": true,
-              "description": "A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.",
+              "description": "A `group_key`: list only this group. Each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.",
               "title": "Group"
             },
-            "description": "A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB."
+            "description": "A `group_key`: list only this group. Each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB."
           },
           {
             "name": "authorization",
@@ -10102,7 +10102,7 @@
           "agents"
         ],
         "summary": "Run Agent",
-        "description": "Run the named agent for the operator's tenant.\n\nSync (default) blocks up to ``agent_sync_timeout_seconds`` and returns\nthe final output at 200; a longer run converts to async and returns a\nhandle at 202. ``async=true`` returns the handle immediately. A\ncross-tenant / absent name is 404; a disabled definition is 409; an\nagent login that asks for a definition other than its own is 403\n(``agent_not_owned``; a person may start any definition); a\nbudget-refused run (per-identity cap reached, per-tenant or global\nkill switch on \u2014 G11.5-T6 #1080) is 429 with the reason in the\n``detail`` body so the operator sees which gate fired.\n\nThe optional ``Meho-Work-Ref`` header binds the run to an external\nchange ticket (work_ref I3-T2 #1662); it is stamped on the durable run\nrow at create time and filterable on ``GET /agents/runs``.",
+        "description": "Run the named agent for the operator's tenant.\n\nSync (default) blocks up to 30 seconds and returns\nthe final output at 200; a longer run converts to async and returns a\nhandle at 202. ``async=true`` returns the handle immediately. A\ncross-tenant / absent name is 404; a disabled definition is 409; an\nagent login that asks for a definition other than its own is 403\n(``agent_not_owned``; a person may start any definition); a\nbudget-refused run (per-identity cap reached, per-tenant or global\nkill switch on \u2014 G11.5-T6 #1080) is 429 with the reason in the\n``detail`` body so the operator sees which gate fired.\n\nThe optional ``Meho-Work-Ref`` header binds the run to an external\nchange ticket (work_ref I3-T2 #1662); it is stamped on the durable run\nrow at create time and filterable on ``GET /agents/runs``.",
         "operationId": "run_agent_api_v1_agents__name__run_post",
         "parameters": [
           {
@@ -13580,6 +13580,341 @@
         }
       }
     },
+    "/api/v1/approvals/chatops-channels": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "List Chatops Channels",
+        "description": "List the chat channels of the tenant by label. The webhook address is never shown.",
+        "operationId": "list_chatops_channels_api_v1_approvals_chatops_channels_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "description": "``next_cursor`` of the page before.",
+              "title": "Cursor"
+            },
+            "description": "``next_cursor`` of the page before."
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Create Chatops Channel",
+        "description": "Add a chat channel.\n\nMEHO checks the webhook address, stores it encrypted and never shows it\nagain. 422 ``webhook_refused`` with a ``reason`` when MEHO does not send\nto the address, 409 when the label is in use, 503 when the install has\nno ``APPROVAL_HANDOFF_ENCRYPTION_KEY``.",
+        "operationId": "create_chatops_channel_api_v1_approvals_chatops_channels_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatopsChannelCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/chatops-channels/{channel_id}": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Show Chatops Channel",
+        "description": "Show one chat channel. The webhook address is never shown.",
+        "operationId": "show_chatops_channel_api_v1_approvals_chatops_channels__channel_id__get",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Update Chatops Channel",
+        "description": "Change the named fields of a chat channel.\n\nA new ``webhook_url`` is checked like at the add. ``min_risk_level: null``\nclears the level. The provider cannot change.",
+        "operationId": "update_chatops_channel_api_v1_approvals_chatops_channels__channel_id__patch",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatopsChannelUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Delete Chatops Channel",
+        "description": "Delete a chat channel and its stored webhook address.",
+        "operationId": "delete_chatops_channel_api_v1_approvals_chatops_channels__channel_id__delete",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/chatops-channels/{channel_id}/test": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Send Chatops Channel Test",
+        "description": "Send a fixed test message to a saved chat channel, also when it is off.\n\nThe request takes no address and no text. MEHO checks the saved address\nagain before it sends. 422 ``webhook_refused`` when it does not pass, 502\n``webhook_not_delivered`` when the chat service did not accept the\nmessage, 503 when the saved address cannot be read or the install has\nno ``BACKPLANE_URL``.",
+        "operationId": "send_chatops_channel_test_api_v1_approvals_chatops_channels__channel_id__test_post",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatopsChannelTestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "tags": [
@@ -16009,7 +16344,7 @@
           "discovery"
         ],
         "summary": "Protected Resource Metadata",
-        "description": "Return the RFC 9728 protected-resource metadata document.\n\nFields per RFC 9728 \u00a73:\n\n* ``resource`` (REQUIRED) \u2014 the canonical MCP server URI clients\n  pass as the ``resource`` parameter in OAuth requests per RFC 8707.\n  Resolved via :func:`~meho_backplane.mcp.auth.mcp_resource_uri`,\n  which prefers an explicit ``MCP_RESOURCE_URI`` setting and falls\n  back to ``f\"{backplane_url}/mcp\"``.\n* ``authorization_servers`` \u2014 the issuer URL exactly as configured\n  in ``KEYCLOAK_ISSUER_URL``. MCP 2025-06-18 \u00a7Authorization Server\n  Discovery requires this to be non-empty. The value is not\n  trailing-slash-normalised: RFC 8414 \u00a73.3 makes clients compare\n  it byte-for-byte with the ``issuer`` in the discovery document,\n  and providers such as authentik publish theirs with a ``/``.\n* ``scopes_supported`` \u2014 :data:`~meho_backplane.mcp.auth.MCP_SCOPES_SUPPORTED`:\n  ``mcp:read`` and ``mcp:execute`` for the working surface, plus\n  ``offline_access`` so a client that asks for every listed scope\n  gets a login that renews itself. Clients that request only\n  ``mcp:read`` can list / inspect but not invoke side-effecting\n  tools. ``mcp:admin`` is not listed; a client asks for it on purpose.\n* ``bearer_methods_supported`` \u2014 ``[\"header\"]`` only. MCP transport\n  forbids tokens in the URI query (see \u00a7\"Access Token Usage\").\n\nNo authentication is enforced on this endpoint by design: RFC 9728\ndiscovery is the bootstrap step that lets unauthenticated clients\nlearn how to obtain a token. The chassis middleware chain still\nruns \u2014 the request_id stays bound for log correlation, and\nAuditMiddleware skips the row because no ``operator_sub`` is bound\n(the standard unauthenticated-route path).",
+        "description": "Return the RFC 9728 protected-resource metadata document.\n\nFields per RFC 9728 \u00a73:\n\n* ``resource`` (REQUIRED) \u2014 the canonical MCP server URI clients\n  pass as the ``resource`` parameter in OAuth requests per RFC 8707.\n  Resolved via :func:`~meho_backplane.mcp.auth.mcp_resource_uri`:\n  always ``BACKPLANE_URL`` + ``/mcp``.\n* ``authorization_servers`` \u2014 the issuer URL exactly as configured\n  in ``KEYCLOAK_ISSUER_URL``. MCP 2025-06-18 \u00a7Authorization Server\n  Discovery requires this to be non-empty. The value is not\n  trailing-slash-normalised: RFC 8414 \u00a73.3 makes clients compare\n  it byte-for-byte with the ``issuer`` in the discovery document,\n  and providers such as authentik publish theirs with a ``/``.\n* ``scopes_supported`` \u2014 :data:`~meho_backplane.mcp.auth.MCP_SCOPES_SUPPORTED`:\n  ``mcp:read`` and ``mcp:execute`` for the working surface, plus\n  ``offline_access`` so a client that asks for every listed scope\n  gets a login that renews itself. Clients that request only\n  ``mcp:read`` can list / inspect but not invoke side-effecting\n  tools. ``mcp:admin`` is not listed; a client asks for it on purpose.\n* ``bearer_methods_supported`` \u2014 ``[\"header\"]`` only. MCP transport\n  forbids tokens in the URI query (see \u00a7\"Access Token Usage\").\n\nNo authentication is enforced on this endpoint by design: RFC 9728\ndiscovery is the bootstrap step that lets unauthenticated clients\nlearn how to obtain a token. The chassis middleware chain still\nruns \u2014 the request_id stays bound for log correlation, and\nAuditMiddleware skips the row because no ``operator_sub`` is bound\n(the standard unauthenticated-route path).",
         "operationId": "protected_resource_metadata__well_known_oauth_protected_resource_get",
         "responses": {
           "200": {
@@ -16988,6 +17323,185 @@
             "content": {
               "text/html": {}
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/api/focus": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Focus",
+        "description": "What a node depends on, what depends on it, and why.",
+        "operationId": "ui_topology_focus_ui_topology_api_focus_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Id of the node to start at.",
+              "title": "Node"
+            },
+            "description": "Id of the node to start at."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "blast_radius",
+                "dependencies"
+              ],
+              "type": "string",
+              "description": "`blast_radius` looks downstream, `dependencies` upstream.",
+              "title": "Mode"
+            },
+            "description": "`blast_radius` looks downstream, `dependencies` upstream."
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "upstream",
+                "downstream",
+                "both"
+              ],
+              "type": "string",
+              "nullable": true,
+              "description": "Names the side itself, whatever the mode.",
+              "title": "Direction"
+            },
+            "description": "Names the side itself, whatever the mode."
+          },
+          {
+            "name": "hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 3,
+              "minimum": 1,
+              "default": 2,
+              "title": "Hops"
+            }
+          },
+          {
+            "name": "relation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+              },
+              "minItems": 1,
+              "maxItems": 20,
+              "nullable": true,
+              "description": "Follow only edges of this kind. Repeat it for more kinds.",
+              "title": "Relation"
+            },
+            "description": "Follow only edges of this kind. Repeat it for more kinds."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyFocus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The node is not in this tenant's live graph."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/api/overview": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Overview",
+        "description": "Exact totals per target, and the links between targets.",
+        "operationId": "ui_topology_overview_ui_topology_api_overview_get",
+        "parameters": [
+          {
+            "name": "groups_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "nullable": true,
+              "description": "`groups.next_cursor` of the answer before.",
+              "title": "Groups Cursor"
+            },
+            "description": "`groups.next_cursor` of the answer before."
+          },
+          {
+            "name": "links_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unassigned)$",
+              "nullable": true,
+              "description": "`links.next_cursor` of the answer before.",
+              "title": "Links Cursor"
+            },
+            "description": "`links.next_cursor` of the answer before."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyOverview"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. No total is known."
           },
           "422": {
             "description": "Validation Error",
@@ -18153,8 +18667,21 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Create Modal",
-        "description": "``GET /ui/connectors/create`` -- HTMX-loaded create modal fragment.",
+        "description": "``GET /ui/connectors/create[?product=...]`` -- HTMX-loaded create modal fragment.",
         "operationId": "ui_connectors_create_modal_ui_connectors_create_get",
+        "parameters": [
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Product"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -18416,14 +18943,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/edit": {
+    "/ui/connectors/target/{name}/edit": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Edit Modal",
-        "description": "``GET /ui/connectors/{name}/edit`` -- pre-populated edit modal fragment.",
-        "operationId": "ui_connectors_edit_modal_ui_connectors__name__edit_get",
+        "description": "``GET /ui/connectors/target/{name}/edit`` -- pre-populated edit modal fragment.",
+        "operationId": "ui_connectors_edit_modal_ui_connectors_target__name__edit_get",
         "parameters": [
           {
             "name": "name",
@@ -18470,14 +18997,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/delete": {
+    "/ui/connectors/target/{name}/delete": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Delete Modal",
-        "description": "``GET /ui/connectors/{name}/delete`` -- HTMX-loaded confirm modal.\n\nG0.15-T10 #1218. Pre-checks the cascade count so the modal can\nshow the operator how many topology rows reference the target\n(the REST DELETE handler 409s when non-zero without ``?force=true``;\nsurfacing the count here lets the modal pre-set the force flag).",
-        "operationId": "ui_connectors_delete_modal_ui_connectors__name__delete_get",
+        "description": "``GET /ui/connectors/target/{name}/delete`` -- HTMX-loaded confirm modal.\n\nG0.15-T10 #1218. Pre-checks the cascade count so the modal can\nshow the operator how many topology rows reference the target\n(the REST DELETE handler 409s when non-zero without ``?force=true``;\nsurfacing the count here lets the modal pre-set the force flag).",
+        "operationId": "ui_connectors_delete_modal_ui_connectors_target__name__delete_get",
         "parameters": [
           {
             "name": "name",
@@ -18528,8 +19055,8 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Delete Submit",
-        "description": "``POST /ui/connectors/{name}/delete[?force=true]`` -- submit handler.\n\nG0.15-T10 #1218. Delegates to\n:func:`~meho_backplane.api.v1.targets.delete_target` (the same\nin-process handler the REST surface exposes) so the UI write and\nthe REST write share one validation + cascade-count + audit code\npath. Success -> 204 + ``HX-Redirect: /ui/connectors``; a 409 from\na missing ``?force=true`` flag is the REST contract -- the modal\npre-sets ``force=true`` when the GET pre-check showed cascade refs,\nso the typical submit lands clean.",
-        "operationId": "ui_connectors_delete_submit_ui_connectors__name__delete_post",
+        "description": "``POST /ui/connectors/target/{name}/delete[?force=true]`` -- submit handler.\n\nG0.15-T10 #1218. Delegates to\n:func:`~meho_backplane.api.v1.targets.delete_target` (the same\nin-process handler the REST surface exposes) so the UI write and\nthe REST write share one validation + cascade-count + audit code\npath. Success -> 204 + ``HX-Redirect: /ui/connectors``; a 409 from\na missing ``?force=true`` flag is the REST contract -- the modal\npre-sets ``force=true`` when the GET pre-check showed cascade refs,\nso the typical submit lands clean.",
+        "operationId": "ui_connectors_delete_submit_ui_connectors_target__name__delete_post",
         "parameters": [
           {
             "name": "name",
@@ -18586,14 +19113,14 @@
         }
       }
     },
-    "/ui/connectors/{name}": {
+    "/ui/connectors/target/{name}": {
       "patch": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Edit Submit",
-        "description": "``PATCH /ui/connectors/{name}`` -- update one target via the REST handler.",
-        "operationId": "ui_connectors_edit_submit_ui_connectors__name__patch",
+        "description": "``PATCH /ui/connectors/target/{name}`` -- update one target via the REST handler.",
+        "operationId": "ui_connectors_edit_submit_ui_connectors_target__name__patch",
         "parameters": [
           {
             "name": "name",
@@ -18609,7 +19136,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_edit_submit_ui_connectors__name__patch"
+                "$ref": "#/components/schemas/Body_ui_connectors_edit_submit_ui_connectors_target__name__patch"
               }
             }
           }
@@ -18642,8 +19169,8 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Detail",
-        "description": "``GET /ui/connectors/{name}``.",
-        "operationId": "ui_connectors_detail_ui_connectors__name__get",
+        "description": "``GET /ui/connectors/target/{name}``.",
+        "operationId": "ui_connectors_detail_ui_connectors_target__name__get",
         "parameters": [
           {
             "name": "name",
@@ -18691,14 +19218,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/high-risk/mark": {
+    "/ui/connectors/target/{name}/high-risk/mark": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors High Risk Mark",
-        "description": "``POST /ui/connectors/{name}/high-risk/mark`` -- ask to set the mark.",
-        "operationId": "ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post",
+        "description": "``POST /ui/connectors/target/{name}/high-risk/mark`` -- ask to set the mark.",
+        "operationId": "ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post",
         "parameters": [
           {
             "name": "name",
@@ -18714,7 +19241,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post"
+                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post"
               }
             }
           }
@@ -18743,14 +19270,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/high-risk/unmark": {
+    "/ui/connectors/target/{name}/high-risk/unmark": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors High Risk Unmark",
-        "description": "``POST /ui/connectors/{name}/high-risk/unmark`` -- ask to take the mark off.",
-        "operationId": "ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post",
+        "description": "``POST /ui/connectors/target/{name}/high-risk/unmark`` -- ask to take the mark off.",
+        "operationId": "ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post",
         "parameters": [
           {
             "name": "name",
@@ -18766,7 +19293,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post"
+                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post"
               }
             }
           }
@@ -20112,14 +20639,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/credential": {
+    "/ui/connectors/target/{name}/credential": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Credential Card",
-        "description": "``GET /ui/connectors/{name}/credential``.\n\nWith ``approval``, the card follows that approval request. With\n``seen`` too, an unchanged state that still waits answers 204.",
-        "operationId": "ui_connectors_credential_card_ui_connectors__name__credential_get",
+        "description": "``GET /ui/connectors/target/{name}/credential``.\n\nWith ``approval``, the card follows that approval request. With\n``seen`` too, an unchanged state that still waits answers 204.",
+        "operationId": "ui_connectors_credential_card_ui_connectors_target__name__credential_get",
         "parameters": [
           {
             "name": "name",
@@ -20179,8 +20706,8 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Credential Store",
-        "description": "``POST /ui/connectors/{name}/credential``.",
-        "operationId": "ui_connectors_credential_store_ui_connectors__name__credential_post",
+        "description": "``POST /ui/connectors/target/{name}/credential``.",
+        "operationId": "ui_connectors_credential_store_ui_connectors_target__name__credential_post",
         "parameters": [
           {
             "name": "name",
@@ -20216,14 +20743,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/recent-operations": {
+    "/ui/connectors/target/{name}/recent-operations": {
       "get": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Recent Operations",
-        "description": "``GET /ui/connectors/{name}/recent-operations``.",
-        "operationId": "ui_connectors_recent_operations_ui_connectors__name__recent_operations_get",
+        "description": "``GET /ui/connectors/target/{name}/recent-operations``.",
+        "operationId": "ui_connectors_recent_operations_ui_connectors_target__name__recent_operations_get",
         "parameters": [
           {
             "name": "name",
@@ -20259,14 +20786,50 @@
         }
       }
     },
-    "/ui/connectors/{name}/probe": {
+    "/ui/connectors/{name}": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Old Address",
+        "description": "``GET /ui/connectors/{name}`` -- the old address of a target page.\n\nOld bookmarks keep working. Temporary (307), so a browser does not\nkeep the redirect if a fixed page takes the word later.",
+        "operationId": "ui_connectors_old_address_ui_connectors__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "307": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/target/{name}/probe": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Reprobe",
-        "description": "``POST /ui/connectors/{name}/probe``.",
-        "operationId": "ui_connectors_reprobe_ui_connectors__name__probe_post",
+        "description": "``POST /ui/connectors/target/{name}/probe``.",
+        "operationId": "ui_connectors_reprobe_ui_connectors_target__name__probe_post",
         "parameters": [
           {
             "name": "name",
@@ -20337,14 +20900,14 @@
         }
       }
     },
-    "/ui/connectors/{name}/test-connection": {
+    "/ui/connectors/target/{name}/test-connection": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Test Connection",
-        "description": "``POST /ui/connectors/{name}/test-connection``.",
-        "operationId": "ui_connectors_test_connection_ui_connectors__name__test_connection_post",
+        "description": "``POST /ui/connectors/target/{name}/test-connection``.",
+        "operationId": "ui_connectors_test_connection_ui_connectors_target__name__test_connection_post",
         "parameters": [
           {
             "name": "name",
@@ -20360,7 +20923,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
+                "$ref": "#/components/schemas/Body_ui_connectors_test_connection_ui_connectors_target__name__test_connection_post"
               }
             }
           }
@@ -25059,7 +25622,7 @@
           "ui-approvals"
         ],
         "summary": "Approvals History",
-        "description": "Render the decision-history list partial (delegates below).\n\n``partial=rows`` returns ONLY the bare ``<li>`` rows for the page\nplus an out-of-band pager re-render -- the \"Load more\" append\nresponse. Any other value returns the full ``_history.html`` console\nblock (the tab / filter / pager swap target). A query value outside\nthe known set is rejected as a 422 rather than silently coerced.",
+        "description": "Render the decision-history list partial (delegates below).\n\n``partial=rows`` returns ONLY the bare ``<li>`` rows for the page\nplus an out-of-band pager re-render -- the \"Load more\" append\nresponse. Any other value returns the full ``_history.html`` console\nblock (the tab / filter / pager swap target). A query value outside\nthe known set is rejected as a 422 rather than silently coerced.\n\n``shown`` and ``since`` come from the \"Show\" button of the\nnew-requests line: how many rows the page had, and when it was\ndrawn. The answer keeps those rows and adds the newer requests.",
         "operationId": "approvals_history_ui_approvals_list_get",
         "parameters": [
           {
@@ -25112,6 +25675,28 @@
               "default": "",
               "title": "Order"
             }
+          },
+          {
+            "name": "shown",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Shown"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "nullable": true,
+              "title": "Since"
+            }
           }
         ],
         "responses": {
@@ -25144,7 +25729,7 @@
           "ui-approvals"
         ],
         "summary": "Approvals Index",
-        "description": "Render the approvals surface, content-negotiated by ``HX-Request``.\n\nThe bell's modal-open ``hx-get`` (``HX-Request: true``) gets the\nexisting pending **panel** fragment unchanged; a normal navigation\ngets the full-page **console** with the status tabs + history.",
+        "description": "Render the approvals surface, content-negotiated by ``HX-Request``.\n\nThe bell's modal-open ``hx-get`` (``HX-Request: true``) gets the\nexisting pending **panel** fragment unchanged; a normal navigation\ngets the full-page **console** with the status tabs + history.\n``?open=<id>`` also opens the window of that request on the page.",
         "operationId": "approvals_index_ui_approvals_get",
         "parameters": [
           {
@@ -25186,6 +25771,17 @@
               "type": "string",
               "default": "",
               "title": "Order"
+            }
+          },
+          {
+            "name": "open",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "title": "Open"
             }
           }
         ],
@@ -28301,6 +28897,51 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/get-started": {
+      "get": {
+        "tags": [
+          "ui-get-started"
+        ],
+        "summary": "Ui Get Started",
+        "description": "``GET /ui/get-started``. *product* is the product picked in step 2.",
+        "operationId": "ui_get_started_ui_get_started_get",
+        "parameters": [
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Product"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -33379,7 +34020,7 @@
         "type": "object",
         "title": "Body_ui_connectors_create_submit_ui_connectors_create_post"
       },
-      "Body_ui_connectors_edit_submit_ui_connectors__name__patch": {
+      "Body_ui_connectors_edit_submit_ui_connectors_target__name__patch": {
         "properties": {
           "product": {
             "type": "string",
@@ -33445,9 +34086,9 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_edit_submit_ui_connectors__name__patch"
+        "title": "Body_ui_connectors_edit_submit_ui_connectors_target__name__patch"
       },
-      "Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post": {
+      "Body_ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post": {
         "properties": {
           "target_id": {
             "type": "string",
@@ -33461,9 +34102,9 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post"
+        "title": "Body_ui_connectors_high_risk_mark_ui_connectors_target__name__high_risk_mark_post"
       },
-      "Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post": {
+      "Body_ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post": {
         "properties": {
           "target_id": {
             "type": "string",
@@ -33479,7 +34120,7 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post"
+        "title": "Body_ui_connectors_high_risk_unmark_ui_connectors_target__name__high_risk_unmark_post"
       },
       "Body_ui_connectors_import_confirm_ui_connectors_import_confirm_post": {
         "properties": {
@@ -33633,7 +34274,7 @@
         ],
         "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
       },
-      "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post": {
+      "Body_ui_connectors_test_connection_ui_connectors_target__name__test_connection_post": {
         "properties": {
           "op_id": {
             "type": "string",
@@ -33647,7 +34288,7 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
+        "title": "Body_ui_connectors_test_connection_ui_connectors_target__name__test_connection_post"
       },
       "Body_ui_conventions_create_submit_ui_conventions_create_post": {
         "properties": {
@@ -34949,6 +35590,194 @@
         ],
         "title": "CatalogListResponse",
         "description": "Wire envelope for ``GET /api/v1/connectors/catalog``.\n\nWrapped in ``catalog`` (not a bare list) so future paging fields can\nland non-breakingly, mirroring the ``GET /`` list shape. Used as the\nroute's ``response_model`` so the OpenAPI contract explicitly types\nthe envelope + entry fields (rather than a free-form object map)."
+      },
+      "ChatopsChannelCreate": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "description": "The name people see, unique in the tenant. Not the webhook address."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/WebhookProvider"
+          },
+          "webhook_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "format": "password",
+            "title": "Webhook Url",
+            "description": "The incoming webhook address. It is a secret: MEHO never shows it again.",
+            "writeOnly": true
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "min_risk_level": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "caution",
+              "dangerous",
+              "destructive"
+            ],
+            "nullable": true,
+            "title": "Min Risk Level",
+            "description": "The lowest risk level that causes a notice. Empty means every level."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "provider",
+          "webhook_url"
+        ],
+        "title": "ChatopsChannelCreate",
+        "description": "A new chat channel."
+      },
+      "ChatopsChannelList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChatopsChannelRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ChatopsChannelList",
+        "description": "One page of channels. ``next_cursor`` is set when more follow."
+      },
+      "ChatopsChannelRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/WebhookProvider"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "min_risk_level": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "caution",
+              "dangerous",
+              "destructive"
+            ],
+            "nullable": true,
+            "title": "Min Risk Level"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "provider",
+          "enabled",
+          "min_risk_level",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ChatopsChannelRead",
+        "description": "What MEHO shows of a channel: never the address, its host or a part of it."
+      },
+      "ChatopsChannelTestResult": {
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Channel Id"
+          },
+          "delivered": {
+            "type": "boolean",
+            "title": "Delivered"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel_id",
+          "delivered"
+        ],
+        "title": "ChatopsChannelTestResult",
+        "description": "The chat service accepted the test message."
+      },
+      "ChatopsChannelUpdate": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "description": "The name people see, unique in the tenant. Not the webhook address.",
+            "nullable": true,
+            "title": "Label"
+          },
+          "webhook_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "format": "password",
+            "description": "The incoming webhook address. It is a secret: MEHO never shows it again.",
+            "writeOnly": true,
+            "nullable": true,
+            "title": "Webhook Url"
+          },
+          "enabled": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Enabled"
+          },
+          "min_risk_level": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "caution",
+              "dangerous",
+              "destructive"
+            ],
+            "nullable": true,
+            "title": "Min Risk Level",
+            "description": "The lowest risk level that causes a notice. Empty means every level."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChatopsChannelUpdate",
+        "description": "The fields to change. The provider is fixed: delete and add instead."
       },
       "CheckSource": {
         "properties": {
@@ -39439,6 +40268,172 @@
         "title": "FirstStartResponse",
         "description": "The whole list. ``ok`` is true when no line is ``fail`` (``warn`` is fine)."
       },
+      "FocusEdge": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "from_node_id",
+          "to_node_id",
+          "kind",
+          "relation_class"
+        ],
+        "title": "FocusEdge",
+        "description": "One live edge between two listed nodes. `from` depends on `to`."
+      },
+      "FocusNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id",
+            "description": "Null when the node is on no target."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/FocusReach",
+            "nullable": true,
+            "description": "Set when the root depends on this node."
+          },
+          "downstream": {
+            "$ref": "#/components/schemas/FocusReach",
+            "nullable": true,
+            "description": "Set when this node depends on the root."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "target_id",
+          "target_name",
+          "upstream",
+          "downstream"
+        ],
+        "title": "FocusNode",
+        "description": "The root, or one node on one side or on both."
+      },
+      "FocusReach": {
+        "properties": {
+          "hops": {
+            "type": "integer",
+            "title": "Hops",
+            "description": "The smallest number of edges from the root."
+          },
+          "via_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Via Node Id",
+            "description": "The node one hop nearer to the root."
+          },
+          "via_edge_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Via Edge Id"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation",
+            "description": "The chain of edges between the root and this node, as a sentence. It says what the graph holds, not that a failure happened."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "hops",
+          "via_node_id",
+          "via_edge_id",
+          "explanation"
+        ],
+        "title": "FocusReach",
+        "description": "How the walk of one side came to a node."
+      },
+      "FocusSide": {
+        "properties": {
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count",
+            "description": "Nodes of this side in the answer."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True when nothing is left out. With `returned_count` 0 it means that there is nothing on this side."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "hop_limit",
+              "node_limit",
+              "edge_limit",
+              "time_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "returned_count",
+          "complete",
+          "limit_reason"
+        ],
+        "title": "FocusSide",
+        "description": "Whether one side is all there is."
+      },
       "ForkInfo": {
         "properties": {
           "slug": {
@@ -39925,7 +40920,7 @@
           "mcp_session_id_capture"
         ],
         "title": "HealthResponse",
-        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode (always ``\"enforced\"``: every non-``initialize``\nMCP call requires a valid ``Mcp-Session-Id`` header, otherwise it is\nrejected with JSON-RPC ``-32600`` before any audit row is written).\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`), and is ``None`` exactly\nwhen ``SENSOR_RUNNER_ENABLED=false`` \u2014 a deliberately disabled\nrunner must not read as stalled. The ``None`` default keeps\nresponse decoders generated against the pre-#2763 shape working;\nthe handler always populates it on an enabled runner.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
+        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode (always ``\"enforced\"``: every non-``initialize``\nMCP call requires a valid ``Mcp-Session-Id`` header, otherwise it is\nrejected with JSON-RPC ``-32600`` before any audit row is written).\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`). The handler always populates\nit; the ``None`` default keeps response decoders generated against\nthe pre-#2763 shape working.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
       },
       "ImportedConnectorRow": {
         "properties": {
@@ -41352,6 +42347,36 @@
         ],
         "title": "LearningMetrics",
         "description": "The four numbers that show whether stored lessons help.\n\nFor one tenant and window. Each ratio comes with its count and its\nbase, and is ``null`` when the base is 0. The median time is in\nseconds. The flat hit rate and precision count every retrieval;\n``search`` counts search hits only, and ``recall`` only the entries\nMEHO showed before an operation."
+      },
+      "LinkRelation": {
+        "properties": {
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          },
+          "a_to_b": {
+            "type": "integer",
+            "title": "A To B"
+          },
+          "b_to_a": {
+            "type": "integer",
+            "title": "B To A"
+          }
+        },
+        "type": "object",
+        "required": [
+          "relation_class",
+          "a_to_b",
+          "b_to_a"
+        ],
+        "title": "LinkRelation",
+        "description": "The edges of one relation class in a link, by direction."
       },
       "LiveGrant": {
         "properties": {
@@ -42895,6 +43920,246 @@
         ],
         "title": "OutsideTenantFolderList",
         "description": "The targets outside the folder; ``all_tenants`` says how far the list goes."
+      },
+      "OverviewGroup": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed",
+            "description": "The target was deleted, but its nodes are still there."
+          },
+          "node_count": {
+            "type": "integer",
+            "title": "Node Count"
+          },
+          "asset_count": {
+            "type": "integer",
+            "title": "Asset Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "removed",
+          "node_count",
+          "asset_count"
+        ],
+        "title": "OverviewGroup",
+        "description": "One target, or the nodes without a target."
+      },
+      "OverviewGroups": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of",
+            "description": "When MEHO read the graph for this page."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "False when more rows follow this page."
+          },
+          "limit_reason": {
+            "type": "string",
+            "const": "page_limit",
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why rows are missing after this page; null when complete."
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Rows on all pages together. Exact."
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Send it back unchanged to get the next page; null when complete."
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewGroup"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "complete",
+          "limit_reason",
+          "total_count",
+          "returned_count",
+          "next_cursor",
+          "items"
+        ],
+        "title": "OverviewGroups",
+        "description": "One page of the groups, sorted by id."
+      },
+      "OverviewLink": {
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "A"
+          },
+          "b": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "B"
+          },
+          "link_count": {
+            "type": "integer",
+            "title": "Link Count",
+            "description": "All edges between the two groups."
+          },
+          "same_asset_count": {
+            "type": "integer",
+            "title": "Same Asset Count",
+            "description": "Node pairs that are one asset (`same-as`); a pair stated both ways is one."
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/LinkRelation"
+            },
+            "type": "array",
+            "title": "Relations",
+            "description": "The other edges."
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b",
+          "link_count",
+          "same_asset_count",
+          "relations"
+        ],
+        "title": "OverviewLink",
+        "description": "Everything that joins two groups. Two groups have at most one link."
+      },
+      "OverviewLinks": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of",
+            "description": "When MEHO read the graph for this page."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "False when more rows follow this page."
+          },
+          "limit_reason": {
+            "type": "string",
+            "const": "page_limit",
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why rows are missing after this page; null when complete."
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Rows on all pages together. Exact."
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Send it back unchanged to get the next page; null when complete."
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewLink"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "complete",
+          "limit_reason",
+          "total_count",
+          "returned_count",
+          "next_cursor",
+          "items"
+        ],
+        "title": "OverviewLinks",
+        "description": "One page of the links, sorted by the ids of the two groups."
+      },
+      "OverviewTotals": {
+        "properties": {
+          "targets": {
+            "type": "integer",
+            "title": "Targets",
+            "description": "Targets, without deleted ones."
+          },
+          "nodes": {
+            "type": "integer",
+            "title": "Nodes"
+          },
+          "assets": {
+            "type": "integer",
+            "title": "Assets",
+            "description": "Nodes, with those joined by `same-as` counted once."
+          }
+        },
+        "type": "object",
+        "required": [
+          "targets",
+          "nodes",
+          "assets"
+        ],
+        "title": "OverviewTotals",
+        "description": "Exact counts of everything the caller may see, on whatever page."
       },
       "PairAddonRequest": {
         "properties": {
@@ -46291,7 +47556,7 @@
             "format": "date-time",
             "nullable": true,
             "title": "Fire At",
-            "description": "One-off fire time (UTC); required for kind=one_off and must be null for cron / event triggers. The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment."
+            "description": "One-off fire time (UTC); required for kind=one_off and must be null for cron / event triggers. The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval."
           },
           "event_filter": {
             "additionalProperties": true,
@@ -46418,7 +47683,7 @@
             "format": "date-time",
             "nullable": true,
             "title": "Fire At",
-            "description": "Stored one-off fire time (UTC), echoed from create; null for cron / event triggers. The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment."
+            "description": "Stored one-off fire time (UTC), echoed from create; null for cron / event triggers. The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval."
           },
           "event_filter": {
             "additionalProperties": true,
@@ -46437,14 +47702,14 @@
             "format": "date-time",
             "nullable": true,
             "title": "Next Fire At",
-            "description": "Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment."
+            "description": "Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval."
           },
           "last_fired_at": {
             "type": "string",
             "format": "date-time",
             "nullable": true,
             "title": "Last Fired At",
-            "description": "Timestamp of the most recent fire (UTC), stamped with the scheduler tick that claimed the row -- not the trigger's fire_at / next_fire_at. Because fires are tick-aligned, successive last_fired_at values sit on the tick grid and can trail the requested time by up to one tick interval (SCHEDULER_TICK_INTERVAL_SECONDS, default 30 s); null until the first fire."
+            "description": "Timestamp of the most recent fire (UTC), stamped with the scheduler tick that claimed the row -- not the trigger's fire_at / next_fire_at. Because fires are tick-aligned, successive last_fired_at values sit on the fixed 30 s tick grid and can trail the requested time by up to one tick interval; null until the first fire."
           },
           "last_skip_reason": {
             "type": "string",
@@ -50331,6 +51596,91 @@
         "title": "TopologyEdgeEndpoint",
         "description": "One endpoint of a :class:`TopologyEdge` \u2014 the ``from`` or ``to`` node.\n\nCompact node identity for the flat edge-listing helper. Carries the\nthree fields a human-readable edge summary needs: the node ``id``\n(caller may follow it back to the full :class:`TopologyNode`), the\n``kind`` (the closed enum from migration ``0007``), and the\n``name`` (unique within ``(tenant_id, kind)``). The full node\n``properties`` bag is intentionally **not** included \u2014 an edge\nlisting is a survey of relationships, not a node dump; callers that\nneed the bag look the node up separately via\n:func:`meho_backplane.topology.resolvers.resolve_node`.\n\n``source_scope`` (#3760) is the node's stored source scope, so an\nedge answer says which source each end came from."
       },
+      "TopologyFocus": {
+        "properties": {
+          "root_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Root Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "blast_radius",
+              "dependencies"
+            ],
+            "title": "Mode"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "upstream",
+              "downstream",
+              "both"
+            ],
+            "title": "Direction"
+          },
+          "hops": {
+            "type": "integer",
+            "title": "Hops"
+          },
+          "relations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Relations",
+            "description": "Only edges of these kinds were followed. Null is every kind."
+          },
+          "root_in_loop": {
+            "type": "boolean",
+            "title": "Root In Loop",
+            "description": "The walk came back to the root: it depends on itself. False says so only for the part of the graph in this answer."
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/FocusSide",
+            "nullable": true,
+            "description": "Null when this side was not asked for."
+          },
+          "downstream": {
+            "$ref": "#/components/schemas/FocusSide",
+            "nullable": true,
+            "description": "Null when this side was not asked for."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/FocusNode"
+            },
+            "type": "array",
+            "title": "Nodes",
+            "description": "The root first, then the nearest nodes."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/FocusEdge"
+            },
+            "type": "array",
+            "title": "Edges"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "root_id",
+          "mode",
+          "direction",
+          "hops",
+          "relations",
+          "root_in_loop",
+          "upstream",
+          "downstream",
+          "nodes",
+          "edges"
+        ],
+        "title": "TopologyFocus",
+        "description": "The graph around one node, up to a number of hops."
+      },
       "TopologyHistoryEntry": {
         "properties": {
           "valid_from": {
@@ -50517,6 +51867,33 @@
         ],
         "title": "TopologyNode",
         "description": "One ``graph_node`` row reached during a traversal.\n\n``depth`` is the distance from the query root: the root itself is\ndepth ``0``, its immediate dependents/dependencies are depth ``1``,\ntransitive ones depth ``2``, and so on. ``via_edge_kind`` is the\n``graph_edge.kind`` of the edge used to reach this node, or\n``None`` for the root (which is reached by no edge). ``source``\nis ``'auto'`` (probe-derived) or ``'curated'`` (operator-seeded /\npromoted; #2536) \u2014 mirrors :attr:`TopologyEdge.source`.\n\n``parent_node_id`` / ``via_edge_id`` (#2538) are the chain\nprovenance: the ``graph_node.id`` the walk stepped from and the\n``graph_edge.id`` it walked to reach this node, both ``None`` on\nthe root row. They let a caller reconstruct the exact dependency\nchain from the flat closure list without follow-up edge lookups \u2014\nevery ``parent_node_id`` in a closure result is itself a row of\nthat result. Additive with ``None`` defaults so pre-#2538\nconstructors and payloads stay valid.\n\n``source_scope`` (#3739) is the stored ``graph_node.source_scope``:\n``global``, ``target:<uuid>``, ``legacy:<uuid>`` or ``None``.\n``scope_status`` is derived from it. ``unresolved`` means the row\nhas no scope yet and the reader does not know which source the\nname belongs to; it never falls back to the last target that saw\nthe row.\n\n``last_seen`` (#3760) is MEHO's own time, not the vendor's: the last\nrefresh that reported an ``auto`` node, or when an operator entered\na ``curated`` node (a later refresh that also observes it moves it\nforward). ``None`` means the latest refresh no longer reported the\nrow. ``via_edge_source`` / ``via_edge_last_seen``\nare the same facts for the edge walked to reach the node, and\n``via_relation_class`` is that edge's relation class (see\n:mod:`meho_backplane.topology.evidence`). All are ``None`` on the\nroot row."
+      },
+      "TopologyOverview": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/OverviewTotals"
+          },
+          "groups": {
+            "$ref": "#/components/schemas/OverviewGroups"
+          },
+          "links": {
+            "$ref": "#/components/schemas/OverviewLinks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "totals",
+          "groups",
+          "links"
+        ],
+        "title": "TopologyOverview",
+        "description": "The answer of ``GET /ui/topology/api/overview``."
       },
       "TopologyPath": {
         "properties": {
@@ -51029,6 +52406,16 @@
         ],
         "title": "VersionResponse",
         "description": "``GET /version`` response body."
+      },
+      "WebhookProvider": {
+        "type": "string",
+        "enum": [
+          "slack",
+          "teams_workflows",
+          "mattermost"
+        ],
+        "title": "WebhookProvider",
+        "description": "The chat products MEHO can send to."
       },
       "WhereSpec": {
         "properties": {

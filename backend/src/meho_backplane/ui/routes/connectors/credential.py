@@ -3,8 +3,8 @@
 
 """The credential card on a target's page: show it, and store a credential.
 
-``GET /ui/connectors/{name}/credential`` returns the card. The target page
-loads it when it opens. ``POST /ui/connectors/{name}/credential`` stores the
+``GET /ui/connectors/target/{name}/credential`` returns the card. The target page
+loads it when it opens. ``POST /ui/connectors/target/{name}/credential`` stores the
 credential the person typed.
 
 While a submitted write waits for approval, the card asks again every few
@@ -48,6 +48,7 @@ from meho_backplane.connectors.target_form import CredentialWay
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.approvals.render import parked_request_chain
@@ -60,7 +61,6 @@ from meho_backplane.ui.routes.connectors.credential_plan import (
     read_stored_status,
 )
 from meho_backplane.ui.routes.connectors.forms import target_page_path
-from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.routes.vault.routes import _vault_connector_id
 from meho_backplane.ui.routes.vault.scope_refusal import record_scope_refusal
 from meho_backplane.ui.routes.vault.writes import (
@@ -79,11 +79,12 @@ _MAX_NAME_LENGTH: Final[int] = 200
 #: How often a waiting card asks again.
 _POLL_SECONDS: Final[int] = 5
 _GUIDE_URL: Final[str] = (
-    "https://evoila.github.io/meho/guides/targets-and-secrets/#store-the-credential-through-meho"
+    "https://evoila.github.io/meho/latest/guides/targets-and-secrets/"
+    "#store-the-credential-through-meho"
 )
 #: The section "Google Secret Manager (`credentialBackend: gsm`)" of the same guide.
 _GSM_GUIDE_URL: Final[str] = (
-    "https://evoila.github.io/meho/guides/targets-and-secrets/"
+    "https://evoila.github.io/meho/latest/guides/targets-and-secrets/"
     "#google-secret-manager-credentialbackend-gsm"
 )
 
@@ -207,7 +208,7 @@ async def _store_credential(
     name: str,
 ) -> HTMLResponse:
     """Read the form, run ``vault.kv.put`` and render the card with the answer."""
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     target = await _load_target(db_session, session_ctx.tenant_id, name)
     plan = await plan_credential_card(operator, target)
     if plan.state != "form":
@@ -275,12 +276,12 @@ def build_credential_router() -> APIRouter:
         session_ctx: UISessionContext = _require_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> Response:
-        """``GET /ui/connectors/{name}/credential``.
+        """``GET /ui/connectors/target/{name}/credential``.
 
         With ``approval``, the card follows that approval request. With
         ``seen`` too, an unchanged state that still waits answers 204.
         """
-        operator = await lift_operator_from_session(session_ctx)
+        operator = await ui_roles.lift_ui_operator(session_ctx)
         target = await _load_target(db_session, session_ctx.tenant_id, name)
         plan = await plan_credential_card(operator, target)
         follow = (
@@ -298,18 +299,18 @@ def build_credential_router() -> APIRouter:
         session_ctx: UISessionContext = _require_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> HTMLResponse:
-        """``POST /ui/connectors/{name}/credential``."""
+        """``POST /ui/connectors/target/{name}/credential``."""
         return await _store_credential(request, session_ctx, db_session, name)
 
     router.add_api_route(
-        "/ui/connectors/{name}/credential",
+        "/ui/connectors/target/{name}/credential",
         _card_handler,
         methods=["GET"],
         name="ui_connectors_credential_card",
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}/credential",
+        "/ui/connectors/target/{name}/credential",
         _store_handler,
         methods=["POST"],
         name="ui_connectors_credential_store",

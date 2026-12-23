@@ -1917,11 +1917,10 @@ BIND9_RECORD_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
             "minLength": 1,
             "pattern": "\\S",
             "description": (
-                "Optional. Owning zone name. When omitted, the "
-                "handler resolves it by longest-suffix match against "
-                "``named-checkconf -p``; ambiguous or unresolvable "
-                "FQDNs are rejected pre-staging with structured "
-                "``invalid_params``."
+                "Optional. Owning zone name. Required when automatic "
+                "longest-suffix matching against ``named-checkconf -p`` is "
+                "ambiguous; checked before waiting for approval so "
+                "ambiguous or unresolvable FQDNs are refused immediately."
             ),
         },
         "view": {
@@ -1931,9 +1930,9 @@ BIND9_RECORD_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
             "description": (
                 "Optional. The ``view`` block that owns the zone on a "
                 "split-horizon nameserver, e.g. ``internal``. Required "
-                "only when the zone is declared in more than one view "
-                "(otherwise the resolve step rejects it with "
-                "``ambiguous_view`` and lists the candidate views). "
+                "whenever the zone is declared in more than one view — "
+                "checked before waiting for approval (otherwise MEHO "
+                "refuses immediately and lists the candidate views). "
                 "Selects which view's zonefile is edited and switches "
                 "verification to a view-precise ``rndc zonestatus`` "
                 "check, since ``dig @localhost`` cannot target a view."

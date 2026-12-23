@@ -47,6 +47,7 @@ from meho_backplane.connectors.kubernetes.ops_workload import (
     _resolve_from_items,
     pod_row,
 )
+from meho_backplane.operations import register_untrusted_text_fields
 
 if TYPE_CHECKING:
     from kubernetes_asyncio.client.models import V1Job, V1JobCondition, V1LabelSelector, V1Pod
@@ -611,6 +612,9 @@ JOB_OPS: tuple[KubernetesOp, ...] = (
         llm_instructions=K8S_JOB_INFO_LLM_INSTRUCTIONS,
     ),
 )
+
+# Any controller can write the message of a Job condition.
+register_untrusted_text_fields("k8s.job.info", ("message",))
 
 #: Collected by :func:`~meho_backplane.connectors.kubernetes.ops.collect_ops`.
 OPS: tuple[KubernetesOp, ...] = JOB_OPS

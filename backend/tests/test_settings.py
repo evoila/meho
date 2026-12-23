@@ -211,6 +211,51 @@ def test_console_login_secrets_never_print_from_the_settings(
         get_settings.cache_clear()
 
 
+#: The other settings that hold a secret, with the env var each is read from.
+_OTHER_SECRET_SETTINGS = (
+    ("satellite_write_signing_key", "SATELLITE_WRITE_SIGNING_KEY"),
+    ("approval_handoff_encryption_key", "APPROVAL_HANDOFF_ENCRYPTION_KEY"),
+    ("params_hash_key", "PARAMS_HASH_KEY"),
+    ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+    ("openai_api_key", "OPENAI_API_KEY"),
+    ("broadcast_redis_password", "BROADCAST_REDIS_PASSWORD"),
+    ("result_cache_redis_password", "RESULT_CACHE_REDIS_PASSWORD"),
+    ("keycloak_admin_client_secret", "KEYCLOAK_ADMIN_CLIENT_SECRET"),
+    ("vault_scheduler_token", "VAULT_SCHEDULER_TOKEN"),
+    ("vcf_paif_oidc_client_secret", "VCF_PAIF_OIDC_CLIENT_SECRET"),
+    ("check_runner_client_secret", "CHECK_RUNNER_CLIENT_SECRET"),
+    ("mail_smtp_password", "MAIL_SMTP_PASSWORD"),
+    ("metrics_auth_token", "METRICS_AUTH_TOKEN"),
+    ("corpus_service_token", "CORPUS_SERVICE_TOKEN"),
+    ("web_push_vapid_private_key", "WEB_PUSH_VAPID_PRIVATE_KEY"),
+)
+
+
+@pytest.mark.parametrize(("field", "env_name"), _OTHER_SECRET_SETTINGS)
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_other_secret_settings_unset_read_as_empty(
+    monkeypatch: pytest.MonkeyPatch, field: str, env_name: str, raw: str
+) -> None:
+    """An unset or blank secret reads as empty, so its users see it is missing.
+
+    A ``SecretStr`` is truthy even when empty, so the users read the value.
+    The two Redis passwords are ``None`` when unset: no password is sent.
+    """
+    _base_env(monkeypatch)
+    monkeypatch.setenv("RESULT_CACHE_REDIS_URL", "redis://cache.test:6379")
+    monkeypatch.setenv(env_name, raw)
+    get_settings.cache_clear()
+    try:
+        secret = getattr(get_settings(), field)
+        if field.endswith("_redis_password") and raw == "":
+            assert secret is None
+        else:
+            assert secret is not None
+            assert secret.get_secret_value().strip() == ""
+    finally:
+        get_settings.cache_clear()
+
+
 def _base_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the chassis-required env vars so ``get_settings()`` constructs."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
@@ -400,7 +445,8 @@ def test_result_cache_falls_back_to_broadcast_store_when_unset(
     try:
         s = get_settings()
         assert s.result_cache_redis_url == s.broadcast_redis_url
-        assert s.result_cache_redis_password == "bc-pass"
+        assert s.result_cache_redis_password is not None
+        assert s.result_cache_redis_password.get_secret_value() == "bc-pass"
         assert s.result_cache_writer_enabled is False
     finally:
         get_settings.cache_clear()
@@ -426,7 +472,9 @@ def test_result_cache_env_overrides_take_effect(
     monkeypatch.setenv("RESULT_CACHE_REDIS_PASSWORD", "rc-pass")
     get_settings.cache_clear()
     try:
-        assert get_settings().result_cache_redis_password == "rc-pass"
+        password = get_settings().result_cache_redis_password
+        assert password is not None
+        assert password.get_secret_value() == "rc-pass"
     finally:
         get_settings.cache_clear()
 
@@ -438,49 +486,6 @@ def test_result_cache_url_rejects_unsupported_scheme() -> None:
             **_settings_kwargs("sqlite+aiosqlite:///:memory:"),  # type: ignore[arg-type]
             result_cache_redis_url="valkey://result-cache.test:6379",
         )
-
-
-# ---------------------------------------------------------------------------
-# #3178 — service-account marker claim / prefix env round-trips
-# ---------------------------------------------------------------------------
-
-
-def test_service_account_marker_defaults_when_env_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unset markers → Keycloak's ``preferred_username`` / ``service-account-`` defaults."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("JWT_SERVICE_ACCOUNT_USERNAME_CLAIM", raising=False)
-    monkeypatch.delenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", raising=False)
-    get_settings.cache_clear()
-    try:
-        settings = get_settings()
-        assert settings.jwt_service_account_username_claim == "preferred_username"
-        assert settings.jwt_service_account_username_prefix == "service-account-"
-    finally:
-        get_settings.cache_clear()
-
-
-def test_service_account_marker_env_overrides_take_effect(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``JWT_SERVICE_ACCOUNT_USERNAME_CLAIM`` / ``_PREFIX`` flow through ``get_settings()``.
-
-    The same inert-mapping trap the other round-trips pin: ``Settings`` is a
-    plain ``BaseModel`` whose ``get_settings()`` hand-maps every env var, so
-    a field declared without its mapping would leave the #3178 service-account
-    classification knobs a silent no-op.
-    """
-    _base_env(monkeypatch)
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_CLAIM", "client_id")
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "svc:")
-    get_settings.cache_clear()
-    try:
-        settings = get_settings()
-        assert settings.jwt_service_account_username_claim == "client_id"
-        assert settings.jwt_service_account_username_prefix == "svc:"
-    finally:
-        get_settings.cache_clear()
 
 
 # ---------------------------------------------------------------------------
@@ -548,55 +553,6 @@ def test_agent_runs_disabled_tenants_rejects_non_uuid(raw: str) -> None:
             agent_runs_disabled_tenants=raw,
         )
     assert "AGENT_RUNS_DISABLED_TENANTS" in str(exc_info.value)
-
-
-# ---------------------------------------------------------------------------
-# #3997 — AGENT_MAX_OUTPUT_TOKENS output limit for the agent's model requests
-# ---------------------------------------------------------------------------
-
-
-def test_agent_max_output_tokens_defaults_to_4096_when_env_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unset ``AGENT_MAX_OUTPUT_TOKENS`` keeps the old 4096 limit."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("AGENT_MAX_OUTPUT_TOKENS", raising=False)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().agent_max_output_tokens == 4096
-    finally:
-        get_settings.cache_clear()
-
-
-@pytest.mark.parametrize("raw", ["1", "8192", "128000"])
-def test_agent_max_output_tokens_env_override_takes_effect(
-    monkeypatch: pytest.MonkeyPatch,
-    raw: str,
-) -> None:
-    """A value inside [1, 128000] flows through ``get_settings()``."""
-    _base_env(monkeypatch)
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", raw)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().agent_max_output_tokens == int(raw)
-    finally:
-        get_settings.cache_clear()
-
-
-@pytest.mark.parametrize("raw", ["0", "-1", "128001"])
-def test_agent_max_output_tokens_out_of_bounds_stops_start(
-    monkeypatch: pytest.MonkeyPatch,
-    raw: str,
-) -> None:
-    """A value outside [1, 128000] fails with an error that names the setting."""
-    _base_env(monkeypatch)
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", raw)
-    get_settings.cache_clear()
-    try:
-        with pytest.raises(ValidationError, match="agent_max_output_tokens"):
-            get_settings()
-    finally:
-        get_settings.cache_clear()
 
 
 # ---------------------------------------------------------------------------

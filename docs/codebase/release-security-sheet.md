@@ -9,7 +9,10 @@ team: `meho-security-sheet-<tag>.md` on the GitHub Release (#4639, ADR
    Level 1 scan;
 3. the vulnerability scan of every image of the release;
 4. the SBOM (the list of every package in the image);
-5. how to check the signature of each download.
+5. how to check the signature of each download;
+6. which text from connected systems an agent gets between markers. This part
+   is fixed text: keep it in step with "What is declared" in
+   [untrusted-text-envelope.md](untrusted-text-envelope.md).
 
 Two more files go next to it on the release: the SBOM
 (`meho-sbom-<tag>.spdx.json`) and the full scan reports of every image,

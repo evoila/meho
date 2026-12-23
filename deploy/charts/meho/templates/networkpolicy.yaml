@@ -127,14 +127,16 @@ spec:
     # Pods the subchart renders. Egress is conditional on
     # `broadcast.enabled` — when the operator points at an external
     # endpoint the rule disappears and no in-cluster port-6379 traffic
-    # is permitted.
+    # is permitted. The port is the Pod port (Valkey always listens on 6379),
+    # not `broadcast.service.port`: the policy is checked after the Service
+    # forwards the connection to the Pod.
     - to:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: broadcast
               app.kubernetes.io/instance: {{ .Release.Name }}
       ports:
-        - port: {{ .Values.broadcast.service.port }}
+        - port: 6379
           protocol: TCP
     {{- end }}
     {{- if .Values.resultCache.enabled }}

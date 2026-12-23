@@ -48,7 +48,7 @@ from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.ui.auth import UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
 from meho_backplane.ui.csrf import CSRFMiddleware
-from meho_backplane.ui.paths import static_root_dir
+from meho_backplane.ui.paths import static_mounts
 from meho_backplane.ui.routes import build_router as build_ui_router
 
 #: Set to ``1`` to build a new console app for every test.
@@ -65,7 +65,7 @@ _guard_active = False
 def build_console_app() -> FastAPI:
     """Build a new console app, wired like production.
 
-    StaticFiles at ``/ui/static``, the BFF auth router, the console
+    The static file mounts, the BFF auth router, the console
     router, ``UISessionMiddleware`` outermost, then ``CSRFMiddleware``,
     then ``RequestContextMiddleware``.
     """
@@ -73,11 +73,12 @@ def build_console_app() -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
-    app.mount(
-        "/ui/static",
-        StaticFiles(directory=str(static_root_dir()), check_dir=False),
-        name="ui_static",
-    )
+    for prefix, directory in static_mounts():
+        app.mount(
+            prefix,
+            StaticFiles(directory=str(directory), check_dir=False),
+            name=prefix.strip("/").replace("/", "_"),
+        )
     app.include_router(build_ui_auth_router())
     app.include_router(build_ui_router())
     return app

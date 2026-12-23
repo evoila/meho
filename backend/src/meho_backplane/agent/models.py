@@ -83,6 +83,8 @@ from uuid import UUID
 import httpx
 import structlog
 
+from meho_backplane.agent import limits
+
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
@@ -544,7 +546,7 @@ def anthropic_backend_builder() -> Model:
     from meho_backplane.settings import get_settings
 
     settings = get_settings()
-    api_key = settings.anthropic_api_key
+    api_key = settings.anthropic_api_key.get_secret_value()
     if not api_key:
         raise AgentRunError(
             "no ANTHROPIC_API_KEY configured for the agent runtime; "
@@ -560,7 +562,7 @@ def anthropic_backend_builder() -> Model:
     return AnthropicModel(
         model_name,
         provider=provider,
-        settings=AnthropicModelSettings(max_tokens=settings.agent_max_output_tokens),
+        settings=AnthropicModelSettings(max_tokens=limits.MAX_OUTPUT_TOKENS),
     )
 
 
@@ -995,7 +997,7 @@ def default_openai_backend_builder() -> Model:
     from meho_backplane.settings import get_settings
 
     settings = get_settings()
-    api_key = settings.openai_api_key
+    api_key = settings.openai_api_key.get_secret_value()
     if not api_key:
         raise AgentRunError(
             "no OPENAI_API_KEY configured for the agent runtime; "
@@ -1544,7 +1546,7 @@ def default_vcf_paif_backend_builder() -> Model:
         missing.append("VCF_PAIF_OIDC_TOKEN_URL")
     if not settings.vcf_paif_oidc_client_id:
         missing.append("VCF_PAIF_OIDC_CLIENT_ID")
-    if not settings.vcf_paif_oidc_client_secret:
+    if not settings.vcf_paif_oidc_client_secret.get_secret_value():
         missing.append("VCF_PAIF_OIDC_CLIENT_SECRET")
     if missing:
         raise AgentRunError(
@@ -1560,7 +1562,7 @@ def default_vcf_paif_backend_builder() -> Model:
     provider = vcf_paif_bearer_provider(
         token_url=settings.vcf_paif_oidc_token_url,
         client_id=settings.vcf_paif_oidc_client_id,
-        client_secret=settings.vcf_paif_oidc_client_secret,
+        client_secret=settings.vcf_paif_oidc_client_secret.get_secret_value(),
         scope=settings.vcf_paif_oidc_scope or None,
     )
     builder = vcf_paif_backend_builder(

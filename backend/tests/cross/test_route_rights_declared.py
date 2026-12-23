@@ -82,6 +82,7 @@ RIGHTS_CHECKS: Final[frozenset[str]] = frozenset(
         "meho_backplane.api.v1.topology:_require_admin_person",
         "meho_backplane.auth.rbac:require_approvals_access",
         "meho_backplane.auth.rbac:require_call_role",
+        "meho_backplane.auth.rbac:require_human_admin",
         "meho_backplane.auth.rbac:require_role.<locals>._checker",
         "meho_backplane.auth.runner_guard:require_runner.<locals>._checker",
         "meho_backplane.first_start:_require_admin_person",
@@ -125,6 +126,7 @@ HUMAN_CHECKS: Final[frozenset[str]] = frozenset(
         "meho_backplane.api.v1.approvals:_require_human_approver",
         "meho_backplane.api.v1.runner_principals:_require_person",
         "meho_backplane.api.v1.runner_principals:_require_person_for_change",
+        "meho_backplane.auth.rbac:require_human_admin",
         "meho_backplane.auth.rbac:require_human_principal",
     }
 )

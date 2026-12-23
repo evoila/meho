@@ -568,6 +568,14 @@
       "kind": "function",
       "returns": "None"
     },
+    "register_untrusted_text_fields": {
+      "inputs": [
+        "op_id: str",
+        "field_names: Iterable[str]"
+      ],
+      "kind": "function",
+      "returns": "None"
+    },
     "require_authenticated_tls": {
       "inputs": [
         "target: object"

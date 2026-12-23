@@ -403,6 +403,25 @@ class HarborConnector(HttpConnector):
             )
             return raw
 
+    async def _get_json_unauthenticated(
+        self, target: HarborTargetLike, path: str
+    ) -> dict[str, Any]:
+        """``GET`` *path* without an ``Authorization`` header.
+
+        Harbor serves ``GET /api/v2.0/systeminfo`` and ``GET /api/v2.0/health``
+        without authentication, so a Harbor target registered with no login
+        (``secret_ref=None``) can still be fingerprinted and health-checked
+        through the shared HTTP client (preserving SSRF, TLS, CA pin, and
+        redirect checks). Raises :exc:`ValueError` on non-object JSON.
+        """
+        client = await self._http_client(target)
+        resp = await client.get(path)
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"Harbor {path} answer is not a JSON object")
+        return data
+
     async def fingerprint(
         self,
         target: HarborTargetLike,
@@ -414,24 +433,28 @@ class HarborConnector(HttpConnector):
         separate ``version`` and ``build`` values. ``extras["auth_mode"]``
         carries the Harbor auth mode (``"db_auth"``, ``"ldap_auth"``, etc.).
 
+        When the target has no ``secret_ref`` configured, Harbor's public
+        ``/api/v2.0/systeminfo`` endpoint is read without an ``Authorization``
+        header and ``extras["no_login"]`` is set to ``True``. When a
+        ``secret_ref`` is configured, the request authenticates using
+        *operator* (falling back to the synthesised system operator when
+        omitted).
+
         On transport or status failure, returns a non-reachable
         :class:`FingerprintResult` whose ``extras["error"]`` carries
         the error's class name and the ``reason`` (never the text of the system).
-
-        ``operator`` exists for ABC parity with the G0.16-T4 (#1306)
-        widening of the K8s/vmware/sddc/NSX fingerprint surface. Harbor
-        was not in the v0.8.0 dogfood's affected-targets list; leaving
-        the system-context path in place avoids changing behaviour for
-        targets that were not observed to misbehave. A future deliberate
-        convergence sweep could route the operator through here on the
-        same shape as the four affected connectors.
         """
-        del operator  # see docstring — out of #1306's scope
         probed_at = datetime.now(UTC)
+        has_login = bool((getattr(target, "secret_ref", None) or "").strip())
         try:
-            payload = await self._get_json(
-                target, _SYSTEMINFO_PATH, operator=synthesise_system_operator()
-            )
+            if has_login:
+                payload = await self._get_json(
+                    target,
+                    _SYSTEMINFO_PATH,
+                    operator=operator or synthesise_system_operator(),
+                )
+            else:
+                payload = await self._get_json_unauthenticated(target, _SYSTEMINFO_PATH)
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
             # ValueError: an answer that is not JSON (``other``), or the
             # address rule's own error (``address_refused``).
@@ -450,6 +473,13 @@ class HarborConnector(HttpConnector):
             )
         harbor_version = payload.get("harbor_version") or ""
         version_str, build_str = _parse_harbor_version(harbor_version)
+        extras: dict[str, Any] = {
+            "auth_mode": payload.get("auth_mode"),
+            "registry_url": payload.get("registry_url"),
+            "external_url": payload.get("external_url"),
+        }
+        if not has_login:
+            extras["no_login"] = True
         return FingerprintResult(
             vendor="vmware",
             product="harbor",
@@ -458,11 +488,7 @@ class HarborConnector(HttpConnector):
             reachable=True,
             probed_at=probed_at,
             probe_method=f"GET {_SYSTEMINFO_PATH}",
-            extras={
-                "auth_mode": payload.get("auth_mode"),
-                "registry_url": payload.get("registry_url"),
-                "external_url": payload.get("external_url"),
-            },
+            extras=extras,
         )
 
     async def probe(self, target: HarborTargetLike) -> ProbeResult:
@@ -476,18 +502,23 @@ class HarborConnector(HttpConnector):
         Unlike the SDDC Manager / NSX precedents that delegate to
         ``fingerprint()``, Harbor's dedicated health endpoint is the
         purpose-built reachability surface — it checks subsystem state that
-        ``systeminfo`` does not expose.
+        ``systeminfo`` does not expose. When the target has no ``secret_ref``,
+        ``/api/v2.0/health`` is read without an ``Authorization`` header.
 
         A failed call gives a ``reason`` with the error class and, for an
         HTTP error answer, its status code. The error text is left out: it can
         hold the URL, the system's own answer, or a secret.
         """
         probed_at = datetime.now(UTC)
+        has_login = bool((getattr(target, "secret_ref", None) or "").strip())
         try:
-            payload = await self._get_json(
-                target, _HEALTH_PATH, operator=synthesise_system_operator()
-            )
-        except (httpx.HTTPError, OSError, RuntimeError) as exc:
+            if has_login:
+                payload = await self._get_json(
+                    target, _HEALTH_PATH, operator=synthesise_system_operator()
+                )
+            else:
+                payload = await self._get_json_unauthenticated(target, _HEALTH_PATH)
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
             reason = type(exc).__name__
             if isinstance(exc, httpx.HTTPStatusError):
                 reason = f"{reason}: HTTP {exc.response.status_code}"

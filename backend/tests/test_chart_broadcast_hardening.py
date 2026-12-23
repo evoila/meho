@@ -177,6 +177,30 @@ def test_broadcast_networkpolicy_admits_only_the_backplane_on_6379() -> None:
     assert from_labels["app.kubernetes.io/instance"] == "test"
 
 
+def test_custom_service_port_keeps_both_policies_on_the_pod_port() -> None:
+    """The Service port may change; the rules must name the port of the Pod."""
+    extra = ("--set", "broadcast.service.port=6380")
+    service = _render_one("charts/broadcast/templates/service.yaml", *extra)
+    assert service["spec"]["ports"][0]["port"] == 6380
+    assert service["spec"]["ports"][0]["targetPort"] == "redis"
+    store = _render_one("charts/broadcast/templates/deployment.yaml", *extra)
+    assert store["spec"]["template"]["spec"]["containers"][0]["ports"] == [
+        {"name": "redis", "containerPort": 6379, "protocol": "TCP"}
+    ]
+
+    ingress = _render_one("charts/broadcast/templates/networkpolicy.yaml", *extra)
+    assert ingress["spec"]["ingress"][0]["ports"] == [{"port": 6379, "protocol": "TCP"}]
+    backplane = _render_one("templates/networkpolicy.yaml", *extra)
+    to_store = [
+        rule
+        for rule in backplane["spec"]["egress"]
+        for peer in rule["to"]
+        if peer.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/name")
+        == "broadcast"
+    ]
+    assert [rule["ports"] for rule in to_store] == [[{"port": 6379, "protocol": "TCP"}]]
+
+
 def test_broadcast_networkpolicy_admits_extra_consumers() -> None:
     """``extraAllowedSelectors`` adds explicitly-listed consumer peers."""
     np = _render_one(

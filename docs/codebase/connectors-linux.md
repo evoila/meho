@@ -1075,8 +1075,7 @@ broadcast stays aggregate-only for this `credential_write` op.
 
 The console approval modal shows the text as code in a "Script to run"
 block (`ui/templates/approvals/_script.html`), with the hash, the reviewed
-copy and the check. `meho approvals show` and the `meho approvals approve`
-prompt print the same block, one line per script line
+copy and the check. `meho approvals show` prints the same block, one line per script line
 (`cli/internal/cmd/approvals/script.go`). The `env` values show in the
 preview fields: the console table renders them as JSON, and the CLI prints
 the preview as JSON made safe for the terminal (`output.SafeLines`), so a
@@ -1113,8 +1112,9 @@ a right-to-left override, a zero-width space) as visible marks such as
 `visible_marks`). There is no MCP tool for it.
 
 `meho approvals approve <id>` with one id shows a short block first: the
-size, the SHA-256, the reviewed copy, the check, and where to read the
-script. It then asks "Type yes, or the script's SHA-256, to approve."
+server, the size, the SHA-256, the reviewed copy, the check, and where to
+read the script (the command names the same server with `--backplane`). It
+does not print the script. It then asks "Type yes, or the script's SHA-256, to approve."
 `yes` approves from a terminal only; on a pipe only the matching SHA-256
 approves. A wrapper script of a person can pass the reviewed copy's
 SHA-256: `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.

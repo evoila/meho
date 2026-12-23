@@ -63,17 +63,20 @@ import dns.exception
 from meho_backplane.connectors.bind9._dns_name import ensure_dns_name
 from meho_backplane.connectors.bind9.connector import Bind9Connector
 from meho_backplane.connectors.bind9.ops_record import (
+    ZoneResolutionError,
     _find_record_matches,
     _rdata_matches,
     _read_zonefile_text_locked,
     _resolve_zone_and_path,
     _sudo_password_from_target,
 )
+from meho_backplane.operations._park_check import register_park_check
 from meho_backplane.operations._preview import (
     PreviewContext,
     register_preview_builder,
 )
 
+_ADD_OP_ID = "bind9.record.add"
 _DELETE_OP_ID = "bind9.record.delete"
 _REMOVE_OP_ID = "bind9.record.remove"
 
@@ -219,14 +222,54 @@ async def _bind9_record_remove_preview(ctx: PreviewContext) -> dict[str, Any] | 
     }
 
 
-def _register_bind9_delete_preview_builder() -> None:
-    """Wire the bind9 destructive-tier park-time preview builders. Import-time.
+async def _refuse_unresolvable_bind9_zone(ctx: PreviewContext) -> str | None:
+    """Refuse a bind9 record write before approval when zone/view resolution is ambiguous (#6316).
 
-    Idempotent (``register_preview_builder`` overwrites), so a test reload is
-    a no-op-equivalent — same contract as the ArgoCD / vmware wirings.
+    Resolves the owning zone and split-horizon view read-only through
+    ``named-checkconf -p`` (the exact seam the handlers use). When the zone
+    is declared in multiple views without ``view`` (or does not resolve to
+    any writable zone), refuses before an approval request is stored and
+    names the candidate views/zones. Fails soft on SSH / Vault / transport
+    outages so offline tests and transient blips do not mask store outages;
+    runtime execution and destructive blast-radius previews still fail closed.
+    """
+    connector = ctx.connector_instance
+    if not isinstance(connector, Bind9Connector) or ctx.target is None:
+        return None
+    raw_fqdn = ctx.params.get("fqdn")
+    if not isinstance(raw_fqdn, str) or not raw_fqdn.strip():
+        return None
+    try:
+        fqdn = ensure_dns_name(raw_fqdn, field="fqdn")
+    except ValueError as exc:
+        return str(exc)
+    explicit_zone = ctx.params.get("zone")
+    explicit_view = ctx.params.get("view")
+    try:
+        await _resolve_zone_and_path(
+            connector,
+            ctx.target,
+            fqdn=fqdn,
+            explicit_zone=explicit_zone if isinstance(explicit_zone, str) else None,
+            explicit_view=explicit_view if isinstance(explicit_view, str) else None,
+            operator=ctx.operator,
+        )
+    except ZoneResolutionError as exc:
+        return str(exc)
+    except Exception:
+        return None
+    return None
+
+
+def _register_bind9_delete_preview_builder() -> None:
+    """Wire the bind9 park-time preview builders and zone-resolution park checks. Import-time.
+
+    Idempotent (``register_preview_builder`` / ``register_park_check`` overwrite),
+    so a test reload is a no-op-equivalent — same contract as the ArgoCD / vmware wirings.
     """
     register_preview_builder(_DELETE_OP_ID, _bind9_record_delete_preview, blast_radius=True)
     register_preview_builder(_REMOVE_OP_ID, _bind9_record_remove_preview, blast_radius=True)
+    register_park_check(_ADD_OP_ID, _refuse_unresolvable_bind9_zone)
 
 
 _register_bind9_delete_preview_builder()

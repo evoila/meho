@@ -85,12 +85,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin every env var :class:`Settings` reads, around every test."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.delenv("AGENT_DEFAULT_MODEL", raising=False)
     get_settings.cache_clear()
@@ -908,17 +905,11 @@ def test_sensor_runner_facet_exposes_claim_staleness(
     assert facet["seconds_since_last_claim"] >= 300.0
 
 
-def test_sensor_runner_facet_absent_when_runner_disabled(
+def test_sensor_runner_facet_always_present_even_with_removed_env_var(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``SENSOR_RUNNER_ENABLED=false`` → ``sensor_runner: null``, never stalled.
-
-    Acceptance criterion (#2763): a deliberately disabled runner must not
-    read as stalled. The ancient stamp injected here would read as a
-    deep stall on an enabled runner; with the runner disabled the facet
-    is absent entirely.
-    """
+    """``SENSOR_RUNNER_ENABLED=false`` is ignored; ``sensor_runner`` is always populated."""
     from datetime import UTC, datetime, timedelta
 
     import meho_backplane.checks.watchdog as watchdog
@@ -942,4 +933,6 @@ def test_sensor_runner_facet_absent_when_runner_disabled(
         )
 
     assert response.status_code == 200
-    assert response.json()["sensor_runner"] is None
+    facet = response.json()["sensor_runner"]
+    assert facet is not None
+    assert facet["stalled"] is True

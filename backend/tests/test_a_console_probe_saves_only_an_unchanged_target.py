@@ -4,8 +4,8 @@
 """The console's probes store a result only for a target that did not change during the probe.
 
 Adversary tests of the two console entrances that end in ``finish_probe``:
-the re-probe (``POST /ui/connectors/{name}/probe``) and the connection check
-(``POST /ui/connectors/{name}/test-connection``). A signed-in console page
+the re-probe (``POST /ui/connectors/target/{name}/probe``) and the connection check
+(``POST /ui/connectors/target/{name}/test-connection``). A signed-in console page
 sees the whole tenant. While the made-up connector detects the target, ONE
 fact of the target changes:
 
@@ -139,7 +139,9 @@ def _post(name: str, entrance: str) -> Any:
     )
     path = "probe" if entrance == "re-probe" else "test-connection"
     with mock:
-        return client.post(f"/ui/connectors/{name}/{path}", headers=_csrf_headers(csrf), data={})
+        return client.post(
+            f"/ui/connectors/target/{name}/{path}", headers=_csrf_headers(csrf), data={}
+        )
 
 
 _ENTRANCES = pytest.mark.parametrize("entrance", ["re-probe", "connection-check"])

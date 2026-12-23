@@ -250,7 +250,11 @@ finding.
 11. **Stored text is labelled as untrusted.** Knowledge and memory
     bodies, broadcast text, docs text, webhook event bodies and check
     evidence are wrapped in a labelled envelope when they are served to
-    an agent (`untrusted_text.py`).
+    an agent (`untrusted_text.py`). So is the free text that an operation
+    declares, for example pod and journal log lines, Kubernetes
+    annotations, Loki log lines and GitHub comments
+    (`operations/untrusted_fields.py`). An operation without a
+    declaration is covered by a notice in the answer only.
 
 ## Components that matter most and least
 

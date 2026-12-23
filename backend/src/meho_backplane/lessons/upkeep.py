@@ -5,8 +5,8 @@
 
 Too many old or doubled entries make the agent worse. The job is off by
 default (``KNOWLEDGE_UPKEEP_ENABLED=true`` turns it on), because it changes
-which entries knowledge search returns. Once per interval
-(``KNOWLEDGE_UPKEEP_INTERVAL_SECONDS``, one week by default) this job:
+which entries knowledge search returns. Once per week
+(:data:`UPKEEP_INTERVAL_SECONDS`, 604800 s) this job:
 
 1. **Merges duplicates.** Knowledge entries of one tenant with exactly
    the same body are one entry. Case and spaces count: ``MODE=prod`` and
@@ -108,7 +108,6 @@ from meho_backplane.memory._internal import slug_from_source_id
 from meho_backplane.memory.audit import INTERNAL_METHOD, write_internal_audit_row
 from meho_backplane.memory.revisions import add_revision as add_memory_revision
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "REPORT_LIST_LIMIT",
@@ -449,6 +448,10 @@ async def _run_tenant(
     return report
 
 
+#: Fixed knowledge upkeep interval in seconds (604800 s = 1 week).
+UPKEEP_INTERVAL_SECONDS: Final[int] = 604800
+
+
 async def run_upkeep(*, now: datetime | None = None) -> dict[uuid.UUID, UpkeepReport]:
     """Run the job once over every tenant; return the report of each tenant.
 
@@ -458,7 +461,7 @@ async def run_upkeep(*, now: datetime | None = None) -> dict[uuid.UUID, UpkeepRe
     tenant failed.
     """
     now = now or datetime.now(UTC)
-    since = now - timedelta(seconds=get_settings().knowledge_upkeep_interval_seconds)
+    since = now - timedelta(seconds=UPKEEP_INTERVAL_SECONDS)
     plan = _Plan()
     changes = _Changes()
     await _plan_merges(plan, changes)
@@ -587,13 +590,12 @@ async def _run_one_tick() -> None:
 
 async def _upkeep_loop() -> None:
     """Wait until a run is due, run, then run once per interval."""
-    interval = get_settings().knowledge_upkeep_interval_seconds
     await wait_until_first_run(
         job="knowledge_upkeep",
         tenant_id=UPKEEP_SYSTEM_TENANT_ID,
         operator_sub=SYSTEM_OPERATOR_SUB,
         path=UPKEEP_PATH,
-        interval_seconds=interval,
+        interval_seconds=UPKEEP_INTERVAL_SECONDS,
     )
     while True:
         try:
@@ -602,8 +604,8 @@ async def _upkeep_loop() -> None:
             raise
         except Exception:
             _log.warning("knowledge_upkeep_tick_failed", exc_info=True)
-        note_loop_tick("knowledge_upkeep", get_settings().knowledge_upkeep_interval_seconds)
-        await asyncio.sleep(get_settings().knowledge_upkeep_interval_seconds)
+        note_loop_tick("knowledge_upkeep", UPKEEP_INTERVAL_SECONDS)
+        await asyncio.sleep(UPKEEP_INTERVAL_SECONDS)
 
 
 def start_knowledge_upkeep() -> asyncio.Task[None]:

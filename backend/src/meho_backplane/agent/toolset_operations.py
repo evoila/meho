@@ -18,10 +18,9 @@ builds the three tools from the registered MCP tools instead, like
 * ``list_operation_groups`` and ``search_operations`` always include the
   ``include_raw`` input and its description line
   (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`);
-* ``list_operation_groups`` follows the ``GROUP_LISTING_OPERATIONS`` switch
-  the same way
-  (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`):
-  with it off it has no ``group`` input and no ``operations`` field.
+* ``list_operation_groups`` always carries the ``group`` input and each
+  group's ``operations`` field
+  (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`).
 
 The handlers are the shared ones in
 :mod:`meho_backplane.operations.meta_tools`, the same ones the older copies

@@ -69,6 +69,7 @@ from pydantic import ValidationError
 
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.connectors.result_handle_store import (
+    SOURCE_KEY_METADATA,
     ResultHandleStore,
     get_result_handle_store,
 )
@@ -109,6 +110,7 @@ from meho_backplane.operations.result_document import (
     example_path,
     json_text_bytes,
 )
+from meho_backplane.operations.untrusted_fields import untrusted_text_fields_of
 from meho_backplane.settings import get_settings
 
 __all__ = ["JsonFluxReducer"]
@@ -632,7 +634,7 @@ class JsonFluxReducer:
             **{key: value for key, (value, _fields) in hinted_objects.items()},
             **parts,
         }
-        spill_outcome = await self._spill(materialized, context, kept_fields)
+        spill_outcome = await self._spill(materialized, context, kept_fields, envelope_key)
         summary, handle = self._assemble(materialized, context, spill_outcome, plan)
         self._record_flux_span(rows, materialized, summary, context)
         return summary, handle
@@ -946,8 +948,14 @@ class JsonFluxReducer:
         materialized: _MaterializedSet,
         context: dict[str, Any] | None,
         kept_fields: dict[str, Any] | None = None,
+        envelope_key: str | None = None,
     ) -> _SpillOutcome:
         """Persist the full materialized rows to the read-back store.
+
+        For an op that declares free-text fields, the record's metadata also
+        keeps *envelope_key*, the name of the list the rows came from: the
+        rows no longer carry it, and the list itself can be declared. The
+        rows are stored the same way for every op.
 
         *kept_fields* are the payload's top-level fields that are stored
         with the rows so ``result_query`` can read them back with a
@@ -1012,6 +1020,7 @@ class JsonFluxReducer:
             ttl_seconds=self._ttl_seconds,
             max_rows=max_rows,
             document=kept_fields or None,
+            **_source_metadata(context, envelope_key),
         )
         if not spilled.stored_rows:
             return self._skip("result_store_unavailable", materialized, context)
@@ -1327,6 +1336,16 @@ def _detect_collection(
     # detail object (#2113); pass through verbatim rather than materialize
     # one arbitrary sub-array and drop its siblings.
     return None, None
+
+
+def _source_metadata(context: dict[str, Any] | None, envelope_key: str | None) -> dict[str, Any]:
+    """The extra ``spill`` input that names the list of the rows.
+
+    Empty for an op without declared free text, so its record is stored as before.
+    """
+    if envelope_key is None or not untrusted_text_fields_of((context or {}).get("op_id")):
+        return {}
+    return {"metadata": {SOURCE_KEY_METADATA: envelope_key}}
 
 
 def _normalize_rows(rows: list[Any]) -> list[dict[str, Any]]:

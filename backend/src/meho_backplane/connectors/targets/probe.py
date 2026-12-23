@@ -74,6 +74,13 @@ from meho_backplane.connectors.targets.ops import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.op_classes import declare_op_classes, declare_safe_writes
+from meho_backplane.operations._target_freshness import (
+    TARGET_CHANGED_MESSAGE,
+    TargetChangedDuringCallError,
+    decision_target_snapshot,
+    is_persisted_target,
+)
+from meho_backplane.operations.approval_resume_checks import named_host
 from meho_backplane.operations.secondary_target_policy import (
     SecondaryTargetWrite,
     secondary_target_refusal,
@@ -369,6 +376,14 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
     try:
         async with sessionmaker() as session, session.begin():
             row = await _row_of(session, operator, target, str(params["name"]))
+            recorded_host = named_host(target)
+            ignore_fqdn = recorded_host is not None
+            if is_persisted_target(target) and decision_target_snapshot(
+                row, ignore_fqdn=ignore_fqdn, effective_fqdn=recorded_host
+            ) != decision_target_snapshot(
+                target, ignore_fqdn=ignore_fqdn, effective_fqdn=recorded_host
+            ):
+                raise TargetChangedDuringCallError(TARGET_CHANGED_MESSAGE)
             # With the switch off, an error of the target that v0.49.0
             # answered as an error is that error, and nothing is stored.
             fp = await probe_and_store_fingerprint(

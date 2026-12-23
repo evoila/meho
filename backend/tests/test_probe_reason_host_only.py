@@ -85,8 +85,14 @@ def _profiled() -> tuple[Any, str, Any]:
     return connector, "_get_unauthenticated_json", SimpleNamespace(name="demo")
 
 
-def _harbor() -> tuple[Any, str, Any]:
-    return HarborConnector(), "_get_json", SimpleNamespace(name="demo")
+def _harbor(*, with_login: bool) -> tuple[Any, str, Any]:
+    if with_login:
+        return (
+            HarborConnector(),
+            "_get_json",
+            SimpleNamespace(name="demo", secret_ref="secret/data/demo"),
+        )
+    return HarborConnector(), "_get_json_unauthenticated", SimpleNamespace(name="demo")
 
 
 def _hetzner_robot() -> tuple[Any, str, Any]:
@@ -148,10 +154,11 @@ async def test_probe_reason_of_another_error_keeps_its_text(kind: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_login", [False, True], ids=["no-login", "with-login"])
 @pytest.mark.parametrize("case", sorted(_ERRORS))
-async def test_harbor_probe_reason_omits_error_text_and_urls(case: str) -> None:
+async def test_harbor_probe_reason_omits_error_text_and_urls(case: str, with_login: bool) -> None:
     error, values, _expected = _ERRORS[case]()
-    connector, read, target = _harbor()
+    connector, read, target = _harbor(with_login=with_login)
 
     async def _fail(*_args: Any, **_kwargs: Any) -> Any:
         raise error

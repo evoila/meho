@@ -196,11 +196,15 @@ func runAnnounce(cmd *cobra.Command, opts announceOptions) error {
 	if err != nil {
 		return err
 	}
-	body := api.BroadcastAnnounceRequest{Activity: opts.Activity, Targets: &opts.Targets}
+	body := api.BroadcastAnnounceRequest{Activity: opts.Activity}
 	phase := api.BroadcastAnnounceRequestPhase(opts.Phase)
 	body.Phase = &phase
 	if opts.Target != "" {
 		body.Target = &opts.Target
+	}
+	// A pointer to a nil list goes out as null, which MEHO refuses.
+	if len(opts.Targets) > 0 {
+		body.Targets = &opts.Targets
 	}
 	if opts.Scope != "" {
 		body.Scope = &opts.Scope

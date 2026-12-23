@@ -526,9 +526,8 @@ managing every tenant). The backplane reads it into
 is absent or malformed (fail-closed). The fact counts for a person
 only: an agent, service or runner login is never a platform admin,
 also when the realm grants it the claim or the realm role. Such a
-login has the rights of its own role in its own tenant. The backplane reads the claim under the
-name `platform_admin` by default, overridable with
-`JWT_PLATFORM_ADMIN_CLAIM_NAME`.
+login has the rights of its own role in its own tenant. The backplane reads the claim only under
+the name `platform_admin`.
 
 Recommended shape: the same as `tenant_role`. A top-level group
 **`MEHO-Platform-Admins`** carries the attribute `platform_admin` =
@@ -590,10 +589,7 @@ code that reads a claim nothing mints.
 
 ### What the backplane reads
 
-- **Claim name:** `approver` by default, overridable with
-  `JWT_APPROVER_CLAIM_NAME` (settings field
-  `Settings.jwt_approver_claim_name`). The Token Claim Name the mapper
-  emits **must** equal this value.
+- **Claim name:** `approver`. MEHO no longer reads it.
 - **Accepted shapes** (`auth/jwt._extract_approver`): a JSON boolean
   `true` / `false` (the canonical mapper output for
   **Claim JSON Type: boolean**) **or** the strings `"true"` / `"false"`

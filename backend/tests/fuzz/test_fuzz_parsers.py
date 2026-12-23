@@ -183,6 +183,7 @@ webhook_bodies = (
 @pytest.mark.parametrize("kind", sorted(registered_kinds()))
 @FUZZ_PROFILE
 @given(body=webhook_bodies)
+@example(body=b"[" * 12_900 + b"]" * 12_900)
 def test_webhook_body_fails_closed(kind: str, body: bytes) -> None:
     """A body is refused with ``IngestPayloadError``, or becomes a stored event and a prompt."""
     source = cast("ResolvedSource", SimpleNamespace(slug="fuzz", kind=kind, id=uuid.uuid4()))

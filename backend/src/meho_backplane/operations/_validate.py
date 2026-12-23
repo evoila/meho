@@ -178,7 +178,7 @@ def _params_hash_key() -> bytes:
     Without ``PARAMS_HASH_KEY`` the key comes from ``DATABASE_URL`` instead
     (:func:`_database_url_key`), and it changes when ``DATABASE_URL`` changes.
     """
-    own_key = get_settings().params_hash_key
+    own_key = get_settings().params_hash_key.get_secret_value()
     if own_key:
         return _derive_key(own_key)
     return _database_url_key()
@@ -201,7 +201,7 @@ def derive_install_key(label: bytes) -> bytes:
     ``DATABASE_URL``. Without ``PARAMS_HASH_KEY`` it raises
     :class:`InstallKeyMissingError`.
     """
-    own_key = get_settings().params_hash_key
+    own_key = get_settings().params_hash_key.get_secret_value()
     if not own_key:
         raise InstallKeyMissingError
     return hmac.new(_derive_key(own_key), label, hashlib.sha256).digest()
@@ -366,7 +366,7 @@ def params_hash_candidates(params: dict[str, Any]) -> tuple[str, ...]:
     as with the first one alone.
     """
     candidates = [compute_params_hash(params)]
-    if get_settings().params_hash_key:
+    if get_settings().params_hash_key.get_secret_value():
         older = hmac.new(_database_url_key(), _canonical_params(params), hashlib.sha256)
         candidates.append(older.hexdigest())
     candidates.append(_unkeyed_params_hash(params))
@@ -388,8 +388,6 @@ def params_hash_matches(params: dict[str, Any], stored: str) -> bool:
 def validate_params(
     parameter_schema: dict[str, Any],
     params: dict[str, Any],
-    *,
-    stored: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate *params* against *parameter_schema* via JSON Schema 2020-12.
 
@@ -403,9 +401,9 @@ def validate_params(
     here; :func:`~meho_backplane.operations._errors.result_invalid_params`
     caps what reaches the envelope.
 
-    With *stored* (the entries are stored, as for a call that runs after an
-    approval), each map key the caller sent is named by its place
-    (``<key 2>``), except a top-level name the schema declares.
+    A key keeps its name only where the schema declares that name at that
+    spot. Every other key is the fixed mark ``<key>``, in every answer: also
+    the answer to a new call can be stored (an async run stores it whole).
 
     One rule comes first, also for an operation without a schema: a text or
     a key name with a NUL character is refused, because the database cannot
@@ -426,9 +424,7 @@ def validate_params(
             lazily — jsonschema resolves refs while validating — which
             is why the ``iter_errors`` loop sits inside the guard.
     """
-    declared = parameter_schema.get("properties") if parameter_schema else None
-    fields = frozenset(declared) if isinstance(declared, dict) else frozenset()
-    unstorable = nul_character_errors(params, stored=stored, fields=fields)
+    unstorable = nul_character_errors(params, parameter_schema)
     if unstorable:
         return unstorable
     if not parameter_schema:
@@ -436,13 +432,9 @@ def validate_params(
     out: list[dict[str, Any]] = []
     try:
         validator = Draft202012Validator(parameter_schema)
-        if stored:
-            out.extend(
-                describe_violation(err, sent=params, fields=fields)
-                for err in validator.iter_errors(params)
-            )
-        else:
-            out.extend(describe_violation(err) for err in validator.iter_errors(params))
+        out.extend(
+            describe_violation(err, parameter_schema) for err in validator.iter_errors(params)
+        )
     except Unresolvable as exc:
         pointer = str(exc.ref)
         missing_ref = f"#{pointer}" if pointer.startswith("/") else pointer

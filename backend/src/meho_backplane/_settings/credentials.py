@@ -68,12 +68,6 @@ class CredentialSettings(BaseModel):
         the ``X-Vault-Namespace`` header. ``None`` (the default) for
         Vault OSS — the header is omitted, which is the correct shape
         for non-Enterprise deployments.
-    vault_timeout_seconds:
-        Timeout applied to every HTTP call into Vault (login, secret
-        read, health probe). Kept tight: a hung Vault should
-        fail-closed quickly rather than starve request capacity. The
-        v0.1 dogfood load is per-request login, so the timeout governs
-        worst-case request latency directly.
     vault_scheduler_token:
         Static Vault token the **scheduler** authenticates with to read
         agent ``client_credentials`` secrets (G0.19-T2 #1478). The
@@ -174,8 +168,7 @@ class CredentialSettings(BaseModel):
     vault_oidc_role_tenants: str = Field(default="")
     vault_oidc_mount_path: str = Field(default="jwt", min_length=1)
     vault_namespace: str | None = None
-    vault_timeout_seconds: float = Field(default=10.0, gt=0)
-    vault_scheduler_token: str = Field(default="", repr=False)
+    vault_scheduler_token: SecretStr = SecretStr("")
     # #2328 — optional path to a file the scheduler's Vault token is read
     # **fresh from on every use**, so a Vault-Agent sidecar (or an
     # operator) that re-mints the token into this sink is picked up
@@ -273,7 +266,7 @@ class CredentialSettings(BaseModel):
     # k=Ed25519PrivateKey.generate();
     # print(base64.b64encode(k.private_bytes_raw()).decode());
     # print(base64.b64encode(k.public_key().public_bytes_raw()).decode())'``.
-    satellite_write_signing_key: str = Field(default="", repr=False)
+    satellite_write_signing_key: SecretStr = SecretStr("")
     satellite_write_verify_key: str = ""
     # Initiative #2901 (#3190) -- the runner's OWN remote-write capability
     # allowlist (mechanism 2), provisioned at enrollment beside the
@@ -290,14 +283,14 @@ class CredentialSettings(BaseModel):
     ui_session_encryption_key: SecretStr = SecretStr("")
     # Dedicated custody key for encrypted credential-write approval handoffs.
     # Unlike the optional UI key this is required only when such an approval parks.
-    approval_handoff_encryption_key: str = Field(default="", repr=False)
+    approval_handoff_encryption_key: SecretStr = SecretStr("")
     # The key of the params hashes and value fingerprints in audit rows and
     # approval requests (operations/_validate.py). A secret of its own, so a
     # new database password keeps every hash. Empty = made from DATABASE_URL.
-    params_hash_key: str = Field(default="", repr=False)
+    params_hash_key: SecretStr = SecretStr("")
     # The push feature (web_push/) and its key; see the docstring.
     web_push_enabled: bool = False
-    web_push_vapid_private_key: str = Field(default="", repr=False)
+    web_push_vapid_private_key: SecretStr = SecretStr("")
     # #2757 -- optional dedicated Vault JWT role for the in-process
     # check-runner's background dispatch. Unset (the default) keeps every
     # Vault JWT login on ``vault_oidc_role`` byte-for-byte, so interactive
@@ -525,10 +518,7 @@ def credential_env() -> dict[str, Any]:
         # here to match Vault's own CLI which silently drops empty
         # ``-namespace`` values.
         vault_namespace=vault_namespace_env if vault_namespace_env else None,
-        vault_timeout_seconds=float(
-            os.environ.get("VAULT_TIMEOUT_SECONDS", "10.0"),
-        ),
-        vault_scheduler_token=os.environ.get("VAULT_SCHEDULER_TOKEN", "").strip(),
+        vault_scheduler_token=SecretStr(os.environ.get("VAULT_SCHEDULER_TOKEN", "").strip()),
         vault_scheduler_token_file=os.environ.get("VAULT_SCHEDULER_TOKEN_FILE", "").strip(),
         # Empty / whitespace-only ``CREDENTIAL_BACKEND`` falls back to the
         # ``vault`` default so a blank chart value never yields an unknown
@@ -557,18 +547,22 @@ def credential_env() -> dict[str, Any]:
             or "urn:ietf:params:oauth:token-type:jwt"
         ),
         gsm_param_allowed_projects=os.environ.get("GSM_PARAM_ALLOWED_PROJECTS", "").strip(),
-        satellite_write_signing_key=os.environ.get("SATELLITE_WRITE_SIGNING_KEY", "").strip(),
+        satellite_write_signing_key=SecretStr(
+            os.environ.get("SATELLITE_WRITE_SIGNING_KEY", "").strip()
+        ),
         satellite_write_verify_key=os.environ.get("SATELLITE_WRITE_VERIFY_KEY", "").strip(),
         satellite_write_allowlist=os.environ.get("SATELLITE_WRITE_ALLOWLIST", "").strip(),
         ui_session_encryption_key=SecretStr(
             os.environ.get("UI_SESSION_ENCRYPTION_KEY", "").strip()
         ),
-        approval_handoff_encryption_key=os.environ.get(
-            "APPROVAL_HANDOFF_ENCRYPTION_KEY", ""
-        ).strip(),
-        params_hash_key=os.environ.get("PARAMS_HASH_KEY", "").strip(),
+        approval_handoff_encryption_key=SecretStr(
+            os.environ.get("APPROVAL_HANDOFF_ENCRYPTION_KEY", "").strip()
+        ),
+        params_hash_key=SecretStr(os.environ.get("PARAMS_HASH_KEY", "").strip()),
         web_push_enabled=parse_bool_env(os.environ.get("WEB_PUSH_ENABLED", "false")),
-        web_push_vapid_private_key=os.environ.get("WEB_PUSH_VAPID_PRIVATE_KEY", "").strip(),
+        web_push_vapid_private_key=SecretStr(
+            os.environ.get("WEB_PUSH_VAPID_PRIVATE_KEY", "").strip()
+        ),
         # #2757 -- unset/blank normalises to None so the role selection in
         # ``vault_client_for_operator`` falls back to ``vault_oidc_role``,
         # preserving today's single-role behaviour byte-for-byte.

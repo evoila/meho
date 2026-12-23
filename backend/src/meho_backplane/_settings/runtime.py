@@ -11,7 +11,7 @@ import os
 from typing import Any, Final
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -82,16 +82,6 @@ class RuntimeSettings(BaseModel):
         (``anthropic:claude-sonnet-5-5``), never a moving ``-latest`` tag,
         so a model swap is a deliberate config push. Set via
         ``AGENT_DEFAULT_MODEL``.
-    agent_max_output_tokens:
-        Most output tokens the agent asks the model for in one answer
-        (``max_tokens`` on each request). Output tokens are the text the
-        model writes back. Used by the two Anthropic agent builders only;
-        the Bedrock and OpenAI-compatible backends keep their model's own
-        default. Default 4096, the value MEHO has always sent. Range
-        [1, 128000]; a value outside it stops the start. A higher value
-        costs more and can make one answer take much longer; above about
-        21,000 the request is sent as a stream. Set via
-        ``AGENT_MAX_OUTPUT_TOKENS``.
     agent_model_backend:
         Which model server MEHO's own agent runs use: hosted runs,
         scheduled runs, event-triggered runs, agents started by an
@@ -125,26 +115,6 @@ class RuntimeSettings(BaseModel):
         ``-v1:0`` suffix (e.g. ``us.anthropic.claude-sonnet-4-5-v1:0``),
         never an alias — same posture as :attr:`agent_default_model`.
         Set via ``BEDROCK_DEFAULT_MODEL``.
-    agent_sync_timeout_seconds:
-        Server-side timeout for a *synchronous* agent invocation
-        (G11.1-T4 #811). A sync ``POST /api/v1/agents/{name}/run`` blocks
-        up to this many seconds; a run still executing at the deadline
-        converts to async — the call returns the run handle, the loop keeps
-        running in the background, and the operator polls. Bounds how long
-        the surface holds an HTTP connection open for a short interactive
-        run before degrading to the pollable shape. Set via
-        ``AGENT_SYNC_TIMEOUT_SECONDS``.
-    agent_approval_wait_timeout_seconds:
-        Overall wall-clock cap on the agent runtime's wait for a
-        ``requires_approval`` operation's decision broadcast event
-        (G11.1-T9 #1117). When an in-loop ``call_operation`` returns
-        ``awaiting_approval``, the wrapped tool subscribes to
-        ``approval.{approved,rejected}`` on the per-tenant Valkey stream
-        and blocks until the decision arrives, this cap elapses, or the
-        run is cancelled. Default 1800s = 30 minutes: long enough for
-        human review across timezone-distant teams without tying up an
-        agent loop indefinitely on a forgotten request. Set via
-        ``AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS``.
     openai_api_key:
         Bearer token the OpenAI-compatible backend builder
         (G11.5-T3 #1077) authenticates with. Empty (the default) is
@@ -183,16 +153,6 @@ class RuntimeSettings(BaseModel):
         Same posture as ``agent_default_model``: a full id,
         never a moving alias, so model swaps are deliberate config
         pushes. Set via ``OPENAI_DEFAULT_MODEL``.
-    agent_budget_degrade_threshold:
-        Fraction of a per-identity budget window's limit at which the
-        graceful-degradation policy (G11.5-T6 #1080) downgrades the
-        resolved tier one step before the model is built. Default
-        ``0.8`` per Initiative #806 ("at 80% drop to a cheaper tier; at
-        100% refuse"). Set via ``AGENT_BUDGET_DEGRADE_THRESHOLD``. The
-        downgrade ladder is INVESTIGATE → SUMMARIZE → TRIAGE; TRIAGE
-        cannot downgrade further (it is the cheapest tier) and is
-        allowed to run until the hard cap fires. Values outside
-        ``[0, 1)`` are rejected.
     agent_runs_disabled_global:
         Global kill switch (G11.5-T6 #1080). When ``true``, every agent
         run is refused before any model is resolved or any DB row is
@@ -355,13 +315,8 @@ class RuntimeSettings(BaseModel):
     # rather than starting a loop with no credentials. ``agent_default_model``
     # is the pinned model id the loop uses when an ``AgentDefinition`` does
     # not override it (full id in config, not a moving ``-latest`` tag).
-    anthropic_api_key: str = Field(default="", repr=False)
+    anthropic_api_key: SecretStr = SecretStr("")
     agent_default_model: str = Field(default="anthropic:claude-sonnet-5-5", min_length=1)
-    # #3997 -- output-token limit for each Anthropic agent request. Since
-    # pydantic-ai 2.52 an unset ``max_tokens`` means the model's maximum
-    # (128,000 for claude-sonnet-5-5), sent as a stream, so the builders
-    # always send this value. 4096 keeps requests as they were before.
-    agent_max_output_tokens: int = Field(default=4096, ge=1, le=128_000)
     # #5850 -- which backend MEHO's own agent runs use. Every risk level
     # goes to this one backend; there is no fallback to another one.
     agent_model_backend: str = "anthropic"
@@ -383,23 +338,6 @@ class RuntimeSettings(BaseModel):
         default="us.anthropic.claude-sonnet-4-5-v1:0",
         min_length=1,
     )
-    # G11.1-T4 #811 — server-side timeout for a *synchronous* agent run.
-    # A sync ``POST /api/v1/agents/{name}/run`` blocks up to this many
-    # seconds; a run still going at the deadline converts to async (the
-    # call returns the run handle, the loop keeps running, the operator
-    # polls). Bounds how long the surface holds an HTTP connection open
-    # for a short interactive run before degrading to the pollable shape.
-    agent_sync_timeout_seconds: float = Field(default=30.0, gt=0)
-    # G11.1-T9 #1117 — overall wall-clock cap on the agent runtime's wait
-    # for a ``requires_approval`` operation's decision broadcast event.
-    # When an in-loop ``call_operation`` returns ``awaiting_approval``, the
-    # wrapped tool subscribes to ``approval.{approved,rejected}`` on the
-    # per-tenant Valkey stream and blocks until the decision arrives, this
-    # cap elapses, or the run is cancelled. Default 1800s = 30 minutes:
-    # long enough for human review across timezone-distant teams without
-    # tying up an agent loop indefinitely on a forgotten request. Set via
-    # ``AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS``.
-    agent_approval_wait_timeout_seconds: float = Field(default=1800.0, gt=0)
     # G11.5-T3 #1077 — OpenAI-compatible backend configuration for the
     # agent runtime's multi-provider resolver. Sources the credentials
     # the settings-driven default OpenAI backend builder consumes; tenants
@@ -408,21 +346,9 @@ class RuntimeSettings(BaseModel):
     # and never touch these settings. Empty defaults are fail-closed: a
     # deploy whose policy never registers an OpenAI-compat backend reads
     # none of these knobs (the bare ``Anthropic``-only path is unchanged).
-    openai_api_key: str = Field(default="", repr=False)
+    openai_api_key: SecretStr = SecretStr("")
     openai_base_url: str = ""
     openai_default_model: str = Field(default="openai:gpt-4o-mini", min_length=1)
-    # G11.5-T6 #1080 — pre-execution budget enforcement knobs. The
-    # threshold is the fraction of a window's limit at which the
-    # graceful-degradation policy fires: at or above this ratio the
-    # runtime downgrades the resolved tier one step (INVESTIGATE →
-    # SUMMARIZE → TRIAGE) before resolving, so a high-cost backend
-    # stops getting picked while there is still some headroom. Default
-    # 0.8 mirrors the Initiative #806 acceptance criteria ("at 80% drop
-    # to a cheaper tier; at 100% refuse"). Set via
-    # ``AGENT_BUDGET_DEGRADE_THRESHOLD``; values outside [0, 1) are
-    # rejected (0 = always-degrade, useless; ≥1 = never-degrade, defeats
-    # the point — use the global kill switch for "no agent runs" instead).
-    agent_budget_degrade_threshold: float = Field(default=0.8, ge=0, lt=1)
     # G11.5-T6 #1080 — global kill switch. When ``true``, every
     # ``AgentInvoker.run`` / ``run_scheduled`` / ``stream_events`` call
     # is refused before any model is resolved or any DB row is created,
@@ -454,37 +380,18 @@ class RuntimeSettings(BaseModel):
     vcf_paif_model: str = Field(default="openai:meta-llama/Llama-3.1-8B-Instruct", min_length=1)
     vcf_paif_oidc_token_url: str = ""
     vcf_paif_oidc_client_id: str = ""
-    vcf_paif_oidc_client_secret: str = Field(default="", repr=False)
+    vcf_paif_oidc_client_secret: SecretStr = SecretStr("")
     vcf_paif_oidc_scope: str = ""
     # G11.3-T2 #823 — cron + one-off trigger scheduler. ``tick_interval``
     # bounds how often the loop scans for due triggers; the default
-    # (30 s) is the consumer-doc-accepted granularity for cron triggers
-    # (one minute is the finest cron-expression boundary, so a 30 s
-    # tick guarantees the trigger fires inside its minute window). The
-    # ``enabled`` flag mirrors the MEMORY_EXPIRY / TOPOLOGY_HISTORY_PRUNE
-    # shape so operators using an external scheduler can opt out.
-    scheduler_tick_interval_seconds: int = Field(default=30, ge=1, le=3600)
-    scheduler_enabled: bool = True
-    # Initiative #2416 (#2505) — deterministic sensor check-runner. The
-    # lifespan-owned interval-tick loop scans for due Sensor rows and evaluates
-    # each (dispatch → assertion → projection) with no LLM in the path.
-    # ``tick_interval`` bounds how often it scans; the default (10 s) supports
-    # the sub-minute interval cadence a Sensor may carry (sub-tick cadences
-    # quantize to this grid, documented on the runner module). ``enabled``
-    # mirrors the SCHEDULER_ENABLED shape so an operator running an external
-    # evaluator (or the test path without a runner) can opt out.
-    sensor_runner_enabled: bool = True
-    sensor_runner_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
     # A Sensor whose target refuses the login this many times in a row is
     # paused, so a stale credential is not tried on every tick.
     sensor_auth_failure_park_threshold: int = Field(default=3, ge=1, le=1000)
     # #2763 — evaluation-loop watchdog. A stall is "no completed runner tick
-    # for stall_after_ticks x tick_interval_seconds" (default 6 x 10 s = 60 s);
-    # the threshold scales with the tick grid so a deployment that slows the
-    # cadence widens the stall window with it. Floor of 2: a threshold at or
-    # below one tick interval would flag every ordinary sleep-then-tick gap.
-    # The watchdog itself has no enable flag -- it starts and stops with
-    # SENSOR_RUNNER_ENABLED (a watchdog with its own kill switch is how the
+    # for stall_after_ticks x tick interval" (default 6 x 10 s = 60 s).
+    # Floor of 2: a threshold at or below one tick interval would flag every
+    # ordinary sleep-then-tick gap. The watchdog always starts alongside the
+    # checks runner (a watchdog with its own kill switch is how the
     # silent-stall class stays invisible).
     sensor_runner_stall_after_ticks: int = Field(default=6, ge=2, le=1000)
     # Initiative #2416 (#2507) — tiered-triage investigator wiring. A Dashboard
@@ -492,7 +399,7 @@ class RuntimeSettings(BaseModel):
     # diagnose-only agent run via ``AgentInvoker.run_scheduled`` against the
     # tenant's enabled definition whose name matches ``checks_investigator_agent``
     # (opt-in: absent/disabled ⇒ the wiring logs and skips). A deep investigation
-    # routinely outlives ``agent_sync_timeout_seconds`` (converts to async), so
+    # routinely outlives ``agent.limits.SYNC_TIMEOUT_SECONDS`` (converts to async), so
     # ``checks_investigation_poll_timeout_seconds`` bounds the background poll that
     # waits for the terminal finding before the memory write-back. Set via
     # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
@@ -532,7 +439,7 @@ class RuntimeSettings(BaseModel):
     # by disabling verification.
     mail_smtp_ca_bundle: str = Field(default="")
     mail_smtp_username: str = Field(default="")
-    mail_smtp_password: str = Field(default="", repr=False)
+    mail_smtp_password: SecretStr = SecretStr("")
     mail_from: str = Field(default="")
     mail_recipient_allowlist: str = Field(default="")
     # G11.3-T2 #823 / G0.19-T2 #1478 — autonomous-agent credential
@@ -583,14 +490,6 @@ class RuntimeSettings(BaseModel):
     scheduler_agent_vault_path_pattern: str = Field(
         default="secret/data/agents/{tenant_id}_{client_id}/credentials"
     )
-    # G11.3-T3 #824 — event-outbox drain loop cadence. 10 s default
-    # mirrors the consumer doc's accepted-latency target (the
-    # LISTEN/NOTIFY wake hint drops the typical latency to sub-second;
-    # this is the polled fall-back when no listener is connected).
-    # ``enabled`` mirrors SCHEDULER_ENABLED so operators using an
-    # external orchestrator (or running tests without the drain) opt out.
-    event_drain_tick_interval_seconds: int = Field(default=10, ge=1, le=3600)
-    event_drain_enabled: bool = True
 
     @field_validator("agent_model_backend")
     @classmethod
@@ -739,13 +638,10 @@ def runtime_env() -> dict[str, Any]:
         gateway_unreported_mint_tick_interval_seconds=int(
             os.environ.get("GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS", "60"),
         ),
-        anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
+        anthropic_api_key=SecretStr(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
         agent_default_model=os.environ.get(
             "AGENT_DEFAULT_MODEL",
             "anthropic:claude-sonnet-5-5",
-        ),
-        agent_max_output_tokens=int(
-            os.environ.get("AGENT_MAX_OUTPUT_TOKENS", "4096"),
         ),
         agent_model_backend=os.environ.get("AGENT_MODEL_BACKEND", "anthropic").strip().lower(),
         bedrock_region=os.environ.get("BEDROCK_REGION", "").strip(),
@@ -753,20 +649,11 @@ def runtime_env() -> dict[str, Any]:
             "BEDROCK_DEFAULT_MODEL",
             "us.anthropic.claude-sonnet-4-5-v1:0",
         ),
-        agent_sync_timeout_seconds=float(
-            os.environ.get("AGENT_SYNC_TIMEOUT_SECONDS", "30.0"),
-        ),
-        agent_approval_wait_timeout_seconds=float(
-            os.environ.get("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "1800.0"),
-        ),
-        openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+        openai_api_key=SecretStr(os.environ.get("OPENAI_API_KEY", "").strip()),
         openai_base_url=os.environ.get("OPENAI_BASE_URL", "").strip(),
         openai_default_model=os.environ.get(
             "OPENAI_DEFAULT_MODEL",
             "openai:gpt-4o-mini",
-        ),
-        agent_budget_degrade_threshold=float(
-            os.environ.get("AGENT_BUDGET_DEGRADE_THRESHOLD", "0.8"),
         ),
         agent_runs_disabled_global=parse_bool_env(
             os.environ.get("AGENT_RUNS_DISABLED_GLOBAL"),
@@ -782,22 +669,12 @@ def runtime_env() -> dict[str, Any]:
         ),
         vcf_paif_oidc_token_url=os.environ.get("VCF_PAIF_OIDC_TOKEN_URL", "").strip(),
         vcf_paif_oidc_client_id=os.environ.get("VCF_PAIF_OIDC_CLIENT_ID", "").strip(),
-        vcf_paif_oidc_client_secret=os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip(),
+        vcf_paif_oidc_client_secret=SecretStr(
+            os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip()
+        ),
         vcf_paif_oidc_scope=os.environ.get("VCF_PAIF_OIDC_SCOPE", "").strip(),
-        scheduler_tick_interval_seconds=int(
-            os.environ.get("SCHEDULER_TICK_INTERVAL_SECONDS", "30"),
-        ),
-        scheduler_enabled=parse_bool_env(
-            os.environ.get("SCHEDULER_ENABLED", "true"),
-        ),
-        sensor_runner_tick_interval_seconds=int(
-            os.environ.get("SENSOR_RUNNER_TICK_INTERVAL_SECONDS", "10"),
-        ),
         sensor_auth_failure_park_threshold=int(
             os.environ.get("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3"),
-        ),
-        sensor_runner_enabled=parse_bool_env(
-            os.environ.get("SENSOR_RUNNER_ENABLED", "true"),
         ),
         sensor_runner_stall_after_ticks=int(
             os.environ.get("SENSOR_RUNNER_STALL_AFTER_TICKS", "6"),
@@ -820,17 +697,11 @@ def runtime_env() -> dict[str, Any]:
         ),
         mail_smtp_ca_bundle=os.environ.get("MAIL_SMTP_CA_BUNDLE", "").strip(),
         mail_smtp_username=os.environ.get("MAIL_SMTP_USERNAME", "").strip(),
-        mail_smtp_password=os.environ.get("MAIL_SMTP_PASSWORD", "").strip(),
+        mail_smtp_password=SecretStr(os.environ.get("MAIL_SMTP_PASSWORD", "").strip()),
         mail_from=os.environ.get("MAIL_FROM", "").strip(),
         mail_recipient_allowlist=os.environ.get("MAIL_RECIPIENT_ALLOWLIST", ""),
         scheduler_agent_vault_path_pattern=os.environ.get(
             "SCHEDULER_AGENT_VAULT_PATH_PATTERN",
             "secret/data/agents/{tenant_id}_{client_id}/credentials",
-        ),
-        event_drain_tick_interval_seconds=int(
-            os.environ.get("EVENT_DRAIN_TICK_INTERVAL_SECONDS", "10"),
-        ),
-        event_drain_enabled=parse_bool_env(
-            os.environ.get("EVENT_DRAIN_ENABLED", "true"),
         ),
     )

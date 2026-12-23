@@ -260,7 +260,6 @@ async def test_scheduled_run_uses_openai_endpoint(monkeypatch: pytest.MonkeyPatc
         "say ok",
         operator=_make_operator(),
         entry=entry,
-        settings=get_settings(),
     )
 
     assert outcome.status is AgentRunStatus.SUCCEEDED, outcome.error

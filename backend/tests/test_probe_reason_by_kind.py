@@ -458,9 +458,7 @@ def test_a_failed_probe_stores_and_shows_its_reason(
     _fake_driver_logins(monkeypatch, case)
     monkeypatch.setattr(
         "meho_backplane.connectors.vault.connector.get_settings",
-        lambda: SimpleNamespace(
-            vault_addr="http://127.0.0.1:1", vault_namespace=None, vault_timeout_seconds=3
-        ),
+        lambda: SimpleNamespace(vault_addr="http://127.0.0.1:1", vault_namespace=None),
     )
     target = TargetORM(
         id=uuid.uuid4(),
@@ -642,7 +640,7 @@ def test_a_harbor_answer_that_is_not_json_is_stored_as_other(
     async def _html(*_a: Any, **_k: Any) -> Any:
         return httpx.Response(200, text="<html>sign in</html>").json()
 
-    monkeypatch.setattr(HarborConnector, "_get_json", _html)
+    monkeypatch.setattr(HarborConnector, "_get_json_unauthenticated", _html)
     fp = asyncio.run(HarborConnector().fingerprint(_target()))
     assert (fp.reachable, fp.reason) == (False, "other")
     assert fp.extras["error"] == "JSONDecodeError: other"
@@ -734,7 +732,7 @@ def test_a_raw_certificate_error_in_harbor_is_stored_as_on_the_release(
     async def _bad(*_a: Any, **_k: Any) -> Any:
         raise ssl.SSLCertVerificationError(1, "certificate verify failed")
 
-    monkeypatch.setattr(HarborConnector, "_get_json", _bad)
+    monkeypatch.setattr(HarborConnector, "_get_json_unauthenticated", _bad)
     target = TargetORM(
         id=uuid.uuid4(),
         tenant_id=_TENANT,

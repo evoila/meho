@@ -221,21 +221,6 @@ async def test_a_service_account_in_the_admin_group_does_not_count() -> None:
     assert note == _FULL_NOTE
 
 
-async def test_the_service_account_prefix_follows_the_setting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "robot-")
-    get_settings.cache_clear()
-    robot = {"id": "user-robot", "username": "robot-meho-agent", "enabled": True}
-    with respx.mock(assert_all_called=False) as mock:
-        _mount(
-            mock,
-            [_admins_group()],
-            {"g-admins": [_user(_ADMIN_A), _user("service-account-is-a-person"), robot]},
-        )
-        assert await admin_count(_TENANT) == 2
-
-
 async def test_members_are_read_page_by_page() -> None:
     first = [_user(f"user-{n}") for n in range(tenant_admins._PAGE_SIZE)]
     with respx.mock(assert_all_called=False) as mock:

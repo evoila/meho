@@ -247,7 +247,6 @@ def test_an_mcp_call_writes_the_tool_name_the_client_sent(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
     _settings(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     _seed()
     token = tokens.token(_PERSON, azp="meho-mcp-code", audience=f"{_BACKPLANE_URL}/mcp")

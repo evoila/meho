@@ -92,12 +92,12 @@ _IMPL_MAX = 200
 
 async def _create_modal_handler(
     request: Request,
+    product: str = Query(default="", max_length=_PRODUCT_MAX),
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
-    """``GET /ui/connectors/create`` -- HTMX-loaded create modal fragment."""
-    del operator  # gate only; render needs no operator-specific context.
-    return await render_create_modal(request, session_ctx)
+    """``GET /ui/connectors/create[?product=...]`` -- HTMX-loaded create modal fragment."""
+    return await render_create_modal(request, session_ctx, operator, product=product)
 
 
 async def _posted_extras(request: Request) -> dict[str, str]:

@@ -85,6 +85,20 @@ _REMOVED_FIELDS = (
     "audit_session_links",
     "operation_search_store_query_text",
     "docs_debug_log_query_text",
+    "corpus_require_filters",
+    "jwt_approver_claim_name",
+    "jwt_self_approver_group",
+    "jwt_tenant_claim_name",
+    "jwt_tenants_claim_name",
+    "jwt_tenant_role_claim_name",
+    "jwt_principal_kind_claim_name",
+    "jwt_service_account_username_claim",
+    "jwt_service_account_username_prefix",
+    "jwt_capabilities_claim_name",
+    "jwt_scopes_claim_name",
+    "jwt_platform_admin_claim_name",
+    "jwt_runner_id_claim_name",
+    "mcp_resource_uri",
 )
 
 #: The upgrade rows: together they name every removed variable.

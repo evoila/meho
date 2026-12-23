@@ -56,9 +56,8 @@ async def protected_resource_metadata() -> dict[str, Any]:
 
     * ``resource`` (REQUIRED) — the canonical MCP server URI clients
       pass as the ``resource`` parameter in OAuth requests per RFC 8707.
-      Resolved via :func:`~meho_backplane.mcp.auth.mcp_resource_uri`,
-      which prefers an explicit ``MCP_RESOURCE_URI`` setting and falls
-      back to ``f"{backplane_url}/mcp"``.
+      Resolved via :func:`~meho_backplane.mcp.auth.mcp_resource_uri`:
+      always ``BACKPLANE_URL`` + ``/mcp``.
     * ``authorization_servers`` — the issuer URL exactly as configured
       in ``KEYCLOAK_ISSUER_URL``. MCP 2025-06-18 §Authorization Server
       Discovery requires this to be non-empty. The value is not

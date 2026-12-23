@@ -371,7 +371,7 @@ def _resource_indicator(settings: Settings) -> str:
     Per work-item #2 on Initiative #337, the BFF requests a token
     bound to ``<backplane_url>/api`` -- the chassis API surface,
     distinct from the MCP-bound resource URI
-    (:attr:`Settings.mcp_resource_uri`). Treating the two as separate
+    (:func:`~meho_backplane.mcp.auth.mcp_resource_uri`). Treating the two as separate
     audiences keeps an MCP-bound token from being accepted on a
     ``/api/v1/*`` request and vice versa.
 

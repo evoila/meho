@@ -80,9 +80,9 @@ example stays current with the primitives.
 ## Pre-requisites — what must be wired before this example runs
 
 - A working MEHO instance with the MCP surface reachable
-  (`MCP_RESOURCE_URI` resolved per
+  (`BACKPLANE_URL` set per
   [`docs/cross-repo/mcp-client-setup.md`](../../docs/cross-repo/mcp-client-setup.md)).
-- A Keycloak realm with the audience mapper for `MCP_RESOURCE_URI`
+- A Keycloak realm with the audience mapper for `BACKPLANE_URL` + `/mcp`
   and the consolidated auth onramp from
   [`deploy/values-examples/README.md` § Auth onramp recipe (CLI + MCP)](../../deploy/values-examples/README.md#auth-onramp-recipe-cli--mcp).
 - An agent principal registered for the cheap-tier agent

@@ -109,6 +109,7 @@ from meho_backplane.ui.routes.connectors.forms_declared import (
     check_declared_changes,
     declared_view,
     load_declared,
+    port_after_product_change,
 )
 from meho_backplane.ui.routes.connectors.forms_realm import (
     is_keycloak,
@@ -194,6 +195,9 @@ def _validation_errors_by_field(exc: ValidationError) -> dict[str, str]:
 async def render_create_modal(
     request: Request,
     session_ctx: UISessionContext,
+    operator: Operator,
+    *,
+    product: str = "",
 ) -> HTMLResponse:
     """Render the HTMX-loaded create modal fragment.
 
@@ -201,13 +205,21 @@ async def render_create_modal(
     route dep). The product dropdown is server-rendered from the
     registered-connector product set; the auth_model dropdown from the
     :class:`~meho_backplane.connectors.schemas.AuthModel` enum.
+
+    With *product* the form opens with that product picked, its declared
+    settings shown and its declared port filled in. A product that the
+    dropdown does not offer is ignored.
     """
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
-    response = get_templates().TemplateResponse(
-        request,
-        "connectors/_create_modal.html",
-        _build_form_context(csrf_token, mode="create"),
-    )
+    context = _build_form_context(csrf_token, mode="create")
+    if product in _product_options():
+        values = {"product": product}
+        declared = await load_declared(operator, product)
+        if declared is not None:
+            context["declared"] = declared_view(declared, values={})
+            values["port"] = port_after_product_change(None, None, declared.chosen.default_port)
+        context["values"] = values
+    response = get_templates().TemplateResponse(request, "connectors/_create_modal.html", context)
     set_csrf_cookie(response, csrf_token)
     return response
 

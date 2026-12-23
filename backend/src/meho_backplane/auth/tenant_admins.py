@@ -79,6 +79,7 @@ from urllib.parse import quote
 
 import structlog
 
+from meho_backplane.auth.claim_names import SERVICE_ACCOUNT_USERNAME_PREFIX
 from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminClient,
     KeycloakAdminNotConfiguredError,
@@ -251,15 +252,15 @@ async def _admin_groups(kc: KeycloakAdminClient, tenant_id: uuid.UUID) -> list[t
     return found
 
 
-def _is_service_account(user: Mapping[str, Any], prefix: str) -> bool:
+def _is_service_account(user: Mapping[str, Any]) -> bool:
     """Whether *user* is the login of a client (a service account), not a person.
 
     Only a person may approve a change of rights, so a service account in an
     admin group is not counted. Keycloak names it ``service-account-<client>``;
-    the prefix is ``JWT_SERVICE_ACCOUNT_USERNAME_PREFIX``, as at sign-in.
+    the sign-in reads the same prefix.
     """
     username = user.get("username")
-    return bool(prefix) and isinstance(username, str) and username.startswith(prefix)
+    return isinstance(username, str) and username.startswith(SERVICE_ACCOUNT_USERNAME_PREFIX)
 
 
 def _own_value_gives_platform_admin(user: Mapping[str, Any]) -> bool:
@@ -276,9 +277,7 @@ def _own_value_gives_platform_admin(user: Mapping[str, Any]) -> bool:
     return all(isinstance(v, str) and v.casefold() == "true" for v in values)
 
 
-async def _admins(
-    kc: KeycloakAdminClient, tenant_id: uuid.UUID, service_account_prefix: str
-) -> _Admins:
+async def _admins(kc: KeycloakAdminClient, tenant_id: uuid.UUID) -> _Admins:
     ids: set[str] = set()
     platform: set[str] = set()
     every_id_read = True
@@ -289,9 +288,7 @@ async def _admins(
             if not isinstance(user_id, str) or not user_id.strip():
                 every_id_read = False
                 continue
-            if user.get("enabled") is not False and not _is_service_account(
-                user, service_account_prefix
-            ):
+            if user.get("enabled") is not False and not _is_service_account(user):
                 ids.add(user_id.casefold())
                 if gives_platform and _own_value_gives_platform_admin(user):
                     platform.add(user_id.casefold())
@@ -308,7 +305,7 @@ async def _read(settings: Settings, tenant_id: uuid.UUID) -> _Admins | None:
         return None
     try:
         async with asyncio.timeout(_READ_TIMEOUT_S), kc:
-            admins = await _admins(kc, tenant_id, settings.jwt_service_account_username_prefix)
+            admins = await _admins(kc, tenant_id)
     except Exception as exc:
         structlog.get_logger(__name__).info(
             "tenant_admin_count_unknown", error_class=type(exc).__name__

@@ -355,8 +355,7 @@ registry (`connectors/registry.py`) **minus the version tie-break ladder**
 The binary-scope gate (G4.6-T3 #1552, the **scope inversion**).
 `collection` is the **mandatory** binary scope — a missing or blank value
 raises `MissingDocsFilterError` (HTTP 422 at the route, `-32602` at the
-MCP face), **unconditionally**. `settings.corpus_require_filters` still
-exists, but nothing reads it. `product` / `version` demote to **optional refinements** within
+MCP face), **unconditionally**. `product` / `version` demote to **optional refinements** within
 the chosen collection: present, they reach the backend only through the
 scope gates (below), as a soft scope or as `as_filters()`; absent, the
 collection alone scopes the query. Blank-after-strip values are treated
@@ -1469,7 +1468,6 @@ read.
   (default 60) / `keep_search_question_text`, and
   `ui_session_encryption_key` for reads (`CORPUS_*` env vars, plus
   `KEEP_SEARCH_QUESTION_TEXT` and `UI_SESSION_ENCRYPTION_KEY`).
-  `corpus_require_filters` still exists, but nothing reads it.
 
 ## Cross-surface entitlement contract + diagnosability (T2 #1802)
 
@@ -1480,8 +1478,8 @@ off the `Operator`: `tenant_id` (scopes the tenant-first resolve) and
 `capabilities` (holds `meho-docs:<key>`). The entitlement contract is
 **verified consistent** because all three build that `Operator` from the
 **same constructor** via `verify_jwt_for_audience` → the chassis JWT chain,
-which lifts `tenant_id` from `jwt_tenant_claim_name` and `capabilities` from
-`jwt_capabilities_claim_name` — identical claim derivation, no per-surface
+which lifts `tenant_id` and `capabilities` from the claims with these fixed
+names — identical claim derivation, no per-surface
 divergence. (The UI passes the session's current tenant
 (`UISessionContext.tenant_id`) to `verify_access_token_with_refresh`, like
 the `Meho-Tenant` header on REST, and the chain checks it against the

@@ -295,15 +295,11 @@ jobs:
             -summary \
             /tmp/rendered.yaml
 
-          # G0.8-T4 (#633): with no config.backplaneUrl / config.mcpResourceUri
-          # set, the chart MUST derive MCP_RESOURCE_URI from the Ingress host
-          # so the documented `${BACKPLANE_URL}/mcp` default actually
-          # materialises for the common ingress-fronted deploy. The override
-          # set above pins ingress.host=meho.test + ingress.tls — so the
-          # derived value is https://meho.test/mcp. A regression here
-          # silently re-darkens the /mcp surface.
-          grep -Eq '^[[:space:]]*MCP_RESOURCE_URI:[[:space:]]*"https://meho\.test/mcp"[[:space:]]*$' /tmp/rendered.yaml \
-            || { echo "::error::chart did not derive MCP_RESOURCE_URI from ingress.host (G0.8-T4 #633 regression)"; exit 1; }
+          # G0.8-T4 (#633): with no config.backplaneUrl set, the chart MUST
+          # derive BACKPLANE_URL from the Ingress host. MEHO makes the MCP
+          # audience from it (`${BACKPLANE_URL}/mcp`), so a regression here
+          # closes /mcp. The override set above pins ingress.host=meho.test
+          # + ingress.tls, so the value is https://meho.test.
           grep -Eq '^[[:space:]]*BACKPLANE_URL:[[:space:]]*"https://meho\.test"[[:space:]]*$' /tmp/rendered.yaml \
             || { echo "::error::chart did not derive BACKPLANE_URL from ingress.host (G0.8-T4 #633 regression)"; exit 1; }
 
@@ -1033,14 +1029,11 @@ jobs:
         # database, and the next step checks the `db` part of `/ready`
         # itself.
         #
-        # #2394: this ingress-less preflight sets neither
-        # config.backplaneUrl nor config.mcpResourceUri, which is
-        # exactly the unresolvable-MCP-URI case the configmap render
-        # guard now fail-closes (templates/configmap.yaml). Pin a
+        # #2394: this preflight has no ingress, and the chart does not
+        # render without an ingress host or config.backplaneUrl. Pin a
         # placeholder backplane URL (matching the surrounding `.test`
-        # fakes) so the guard resolves MCP_RESOURCE_URI to
-        # https://meho-test.test/mcp and the install renders — the
-        # guard behaviour itself is asserted by the render-time tests.
+        # fakes) so the install renders — the guard itself is asserted by
+        # the render-time tests.
         #
         # #276: the broadcast subchart now ships (default-on) an ingress
         # NetworkPolicy admitting tcp/6379 only from backplane-labelled

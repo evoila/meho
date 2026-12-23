@@ -19,6 +19,7 @@ import unittest
 from typing import Any
 
 from cluster_harness import ClusterTestCase
+from host_harness import MEHO_HOST
 
 VALUES = "/etc/meho/values-company-login.json"
 SECRET_NAME = "meho-company-login"
@@ -32,6 +33,8 @@ CORE_OPTIONS = [
     "--client-id=app-id",
     f"--group={READERS}",
 ]
+# For the audit row: the Linux user behind sudo, and this machine.
+WHO = ["--by=root", "--host=meho.example.com"]
 ON_OUTPUT = (
     "[ok]   module: on\n"
     f"[ok]   wrote the company login to {VALUES}, so an update keeps it\n"
@@ -91,7 +94,7 @@ class CompanyLoginTests(CompanyLoginTestCase):
         self.assertEqual(
             [
                 {"args": ["values", *options], "stdin": ""},
-                {"args": ["on", *options], "stdin": SECRET},
+                {"args": ["on", *WHO, *options], "stdin": SECRET},
             ],
             self.module_calls(),
         )
@@ -115,6 +118,26 @@ class CompanyLoginTests(CompanyLoginTestCase):
             for name in files:
                 with open(os.path.join(folder, name), "rb") as file:
                     self.assertNotIn(SECRET.encode(), file.read(), name)
+
+    def test_the_core_gets_the_linux_user_behind_sudo(self) -> None:
+        env = self.host.environment()
+        env["SUDO_USER"] = "alice"
+        for args in (("on", *OPTIONS), ("redirect", "on"), ("off",), ("status",)):
+            with self.subTest(args=args[0]):
+                result = subprocess.run(
+                    [str(MEHO_HOST), "company-login", *args],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    input=SECRET + "\n",
+                    check=False,
+                    timeout=60,
+                )
+
+                self.assertEqual(0, result.returncode, self.output(result))
+                sent = self.module_calls()[-1]["args"]
+                wanted = [] if args[0] == "status" else ["--by=alice", "--host=meho.example.com"]
+                self.assertEqual([args[0], *wanted], sent[: 1 + len(wanted)])
 
     def test_the_secret_from_standard_input(self) -> None:
         result = self.on(stdin=SECRET + "\r\n")
@@ -150,7 +173,7 @@ class CompanyLoginTests(CompanyLoginTestCase):
 
         self.assertEqual(0, result.returncode, self.output(result))
         args = self.module_calls()[-1]["args"]
-        self.assertEqual([f"--group={name}" for name in (READERS, *names)], args[3:7])
+        self.assertEqual([f"--group={name}" for name in (READERS, *names)], args[5:9])
         self.assertEqual(4, len(self.company()["groupMap"]))
 
     def test_redirect_changes_only_its_own_line(self) -> None:
@@ -165,7 +188,7 @@ class CompanyLoginTests(CompanyLoginTestCase):
                 self.assertEqual(0, result.returncode, self.output(result))
                 self.assertEqual({**before, "autoRedirect": wanted}, self.company())
                 self.assertEqual(
-                    {"args": ["redirect", value], "stdin": ""}, self.module_calls()[-1]
+                    {"args": ["redirect", *WHO, value], "stdin": ""}, self.module_calls()[-1]
                 )
 
     def test_off_removes_the_file_and_the_secret(self) -> None:

@@ -1955,19 +1955,26 @@ command_keycloak_console() {
     fi
 }
 
-# company_login_core <argument>...: run COMPANY_MODULE in the core pod with
-# these arguments. It prints what it did. Exit code 3 means that it printed
-# its own [FAIL] line, so meho-host stops with exit code 1.
+# company_login_core <action> [argument...]: run COMPANY_MODULE in the core
+# pod. It prints what it did. An action that changes something also gets the
+# Linux user and the host, for the audit row that the module writes. Exit
+# code 3 means that it printed its own [FAIL] line, so meho-host stops with
+# exit code 1.
 company_login_core() {
-    local rc=0 changed="A part of the change may be made."
-    [[ $1 != values && $1 != status ]] || changed="Nothing was changed."
+    local action=$1 rc=0 changed="Nothing was changed." who=() host
+    shift
+    if [[ $action != values && $action != status ]]; then
+        changed="A part of the change may be made."
+        host=$(hostname 2>/dev/null) || host=unknown
+        who=("--by=${SUDO_USER:-root}" "--host=$host")
+    fi
     rke2_kubectl --request-timeout="$COMPANY_TIMEOUT" -n "$MEHO_NAMESPACE" exec -i "deploy/$CORE_DEPLOYMENT" -c "$CORE_CONTAINER" -- \
-        python -m "$COMPANY_MODULE" "$@" || rc=$?
+        python -m "$COMPANY_MODULE" "$action" "${who[@]}" "$@" || rc=$?
     case $rc in
         0) ;;
         "$COMPANY_FAILED") exit 1 ;;
         *)
-            fail "the step '$1' did not run to its end in the MEHO core (exit code $rc). $changed" \
+            fail "the step '$action' did not run to its end in the MEHO core (exit code $rc). $changed" \
                 "check the node and pods lines: sudo meho-host check. Then run the command again: it is safe to run twice. If it fails again, $SUPPORT_HINT"
             ;;
     esac

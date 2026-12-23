@@ -13,14 +13,21 @@ from __future__ import annotations
 import io
 import json
 import re
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
+from meho_backplane.audit_query import query_audit
+from meho_backplane.audit_query.schemas import AuditQueryFilters
 from meho_backplane.core import company_login_host as host
 from meho_backplane.core.company_login import SECRET_ENV
+from meho_backplane.core.company_login_audit import AUDIT_PATH
 from meho_backplane.core.keycloak import Plan, RealmStageError, Reply, finish_realm
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditLog
 from meho_backplane.settings import get_settings
 from tests.test_chart_core_bootstrap import _CORE_ON, _env, _job, _render
 from tests.test_core_company_login import _DISCOVERY, _FOUND, _SECRET, CompanyKeycloak
@@ -42,19 +49,45 @@ _OPTIONS = [
 ]
 # The role groups of a second tenant, as the realm stage names them.
 _OTHER_TENANT = "MEHO-acme-Operators"
+_OTHER_ID = uuid.UUID("99999999-2222-4333-8444-555555555555")
+_TENANT_ID = uuid.UUID(_ENV["MEHO_REALM_TENANT_ID"])
+_WHO = ["--by=alice", "--host=meho-node-1"]
+
+
+@pytest.fixture(autouse=True)
+def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Pin every env var the settings need, so the test database opens."""
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture
 def kc() -> CompanyKeycloak:
     fake = CompanyKeycloak(bootstrap=None)
     fake.import_realm(_realm_as_imported())
-    fake.groups[_OTHER_TENANT] = {"id": "acme-operators", "name": _OTHER_TENANT}
+    fake.groups[_OTHER_TENANT] = {
+        "id": "acme-operators",
+        "name": _OTHER_TENANT,
+        "attributes": {"meho_tenant": [f"{_OTHER_ID}:acme:Operators"]},
+    }
     return fake
 
 
 async def _act(kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
     monkeypatch.setattr("sys.stdin", io.StringIO(_SECRET + "\n"))
-    return await host._run(kc, host._parser().parse_args(args), _ADMIN_SECRET, "meho-admin")
+    action, *rest = args
+    who = [] if action == "status" else _WHO
+    parsed = host._parser().parse_args([action, *who, *rest])
+    return await host._run(kc, parsed, _ADMIN_SECRET, "meho-admin")
+
+
+async def _audit_rows() -> list[AuditLog]:
+    async with get_sessionmaker()() as session:
+        return list((await session.execute(select(AuditLog))).scalars().all())
 
 
 def _writes(kc: CompanyKeycloak) -> list[tuple[str, str]]:
@@ -118,7 +151,7 @@ async def test_the_next_update_changes_nothing(
     assert {key: kc.state()[key] for key in login} == before
 
 
-@pytest.mark.parametrize("already_on", [False, True])
+@pytest.mark.parametrize("already_on", ["no", "same address", "other address"])
 @pytest.mark.parametrize(
     ("reply", "group", "message"),
     [
@@ -134,15 +167,18 @@ async def test_wrong_input_leaves_keycloak_as_it_was(
     kc: CompanyKeycloak,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
-    already_on: bool,
+    already_on: str,
     reply: Reply | RealmStageError,
     group: str,
     message: str,
 ) -> None:
-    if already_on:
+    # The update Job goes on with saved addresses of the same discovery
+    # address; this command must not.
+    if already_on != "no":
         await _act(kc, monkeypatch, "on", *_OPTIONS)
-        # The saved addresses belong to another discovery address.
+    if already_on == "other address":
         kc.providers["company"]["config"]["metadataDescriptorUrl"] = "https://old.test/x"
+    rows = len(await _audit_rows())
     before = kc.state()
     kc.calls.clear()
     kc.discovery = reply
@@ -157,6 +193,190 @@ async def test_wrong_input_leaves_keycloak_as_it_was(
     assert err.count("[FAIL]") == 1
     assert "Nothing was changed." in err
     assert _SECRET not in err
+    assert len(await _audit_rows()) == rows
+
+
+async def test_on_needs_the_company_login_also_when_it_goes_down_after_the_checks(
+    kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    await _act(kc, monkeypatch, "on", *_OPTIONS)
+    before = kc.state()
+
+    async def checked(*_: object) -> None:
+        kc.discovery = RealmStageError("Keycloak request failed: ReadTimeout")
+
+    monkeypatch.setattr(host, "check_company_login", checked)
+
+    assert await _act(kc, monkeypatch, "on", *_OPTIONS, "--group=New=MEHO-Admins") == 3
+
+    assert kc.state() == before
+    out, err = capfd.readouterr()
+    assert "kept the saved addresses" not in out
+    assert "Nothing was changed." in err
+
+
+async def test_each_change_is_in_the_audit_of_each_tenant_with_its_own_lines_only(
+    kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    acme = f"--group=Acme={_OTHER_TENANT}"
+    platform = "--group=Root=MEHO-Platform-Admins"
+    address = f"--discovery-url={_DISCOVERY}?key=made-up-query"
+    # The fake knows one discovery address only.
+    monkeypatch.setattr(
+        kc,
+        "_post",
+        lambda path, body, params, post=kc._post: post(
+            path, {**body, "fromUrl": _DISCOVERY} if "fromUrl" in body else body, params
+        ),
+    )
+    for args in (["on", *_OPTIONS, acme, platform, address], ["redirect", "on"], ["off"]):
+        assert await _act(kc, monkeypatch, *args) == host.EXIT_DONE
+    out = capfd.readouterr().out
+    assert out.count("[ok]   wrote audit rows (one per tenant)") == 3
+    assert "alice on meho-node-1 ran company-login off" in out
+
+    ours = {"Ops": "MEHO-Operators", "Readers": "MEHO-Readers"}
+    lines = {
+        _TENANT_ID: ours,
+        _OTHER_ID: {"Acme": _OTHER_TENANT},
+        None: {"Root": "MEHO-Platform-Admins"},
+    }
+    rows = await _audit_rows()
+    assert len(rows) == 9
+    for tenant_id, own in lines.items():
+        found = {r.payload["action"]: r for r in rows if r.tenant_id == tenant_id}
+        groups = {
+            action: (r.payload["company_groups_before"], r.payload["company_groups"])
+            for action, r in found.items()
+        }
+        assert groups == {"on": ({}, own), "redirect": (own, own), "off": (own, {})}
+        for row in found.values():
+            assert (row.operator_sub, row.status_code) == ("system:meho-host", 200)
+            assert (row.payload["linux_user"], row.payload["host"]) == ("alice", "meho-node-1")
+            assert (row.payload["result"], row.payload["keycloak_changed"]) == ("ok", True)
+        assert found["on"].payload["settings"] == {
+            "discovery_url": _DISCOVERY,
+            "client_id": "meho-keycloak",
+            "groups_claim": "groups",
+            "auto_redirect": False,
+        }
+        assert found["redirect"].payload["settings"] == {"auto_redirect": True}
+    everything = json.dumps([row.payload for row in rows])
+    for secret in (_SECRET, _ADMIN_SECRET, "made-up-query"):
+        assert secret not in everything
+
+    filters = AuditQueryFilters(op_id=AUDIT_PATH)
+    async with get_sessionmaker()() as session:
+        for tenant, wanted in ((_TENANT_ID, 3), (_OTHER_ID, 3), (uuid.uuid4(), 0)):
+            result = await query_audit(filters, tenant_id=tenant, session=session)
+            assert len(result.rows) == wanted
+
+
+async def test_off_without_a_line_writes_one_row_without_a_tenant(
+    kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await _act(kc, monkeypatch, "off") == host.EXIT_DONE
+    [row] = await _audit_rows()
+    assert row.tenant_id is None
+    assert row.payload["keycloak_changed"] is False
+
+
+_CHANGES = [["on", *_OPTIONS], ["redirect", "on"], ["off"]]
+
+
+@pytest.mark.parametrize("args", _CHANGES, ids=lambda args: args[0])
+async def test_no_success_without_the_audit_row(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    args: list[str],
+) -> None:
+    if args[0] != "on":
+        await _act(kc, monkeypatch, "on", *_OPTIONS)
+    capfd.readouterr()
+
+    async def broken(*_: object, **__: object) -> None:
+        raise RuntimeError(f"disk full {_SECRET}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host, "write_audit_rows", broken)
+        assert await _act(kc, monkeypatch, *args) == host.EXIT_FAILED
+    out, err = capfd.readouterr()
+    assert "[ok]" not in out
+    assert "the audit row could not be written (RuntimeError)" in err
+    assert "Nothing was changed" not in err
+    assert _SECRET not in out + err
+
+    # The next run writes it.
+    rows = len(await _audit_rows())
+    assert await _act(kc, monkeypatch, *args) == host.EXIT_DONE
+    assert len(await _audit_rows()) == rows + 1
+
+
+@pytest.mark.parametrize("args", _CHANGES, ids=lambda args: args[0])
+async def test_a_database_that_is_down_changes_nothing(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    args: list[str],
+) -> None:
+    if args[0] != "on":
+        await _act(kc, monkeypatch, "on", *_OPTIONS)
+    before = kc.state()
+    kc.calls.clear()
+
+    async def down() -> None:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(host, "check_database", down)
+    assert await _act(kc, monkeypatch, *args) == host.EXIT_FAILED
+
+    assert _writes(kc) == []
+    assert kc.state() == before
+    err = capfd.readouterr().err
+    assert "cannot reach the MEHO database" in err
+    assert "Nothing was changed." in err
+
+
+async def test_a_change_that_stops_half_way_is_in_the_audit(
+    kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    kc.times_out = lambda method, path: method == "POST" and path.endswith("/mappers")
+
+    assert await _act(kc, monkeypatch, "on", *_OPTIONS) == host.EXIT_FAILED
+
+    [row] = await _audit_rows()
+    assert row.status_code == 500
+    assert (row.payload["result"], row.payload["maybe_changed"]) == ("error", True)
+    out, err = capfd.readouterr()
+    assert "wrote audit row" in out
+    assert "Keycloak has the company login" not in out
+    assert "A part of the change may be made." in err
+
+
+@pytest.mark.parametrize(("status", "rows"), [(400, 0), (502, 1)])
+async def test_a_first_write_that_keycloak_refuses_changes_nothing(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    status: int,
+    rows: int,
+) -> None:
+    kc.answers = {("POST", "/instances"): Reply(status, None)}
+    assert await _act(kc, monkeypatch, "on", *_OPTIONS) == host.EXIT_FAILED
+    # A 5xx may come after the change, so it counts as one.
+    assert len(await _audit_rows()) == rows
+    assert ("Nothing was changed." in capfd.readouterr().err) is (rows == 0)
+
+
+@pytest.mark.parametrize("reply", [Reply(500, None), Reply(200, []), Reply(200, None)])
+async def test_a_tenant_that_cannot_be_read_stops_before_any_change(
+    kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, reply: Reply
+) -> None:
+    kc.answers = {("GET", f"/groups/{kc.groups['MEHO-Operators']['id']}"): reply}
+    assert await _act(kc, monkeypatch, "on", *_OPTIONS) == host.EXIT_FAILED
+    assert _writes(kc) == []
+    assert await _audit_rows() == []
 
 
 async def test_a_missing_right_names_the_role_and_changes_nothing(
@@ -398,8 +618,8 @@ async def test_off_does_not_skip_the_people_on_an_odd_answer(
     assert await _act(kc, monkeypatch, "off") == host.EXIT_FAILED
 
     out, err = capfd.readouterr()
-    assert "A part of the change may be made." in err
-    assert "[ok]" not in out
+    assert err.count("[FAIL]") == 1
+    assert "nobody can log in" not in out
     assert kc.users["jane"]["groups"] == ["MEHO-Operators"]
 
 
@@ -480,7 +700,7 @@ async def test_the_update_job_does_not_print_a_repeated_secret() -> None:
     fake = CompanyKeycloak(bootstrap=None)
     fake.import_realm(_realm_as_imported())
     fake.answers = {("POST", "/instances"): Reply(400, {"errorMessage": f"bad {_SECRET}"})}
-    args = host._parser().parse_args(["on", *_OPTIONS])
+    args = host._parser().parse_args(["on", *_WHO, *_OPTIONS])
     plan = _plan(_REALM_FILE, company_login=host._plan(args).model_dump())
 
     with pytest.raises(RealmStageError, match="HTTP 400") as stopped:
@@ -493,7 +713,7 @@ async def test_a_refused_admin_login_changes_nothing(
     kc: CompanyKeycloak, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO(_SECRET))
-    args = host._parser().parse_args(["on", *_OPTIONS])
+    args = host._parser().parse_args(["on", *_WHO, *_OPTIONS])
 
     assert await host._run(kc, args, "wrong-admin-secret", "meho-admin") == host.EXIT_FAILED
 
@@ -511,7 +731,7 @@ async def test_a_bad_client_secret_stops_before_keycloak(
     text: str,
 ) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO(text))
-    args = host._parser().parse_args(["on", *_OPTIONS])
+    args = host._parser().parse_args(["on", *_WHO, *_OPTIONS])
     assert await host._run(kc, args, _ADMIN_SECRET, "meho-admin") == host.EXIT_FAILED
     assert kc.calls == []
     assert "the client secret is empty or holds a space" in capfd.readouterr().err

@@ -772,7 +772,8 @@ Why there:
   `KEYCLOAK_ADMIN_CLIENT_SECRET`). So the secret never leaves the cluster,
   is in no command line and is never printed.
 - It writes the audit row with the backplane's own database access and
-  the `AuditLog` model. No other host command writes an audit row.
+  the `AuditLog` model. `company-login` does the same
+  ([its audit rows](#company-login)); no other host command writes one.
 
 Steps of the module:
 
@@ -951,7 +952,10 @@ What keeps the setting for an update:
    file that is there, and is off at first.
 3. Run the action `on`, with the client secret on standard input. It checks
    the MEHO groups and lets Keycloak read the discovery document before it
-   writes anything. Then it runs `ensure_company_login`.
+   writes anything. Then it runs `ensure_company_login`. The document must
+   be readable now, also when the same login is set up already. Only the
+   bootstrap Job goes on with the saved addresses, so that an update works
+   while the company login is down.
 4. Write the Secret, then move the values file into place. An update with
    the file but without the Secret would stop, so the Secret comes first.
 
@@ -972,6 +976,21 @@ deletes it.
 
 `status` prints what Keycloak has, the redirect address, and whether the
 next update sets the login up again. It only reads and takes no lock.
+
+**Audit.** `on`, `redirect` and `off` write `audit_log` rows, as
+`reset-second-factor` does (`core/company_login_audit.py`). The module
+checks the database before it changes anything, and prints `[ok]` only
+after the rows are committed. The rows have the path and `op_id`
+`meho-host.company-login`, and in `payload` the action, the Linux user, the
+host, the settings (no secret, and the discovery address without its query
+part), the group lines before and after, `keycloak_changed`,
+`maybe_changed` and `result`. Each tenant whose groups a line names gets
+one row with its own lines only. Lines for a group without a tenant, such
+as `MEHO-Platform-Admins`, go into a row without a tenant. A run that stops
+part-way writes its rows with `result: error`. A run that fails before it
+changes anything writes none. When the rows cannot be written, the command
+fails, also when Keycloak is changed already. `meho-host` then does not
+write or delete its files, and a second run does the rest.
 
 **Errors.** An error names what failed and Keycloak's HTTP status, never
 Keycloak's own message: the message could repeat the client secret. When

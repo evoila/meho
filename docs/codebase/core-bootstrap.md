@@ -364,6 +364,7 @@ and groups with `manage-users`.
   when on) and `ensure_company_login`.
 - `backend/src/meho_backplane/core/company_login_host.py` — the same steps
   for `meho-host company-login`, run in the core pod.
+  `core/company_login_audit.py` writes its audit rows.
 - `deploy/charts/meho/templates/core-bootstrap-job.yaml` — the Job.
 - `backend/src/meho_backplane/core/keycloak_role_check.py` and
   `deploy/charts/meho/templates/core-keycloak-role-check.yaml` — the

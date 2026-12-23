@@ -783,6 +783,12 @@ password keeps the MEHO groups, so a local admin is not locked out. If the
 command stops and says that the client secret could not be deleted, run it
 again.
 
+**The MEHO audit** has a row for each `on`, `redirect` and `off`, with your
+Linux user (the one behind `sudo`), this server and the time, and never the
+client secret. An admin of a tenant whose groups the login gives finds it
+with `meho audit query --op-id meho-host.company-login`. When the command
+cannot write the row, it does not report success. Run it again.
+
 An update of MEHO keeps the login as it is. The settings are in
 `/etc/meho/values-company-login.json`, without the client secret. The
 client secret is in the built-in Kubernetes and in Keycloak.

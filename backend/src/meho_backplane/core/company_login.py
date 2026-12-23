@@ -34,8 +34,10 @@ message could repeat the secret. A reply in another form stops the run.
 Details: docs/codebase/core-bootstrap.md.
 
 ``meho-host company-login`` (:mod:`meho_backplane.core.company_login_host`)
-uses the same steps on a running install, plus three more:
+uses the same steps on a running install, but never goes on with saved
+addresses when the company login cannot be read. It has four more steps:
 :func:`check_company_login` (the checks alone, nothing is written),
+:func:`company_login_lines` (what the login gives now),
 :func:`set_company_redirect` and :func:`turn_off_company_login`.
 """
 
@@ -69,6 +71,7 @@ __all__ = [
     "CompanyLoginPlan",
     "CompanyLoginState",
     "check_company_login",
+    "company_login_lines",
     "ensure_company_login",
     "read_company_login",
     "set_company_redirect",
@@ -148,10 +151,18 @@ def _part(value: object) -> str:
 
 
 class _CompanyLogin:
-    def __init__(self, admin: Admin, plan: CompanyLoginPlan, client_secret: str) -> None:
+    def __init__(
+        self,
+        admin: Admin,
+        plan: CompanyLoginPlan,
+        client_secret: str,
+        *,
+        saved_addresses: bool = False,
+    ) -> None:
         self.admin: Admin = WithoutErrorText(admin)
         self.plan = plan
         self.secret = client_secret
+        self.saved_addresses = saved_addresses
         self.base = f"/admin/realms/{REALM}"
         self.idp_url = f"{self.base}/identity-provider/instances/{_part(plan.alias)}"
         self.label = f"identity provider {plan.alias}"
@@ -170,8 +181,9 @@ class _CompanyLogin:
     async def _discover(self, current: Mapping[str, Any] | None) -> dict[str, str]:
         """The provider's addresses from the discovery document.
 
-        When the company login cannot be reached but the provider already
-        exists with the same discovery address, the saved addresses stay. So
+        With ``saved_addresses`` (the ``bootstrap`` Job), when the company
+        login cannot be reached but the provider already exists with the
+        same discovery address, the saved addresses stay. So
         a ``helm upgrade`` that turns ``autoRedirect`` off still works while
         the company login is down. "Cannot be reached" is an error reply
         from Keycloak or no reply at all, when the request to Keycloak times
@@ -201,7 +213,7 @@ class _CompanyLogin:
                 )
             return found
         saved = dict((current or {}).get("config") or {})
-        if saved.get("metadataDescriptorUrl") == self.plan.discovery_url:
+        if self.saved_addresses and saved.get("metadataDescriptorUrl") == self.plan.discovery_url:
             _say(f"{self.label}: discovery document not readable, kept the saved addresses")
             return {k: saved[k] for k in _FROM_DISCOVERY if k in saved}
         what = f"Keycloak cannot read the discovery document of {self.label}"
@@ -583,12 +595,23 @@ class _CompanyLogin:
             enabled=current["enabled"],
             discovery_url=str(config.get("metadataDescriptorUrl") or ""),
             client_id=config["clientId"],
-            group_map={
-                name.removeprefix(MAPPER_PREFIX): self._group_of(mapper).lstrip("/")
-                for name, mapper in sorted((await self._our_mappers()).items())
-            },
+            group_map=await self._lines(),
             auto_redirect=default == self.plan.alias,
         )
+
+    async def _lines(self) -> dict[str, str]:
+        """Company group -> MEHO group, from the mappers this stage made."""
+        return {
+            name.removeprefix(MAPPER_PREFIX): self._group_of(mapper).lstrip("/")
+            for name, mapper in sorted((await self._our_mappers()).items())
+        }
+
+    async def lines(self) -> tuple[dict[str, str], set[str]]:
+        current = await self._current()
+        if current is None:
+            return {}, set()
+        noted = {path.lstrip("/") for path in self._noted_cleanup(current)}
+        return await self._lines(), noted
 
     def _config_url(self, step: Mapping[str, Any]) -> str:
         return f"{self.base}/authentication/config/{_part(step.get('authenticationConfig'))}"
@@ -629,14 +652,23 @@ class _CompanyLogin:
 
 
 async def ensure_company_login(
-    admin: Admin, plan: CompanyLoginPlan, client_secret: str, groups: GroupLookup
+    admin: Admin,
+    plan: CompanyLoginPlan,
+    client_secret: str,
+    groups: GroupLookup,
+    *,
+    saved_addresses: bool = False,
 ) -> None:
-    """Create or update the company login. Safe to run again."""
+    """Create or update the company login. Safe to run again.
+
+    With ``saved_addresses`` a run still works while the company login is
+    down, with the addresses Keycloak has from an earlier run.
+    """
     if not plan.discovery_url or not plan.client_id:
         raise RealmStageError("companyLogin needs discoveryUrl and clientId")
     if not client_secret:
         raise RealmStageError(f"{SECRET_ENV} is empty; check companyLogin.clientSecret")
-    login = _CompanyLogin(admin, plan, client_secret)
+    login = _CompanyLogin(admin, plan, client_secret, saved_addresses=saved_addresses)
     try:
         await login.check_groups(groups)
         await login.ensure_provider()
@@ -654,6 +686,11 @@ async def ensure_company_login(
 async def check_company_login(admin: Admin, plan: CompanyLoginPlan, groups: GroupLookup) -> None:
     """The checks of :func:`ensure_company_login`. Writes nothing."""
     await _CompanyLogin(admin, plan, "").check(groups)
+
+
+async def company_login_lines(admin: Admin, alias: str) -> tuple[dict[str, str], set[str]]:
+    """Company group -> MEHO group now, and the MEHO groups an earlier run still has to clean."""
+    return await _CompanyLogin(admin, CompanyLoginPlan(alias=alias), "").lines()
 
 
 async def read_company_login(admin: Admin, alias: str) -> CompanyLoginState | None:

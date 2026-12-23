@@ -937,7 +937,9 @@ async def finish_realm(
     if plan.company_login.enabled:
         _require_env(environ, COMPANY_SECRET_ENV)
         secret = environ[COMPANY_SECRET_ENV]
-        await ensure_company_login(admin, plan.company_login, secret, realm.group_id)
+        await ensure_company_login(
+            admin, plan.company_login, secret, realm.group_id, saved_addresses=True
+        )
     await _ensure_first_login(realm, plan, store)
     await _ensure_console_admin(admin, plan, store, session)
     if session == "bootstrap":

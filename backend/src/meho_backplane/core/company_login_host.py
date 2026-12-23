@@ -6,10 +6,14 @@
 ``meho-host`` runs this module in the core pod with ``kubectl exec``::
 
     python -m meho_backplane.core.company_login_host values <options>
-    python -m meho_backplane.core.company_login_host on <options>    (client secret on stdin)
-    python -m meho_backplane.core.company_login_host redirect on|off
-    python -m meho_backplane.core.company_login_host off
+    python -m meho_backplane.core.company_login_host on <who> <options>  (client secret on stdin)
+    python -m meho_backplane.core.company_login_host redirect <who> on|off
+    python -m meho_backplane.core.company_login_host off <who>
     python -m meho_backplane.core.company_login_host status
+
+``<who>`` is ``--by <linux user> --host <host>``, for the audit. ``on``,
+``redirect`` and ``off`` report success only after their audit rows are
+committed (:mod:`meho_backplane.core.company_login_audit`).
 
 ``values`` checks the options and prints the Helm values that keep the
 setting at the next update; it does not call Keycloak. The other actions
@@ -33,6 +37,7 @@ import asyncio
 import json
 import re
 import sys
+import time
 from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,11 +46,20 @@ import httpx
 
 from meho_backplane.core.company_login import (
     CompanyLoginPlan,
+    GroupLookup,
     check_company_login,
+    company_login_lines,
     ensure_company_login,
     read_company_login,
     set_company_redirect,
     turn_off_company_login,
+)
+from meho_backplane.core.company_login_audit import (
+    Change,
+    WriteWatch,
+    check_database,
+    tenants_of_groups,
+    write_audit_rows,
 )
 from meho_backplane.core.keycloak import group_lookup
 from meho_backplane.core.keycloak_api import (
@@ -55,6 +69,7 @@ from meho_backplane.core.keycloak_api import (
     RealmStageError,
     WithoutErrorText,
 )
+from meho_backplane.db.engine import dispose_engine
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -182,68 +197,139 @@ def _read_secret() -> str:
     return secret
 
 
-def _stopped(exc: RealmStageError, *, changed: bool) -> int:
+def _stopped(problem: str, *, action: str, changed: bool) -> int:
     """One ``[FAIL]`` line for a Keycloak call that failed."""
-    if changed:
-        fix = _ROLE_FIX if "HTTP 403" in str(exc) else _AGAIN
-        return _fail(f"{exc}. A part of the change may be made.", fix)
-    if "HTTP 403" in str(exc):
-        return _fail(f"{exc}. Nothing was changed.", _ROLE_FIX)
-    return _fail(
-        f"{exc}. Nothing was changed.",
-        "check the discovery address and the MEHO group names. This machine must reach the "
-        "address, and a public CA must have signed its certificate. Then run the command again.",
+    if "HTTP 403" in problem:
+        fix = _ROLE_FIX
+    elif action == "on" and not changed:
+        fix = (
+            "check the discovery address and the MEHO group names. This machine must reach the "
+            "address, and a public CA must have signed its certificate. Then run the command "
+            "again."
+        )
+    else:
+        fix = _AGAIN
+    done = "A part of the change may be made." if changed else "Nothing was changed."
+    return _fail(f"{problem}. {done}", fix)
+
+
+async def _on(admin: Admin, plan: CompanyLoginPlan, secret: str, groups: GroupLookup) -> list[str]:
+    await ensure_company_login(admin, plan, secret, groups)
+    return [f"[ok]   Keycloak has the company login {plan.display_name}"]
+
+
+async def _redirect(admin: Admin, on: bool) -> list[str] | None:
+    if not await set_company_redirect(admin, ALIAS, on):
+        return None
+    if on:
+        return ["[ok]   Keycloak sends everyone straight to the company login"]
+    return ["[ok]   Keycloak shows its own login page, with a button for the company login"]
+
+
+async def _off(admin: Admin, groups: GroupLookup) -> list[str]:
+    if not await turn_off_company_login(admin, ALIAS, groups):
+        return ["[ok]   Keycloak has no company login"]
+    return [
+        "[ok]   nobody can log in with the company login, and Keycloak shows its password form",
+        "[ok]   the people who came in through it are out of the MEHO groups it gave. A login "
+        "that still runs loses its access within a few minutes",
+        "[note] their accounts and the settings of the login stay in Keycloak, turned off. A "
+        "person who also has a Keycloak password keeps the MEHO groups",
+    ]
+
+
+async def _prepare(
+    admin: Admin, args: argparse.Namespace, plan: CompanyLoginPlan | None, groups: GroupLookup
+) -> Change:
+    """Every check of a run, and what its audit rows need. Writes nothing."""
+    settings: dict[str, Any] = {}
+    if plan is not None:
+        await check_company_login(admin, plan, groups)
+        settings = {
+            # A query part is not kept: nobody can say what a site puts there.
+            "discovery_url": re.split(r"[?#]", plan.discovery_url)[0],
+            "client_id": plan.client_id,
+            "groups_claim": plan.groups_claim,
+            "auto_redirect": plan.auto_redirect,
+        }
+    elif args.action == "redirect":
+        settings = {"auto_redirect": args.value == "on"}
+    before, unfinished = await company_login_lines(admin, ALIAS)
+    after = before if args.action == "redirect" else {}
+    if plan is not None:
+        after = plan.group_map
+    names = {name.lstrip("/") for name in (*before.values(), *after.values())} | unfinished
+    return Change(
+        action=args.action,
+        by=args.by,
+        host=args.host,
+        settings=settings,
+        before=before,
+        after={company: name.lstrip("/") for company, name in after.items()},
+        tenants=await tenants_of_groups(admin, groups, names),
     )
 
 
-async def _on(admin: Admin, plan: CompanyLoginPlan, secret: str) -> int:
+async def _change(keycloak: Admin, args: argparse.Namespace, secret: str) -> int:
+    """``on``, ``redirect`` or ``off``: check, change Keycloak, write the audit rows, report."""
+    started = time.monotonic()
+    admin = WriteWatch(keycloak)
     groups = group_lookup(admin)
+    plan = _plan(args) if args.action == "on" else None
     try:
-        await check_company_login(admin, plan, groups)
+        change = await _prepare(admin, args, plan, groups)
     except RealmStageError as exc:
-        return _stopped(exc, changed=False)
+        return _stopped(str(exc), action=args.action, changed=False)
     try:
-        await ensure_company_login(admin, plan, secret, groups)
-    except RealmStageError as exc:
-        return _stopped(exc, changed=True)
-    _say(f"[ok]   Keycloak has the company login {plan.display_name}")
-    return EXIT_DONE
-
-
-async def _redirect(admin: Admin, on: bool) -> int:
+        await check_database()
+    except Exception as exc:
+        return _fail(
+            "cannot reach the MEHO database, so no audit row could be written: "
+            f"{type(exc).__name__}. Nothing was changed.",
+            _SUPPORT,
+        )
+    problem = ""
+    lines: list[str] | None = []
     try:
-        done = await set_company_redirect(admin, ALIAS, on)
+        if plan is not None:
+            lines = await _on(admin, plan, secret, groups)
+        elif args.action == "redirect":
+            lines = await _redirect(admin, args.value == "on")
+        else:
+            lines = await _off(admin, groups)
     except RealmStageError as exc:
-        return _stopped(exc, changed=True)
-    if not done:
+        problem = str(exc)
+    if lines is None:
         return _fail(
             "Keycloak has no company login that is on. Nothing was changed.",
             "turn it on first: sudo meho-host company-login on",
         )
-    if on:
-        _say("[ok]   Keycloak sends everyone straight to the company login")
-    else:
-        _say("[ok]   Keycloak shows its own login page, with a button for the company login")
-    return EXIT_DONE
-
-
-async def _off(admin: Admin) -> int:
+    if problem and not (admin.changed or admin.uncertain):
+        return _stopped(problem, action=args.action, changed=False)
     try:
-        found = await turn_off_company_login(admin, ALIAS, group_lookup(admin))
-    except RealmStageError as exc:
-        return _stopped(exc, changed=True)
-    if not found:
-        _say("[ok]   Keycloak has no company login")
-        return EXIT_DONE
-    _say("[ok]   nobody can log in with the company login, and Keycloak shows its password form")
+        audit_ids = await write_audit_rows(
+            change,
+            changed=admin.changed,
+            uncertain=admin.uncertain,
+            failed=bool(problem),
+            duration_ms=(time.monotonic() - started) * 1000,
+        )
+    except Exception as exc:
+        stopped = f"{problem}. " if problem else ""
+        return _fail(
+            f"{stopped}The change was made or may have been made, but the audit row could not be "
+            f"written ({type(exc).__name__}).",
+            f"run the command again, so the audit holds the change. If it fails again, {_SUPPORT}",
+        )
+    for line in lines:
+        _say(line)
+    rows = "audit row" if len(audit_ids) == 1 else "audit rows (one per tenant)"
     _say(
-        "[ok]   the people who came in through it are out of the MEHO groups it gave. A login "
-        "that still runs loses its access within a few minutes"
+        f"[ok]   wrote {rows} {', '.join(str(i) for i in audit_ids)}: {args.by} on {args.host} "
+        f"ran company-login {args.action}"
     )
-    _say(
-        "[note] their accounts and the settings of the login stay in Keycloak, turned off. A "
-        "person who also has a Keycloak password keeps the MEHO groups"
-    )
+    if problem:
+        return _stopped(problem, action=args.action, changed=True)
     return EXIT_DONE
 
 
@@ -265,16 +351,6 @@ async def _status(admin: Admin) -> int:
     return EXIT_DONE
 
 
-async def _act(admin: Admin, args: argparse.Namespace, secret: str) -> int:
-    if args.action == "on":
-        return await _on(admin, _plan(args), secret)
-    if args.action == "redirect":
-        return await _redirect(admin, args.value == "on")
-    if args.action == "off":
-        return await _off(admin)
-    return await _status(admin)
-
-
 async def _run(keycloak: Admin, args: argparse.Namespace, admin_secret: str, client_id: str) -> int:
     admin = WithoutErrorText(keycloak)
     try:
@@ -289,7 +365,9 @@ async def _run(keycloak: Admin, args: argparse.Namespace, admin_secret: str, cli
         return _fail(f"{exc}. Nothing was changed.", _AGAIN)
     if not logged_in:
         return _fail(f"Keycloak refused the login of {client_id}. Nothing was changed.", _SUPPORT)
-    return await _act(admin, args, secret)
+    if args.action == "status":
+        return await _status(admin)
+    return await _change(admin, args, secret)
 
 
 async def _main(args: argparse.Namespace) -> int:
@@ -302,10 +380,13 @@ async def _main(args: argparse.Namespace) -> int:
             f"the MEHO core has no Keycloak admin login for realm {REALM}. Nothing was changed.",
             _SUPPORT,
         )
-    async with httpx.AsyncClient(
-        base_url=admin_url[: -len(suffix)], timeout=_HTTP_TIMEOUT_S
-    ) as http:
-        return await _run(HttpAdmin(http), args, secret, settings.keycloak_admin_client_id)
+    try:
+        async with httpx.AsyncClient(
+            base_url=admin_url[: -len(suffix)], timeout=_HTTP_TIMEOUT_S
+        ) as http:
+            return await _run(HttpAdmin(http), args, secret, settings.keycloak_admin_client_id)
+    finally:
+        await dispose_engine()
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -319,9 +400,13 @@ def _parser() -> argparse.ArgumentParser:
         action.add_argument("--groups-claim", default="groups")
         action.add_argument("--name", default="Company account")
         action.add_argument("--auto-redirect", choices=("on", "off"), default="off")
-    actions.add_parser("redirect").add_argument("value", choices=("on", "off"))
-    actions.add_parser("off")
+    actions.add_parser("redirect", allow_abbrev=False).add_argument("value", choices=("on", "off"))
+    actions.add_parser("off", allow_abbrev=False)
     actions.add_parser("status")
+    for name in ("on", "redirect", "off"):
+        action = actions.choices[name]
+        action.add_argument("--by", required=True, help="the Linux user who ran meho-host")
+        action.add_argument("--host", required=True, help="the host name of the machine")
     return parser
 
 

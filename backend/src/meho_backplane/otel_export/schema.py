@@ -82,14 +82,34 @@ class AuditExportEvent(BaseModel):
         return {name: str(getattr(self, name)) for name in METRIC_LABELS}
 
 
+def _refused_before_policy(row: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+    """Whether the call was refused before the policy check.
+
+    Such a row has a ``source_kind`` also when no operation was found
+    (``operations/_pre_policy_audit.py``). Both marks are read: a short row
+    keeps the rule and loses the marks in ``error``.
+    """
+    rule = row.get("policy_rule")
+    if isinstance(rule, str) and rule.startswith("pre_policy:"):
+        return True
+    error = payload.get("error")
+    return isinstance(error, Mapping) and (
+        bool(error.get("pre_policy_refusal")) or "requested_op_id" in error
+    )
+
+
 def _registered_op_id(row: Mapping[str, Any], payload: Mapping[str, Any]) -> str | None:
     """The operation id, only when MEHO's own operation table gave it.
 
     The dispatcher writes ``source_kind`` from the stored operation. A row
-    without it can hold an id, or a path, just as a caller typed it.
+    without it can hold an id, or a path, just as a caller typed it. So can
+    the row of a call refused before the policy check
+    (:func:`_refused_before_policy`).
     """
     op_id = row.get("path")
     if row.get("method") != "DISPATCH" or "source_kind" not in payload:
+        return None
+    if _refused_before_policy(row, payload):
         return None
     return op_id if isinstance(op_id, str) and _OP_ID_FORM.fullmatch(op_id) else None
 
@@ -118,6 +138,8 @@ def event_from_row(row: Mapping[str, Any]) -> AuditExportEvent:
     payload = raw_payload if isinstance(raw_payload, dict) else {}
     op_class = payload.get("op_class")
     duration = row.get("duration_ms")
+    if isinstance(duration, bool) or not isinstance(duration, Decimal | float | int):
+        duration = None  # ``bool`` is an ``int`` too, and is not a duration.
     return AuditExportEvent(
         audit_id=row["id"],
         occurred_at=row["occurred_at"],
@@ -134,7 +156,7 @@ def event_from_row(row: Mapping[str, Any]) -> AuditExportEvent:
         session_id=row.get("agent_session_id"),
         parent_audit_id=row.get("parent_audit_id"),
         op_id=_registered_op_id(row, payload),
-        duration_ms=float(duration) if isinstance(duration, Decimal | float | int) else None,
+        duration_ms=None if duration is None else float(duration),
         redaction_hits=_redaction_hits(row.get("redaction_manifest")),
     )
 

@@ -45,7 +45,7 @@ audit rows of the start and of the drain.
 | Answer | MEHO |
 |---|---|
 | 2xx with an OTLP body or no body | Done. Events in `rejectedLogRecords` count as `refused`. |
-| 2xx with another body, for example a web page | Drops the batch: `refused`. The address is not a collector. |
+| 2xx with another body, for example a web page, or a `rejectedLogRecords` that is not a count | Drops the batch: `refused`. MEHO cannot tell that the events were stored. |
 | 408, 429, 502, 503, 504, no connection, no answer in 10 seconds | Keeps the batch and tries again, after 5 to 60 seconds. |
 | Any other answer, also a redirect | Drops the batch: `refused`. |
 
@@ -63,7 +63,7 @@ text of the collector.
 
 `/metrics` has the losses too, as `meho_otel_export_dropped_total`, by
 `reason`: `queue_full`, `refused`, `invalid` (the row did not fit the
-schema) and `shutdown` (not sent when MEHO stopped).
+schema, or MEHO could not add it to the line) and `shutdown` (not sent when MEHO stopped).
 
 ## Add a field
 

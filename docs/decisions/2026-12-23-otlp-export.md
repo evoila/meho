@@ -35,7 +35,7 @@ The audit table must keep its promise: no action without a row, and nobody chang
 
 The hash of the parameters stays inside too. The holder of the key can use it to test guesses, and a reader who needs it finds the row by its audit id.
 
-The operation id is sent only when it comes from MEHO's own operation table. An id as a caller typed it can hold anything.
+The operation id is sent only when it comes from MEHO's own operation table. An id as a caller typed it can hold anything. So the event of a call refused before the policy check has no operation id.
 
 ## What this means for you
 

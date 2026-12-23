@@ -26,9 +26,11 @@ from structlog.testing import capture_logs
 
 from meho_backplane import main
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import write_audit_row
+from meho_backplane.operations._pre_policy_audit import audit_pre_policy_refusal
 from meho_backplane.otel_export import OtlpEndpointError, audit_feed, otel_export
 from meho_backplane.otel_export import exporter as exporter_module
 from meho_backplane.otel_export.endpoint import check_endpoint
@@ -341,6 +343,59 @@ def test_an_odd_payload_gives_no_operation(payload: Any) -> None:
     assert (event.op_id, event.op_class) == (None, "other")
 
 
+async def test_an_operation_id_a_caller_typed_never_leaves(collector: _Collector) -> None:
+    async with otel_export(_ENDPOINT):
+        refused = await audit_pre_policy_refusal(
+            OperationResult(
+                status="error",
+                op_id=_SECRET,
+                duration_ms=1.0,
+                extras={"error_code": "unknown_op"},
+            ),
+            operator=build_operator(TenantRole.OPERATOR),
+            connector_id="acme-1.x",
+            op_id=_SECRET,
+            rate_limit_checked=True,
+        )
+    assert refused.audit_id is not None
+    async with get_sessionmaker()() as session:
+        saved = await session.get(AuditLog, uuid.UUID(str(refused.audit_id)))
+    # The saved row does hold the text, so the export is what keeps it inside.
+    assert saved is not None
+    assert (saved.path, saved.payload["source_kind"]) == (_SECRET, "typed")
+    (event,) = collector.events()
+    assert event["meho.audit_id"] == str(refused.audit_id)
+    assert event["meho.policy_decision"] == "deny"
+    assert "meho.op_id" not in event
+    assert _SECRET.encode() not in b"".join(r.content for r in collector.requests)
+
+
+@pytest.mark.parametrize(
+    ("rule", "error", "op_id"),
+    [
+        ("pre_policy:unknown_op", None, None),  # a short row has no marks in ``error``
+        (None, {"pre_policy_refusal": True}, None),
+        (None, {"requested_op_id": "typed"}, None),
+        ("default:person.safe", {"error_code": "connector_error"}, "demo.thing.list"),
+        (None, "text", "demo.thing.list"),
+        (7, None, "demo.thing.list"),
+    ],
+)
+def test_each_mark_of_an_early_refusal_hides_the_operation_id(
+    rule: Any, error: Any, op_id: str | None
+) -> None:
+    payload = {"source_kind": "typed", "op_class": "read", "error": error}
+    assert _event(policy_rule=rule, payload=payload).op_id == op_id
+
+
+@pytest.mark.parametrize(
+    ("duration", "exported"),
+    [(True, None), (False, None), (None, None), ("12", None), (0, 0.0), (Decimal("1.5"), 1.5)],
+)
+def test_a_duration_is_a_number_or_not_known(duration: Any, exported: float | None) -> None:
+    assert _event(duration_ms=duration).duration_ms == exported
+
+
 async def test_the_row_of_a_failed_dispatch_leaves_without_its_error(
     collector: _Collector,
 ) -> None:
@@ -465,6 +520,42 @@ async def test_a_savepoint_waits_for_the_outer_commit(collector: _Collector) -> 
     }
 
 
+async def test_a_released_savepoint_is_not_sent_when_the_outer_part_is_undone(
+    collector: _Collector,
+) -> None:
+    async with otel_export(_ENDPOINT), get_sessionmaker()() as session:
+        async with session.begin_nested():
+            session.add(AuditLog(**_row(), audit_query=False))
+        await session.rollback()
+        # The next save of the same session must not bring the row back.
+        await session.commit()
+    assert collector.events() == []
+
+
+async def test_a_fault_in_the_export_does_not_reach_the_audit_write(
+    monkeypatch: pytest.MonkeyPatch, collector: _Collector
+) -> None:
+    broken, fine = _row(), _row()
+    offer = OtlpExporter.offer
+
+    def fail_once(self: OtlpExporter, event: AuditExportEvent) -> None:
+        if event.audit_id == broken["id"]:
+            raise RuntimeError(_SECRET)
+        offer(self, event)
+
+    monkeypatch.setattr(OtlpExporter, "offer", fail_once)
+    with capture_logs() as logs:
+        async with otel_export(_ENDPOINT):
+            await _save(broken, fine)
+    async with get_sessionmaker()() as session:
+        assert await session.get(AuditLog, broken["id"]) is not None
+    assert [e["meho.audit_id"] for e in collector.events()] == [str(fine["id"])]
+    assert ({"reason": "invalid"}, 1) in collector.metrics()["meho.otel_export.dropped"]
+    failed = [line for line in logs if line["event"] == "otel_export_offer_failed"]
+    assert [line["error_class"] for line in failed] == ["RuntimeError"]
+    assert _SECRET not in repr(logs)
+
+
 # --- outage --------------------------------------------------------------------
 
 
@@ -565,14 +656,57 @@ async def test_a_refused_batch_is_counted_and_not_sent_again(answer: httpx.Respo
     await exporter.stop()
 
 
-async def test_events_the_collector_rejects_in_part_are_counted() -> None:
+async def _refused_of_three(answer: Any) -> int:
+    """How many of three events count as refused when the collector says *answer*."""
     fake = _Collector()
-    fake.answer = lambda: httpx.Response(200, json={"partialSuccess": {"rejectedLogRecords": "2"}})
+    fake.answer = lambda: httpx.Response(200, json=answer)
     exporter = _exporter(fake)
     for _ in range(3):
         exporter.offer(_event())
     await exporter.send_waiting()
-    assert exporter._dropped["refused"] == 2
+    assert len(exporter._queue) == 0
+    await exporter.stop()
+    return exporter._dropped["refused"]
+
+
+@pytest.mark.parametrize(
+    ("rejected", "refused"), [(None, 0), (0, 0), ("0", 0), (2, 2), ("2", 2), (9, 3)]
+)
+async def test_events_the_collector_rejects_in_part_are_counted(
+    rejected: int | str | None, refused: int
+) -> None:
+    answer = {"partialSuccess": {"rejectedLogRecords": rejected}}
+    assert await _refused_of_three(answer) == refused
+
+
+@pytest.mark.parametrize("answer", [{}, {"partialSuccess": None}, {"partialSuccess": {}}])
+async def test_an_answer_that_rejects_nothing_is_a_success(answer: Any) -> None:
+    assert await _refused_of_three(answer) == 0
+
+
+@pytest.mark.parametrize(
+    "rejected",
+    [True, False, 1.0, 0.0, -1, "-1", "", " 1", "1.0", "+1", "1_0", "\u0661", "9" * 5000, [], {}],
+    ids=lambda value: repr(value)[:12],
+)
+async def test_a_wrong_count_of_rejected_events_is_no_success(rejected: Any) -> None:
+    assert await _refused_of_three({"partialSuccess": {"rejectedLogRecords": rejected}}) == 3
+
+
+@pytest.mark.parametrize("partial", [False, True, 0, 1, "", "text", [], [{}]], ids=repr)
+async def test_a_wrong_partial_success_is_no_success(partial: Any) -> None:
+    assert await _refused_of_three({"partialSuccess": partial}) == 3
+
+
+@pytest.mark.parametrize("answer", [None, False, 0, "", "text", []], ids=repr)
+async def test_an_answer_that_is_not_an_object_is_no_success(answer: Any) -> None:
+    fake_body = json.dumps(answer).encode()
+    fake = _Collector()
+    fake.answer = lambda: httpx.Response(200, content=fake_body)
+    exporter = _exporter(fake)
+    exporter.offer(_event())
+    await exporter.send_waiting()
+    assert exporter._dropped["refused"] == 1
     await exporter.stop()
 
 

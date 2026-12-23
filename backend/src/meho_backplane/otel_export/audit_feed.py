@@ -86,9 +86,14 @@ def _export_committed_rows(session: Session) -> None:
     if exporter is None:
         return
     for row, exported in waiting:
-        # A row of a savepoint that was rolled back has no identity any more.
-        if inspect(row).has_identity:
-            exporter.offer(exported)
+        try:
+            # A row of a savepoint that was rolled back has no identity any more.
+            if inspect(row).has_identity:
+                exporter.offer(exported)
+        except Exception as exc:
+            # The row is saved: a fault here must not look like a failed write.
+            _log.warning("otel_export_offer_failed", error_class=type(exc).__name__)
+            exporter.drop("invalid")
 
 
 @event.listens_for(Session, "after_transaction_end")

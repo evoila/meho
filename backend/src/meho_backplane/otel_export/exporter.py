@@ -47,7 +47,7 @@ __all__ = ["DROP_REASONS", "OTEL_EXPORT_DROPPED_TOTAL", "DropReason", "OtlpExpor
 _log = structlog.get_logger(__name__)
 
 #: Why an event did not reach the collector: the line was full, the collector
-#: refused it, MEHO could not build it, or MEHO stopped before it was sent.
+#: refused it, MEHO could not build or queue it, or MEHO stopped before it was sent.
 DropReason = Literal["queue_full", "refused", "invalid", "shutdown"]
 DROP_REASONS: Final[tuple[DropReason, ...]] = ("queue_full", "refused", "invalid", "shutdown")
 
@@ -264,8 +264,29 @@ async def _rejected_count(response: httpx.Response) -> int | None:
     if not body.strip():
         return 0
     try:
-        answer = json.loads(body)
-        rejected = int((answer.get("partialSuccess") or {}).get("rejectedLogRecords") or 0)
-    except (ValueError, TypeError, AttributeError, RecursionError):
+        return _rejected_in(json.loads(body))
+    except (ValueError, RecursionError):
         return None
-    return rejected if rejected >= 0 else None
+
+
+def _rejected_in(answer: object) -> int | None:
+    """The rejected events in a decoded answer; ``None`` when a part has a wrong type.
+
+    A part that is missing or ``null`` means that nothing was rejected.
+    """
+    if not isinstance(answer, dict):
+        return None
+    partial = answer.get("partialSuccess")
+    if partial is None:
+        return 0
+    if not isinstance(partial, dict):
+        return None
+    rejected = partial.get("rejectedLogRecords")
+    if rejected is None:
+        return 0
+    if isinstance(rejected, str):
+        # OTLP JSON writes a 64-bit number as text.
+        return int(rejected) if rejected.isascii() and rejected.isdigit() else None
+    if isinstance(rejected, bool) or not isinstance(rejected, int) or rejected < 0:
+        return None
+    return rejected

@@ -817,8 +817,9 @@ copy the key without a file, and to choose who unseals OpenBao, see
 [OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
 
 **MEHO now runs.** Go on with
-[the setup page and the settings file](setup-page.md). To manage a
-vCenter, follow
+[the setup page and the settings file](setup-page.md). Then
+[add your first system in the web console](../guides/first-system-in-the-console.md).
+To manage a vCenter with the command line, follow
 [From a fresh install to the first VMware call](../guides/first-vmware-call.md).
 
 ## Step 8: Remove the install fully

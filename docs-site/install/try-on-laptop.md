@@ -373,6 +373,7 @@ the same `admin` login.
 
 ## Next steps
 
+- [Add your first system in the web console](../guides/first-system-in-the-console.md).
 - Connect an AI client: see [Connect clients](../clients/index.md). The
   Claude Code plugin and the Claude Desktop bundle need the file
   `meho-ca.crt` too.

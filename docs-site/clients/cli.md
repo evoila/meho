@@ -198,7 +198,9 @@ touch, it prints a touch link and a QR code instead and waits
 
 The CLI also writes the backplane URL to `~/.config/meho/config.json`
 (`$XDG_CONFIG_HOME/meho/config.json` when set) so later subcommands do
-not need the URL re-typed. That file holds **only** the backplane URL —
+not need the URL re-typed. That file holds the backplane URL. After a
+login with `--ca-file` it also holds the full path of that file
+(`ca_file`), and after `meho tenants use` the tenant you chose. It holds
 no secret; the token lives in the keyring, or in a `0600`-mode
 `credentials.json` sibling on headless hosts where no keyring is
 available.

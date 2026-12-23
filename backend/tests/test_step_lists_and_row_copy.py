@@ -24,7 +24,10 @@ from meho_backplane.operations.governed_subops import (
     governed_subops_for,
     register_governed_subops,
 )
-from meho_backplane.operations.typed_register import run_typed_op_registrars
+from meho_backplane.operations.typed_register import (
+    register_typed_operation,
+    run_typed_op_registrars,
+)
 from meho_backplane.settings import get_settings
 from tests._kb_embedding_stub import fake_embedding_service
 from tests._step_lists import declare_steps, own_step_lists
@@ -185,32 +188,35 @@ def test_own_step_lists_around_declare_steps_put_the_lists_of_before_back() -> N
 
 
 async def _stub_noop_handler(
-    operator: object, target: object, params: dict[str, object]
-) -> dict[str, object]:
+    _operator: object, _target: object, _params: dict[str, object]
+) -> dict[str, bool]:
     return {"ok": True}
 
 
-async def test_snapshot_excludes_pre_seeded_stub_rows_from_earlier_fixture() -> None:
-    """A pre-seeded ``tenant_id=None`` stub op is not baked into the registrar snapshot."""
-    await typed_register.register_typed_operation(
+async def test_row_copy_excludes_preexisting_stub_ops_not_written_by_registrars() -> None:
+    """A test stub op inserted before the first boot never poisons the worker snapshot."""
+    service = fake_embedding_service()
+    await register_typed_operation(
         product="stub",
         version="1.x",
         impl_id="stub",
-        op_id="stub.preseeded.read",
+        op_id="stub.preexisting.read",
         handler=_stub_noop_handler,
-        summary="Stub read.",
-        description="Stub read.",
+        summary="Pre-existing stub read.",
+        description="Inserted directly before the first registrar pass.",
         parameter_schema={"type": "object"},
         group_key="stub-group",
-        when_to_use="Only for this test.",
-        embedding_service=fake_embedding_service(),
+        when_to_use="Used only by this test.",
+        embedding_service=service,
     )
 
-    await run_typed_op_registrars(embedding_service=fake_embedding_service())
+    await run_typed_op_registrars(embedding_service=service)
 
     snapshot = typed_register._TYPED_OP_SNAPSHOT
     assert snapshot is not None
     _fingerprint, group_rows, descriptor_rows, _left_out, _written = snapshot
+    assert descriptor_rows, "real built-in descriptors were not captured"
     assert all(row["impl_id"] != "stub" for row in descriptor_rows)
+    assert all(row["op_id"] != "stub.preexisting.read" for row in descriptor_rows)
     assert all(row["impl_id"] != "stub" for row in group_rows)
-    assert any(row["op_id"] == _BUILT_IN for row in descriptor_rows)
+    assert all(row["group_key"] != "stub-group" for row in group_rows)

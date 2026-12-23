@@ -13,7 +13,7 @@
         <link rel="canonical" href="https://evoila.github.io/meho/latest/guides/targets-and-secrets/">
       
       
-        <link rel="prev" href="../">
+        <link rel="prev" href="../first-system-in-the-console/">
       
       
         <link rel="next" href="../first-vmware-call/">
@@ -2125,6 +2125,34 @@
                 
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../first-system-in-the-console/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Add your first system in the web console
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
     
   
   
@@ -3798,8 +3826,8 @@ which is why this is the first guide.</p>
 <td>The canonical path. Your target registry becomes a reviewable, re-runnable file.</td>
 </tr>
 <tr>
-<td><strong>Operator console — "Targets" in the menu (<code>/ui/connectors</code>)</strong></td>
-<td>Create/edit forms plus a paste-or-upload <code>targets.yaml</code> import with a preview table.</td>
+<td><strong>Operator console — "Get started" or "Targets" in the menu</strong></td>
+<td>Create/edit forms plus a paste-or-upload <code>targets.yaml</code> import with a preview table. Step by step: <a href="../first-system-in-the-console/">Add your first system in the web console</a>.</td>
 <td>Console-first operators. Produces byte-identical writes to the CLI import.</td>
 </tr>
 <tr>
@@ -4197,10 +4225,14 @@ anyway. Fix the cause the person gave, make the file again (step 2)
 and send it again (step 3).</p>
 </li>
 </ol>
-<p><strong>The same in the web console.</strong> Open the page <strong>Vault</strong> (<code>/ui/vault</code>),
-press <strong>Write secret</strong>, and fill in the mount <code>secret</code>, the path from
-step 1, and the JSON body. The form shows that the write waits for
-approval. Approve it on the page <strong>Approvals</strong>.</p>
+<p><strong>The same in the web console.</strong> Open the page of the target and use its
+<strong>Credential</strong> card. It asks for the fields the connector needs, so you
+type no path and no JSON:
+<a href="../first-system-in-the-console/#step-4-store-its-credential">Add your first system in the web console, Step 4</a>.
+When the card has no form, use the page <strong>Vault</strong> (<code>/ui/vault</code>): press
+<strong>Write secret</strong>, and fill in the mount <code>secret</code>, the path from step 1, and
+the JSON body. This write waits for approval too. Approve it on the page
+<strong>Approvals</strong>.</p>
 <div class="admonition warning">
 <p class="admonition-title">An agent must not send a password</p>
 <p>Never send a password through <code>call_operation</code> or any other agent
@@ -4692,7 +4724,7 @@ copy, never a value or a hash.</p>
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../" class="md-footer__link md-footer__link--prev" aria-label="Previous: Do real work">
+          <a href="../first-system-in-the-console/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Add your first system in the web console">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -4702,7 +4734,7 @@ copy, never a value or a hash.</p>
                 Previous
               </span>
               <div class="md-ellipsis">
-                Do real work
+                Add your first system in the web console
               </div>
             </div>
           </a>

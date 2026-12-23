@@ -858,8 +858,8 @@ vault write auth/jwt-meho/role/meho-teardown - <<'JSON'
 JSON
 ```
 
-`tenant_id` is the claim MEHO reads the tenant from
-(`JWT_TENANT_CLAIM_NAME`, default `tenant_id`). A role with
+`tenant_id` is the claim MEHO reads the tenant from.
+A role with
 `bound_audiences` only accepts every MEHO login token, from any tenant.
 Check first that every login that uses the role carries `tenant_id`, also
 the service logins.

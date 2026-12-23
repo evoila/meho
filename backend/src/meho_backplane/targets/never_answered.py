@@ -27,12 +27,12 @@ import uuid
 from collections.abc import Iterable
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AuditEventClass, AuditLog
 
-__all__ = ["NEVER_ANSWERED_TEXT", "last_probe_failed", "never_answered_ids"]
+__all__ = ["NEVER_ANSWERED_TEXT", "last_probe_failed", "never_answered_ids", "worked_calls"]
 
 #: The warning the operator reads.
 NEVER_ANSWERED_TEXT: Final[str] = (
@@ -57,21 +57,24 @@ def last_probe_failed(fingerprint: object) -> bool:
     return isinstance(fingerprint, dict) and fingerprint.get("reachable") is False
 
 
+def worked_calls(
+    tenant_id: uuid.UUID, target_ids: set[uuid.UUID]
+) -> Select[tuple[uuid.UUID | None]]:
+    """The target id of each run operation on *target_ids* that came back ``ok``."""
+    return select(AuditLog.target_id).where(
+        AuditLog.tenant_id == tenant_id,
+        AuditLog.target_id.in_(target_ids),
+        AuditLog.method == _CALL_METHOD,
+        AuditLog.event_class.in_(_CALL_CLASSES),
+        AuditLog.payload["result_status"].as_string() == "ok",
+    )
+
+
 async def _answered_by_call(
     session: AsyncSession, tenant_id: uuid.UUID, target_ids: set[uuid.UUID]
 ) -> set[uuid.UUID]:
     """The ids in *target_ids* with a run operation that came back ``ok``."""
-    stmt = (
-        select(AuditLog.target_id)
-        .where(
-            AuditLog.tenant_id == tenant_id,
-            AuditLog.target_id.in_(target_ids),
-            AuditLog.method == _CALL_METHOD,
-            AuditLog.event_class.in_(_CALL_CLASSES),
-            AuditLog.payload["result_status"].as_string() == "ok",
-        )
-        .distinct()
-    )
+    stmt = worked_calls(tenant_id, target_ids).distinct()
     return {tid for tid in (await session.execute(stmt)).scalars().all() if tid is not None}
 
 

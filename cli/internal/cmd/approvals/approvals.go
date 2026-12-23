@@ -24,6 +24,9 @@
 //     takes back its own pending request via
 //     POST /api/v1/approvals/{id}/withdraw (#4987). Any principal kind,
 //     but only for a request it sent.
+//   - `meho approvals notifications ...` — the chat channels for approval
+//     notices, via /api/v1/approvals/chatops-channels. Role: tenant_admin,
+//     a person only.
 //
 // Authentication piggybacks on the token meho login wrote — same pattern
 // as `meho agent`, `meho audit`, `meho conventions`.
@@ -121,6 +124,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newWithdrawCmd())
 	cmd.AddCommand(newRunsCmd())
 	cmd.AddCommand(newMarkCheckedCmd())
+	cmd.AddCommand(newNotificationsCmd())
 	return cmd
 }
 

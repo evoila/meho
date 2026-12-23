@@ -5,10 +5,65 @@ notice may say is decided in
 [the decision record](../decisions/2026-12-22-chat-channel-disclosure.md):
 "An approval waits" and a link to the approvals page, nothing else.
 
-**What is built so far.** Only the check of the webhook address and the
-sender (`chatops/webhooks.py`), and the text rule that hides the address
-(`redaction/webhook_secret.py`). There is no setting, table, API, console
-page or CLI command yet, and nothing in MEHO calls the sender.
+**What is built so far.** The check of the webhook address and the sender
+(`chatops/webhooks.py`), the text rule that hides the address
+(`redaction/webhook_secret.py`), and the saved channels with REST, CLI and
+a test message (`chatops/channels.py`,
+`api/v1/approval_chatops_channels.py`). There is no console page yet, and
+**no notice is sent when an approval waits**: only the test sends.
+
+## Saved channels
+
+One row of `approval_chatops_channel` (migration `0216`) is one channel of
+one tenant: `label` (unique in the tenant), `provider` (`slack`,
+`teams_workflows` or `mattermost`), the encrypted webhook address,
+`enabled`, and `min_risk_level` (empty means every level).
+
+| REST, under `/api/v1/approvals/chatops-channels` | CLI, `meho approvals notifications` |
+|---|---|
+| `GET ""` (pages with `cursor`), `GET /{id}` | `list` (reads every page), `show` |
+| `POST ""` | `add` |
+| `PATCH /{id}` (not the provider) | `update` |
+| `DELETE /{id}` | `delete` |
+| `POST /{id}/test` | `test` |
+
+- **Who.** Every route, reads too, needs a person with `tenant_admin`
+  (`require_human_admin`). Others get 403. There is no MCP tool. A channel
+  of another tenant is a 404.
+- **Path.** `main.py` includes this router before the approvals router, so
+  `chatops-channels` is never read as a `{request_id}`.
+- **The address is never shown.** No answer has the address, its host or a
+  part of it. The CLI takes it from `MEHO_CHAT_WEBHOOK_URL`, a hidden prompt
+  or stdin, never from a flag. A label that holds an address is refused.
+- **How it is stored.** Encrypted with `APPROVAL_HANDOFF_ENCRYPTION_KEY`,
+  together with the tenant, channel and provider, so a value copied to
+  another row does not open. Without the key an add is a 503. After a
+  change of the key the addresses do not open; save each one again. A
+  delete removes the row with the address.
+- **Audit.** A change and its audit row commit together.
+
+**Test.** The test takes no input. It sends one fixed text and the link to
+the approvals page to the saved address, also when the channel is off. The
+address check runs again. MEHO commits an audit row (`delivery: started`)
+before the send, and one with the result after it (`delivered`, `refused`,
+`failed` or `not_sent`, with `delivery_reason`). If the first row cannot be
+written, nothing is sent.
+
+## Who opens a host
+
+A tenant admin picks the channel. The person who runs the install says
+which hosts a tenant may use (`webhook_rules`), in environment variables
+(Helm `extraEnv`):
+
+| Variable | Entries, comma-separated | For |
+|---|---|---|
+| `APPROVAL_CHATOPS_HOSTS` | `<tenant-uuid>=<host>[:<port>]`, port 443 when none is given | Teams Workflows, Mattermost |
+| `APPROVAL_CHATOPS_PRIVATE_RANGES` | `<tenant-uuid>=<range>` | A Mattermost server with a private address |
+
+Slack has one fixed host, `hooks.slack.com`, and needs no entry. Both are
+empty by default, so Teams and Mattermost channels are refused with
+`host_not_approved` until the host is listed. A malformed entry stops the
+start.
 
 ## Entry points
 
@@ -88,4 +143,6 @@ service. An `httpx` error holds the request with the address, so it is
 never chained to MEHO's error.
 
 Tests: `tests/test_chatops_webhooks.py` (real TLS handshakes with a local
-server), `tests/test_redaction_webhook_secret.py`.
+server), `tests/test_redaction_webhook_secret.py`,
+`tests/test_api_v1_approval_chatops_channels.py` (the routes) and
+`cli/internal/cmd/approvals/notifications_test.go`.

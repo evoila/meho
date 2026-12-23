@@ -34,8 +34,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    for name in ("JWT_SELF_APPROVER_GROUP", "JWT_TENANTS_CLAIM_NAME", "JWT_ROLE_GROUPS"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("JWT_ROLE_GROUPS", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

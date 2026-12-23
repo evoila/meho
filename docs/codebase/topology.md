@@ -1108,6 +1108,44 @@ The console map takes its target names from `load_target_labels` in this
 module. It does not use the groups yet: `topology-graph.js` still joins
 nodes by the target name.
 
+### Estate overview (`topology/overview.py`)
+
+The map draws at most 500 nodes. `read_topology_overview(operator)` counts
+the whole estate, and `GET /ui/topology/api/overview` (console sign-in, role
+`operator`) returns it as JSON:
+
+- **`totals`**: targets (without deleted ones), nodes and assets. Exact, and
+  the same on every page.
+- **`groups`**: one row per target with its node and asset count, also for a
+  target without nodes. A deleted target has a row (`removed: true`) while it
+  still has live nodes. Nodes without a target are in the row `unassigned`.
+- **`links`**: one row per pair of groups, whichever way the edges point.
+  `relations` counts the edges by relation class and direction.
+  `same_asset_count` counts `same-as` pairs; a pair stated both ways is one.
+
+**How complete a list is.** `groups` and `links` hold at most 500 rows each
+and carry the same fields: `as_of`, `complete`, `limit_reason` (`page_limit`
+or null), `total_count`, `returned_count` and `next_cursor`. Send
+`next_cursor` back as `groups_cursor` or `links_cursor` to get the next page.
+The rows are sorted by id, so a rename or a new count between two calls
+neither skips nor repeats a row. Each page is a new read with its own `as_of`.
+
+**Who sees what.** The bound view of the targets and the read scope of a
+service login both apply. A target the caller may not see is in no number, no
+row and no link. *Unassigned* is left out when the view hides targets, or when
+the read scope has no "no target" entry.
+
+**Errors.** When the database cannot answer, the route says 503 and gives no
+counts. A cursor that MEHO did not make gets 422.
+
+**The rules are the ones of `topology/grouping.py`**, but the database counts.
+On PostgreSQL 16 with 10,000 nodes and 30,000 edges per tenant one call takes
+about 32 ms, of which 25 ms is database time. Loading the graph with
+`load_topology_grouping` takes about 490 ms. Partial indexes for live nodes and
+edges were measured too. They saved about 5 ms, so there are none.
+`tests/integration/test_topology_overview_pg.py` checks that both ways give
+the same numbers.
+
 ### Cycle safety
 
 The `CYCLE` clause makes PostgreSQL track the visited-node set per

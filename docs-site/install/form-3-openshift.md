@@ -914,7 +914,8 @@ shows in no pod log and in no Helm output. It always puts the Secret
 back. Every line starts with `ok:`, and the last line is `PASS`.
 
 **MEHO now runs.** Go on with
-[the setup page and the settings file](setup-page.md).
+[the setup page and the settings file](setup-page.md). Then
+[add your first system in the web console](../guides/first-system-in-the-console.md).
 
 ## Step 8: Remove the install fully
 

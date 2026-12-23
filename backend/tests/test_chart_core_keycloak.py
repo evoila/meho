@@ -32,6 +32,7 @@ from meho_backplane.core.company_login import ROLES
 
 _CHART_DIR = Path(__file__).resolve().parents[2] / "deploy" / "charts" / "meho"
 _REALM_FILE = _CHART_DIR / "charts" / "keycloak" / "files" / "meho-realm.json"
+_THEME_DIR = _REALM_FILE.parent / "theme" / "meho"
 _TENANT = "3f1c2a7e-9b4d-4e2a-8c1f-5d6e7f8a9b0c"
 
 _BASE_OVERRIDES = [
@@ -121,8 +122,12 @@ def _keycloak_docs(*extra: str, release: str = "test") -> dict[str, dict[str, An
     return {
         d["kind"]: d
         for d in _render(*_ON, *extra, release=release)
-        if _is_keycloak(d) and not _is_login_rule(d)
+        if _is_keycloak(d) and not _is_login_rule(d) and not _is_theme(d)
     }
+
+
+def _is_theme(doc: dict[str, Any]) -> bool:
+    return bool(doc["kind"] == "ConfigMap" and doc["metadata"]["name"].endswith("-theme"))
 
 
 def _login_rules(*extra: str, release: str = "test") -> list[dict[str, Any]]:
@@ -246,11 +251,54 @@ def test_realm_configmap_is_the_file_and_mounted_for_import() -> None:
     # is the file and nothing else.
     assert cm["data"]["meho-realm.json"].strip() == _REALM_FILE.read_text().strip()
     pod = _pod(docs)
-    (mount,) = pod["containers"][0]["volumeMounts"]
-    assert mount["mountPath"] == "/opt/keycloak/data/import"
+    mounts = pod["containers"][0]["volumeMounts"]
+    (mount,) = [m for m in mounts if m["mountPath"] == "/opt/keycloak/data/import"]
     assert mount["readOnly"] is True
     volume = next(v for v in pod["volumes"] if v["name"] == mount["name"])
     assert volume["configMap"]["name"] == "test-keycloak-realm"
+
+
+def test_theme_configmap_holds_every_file_and_is_mounted_read_only() -> None:
+    docs = _render(*_ON)
+    (cm,) = [d for d in docs if _is_theme(d)]
+    held = {key: text.encode() for key, text in cm["data"].items()}
+
+    pod = _pod(_keycloak_docs())
+    (mount,) = [m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "theme"]
+    assert mount["mountPath"] == "/opt/keycloak/themes/meho"
+    assert mount["readOnly"] is True
+    (volume,) = [v for v in pod["volumes"] if v["name"] == "theme"]
+    assert volume["configMap"]["name"] == cm["metadata"]["name"] == "test-keycloak-theme"
+    # Keycloak sees the same folder: the same paths with the same bytes.
+    seen = {item["path"]: held.pop(item["key"]) for item in volume["configMap"]["items"]}
+    assert held == {}
+    files = [path for path in _THEME_DIR.rglob("*") if path.is_file()]
+    assert seen == {p.relative_to(_THEME_DIR).as_posix(): p.read_bytes() for p in files}
+
+
+def test_a_changed_theme_restarts_keycloak(tmp_path: Path) -> None:
+    def checksum(chart: Path) -> str:
+        result = subprocess.run(
+            ["helm", "template", "test", str(chart), *_BASE_OVERRIDES, *_ON],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        docs = [d for d in yaml.safe_load_all(result.stdout) if d]
+        (sts,) = [d for d in docs if d["kind"] == "StatefulSet" and _is_keycloak(d)]
+        value: str = sts["spec"]["template"]["metadata"]["annotations"]["checksum/theme"]
+        return value
+
+    copy = tmp_path / "meho"
+    shutil.copytree(_CHART_DIR, copy)
+    assert checksum(copy) == checksum(_CHART_DIR)
+    css = copy / _THEME_DIR.relative_to(_CHART_DIR) / "login/resources/css/meho-login.css"
+    css.write_text(css.read_text() + "\n/* changed */\n")
+    assert checksum(copy) != checksum(_CHART_DIR)
+
+
+def test_no_theme_without_the_built_in_keycloak() -> None:
+    assert not [d for d in _render() if _is_theme(d)]
 
 
 def test_probes_resources_and_security() -> None:
@@ -820,7 +868,7 @@ def test_no_truststore_without_a_ca_bundle_or_with_the_login_off(extra: list[str
     pod = _pod(_keycloak_docs(*extra))
     (container,) = pod["containers"]
     assert "KC_TRUSTSTORE_PATHS" not in _env(container)
-    assert [v["name"] for v in pod["volumes"]] == ["realm"]
+    assert [v["name"] for v in pod["volumes"]] == ["realm", "theme"]
 
 
 _TRUSTED_CA = [
@@ -848,7 +896,7 @@ def test_trusted_ca_bundle_works_without_the_company_login() -> None:
         "name": "directory-ca",
         "items": [{"key": "root.pem", "path": "root.pem"}],
     }
-    assert [v["name"] for v in pod["volumes"]] == ["realm", "trusted-ca"]
+    assert [v["name"] for v in pod["volumes"]] == ["realm", "theme", "trusted-ca"]
 
 
 def test_trusted_ca_bundle_and_company_login_ca_are_both_trusted() -> None:
@@ -864,7 +912,8 @@ def test_trusted_ca_bundle_and_company_login_ca_are_both_trusted() -> None:
     assert _env(container)["KC_TRUSTSTORE_PATHS"]["value"] == (
         "/opt/keycloak/conf/company-login-ca/ca.crt,/opt/keycloak/conf/trusted-ca/root.pem"
     )
-    assert [v["name"] for v in pod["volumes"]] == ["realm", "company-login-ca", "trusted-ca"]
+    volumes = [v["name"] for v in pod["volumes"]]
+    assert volumes == ["realm", "theme", "company-login-ca", "trusted-ca"]
     mounts = [m["mountPath"] for m in container["volumeMounts"]]
     assert "/opt/keycloak/conf/company-login-ca" in mounts
     assert "/opt/keycloak/conf/trusted-ca" in mounts
@@ -876,14 +925,14 @@ def test_trusted_ca_bundle_with_the_company_login_on_but_no_company_ca() -> None
     assert _env(container)["KC_TRUSTSTORE_PATHS"]["value"] == (
         "/opt/keycloak/conf/trusted-ca/root.pem"
     )
-    assert [v["name"] for v in pod["volumes"]] == ["realm", "trusted-ca"]
+    assert [v["name"] for v in pod["volumes"]] == ["realm", "theme", "trusted-ca"]
 
 
 def test_trusted_ca_bundle_with_an_empty_name_is_off() -> None:
     pod = _pod(_keycloak_docs("--set", "coreKeycloak.trustedCaBundle.key=root.pem"))
     (container,) = pod["containers"]
     assert "KC_TRUSTSTORE_PATHS" not in _env(container)
-    assert [v["name"] for v in pod["volumes"]] == ["realm"]
+    assert [v["name"] for v in pod["volumes"]] == ["realm", "theme"]
 
 
 def test_trusted_ca_bundle_rejects_an_unknown_key() -> None:

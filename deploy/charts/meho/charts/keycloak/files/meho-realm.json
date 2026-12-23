@@ -1,6 +1,7 @@
 {
   "realm": "meho",
   "displayName": "MEHO",
+  "loginTheme": "meho",
   "enabled": true,
   "sslRequired": "external",
   "registrationAllowed": false,

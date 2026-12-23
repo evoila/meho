@@ -17,6 +17,9 @@ spec:
     metadata:
       labels:
         {{- include "coreKeycloak.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Keycloak keeps a theme in memory, so a changed theme needs a restart.
+        checksum/theme: {{ include (print $.Template.BasePath "/configmap-theme.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
       {{- with include "meho.core.imagePullSecrets" . }}
@@ -198,6 +201,9 @@ spec:
             - name: realm
               mountPath: /opt/keycloak/data/import
               readOnly: true
+            - name: theme
+              mountPath: /opt/keycloak/themes/meho
+              readOnly: true
             {{- if and .Values.companyLogin.enabled .Values.companyLogin.caBundle.configMapName }}
             - name: company-login-ca
               mountPath: /opt/keycloak/conf/company-login-ca
@@ -217,6 +223,15 @@ spec:
         - name: realm
           configMap:
             name: {{ include "coreKeycloak.fullname" . }}-realm
+        - name: theme
+          configMap:
+            name: {{ include "coreKeycloak.fullname" . }}-theme
+            items:
+              {{- range $path, $_ := .Files.Glob "files/theme/meho/**" }}
+              {{- $file := trimPrefix "files/theme/meho/" $path }}
+              - key: {{ $file | replace "/" "__" }}
+                path: {{ $file }}
+              {{- end }}
         {{- if and .Values.companyLogin.enabled .Values.companyLogin.caBundle.configMapName }}
         - name: company-login-ca
           configMap:

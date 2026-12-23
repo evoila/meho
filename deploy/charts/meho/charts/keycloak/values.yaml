@@ -9,6 +9,8 @@
 #   no secret: the client secrets, the public URL and the first tenant id
 #   are `${...}` placeholders that Keycloak fills from the pod's environment
 #   when it imports the realm at the first start;
+# - a ConfigMap with the login theme `meho` (`files/theme/meho/`), the MEHO
+#   look on the sign-in pages;
 # - a Service `<release>-keycloak` on port 8080 (plain HTTP inside the
 #   namespace; TLS ends at the ingress);
 # - a NetworkPolicy, on by default.
@@ -55,6 +57,11 @@ tenants: []
 image:
   # -- Official Keycloak image (built to run with any user id in group 0).
   repository: quay.io/keycloak/keycloak
+  # At every Keycloak upgrade, check the login theme `files/theme/meho/`:
+  # the parent theme in `theme.properties` still exists, the classes and
+  # variables that `meho-login.css` sets still exist, and the pages still
+  # look right in light and dark (docs/codebase/core-bootstrap.md, "The
+  # sign-in look").
   # -- Human-readable tag of the pinned image.
   tag: "26.8.1"
   # -- Manifest digest. When set it wins over `tag` in the rendered image

@@ -40,6 +40,9 @@ Job runs it, with a fake Secret store in place of the Kubernetes API:
 8. On an install without the console admin's Secret, a run as
    ``meho-admin`` makes nothing in realm ``master``, says how to add the
    console admin by hand and does not fail.
+9. On a realm without a login theme (as before the MEHO theme), the next run
+   sets ``meho`` and changes no other realm setting. A theme an admin
+   picked stays.
 
 The container also has a master admin user of its own (``_INSPECTOR``) so
 the tests can look at realm ``master`` after the first-start account is
@@ -1342,3 +1345,34 @@ async def test_the_level_write_keeps_the_other_realm_settings(
     assert _kept_settings(after) == _kept_settings(before)
     others = {k: v for k, v in before["attributes"].items() if k != "acr.loa.map"}
     assert {k: after["attributes"].get(k) for k in others} == others
+
+
+async def test_an_older_realm_gets_the_login_theme_and_a_picked_theme_stays(
+    keycloak: _Keycloak, store: _FakeStore, capfd: pytest.CaptureFixture[str]
+) -> None:
+    admin = f"{keycloak.base_url}/admin/realms/meho"
+
+    def set_theme(theme: str) -> dict[str, Any]:
+        headers = _master_headers(keycloak)
+        httpx.put(admin, headers=headers, json={"loginTheme": theme}).raise_for_status()
+        realm: dict[str, Any] = httpx.get(admin, headers=headers).json()
+        return realm
+
+    older = set_theme("")
+    assert not older.pop("loginTheme", None)
+    capfd.readouterr()
+    await _run_stage(keycloak, store)
+
+    assert "login theme: set (meho)" in capfd.readouterr().out
+    now = httpx.get(admin, headers=_master_headers(keycloak)).json()
+    assert now.pop("loginTheme") == "meho"
+    assert now == older
+
+    try:
+        picked = set_theme("keycloak.v2")
+        await _run_stage(keycloak, store)
+
+        assert "login theme: kept (keycloak.v2" in capfd.readouterr().out
+        assert httpx.get(admin, headers=_master_headers(keycloak)).json() == picked
+    finally:
+        set_theme("meho")

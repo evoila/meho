@@ -19,7 +19,10 @@ environment values the subchart's StatefulSet sets. Then:
    environment, so Keycloak filled the placeholders. ``meho-admin`` can read
    the realm's clients; ``meho-check-runner`` tokens carry only their own
    audience, not ``meho-backplane``.
-4. A device login on ``meho-cli`` starts without PKCE, as ``meho login``
+4. The sign-in page has the MEHO look: its CSS loads from this
+   Keycloak, and its fields and security headers are the same as without
+   the theme.
+5. A device login on ``meho-cli`` starts without PKCE, as ``meho login``
    starts it, and gets a device code.
 
 The login uses the password grant, switched on for ``meho-cli`` by this test
@@ -37,6 +40,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import secrets
 import time
 from collections.abc import Iterator
@@ -44,6 +48,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import pytest
@@ -150,6 +155,9 @@ def _run_keycloak(**extra_env: str) -> Iterator[_Keycloak]:
                 "MEHO_REALM_CHECK_RUNNER_CLIENT_SECRET", kc.client_secrets["meho-check-runner"]
             )
             .with_volume_mapping(str(_SUBCHART / "files"), "/opt/keycloak/data/import", "ro")
+            .with_volume_mapping(
+                str(_SUBCHART / "files" / "theme" / "meho"), "/opt/keycloak/themes/meho", "ro"
+            )
             .with_exposed_ports(8080)
         )
         for name, value in extra_env.items():
@@ -531,3 +539,83 @@ def test_without_a_fixed_address_the_check_does_apply(keycloak: _Keycloak) -> No
         assert _admin_grant_status(keycloak) == 403
     finally:
         _set_ssl_required(keycloak, "external")
+
+
+_SECURITY_HEADERS = (
+    "content-security-policy",
+    "content-security-policy-report-only",
+    "referrer-policy",
+    "strict-transport-security",
+    "x-content-type-options",
+    "x-frame-options",
+    "x-robots-tag",
+)
+
+
+def _set_login_theme(kc: _Keycloak, theme: str) -> None:
+    httpx.put(
+        f"{kc.base_url}/admin/realms/meho",
+        headers=_bootstrap_headers(kc),
+        json={"loginTheme": theme},
+    ).raise_for_status()
+
+
+def _sign_in_page(kc: _Keycloak) -> httpx.Response:
+    page = httpx.get(
+        f"{kc.base_url}/realms/meho/protocol/openid-connect/auth",
+        params={
+            "client_id": "meho-web",
+            "response_type": "code",
+            "redirect_uri": f"{_PUBLIC_URL}/ui/auth/callback",
+            "scope": "openid",
+            "state": "s",
+            "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            "code_challenge_method": "S256",
+        },
+    )
+    assert page.status_code == 200, page.text
+    return page
+
+
+def _style_sheets(page: httpx.Response) -> list[str]:
+    links = re.findall(r'<link href="([^"]+)" rel="stylesheet"', page.text)
+    return [urljoin(str(page.url), link) for link in links]
+
+
+def test_the_sign_in_page_has_the_meho_look_and_loads_it_from_this_keycloak(
+    keycloak: _Keycloak,
+) -> None:
+    page = _sign_in_page(keycloak)
+    sheets = _style_sheets(page)
+    own = [url for url in sheets if "/login/meho/" in url]
+    assert [url.rsplit("/", 1)[1] for url in own] == [
+        "styles.css",
+        "meho-brand.css",
+        "meho-login.css",
+    ]
+
+    host = urlsplit(keycloak.base_url).netloc
+    for sheet in sheets:
+        assert urlsplit(sheet).netloc == host
+        reply = httpx.get(sheet)
+        assert reply.status_code == 200, sheet
+        if sheet.endswith(("meho-brand.css", "meho-login.css")):
+            assert "url(" not in reply.text
+
+
+def test_the_theme_changes_no_field_and_no_security_header(keycloak: _Keycloak) -> None:
+    def seen() -> tuple[list[str], dict[str, str | None], bool]:
+        page = _sign_in_page(keycloak)
+        fields = re.findall(r'<input[^>]*?name="([^"]+)"', page.text)
+        headers = {name: page.headers.get(name) for name in _SECURITY_HEADERS}
+        return fields, headers, "/login/meho/" in page.text
+
+    fields, headers, themed = seen()
+    assert themed
+    assert {"username", "password", "rememberMe"} <= set(fields)
+    assert headers["content-security-policy"]
+    _set_login_theme(keycloak, "keycloak.v2")
+    try:
+        assert seen() == (fields, headers, False)
+    finally:
+        _set_login_theme(keycloak, "meho")

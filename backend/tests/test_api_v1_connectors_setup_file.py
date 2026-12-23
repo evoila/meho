@@ -684,6 +684,10 @@ async def test_a_refusal_for_a_guidance_key_holds_neither_the_value_nor_the_key(
         ({"hint": "TARGET_ID"}, "the id of a target"),
         ({"hint": "TENANT_ID"}, "the tenant id"),
         ({"steps": [{"hint": "Read secret/example/creds first."}]}, "the secret path of a target"),
+        (
+            {"steps": [{"hint": "Read secret/example/bg-creds first."}]},
+            "the secret path of a target",
+        ),
     ],
 )
 async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export(
@@ -699,6 +703,7 @@ async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export
         name="example-target-01",
         host="vc.example.test",
         secret_ref="secret/example/creds",
+        background_secret_ref="secret/example/bg-creds",
     )
     text = json.dumps(instructions).replace("TARGET_ID", str(target_id))
     await _set_description(
@@ -708,7 +713,13 @@ async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
     assert _refusal(response) == _said("operation 1 of the file", "llm_instructions", kind)
-    for value in ("example-target-01", str(target_id), str(tenant), "secret/example/creds"):
+    for value in (
+        "example-target-01",
+        str(target_id),
+        str(tenant),
+        "secret/example/creds",
+        "secret/example/bg-creds",
+    ):
         assert value not in response.text.lower(), value
 
 

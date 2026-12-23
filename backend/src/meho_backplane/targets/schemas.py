@@ -96,6 +96,12 @@ __all__ = [
     "validate_ca_pin_pem",
 ]
 
+_BACKGROUND_REF_DESCRIPTION = (
+    "Credential store path of a second, read-only login that only the hourly "
+    "topology refresh uses. null means no background login. Shown to people; "
+    "omitted (null) for agent callers (agent tokens and hosted agent runs)."
+)
+
 #: Validation context key. With ``{NO_DESTINATION_SCREEN: True}`` the models
 #: skip the destination screen with the port, which can do a DNS lookup. The
 #: params check of ``targets.register`` and ``targets.update`` uses it, because
@@ -250,6 +256,7 @@ class TargetSummary(BaseModel):
     # #3711. Secret field names map (see :class:`Target`); listed so the list
     # row doesn't silently mask the detail field (api-shape-conventions §5).
     secret_field_map: Mapping[str, str] = Field(default_factory=dict)
+    background_secret_ref: str | None = Field(default=None, description=_BACKGROUND_REF_DESCRIPTION)
     fingerprint: Mapping[str, Any] | None
     preferred_impl_id: str | None
     # #3272. Per-target capture tri-state (see :class:`Target`); listed so the
@@ -387,6 +394,7 @@ class Target(BaseModel):
     # secret's ``map.get(X, X)`` field. Field names only, never a value.
     # Empty = no map (read every field by its own name, as before).
     secret_field_map: Mapping[str, str] = Field(default_factory=dict)
+    background_secret_ref: str | None = Field(default=None, description=_BACKGROUND_REF_DESCRIPTION)
     extras: Mapping[str, Any]
     notes: str | None
     fingerprint: Mapping[str, Any] | None = Field(
@@ -506,6 +514,9 @@ class TargetCreate(BaseModel):
     secret_field_map: dict[SecretFieldName, SecretFieldName] = Field(
         default_factory=dict, max_length=SECRET_FIELD_MAP_MAX_ENTRIES
     )
+    # #7447. Path of the read-only login of the hourly topology refresh. The
+    # route refuses the same stored secret as ``secret_ref``.
+    background_secret_ref: str | None = None
     extras: dict[str, Any] = Field(default_factory=dict)
     notes: str | None = None
     preferred_impl_id: str | None = Field(default=None, max_length=200)
@@ -532,11 +543,11 @@ class TargetCreate(BaseModel):
             check_target_name(item, str(info.field_name))
         return value
 
-    @field_validator("secret_ref")
+    @field_validator("secret_ref", "background_secret_ref")
     @classmethod
-    def _check_secret_ref(cls, value: str | None) -> str | None:
+    def _check_secret_ref(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is not None:
-            check_target_secret_ref(value)
+            check_target_secret_ref(value, str(info.field_name))
         return value
 
     @field_validator("host", "fqdn")
@@ -694,6 +705,8 @@ class TargetUpdate(BaseModel):
     secret_field_map: dict[SecretFieldName, SecretFieldName | None] | None = Field(
         default=None, max_length=2 * SECRET_FIELD_MAP_MAX_ENTRIES
     )
+    # #7447. Absent = untouched; an explicit ``null`` removes the background login.
+    background_secret_ref: str | None = None
     extras: dict[str, Any] | None = Field(
         default=None,
         description=(
@@ -769,11 +782,11 @@ class TargetUpdate(BaseModel):
             check_target_name(item, "aliases")
         return value
 
-    @field_validator("secret_ref")
+    @field_validator("secret_ref", "background_secret_ref")
     @classmethod
-    def _check_secret_ref(cls, value: str | None) -> str | None:
+    def _check_secret_ref(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is not None:
-            check_target_secret_ref(value)
+            check_target_secret_ref(value, str(info.field_name))
         return value
 
     @field_validator("host", "fqdn")
@@ -843,8 +856,9 @@ def project_target_to_summary(t: TargetORM, *, hide_secret_ref: bool = False) ->
     ``preferred_impl_id`` while detail returned them). One helper,
     one place to change, no drift.
 
-    When *hide_secret_ref* is true (agent callers), ``secret_ref`` is
-    emitted as ``None`` while ``secret_ref_derived`` remains populated.
+    When *hide_secret_ref* is true (agent callers), ``secret_ref`` and
+    ``background_secret_ref`` are emitted as ``None`` while
+    ``secret_ref_derived`` remains populated.
 
     Coerces ``aliases`` from the ORM column's mutable ``list[str]``
     JSON shape to the wire schema's ``tuple[str, ...]`` so the
@@ -880,6 +894,7 @@ def project_target_to_summary(t: TargetORM, *, hide_secret_ref: bool = False) ->
         tls_ca_pin=t.tls_ca_pin,
         tls_server_name=t.tls_server_name,
         secret_field_map=t.secret_field_map or {},
+        background_secret_ref=None if hide_secret_ref else t.background_secret_ref,
         fingerprint=t.fingerprint,
         preferred_impl_id=t.preferred_impl_id,
         flight_recorder_capture=t.flight_recorder_capture,

@@ -184,7 +184,8 @@ spec:
   `secret_field_map` (#3711) maps the field names a connector reads to the
   field names in the secret; names only, never values. The file holds the
   whole map: an import removes stored entries the file leaves out, and an
-  empty map clears it. The checks of the target routes all apply. For a new
+  empty map clears it. `background_secret_ref` (#7447) is the path of the
+  read-only login of the hourly topology refresh. The checks of the target routes all apply. For a new
   target, the preview and the apply run the same checks, in one function
   (`_validate_create_body_fields` in `api/v1/targets.py`): the product,
   `preferred_impl_id`, the Keycloak realm, the Vault login mount, and the

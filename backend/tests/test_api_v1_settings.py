@@ -905,6 +905,38 @@ async def test_secret_field_map_round_trips_and_replaces(client: TestClient) -> 
     assert row.secret_field_map == {"password": "pass"}
 
 
+@pytest.mark.asyncio
+async def test_background_secret_ref_round_trips_and_is_checked(client: TestClient) -> None:
+    """The file keeps the background login (#7447) and cannot set it to the main secret."""
+    main, background = f"tenants/{_TENANT}/vc", f"tenants/{_TENANT}/background/vc"
+    await _insert_target(
+        tenant_id=_TENANT,
+        name="vc",
+        product="ssh",
+        secret_ref=main,
+        background_secret_ref=background,
+    )
+    key = make_rsa_keypair("kid-background")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        token = _token(key)
+        first = _export(client, token)
+        await _wipe_tenant_settings()
+        new = {"name": "vc", "product": "ssh", "host": "10.0.0.1"}
+        bad = _file_with_target(**new, background_secret_ref=main)
+        with settings_import_at_once(app):
+            refused_new = _import(client, token, bad)
+            restored = _import(client, token, first)
+            refused_change = _import(client, token, bad)
+
+    assert restored.status_code == 200, restored.text
+    for refused in (refused_new, refused_change):
+        assert refused.status_code == 422, refused.text
+        assert "same stored secret" in refused.text
+    (row,) = [t for t in await _rows(Target) if t.name == "vc"]
+    assert (row.secret_ref, row.background_secret_ref) == (main, background)
+
+
 @pytest.mark.parametrize(
     ("yaml_type", "value"),
     [

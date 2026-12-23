@@ -12988,10 +12988,13 @@ type Target struct {
 	Aliases []string `json:"aliases"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel AuthModel              `json:"auth_model"`
-	CreatedAt time.Time              `json:"created_at"`
-	DeletedAt *time.Time             `json:"deleted_at"`
-	Extras    map[string]interface{} `json:"extras"`
+	AuthModel AuthModel `json:"auth_model"`
+
+	// BackgroundSecretRef Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	BackgroundSecretRef *string                `json:"background_secret_ref"`
+	CreatedAt           time.Time              `json:"created_at"`
+	DeletedAt           *time.Time             `json:"deleted_at"`
+	Extras              map[string]interface{} `json:"extras"`
 
 	// Fingerprint Product and version from the last successful probe. null means the target is not probed yet (a new target is never probed): run POST /api/v1/targets/{name}/probe, or `meho targets probe <name>` in the CLI.
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
@@ -13055,6 +13058,7 @@ type TargetCreate struct {
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
 	AuthModel             *AuthModel              `json:"auth_model,omitempty"`
+	BackgroundSecretRef   *string                 `json:"background_secret_ref"`
 	Extras                *map[string]interface{} `json:"extras,omitempty"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
@@ -13179,7 +13183,10 @@ type TargetSummary struct {
 	Aliases []string `json:"aliases"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel             AuthModel               `json:"auth_model"`
+	AuthModel AuthModel `json:"auth_model"`
+
+	// BackgroundSecretRef Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	BackgroundSecretRef   *string                 `json:"background_secret_ref"`
 	CreatedAt             time.Time               `json:"created_at"`
 	DeletedAt             *time.Time              `json:"deleted_at"`
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
@@ -13258,7 +13265,8 @@ type TargetUpdate struct {
 	Aliases *[]string `json:"aliases,omitempty"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel *AuthModel `json:"auth_model,omitempty"`
+	AuthModel           *AuthModel `json:"auth_model,omitempty"`
+	BackgroundSecretRef *string    `json:"background_secret_ref"`
 
 	// Extras Replaces the whole map of extra keys. Leave it out to keep the map. null is refused: send {} to remove every key, or extras_changes with a null value to remove one key.
 	Extras                *map[string]interface{} `json:"extras,omitempty"`
@@ -13290,10 +13298,13 @@ type TargetWriteResult struct {
 	Aliases []string `json:"aliases"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel AuthModel              `json:"auth_model"`
-	CreatedAt time.Time              `json:"created_at"`
-	DeletedAt *time.Time             `json:"deleted_at"`
-	Extras    map[string]interface{} `json:"extras"`
+	AuthModel AuthModel `json:"auth_model"`
+
+	// BackgroundSecretRef Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	BackgroundSecretRef *string                `json:"background_secret_ref"`
+	CreatedAt           time.Time              `json:"created_at"`
+	DeletedAt           *time.Time             `json:"deleted_at"`
+	Extras              map[string]interface{} `json:"extras"`
 
 	// Fingerprint Product and version from the last successful probe. null means the target is not probed yet (a new target is never probed): run POST /api/v1/targets/{name}/probe, or `meho targets probe <name>` in the CLI.
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`

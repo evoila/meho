@@ -595,13 +595,24 @@ async def _install_values(
     logins = {reading_sub} if reading_sub else set()
     logins |= await _login_ids(session, tenants, scope)
     if tenants:
-        stmt = select(Target.id, Target.name, Target.aliases, Target.secret_ref).where(
-            Target.tenant_id.in_(tenants)
-        )
-        for target_id, name, aliases, secret_ref in (await session.execute(stmt)).all():
+        stmt = select(
+            Target.id,
+            Target.name,
+            Target.aliases,
+            Target.secret_ref,
+            Target.background_secret_ref,
+        ).where(Target.tenant_id.in_(tenants))
+        for (
+            target_id,
+            name,
+            aliases,
+            secret_ref,
+            background_secret_ref,
+        ) in (await session.execute(stmt)).all():
             values.append((str(target_id), "the id of a target"))
             values += [(n, _KIND_TARGET_NAME) for n in [name, *(aliases or [])]]
             values.append((secret_ref, "the secret path of a target"))
+            values.append((background_secret_ref, "the secret path of a target"))
     values += [(login, "the login id of a person") for login in sorted(logins)]
     return [(value, kind) for value, kind in values if isinstance(value, str) and value.strip()]
 

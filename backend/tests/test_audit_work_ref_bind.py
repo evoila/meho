@@ -617,6 +617,24 @@ def test_extract_work_ref_header_parsing() -> None:
     utf8 = {"headers": [(b"meho-work-ref", "Änderung-7".encode())]}
     assert _extract_work_ref(utf8) == "Änderung-7"  # type: ignore[arg-type]
 
+    # A proxy may repeat the header: one id is fine, two ids are refused, and
+    # the message shows neither.
+    twice = {"headers": [(b"meho-work-ref", b"CHG-1"), (b"Meho-Work-Ref", b" CHG-1 ")]}
+    assert _extract_work_ref(twice) == "CHG-1"  # type: ignore[arg-type]
+    for headers in (
+        [(b"meho-work-ref", b"CHG-1"), (b"meho-work-ref", b"CHG-2")],
+        [(b"meho-work-ref", b"CHG-2"), (b"meho-work-ref", b"CHG-1")],
+    ):
+        with pytest.raises(WorkRefError, match="more than once") as refused:
+            _extract_work_ref({"headers": headers})  # type: ignore[arg-type]
+        assert refused.value.rule == "conflict"
+        assert "CHG" not in str(refused.value)
+    # A blank second header is refused too, not skipped.
+    with pytest.raises(WorkRefError, match="empty"):
+        _extract_work_ref(
+            {"headers": [(b"meho-work-ref", b"CHG-1"), (b"meho-work-ref", b" ")]}  # type: ignore[arg-type]
+        )
+
     # Bytes that are not valid UTF-8 still land, read as latin-1.
     latin1 = {"headers": [(b"meho-work-ref", "CHG-ß1".encode("latin-1"))]}
     assert _extract_work_ref(latin1) == "CHG-ß1"  # type: ignore[arg-type]

@@ -1383,8 +1383,9 @@ that header from one place, so every verb gets it without its own flag.
 - The header works the same way on MCP (`POST /mcp`, #4256). The audit
   middleware writes no row of its own for `/mcp`, but it still reads the
   header first. So the MCP row and the dispatch row of each tool call
-  carry it. A `work_ref` argument on `call_operation` still wins over the
-  header. `backend/tests/test_mcp_work_ref_header.py` proves this.
+  carry it. An MCP call whose `work_ref` argument names another ticket id
+  than the header is refused, see
+  [run-approvals.md](run-approvals.md#one-ticket-id-per-mcp-call).
 - Some commands have their own local `--work-ref`: `operation call`,
   `scheduler create`, `runbook start`, `agent run` and
   `broadcast announce`. There it has the same meaning as the global

@@ -137,6 +137,11 @@ from meho_backplane.mcp.server import (
 )
 from meho_backplane.mcp.short_texts import SHORT_TEXTS_VALUE
 from meho_backplane.mcp.tenant_gate import STATUS_TOOL
+from meho_backplane.mcp.work_ref_conflict import (
+    WORK_REF_CONFLICT_REASON,
+    WORK_REF_CONFLICT_TEXT,
+    work_ref_conflicts,
+)
 from meho_backplane.operations._errors import status_code_for_result
 from meho_backplane.operations._validate import compute_audit_params_hash
 from meho_backplane.operations.delivery_budget import tool_result_text
@@ -637,6 +642,16 @@ async def handle_tools_call(
             raise McpInvalidParamsError(
                 f"tools/call {name!r}: arguments failed inputSchema: {refusal_text(exc)}",
             ) from exc
+
+        # The ticket id in the header is the gateway's; an argument with
+        # another one could use the run approval of another run. 403, so the
+        # refusal keeps its audit row, under the ticket id of the header.
+        if work_ref_conflicts(defn.op_class, arguments):
+            _log.warning("mcp_work_ref_conflict", tool=name)
+            status_code = 403
+            raise McpInvalidParamsError(
+                WORK_REF_CONFLICT_TEXT, data={"reason": WORK_REF_CONFLICT_REASON}
+            )
 
         # #6099: a stored result keeps the session's profile when it has a
         # connector list, so only a session of the same profile reads it.

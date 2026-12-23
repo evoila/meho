@@ -80,8 +80,8 @@ class WorkRefError(FixedMessageError):
     """A ticket id breaks the rule. The message names the rule.
 
     ``rule`` is a short code for the rule that failed (``empty``,
-    ``invisible_character`` or ``too_long``). It never holds the value, so
-    a log line can carry it.
+    ``invisible_character``, ``too_long``, or ``conflict`` for two headers
+    with different ids). It never holds the value, so a log line can carry it.
     """
 
     def __init__(self, message: str, *, rule: str) -> None:

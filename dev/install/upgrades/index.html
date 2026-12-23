@@ -5726,6 +5726,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>A target can have a second, read-only login (<code>background_secret_ref</code>, a path in the credential store) that only the hourly topology refresh uses. Without it, nothing changes: the timer still skips a target whose login needs a person. The upgrade adds one empty column to <code>targets</code>.</td>
+<td>Nothing to do. To keep the map of such a target fresh, create a read-only account in the vendor system, store its login inside the tenant's folder, let the check runner's Vault role read that path, and set <code>background_secret_ref</code> on the target. See https://github.com/evoila/meho/blob/main/docs/codebase/topology.md.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Only a person can change the tenant policies for the flight recorder, the mail recipients and the model prices: a service login with <code>tenant_admin</code> that calls <code>PATCH /api/v1/tenants/flight-recorder-policy</code>, <code>/mail-recipient-policy</code> or <code>/model-prices</code> now gets <code>403 human_principal_required</code>. It can still read them. An add-on login is also refused on <code>/mcp</code>: <code>403 addon_route_closed</code> when it is paired, <code>403 addon_login_not_paired</code> when it is not.</td>
 <td>If a script changes one of these policies with a service login, run that <code>meho tenants</code> command signed in as a person. An add-on uses the REST routes that are open to it, not <code>/mcp</code>.</td>
 </tr>

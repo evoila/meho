@@ -176,26 +176,30 @@ def _pick_name_for_node_entry(rows: list[Row[Any]], net_kind: str) -> str | None
     return None
 
 
-def _fold_to_net_kind(rows: list[Row[Any]]) -> Literal["created", "updated", "removed"]:
-    """Fold a resource's in-window history rows into one net ``change_kind``.
+def net_change_kind(first_kind: str, last_kind: str) -> Literal["created", "updated", "removed"]:
+    """Net change of a resource, from its first and last in-window history rows.
 
-    The fold rule per resource over the window ``(ts1, ts2]``:
+    The one rule for the graph diff (``query_diff``) and for drift
+    (:mod:`meho_backplane.topology.drift`):
 
     * First in-window row is ``created`` AND last is not ``removed``
       -> ``created``.
     * Last in-window row is ``removed`` -> ``removed`` (includes the
       created-and-removed-in-same-window case; the post-window state
       is "gone").
-    * Otherwise -> ``updated`` (the resource existed before ``ts1`` and
-      mutated in window).
+    * Otherwise -> ``updated`` (the resource existed before the window and
+      mutated in it).
     """
-    first_kind = rows[0]._mapping["change_kind"]
-    last_kind = rows[-1]._mapping["change_kind"]
     if last_kind == "removed":
         return "removed"
     if first_kind == "created":
         return "created"
     return "updated"
+
+
+def _fold_to_net_kind(rows: list[Row[Any]]) -> Literal["created", "updated", "removed"]:
+    """Fold a resource's in-window history rows with :func:`net_change_kind`."""
+    return net_change_kind(rows[0]._mapping["change_kind"], rows[-1]._mapping["change_kind"])
 
 
 def _all_window_rows_are_last_seen_only(rows: list[Row[Any]]) -> bool:

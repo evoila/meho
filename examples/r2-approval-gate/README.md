@@ -212,9 +212,8 @@ The agent loop's wrapped `call_operation`
 and hands control to `resume_or_surface_awaiting_approval`
 ([`approval_wait.py`][aw]). That helper subscribes to the per-tenant
 Valkey stream via `XREAD BLOCK` and blocks until either the matching
-`approval.{approved,rejected}` event arrives or the agent's
-configured `agent_approval_wait_timeout_seconds` (default 30 min,
-settings-driven) elapses.
+`approval.{approved,rejected}` event arrives or 30
+minutes pass (a fixed limit).
 
 [meta_tools]: ../../backend/src/meho_backplane/operations/meta_tools.py
 

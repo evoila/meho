@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Final
 
@@ -68,11 +69,7 @@ from sqlalchemy.orm import aliased
 
 from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS, GraphEdge, GraphNode
 from meho_backplane.topology.grouping import load_target_labels
-from meho_backplane.topology.health import (
-    NodeHealth,
-    compute_propagated_health,
-    load_tenant_node_health,
-)
+from meho_backplane.topology.health import NodeHealth, load_estate_health
 from meho_backplane.topology.identity_mode import not_legacy_scope
 from meho_backplane.topology.query import TopologyNodeListEntry, list_nodes
 from meho_backplane.ui.auth.middleware import UISessionContext
@@ -328,6 +325,7 @@ def _empty_health_summary(total: int = 0) -> dict[str, int]:
         "degraded": 0,
         "healthy": 0,
         "unknown": total,
+        "unmonitored": 0,
         "unhealthy": 0,
         "monitored": 0,
         "stitched": 0,
@@ -339,11 +337,11 @@ def _summarize_health(
     edges: list[_GraphEdgeRow],
     health_map: dict[uuid.UUID, NodeHealth],
 ) -> dict[str, int]:
-    critical = warning = healthy = unknown = monitored = 0
+    critical = warning = healthy = unknown = unmonitored = monitored = 0
     for nid in node_ids:
         nh = health_map.get(nid)
         if nh is None:
-            unknown += 1
+            unmonitored += 1
             continue
         if nh.sensor_count > 0:
             monitored += 1
@@ -354,6 +352,8 @@ def _summarize_health(
             warning += 1
         elif eff == "ok":
             healthy += 1
+        elif nh.status == "unmonitored":
+            unmonitored += 1
         else:
             unknown += 1
     stitched = sum(1 for e in edges if e.stitched)
@@ -364,6 +364,7 @@ def _summarize_health(
         "degraded": warning,
         "healthy": healthy,
         "unknown": unknown,
+        "unmonitored": unmonitored,
         "unhealthy": critical + warning,
         "monitored": monitored,
         "stitched": stitched,
@@ -655,6 +656,8 @@ def _build_overlay_template_context(
         },
         "drift_truncated": False,
         "drift_scope_capped": False,
+        "drift_older_than_history": False,
+        "drift_ghosts_cut": False,
         "drift_presets": DRIFT_PRESET_LABELS,
         # The polling-refresh target URL the HTMX wrapper hits every
         # 30s (G10.5-T3 (#882) work-item #3).
@@ -687,6 +690,8 @@ def _build_full_template_context(
     drift_summary: dict[str, int] | None = None,
     drift_truncated: bool = False,
     drift_scope_capped: bool = False,
+    drift_older_than_history: bool = False,
+    drift_ghosts_cut: bool = False,
 ) -> dict[str, object]:
     """Wrap :func:`_build_template_context` with the full-view overlay
     bindings set to their inactive defaults.
@@ -732,6 +737,8 @@ def _build_full_template_context(
             },
             "drift_truncated": drift_truncated,
             "drift_scope_capped": drift_scope_capped,
+            "drift_older_than_history": drift_older_than_history,
+            "drift_ghosts_cut": drift_ghosts_cut,
             "drift_presets": DRIFT_PRESET_LABELS,
             # Polling-refresh URL: on the full inventory branch the
             # refresh re-fetches the inventory with the same kind +
@@ -754,69 +761,6 @@ def _build_full_template_context(
         }
     )
     return base
-
-
-async def _load_tenant_health_map(
-    db_session: AsyncSession,
-    tenant_id: uuid.UUID,
-) -> dict[uuid.UUID, NodeHealth]:
-    """Compute direct and propagated health on the tenant's full live graph.
-
-    Evaluated across all live, non-legacy nodes and edges for *tenant_id*
-    before ``?kind=`` / ``?q=`` display filters or the render cap are
-    applied, so a filtered view (such as ``?kind=vm``) keeps upstream
-    health propagated from a failing host, datastore, or target.
-    """
-    live_nodes = list(
-        (
-            await db_session.execute(
-                select(GraphNode).where(
-                    GraphNode.tenant_id == tenant_id,
-                    GraphNode.last_seen.is_not(None),
-                    not_legacy_scope(GraphNode.source_scope),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not live_nodes:
-        return {}
-    live_node_names = {n.id: n.name for n in live_nodes}
-    live_node_ids = set(live_node_names)
-
-    from_alias = aliased(GraphNode)
-    to_alias = aliased(GraphNode)
-    live_edges = list(
-        (
-            await db_session.execute(
-                select(GraphEdge)
-                .join(from_alias, from_alias.id == GraphEdge.from_node_id)
-                .join(to_alias, to_alias.id == GraphEdge.to_node_id)
-                .where(
-                    GraphEdge.tenant_id == tenant_id,
-                    from_alias.tenant_id == tenant_id,
-                    to_alias.tenant_id == tenant_id,
-                    from_alias.last_seen.is_not(None),
-                    to_alias.last_seen.is_not(None),
-                    not_legacy_scope(from_alias.source_scope),
-                    not_legacy_scope(to_alias.source_scope),
-                    GraphEdge.last_seen.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    tenant_live_edges = [
-        edge
-        for edge in live_edges
-        if edge.from_node_id in live_node_ids and edge.to_node_id in live_node_ids
-    ]
-    health_map = await load_tenant_node_health(db_session, tenant_id, nodes=live_nodes)
-    if health_map and tenant_live_edges:
-        compute_propagated_health(health_map, tenant_live_edges, live_node_names)
-    return health_map
 
 
 async def _render_full_inventory(
@@ -855,11 +799,12 @@ async def _render_full_inventory(
     )
     node_ids = [node.id for node in nodes]
     health_map = (
-        await _load_tenant_health_map(db_session, session_ctx.tenant_id) if node_ids else {}
+        (await load_estate_health(db_session, session_ctx.tenant_id)).by_node if node_ids else {}
     )
     target_group_by_id = await load_target_labels(db_session, session_ctx.tenant_id)
 
-    drift_window, drift_since = parse_drift_window(drift)
+    now = datetime.now(UTC)
+    drift_window, drift_since = parse_drift_window(drift, now=now)
     drift_overlay: DriftOverlay | None = None
     if drift_since is not None:
         drift_overlay = await compute_graph_drift(
@@ -872,6 +817,7 @@ async def _render_full_inventory(
             target_group_by_id=target_group_by_id,
             kind=kind,
             name_contains=name_contains,
+            now=now,
         )
 
     elements = _build_elements(
@@ -895,6 +841,8 @@ async def _render_full_inventory(
         drift_summary=drift_overlay.summary if drift_overlay is not None else None,
         drift_truncated=drift_overlay.truncated if drift_overlay is not None else False,
         drift_scope_capped=truncated,
+        drift_older_than_history=drift_overlay is not None and drift_overlay.older_than_history,
+        drift_ghosts_cut=drift_overlay is not None and drift_overlay.ghosts_cut,
     )
     context["health_summary"] = _summarize_health(node_ids, edges, health_map)
     template_name = "topology/_graph_data_island.html" if htmx_fragment else "topology/graph.html"

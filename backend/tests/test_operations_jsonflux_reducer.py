@@ -1632,6 +1632,7 @@ class _FakeStore:
         ttl_seconds: int,
         max_rows: int,
         document: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> SpillResult:
         stored = rows[:max_rows]
         self.spills.append(
@@ -1645,6 +1646,7 @@ class _FakeStore:
                 "ttl_seconds": ttl_seconds,
                 "rows": stored,
                 "document": document,
+                "metadata": metadata,
             }
         )
         self._rows[(str(tenant_id), str(handle_id))] = stored

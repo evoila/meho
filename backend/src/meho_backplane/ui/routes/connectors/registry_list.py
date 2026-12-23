@@ -306,7 +306,7 @@ def build_registry_list_router() -> APIRouter:
     page template + the sidebar nav -- a rename here must update both.
 
     The literal ``/ui/connectors/registry`` path MUST register before
-    the parametrised ``GET /ui/connectors/{name}`` detail route
+    the parametrised old address ``GET /ui/connectors/{name}``
     (first-match-wins) so ``"registry"`` is never captured as a target
     ``name``; the include order in
     :func:`~meho_backplane.ui.routes.connectors.build_router` enforces it.

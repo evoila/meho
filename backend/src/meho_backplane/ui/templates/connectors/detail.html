@@ -58,7 +58,7 @@
         <button
           type="button"
           class="btn btn-outline btn-sm"
-          hx-get="/ui/connectors/{{ target.name | urlencode }}/edit"
+          hx-get="/ui/connectors/target/{{ target.name | urlencode }}/edit"
           hx-target="#connectors-modal-container"
           hx-swap="innerHTML"
           aria-label="Edit {{ target.name }}"
@@ -68,7 +68,7 @@
         <button
           type="button"
           class="btn btn-outline btn-error btn-sm"
-          hx-get="/ui/connectors/{{ target.name | urlencode }}/delete"
+          hx-get="/ui/connectors/target/{{ target.name | urlencode }}/delete"
           hx-target="#connectors-modal-container"
           hx-swap="innerHTML"
           aria-label="Delete {{ target.name }}"
@@ -91,7 +91,7 @@
      fingerprint card, so a probe that works removes it without a reload. #}
   <div
     id="never-answered-slot"
-    hx-get="/ui/connectors/{{ target.name | urlencode }}"
+    hx-get="/ui/connectors/target/{{ target.name | urlencode }}"
     hx-trigger="htmx:afterSwap from:#fingerprint-card-slot"
     hx-select="#never-answered-slot"
     hx-swap="outerHTML"
@@ -188,7 +188,7 @@
          never waits for the secret store. #}
       <div
         id="credential-card-slot"
-        hx-get="/ui/connectors/{{ target.name | urlencode }}/credential"
+        hx-get="/ui/connectors/target/{{ target.name | urlencode }}/credential"
         hx-trigger="load"
         hx-swap="outerHTML"
       >

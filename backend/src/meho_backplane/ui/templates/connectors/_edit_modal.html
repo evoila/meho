@@ -5,10 +5,10 @@
   HTMX-loaded edit-target modal for the Connectors surface
   (Initiative #340 Task #874 work item #4). Loaded into
   ``#connectors-modal-container`` on the detail page by the "Edit"
-  button's ``hx-get`` to ``/ui/connectors/<name>/edit``. Fields are
+  button's ``hx-get`` to ``/ui/connectors/target/<name>/edit``. Fields are
   pre-populated server-side from the resolved target.
 
-  Submit contract: the form ``hx-patch``es to ``/ui/connectors/<name>``,
+  Submit contract: the form ``hx-patch``es to ``/ui/connectors/target/<name>``,
   swapping ``#connectors-modal-container`` (``hx-swap="innerHTML"``).
     * Success -> 204 + ``HX-Redirect: /ui/connectors`` (back to the
       list with the edited row).
@@ -37,7 +37,7 @@
         and swaps nothing. -#}
     <form
       id="connectors-edit-form"
-      hx-patch="/ui/connectors/{{ target.name | urlencode }}"
+      hx-patch="/ui/connectors/target/{{ target.name | urlencode }}"
       hx-target="#connectors-modal-container"
       hx-swap="innerHTML"
       hx-disabled-elt="find button[type=submit]"
@@ -77,7 +77,7 @@
           A call on it that changes rights, or that stores or makes a credential, needs an Admin.
         </p>
         <form
-          hx-post="/ui/connectors/{{ target.name | urlencode }}/high-risk/unmark"
+          hx-post="/ui/connectors/target/{{ target.name | urlencode }}/high-risk/unmark"
           hx-target="#connectors-high-risk-result"
           hx-swap="innerHTML"
           hx-disabled-elt="find button[type=submit]"
@@ -100,7 +100,7 @@
           On a high-risk target, a call that changes rights, or that stores or makes a credential, needs an Admin.
         </p>
         <form
-          hx-post="/ui/connectors/{{ target.name | urlencode }}/high-risk/mark"
+          hx-post="/ui/connectors/target/{{ target.name | urlencode }}/high-risk/mark"
           hx-target="#connectors-high-risk-result"
           hx-swap="innerHTML"
           hx-disabled-elt="find button[type=submit]"

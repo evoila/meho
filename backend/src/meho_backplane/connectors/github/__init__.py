@@ -31,7 +31,10 @@ acceptance which populates the ``endpoint_descriptor`` rows. The
 the lifespan can call cheaply; T3 fills in the body.
 """
 
-from meho_backplane.connectors.github import op_classes  # noqa: F401 -- declares the op classes
+from meho_backplane.connectors.github import (
+    free_text,  # noqa: F401 -- declares the free-text answer fields
+    op_classes,  # noqa: F401 -- declares the op classes
+)
 from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.github.session import (
     DEFAULT_GITHUB_API_URL,

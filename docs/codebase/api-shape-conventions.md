@@ -788,9 +788,9 @@ and the OAuth 2.1 resource-server pattern §4 documents:
 - **The protected-resource discovery URL is built off `/mcp`.**
   [RFC 9728 §4.1](https://datatracker.ietf.org/doc/html/rfc9728#section-4.1)
   pins the `resource` claim on the metadata document at
-  `/.well-known/oauth-protected-resource`; MEHO defaults
-  `MCP_RESOURCE_URI=${BACKPLANE_URL}/mcp`
-  ([`backend/src/meho_backplane/settings.py`](../../backend/src/meho_backplane/settings.py),
+  `/.well-known/oauth-protected-resource`; in MEHO it is
+  always `${BACKPLANE_URL}/mcp`
+  ([`backend/src/meho_backplane/mcp/auth.py`](../../backend/src/meho_backplane/mcp/auth.py),
   also called out in
   [`docs/cross-repo/mcp-client-setup.md`](../cross-repo/mcp-client-setup.md)
   Step 1).

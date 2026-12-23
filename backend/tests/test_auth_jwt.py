@@ -74,8 +74,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
-    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     yield
@@ -124,8 +122,6 @@ def _mint_token(
     extra_claims: dict[str, Any] | None = None,
     tenant_id: str | None = _DEFAULT_TENANT_ID,
     tenant_role: str | None = _DEFAULT_TENANT_ROLE,
-    tenant_claim_name: str = "tenant_id",
-    tenant_role_claim_name: str = "tenant_role",
 ) -> str:
     """Mint a JWT signed by *private_key*, returning the compact form.
 
@@ -133,11 +129,7 @@ def _mint_token(
     pre-G0.1 happy paths keep flowing through ``verify_jwt`` without
     test-by-test boilerplate. Pass ``None`` to omit the claim entirely
     (drives the missing-claim 401 branches); pass a malformed string
-    to drive the malformed-value 401 branches. ``tenant_claim_name``
-    / ``tenant_role_claim_name`` let the
-    :data:`Settings.jwt_tenant_claim_name` /
-    :data:`Settings.jwt_tenant_role_claim_name` override path be
-    exercised end-to-end.
+    to drive the malformed-value 401 branches.
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -156,9 +148,9 @@ def _mint_token(
         if email is not None:
             payload["email"] = email
         if tenant_id is not None:
-            payload[tenant_claim_name] = tenant_id
+            payload["tenant_id"] = tenant_id
         if tenant_role is not None:
-            payload[tenant_role_claim_name] = tenant_role
+            payload["tenant_role"] = tenant_role
         if extra_claims:
             payload.update(extra_claims)
         header = {
@@ -1020,69 +1012,6 @@ def test_unknown_tenant_role_returns_401_and_logs(
         claim_name="tenant_role",
         value="superadmin",
     )
-
-
-def test_jwt_tenant_claim_name_env_override_routes_extraction(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Setting ``JWT_TENANT_CLAIM_NAME`` reroutes which JWT claim is read.
-
-    Operators with a Keycloak realm that surfaces tenancy under a
-    non-default claim name (e.g. ``tid``) override the env var; the
-    extractor must read from the configured key instead of the
-    hard-coded default. Mirror test for ``JWT_TENANT_ROLE_CLAIM_NAME``.
-    """
-    monkeypatch.setenv("JWT_TENANT_CLAIM_NAME", "tid")
-    monkeypatch.setenv("JWT_TENANT_ROLE_CLAIM_NAME", "trole")
-    get_settings.cache_clear()
-
-    key = _make_rsa_keypair("kid-A")
-    jwks = _public_jwks(key)
-    expected_tenant = "22222222-2222-2222-2222-222222222222"
-    # Mint the token under the *non-default* claim names so a regression
-    # to the old hard-coded keys would surface as a 401 missing-claim.
-    token = _mint_token(
-        key,
-        sub="op-9",
-        tenant_id=expected_tenant,
-        tenant_role="read_only",
-        tenant_claim_name="tid",
-        tenant_role_claim_name="trole",
-    )
-
-    app = FastAPI()
-
-    @app.get("/whoami")
-    async def whoami(operator: Operator = Depends(verify_jwt)) -> dict[str, Any]:
-        return {
-            "tenant_id": str(operator.tenant_id),
-            "tenant_role": operator.tenant_role.value,
-        }
-
-    with respx.mock as mock_router:
-        _mock_discovery_and_jwks(mock_router, jwks)
-        client = TestClient(app)
-        response = client.get(
-            "/whoami",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["tenant_id"] == expected_tenant
-    assert body["tenant_role"] == "read_only"
-
-
-def test_settings_tenant_claim_name_defaults() -> None:
-    """The ``Settings`` defaults match the issue body's documented values."""
-    monkeypatch_envs = ("JWT_TENANT_CLAIM_NAME", "JWT_TENANT_ROLE_CLAIM_NAME")
-    with pytest.MonkeyPatch.context() as mp:
-        for name in monkeypatch_envs:
-            mp.delenv(name, raising=False)
-        get_settings.cache_clear()
-        settings = get_settings()
-    assert settings.jwt_tenant_claim_name == "tenant_id"
-    assert settings.jwt_tenant_role_claim_name == "tenant_role"
 
 
 # ---------------------------------------------------------------------------

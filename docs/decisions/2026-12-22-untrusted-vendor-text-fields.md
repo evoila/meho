@@ -26,7 +26,8 @@ MEHO already wraps knowledge, memory and docs text this way. Operation results w
 5. **The whole value is wrapped.** A field that mixes an id and prose is wrapped as one value. MEHO does not try to split it.
 6. **Ids stay plain.** The connector does not declare a field that a later call needs.
 7. **Size limits count the envelopes.** The answer that is measured is the answer that is sent.
-8. **REST and the command line get the plain value.** They are not a model. This is the same rule as for `data_notice`.
+8. **A number written as text stays plain.** It holds no words, and a later call can need it: a Loki log line comes as a pair of a time and a text, and the next page starts at that time. A run of more than 30 digits is wrapped.
+9. **REST and the command line get the plain value.** They are not a model. This is the same rule as for `data_notice`.
 
 ## What is covered
 
@@ -58,4 +59,4 @@ When the declared name is the list itself (`{"lines": ["…"]}`), the stored row
 
 ## First use and next steps
 
-`k8s.event.list` declares `message`. Later slices: log lines and comments of the other connectors, and the other places where an agent sees operation text (runbook steps, approval details, audit reads).
+`k8s.event.list` declared `message` first. The second slice declares the log lines, annotations, issue texts and comments of the Kubernetes, Linux, Loki and GitHub connectors, and adds a CI test that reads each declared operation on every path. The list is in [untrusted-text-envelope.md](../codebase/untrusted-text-envelope.md), "What is declared". Later slices: command output, the free text of the other connectors and of the connector packages, and the other places where an agent sees operation text (runbook steps, approval details, audit reads).

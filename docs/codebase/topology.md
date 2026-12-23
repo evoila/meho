@@ -1108,6 +1108,44 @@ The console map takes its target names from `load_target_labels` in this
 module. It does not use the groups yet: `topology-graph.js` still joins
 nodes by the target name.
 
+### Estate overview (`topology/overview.py`)
+
+The map draws at most 500 nodes. `read_topology_overview(operator)` counts
+the whole estate, and `GET /ui/topology/api/overview` (console sign-in, role
+`operator`) returns it as JSON:
+
+- **`totals`**: targets (without deleted ones), nodes and assets. Exact, and
+  the same on every page.
+- **`groups`**: one row per target with its node and asset count, also for a
+  target without nodes. A deleted target has a row (`removed: true`) while it
+  still has live nodes. Nodes without a target are in the row `unassigned`.
+- **`links`**: one row per pair of groups, whichever way the edges point.
+  `relations` counts the edges by relation class and direction.
+  `same_asset_count` counts `same-as` pairs; a pair stated both ways is one.
+
+**How complete a list is.** `groups` and `links` hold at most 500 rows each
+and carry the same fields: `as_of`, `complete`, `limit_reason` (`page_limit`
+or null), `total_count`, `returned_count` and `next_cursor`. Send
+`next_cursor` back as `groups_cursor` or `links_cursor` to get the next page.
+The rows are sorted by id, so a rename or a new count between two calls
+neither skips nor repeats a row. Each page is a new read with its own `as_of`.
+
+**Who sees what.** The bound view of the targets and the read scope of a
+service login both apply. A target the caller may not see is in no number, no
+row and no link. *Unassigned* is left out when the view hides targets, or when
+the read scope has no "no target" entry.
+
+**Errors.** When the database cannot answer, the route says 503 and gives no
+counts. A cursor that MEHO did not make gets 422.
+
+**The rules are the ones of `topology/grouping.py`**, but the database counts.
+On PostgreSQL 16 with 10,000 nodes and 30,000 edges per tenant one call takes
+about 32 ms, of which 25 ms is database time. Loading the graph with
+`load_topology_grouping` takes about 490 ms. Partial indexes for live nodes and
+edges were measured too. They saved about 5 ms, so there are none.
+`tests/integration/test_topology_overview_pg.py` checks that both ways give
+the same numbers.
+
 ### Cycle safety
 
 The `CYCLE` clause makes PostgreSQL track the visited-node set per
@@ -1284,6 +1322,62 @@ page that reaches `limit` is reported as `row_limit` (`incomplete`),
 because older rows may exist. When the rows are kept behind a handle,
 the handle's inline preview leaves out `snapshot` (`preview_omits`);
 the full rows, snapshots included, are read through `result_query`.
+
+### The graph around one node (`topology/focus.py`)
+
+`GET /ui/topology/api/focus?node=<node id>&mode=...` (console sign-in, role
+`operator`) answers two questions about one node. It is JSON for the console,
+not a public API, and the console does not call it yet.
+
+| Side | What is on it | Asked with |
+|---|---|---|
+| `downstream` | What depends on the node. Its trouble can reach these. | `mode=blast_radius` |
+| `upstream` | What the node depends on. A cause of its trouble can be here. | `mode=dependencies` |
+
+`direction=upstream`, `downstream` or `both` names the side itself, whatever
+the mode. `hops` is 1 to 3 (2 if left out). `relation=<edge kind>` follows only
+edges of that kind; repeat it for more, up to 20.
+
+- **Start:** always a node id. Many targets have a node with the same name.
+- **Walk:** the direction of an edge is the one above. `same-as` is followed
+  both ways, as in `analyze_impact`; a test compares the two walks on random
+  graphs. Every other kind is followed too, also one that MEHO does not know,
+  and `relation_class` says what the edge means.
+- **Loops and both sides:** a side lists a node once, at its smallest number
+  of hops. The edge that closes a loop is listed. `root_in_loop` is true when
+  the walk came back to the start by an edge other than `same-as`. A node on
+  both sides is one node with `upstream` and `downstream` set.
+- **Why:** each node has the chain to the start as a sentence, such as
+  `vm "app-1" (vc-a) runs on host "esxi-1" (vc-a).` It says what the graph
+  holds. It does not say that something failed.
+- **Is it all?** Each side has `returned_count`, `complete` and
+  `limit_reason`. No nodes with `complete: true` means that there is nothing.
+  Every limit sets `complete: false`:
+
+| `limit_reason` | What it means |
+|---|---|
+| `hop_limit` | Every node within `hops` is there; more are behind them. |
+| `node_limit` | The side has more than 250 nodes. The nearest are there, by name within one hop. |
+| `edge_limit` | The side has more than 1000 edges. Nodes can be missing too. |
+| `time_limit` | The walks took more than 3 seconds. Only finished hops are there. |
+
+- **Edges:** those the walk followed. An edge between a node that is only
+  upstream and one that is only downstream is not listed.
+- **Left out:** the same rows as in `topology/grouping.py`, plus targets
+  hidden by the bound target view or a service login's read scope (and
+  unassigned nodes when the view or read scope hides them). Edges never cross
+  into a hidden target, and a hidden node gives 404 as the start.
+- **Fields:** only those of the models in `topology/focus.py`. `properties`
+  never leave.
+- **Errors:** 404 for a node that is not live and visible to the caller in
+  this tenant (another tenant's or a hidden target's looks the same), 422 for
+  wrong parameters, 503 when the database cannot answer or no target view is
+  bound.
+
+All hops of one answer see one database snapshot. Each hop is one statement
+that reads edges by index. On PostgreSQL 16 with two tenants of 10,000 nodes
+and 30,000 edges, an answer with both sides takes 15 to 32 ms at the median
+and took 159 ms at most.
 
 ## Annotation control flow (write half — G9.2-T3 #595)
 
@@ -1827,6 +1921,47 @@ Surfaces:
   payload).
 * `query_topology(kind="diff", ts1=..., ts2=...)` -- the MCP facet on
   the parametric `query_topology` meta-tool.
+
+## Drift service
+
+`backend/src/meho_backplane/topology/drift.py` answers "what is different now
+from how it was at `since`" for one tenant. It returns plain values and knows
+nothing about a renderer. Nothing but the console graph view uses it today; it
+has no REST, CLI or MCP surface.
+
+* `compute_drift` returns a `DriftReport`: changed nodes and edges, newest first,
+  with counts. One SQL statement per side reads only the first and the last
+  history row of each asset, so many changes to one asset cost no more than one.
+* `removed_asset_detail` returns the last known state of a node that was removed
+  in the window. Secrets in its properties are hidden. It is read-only: the node
+  is not in the graph, so nothing can be run on it. The answer is `None` for a
+  live node, a node of another tenant and an unknown id alike.
+
+**Same rule as the diff query.** Both use `net_change_kind` in
+`_query_helpers.py`, leave out a change exactly at the start of the window, and
+hide stitched edges while `TOPOLOGY_ESTATE_GRAPH` is off. So `created` and
+`removed` name the same assets. Drift differs on purpose in four points:
+
+| Case | `query_diff(changed_only=True)` | Drift |
+| --- | --- | --- |
+| Asset is again as it was at `since` (came back, or changed and changed back) | `updated` | no change |
+| `updated` row without a readable state before or after | `updated` | left out |
+| Last row says `removed`, but the asset is live | `removed` | left out |
+| `legacy:` row, or an edge that ends on one | listed | left out |
+
+**How complete the window is.** `DriftReport.window_state` is one of:
+
+* `complete`: every change in the window is counted.
+* `capped`: more than `_MAX_CHANGED` (5000) nodes or edges changed. The newest
+  are kept. The limit applies before the filters, so a filter never turns a
+  capped report into a complete one.
+* `older_than_history`: the window starts before the point up to which
+  `TOPOLOGY_HISTORY_RETENTION_DAYS` keeps history. This reads the setting only.
+  After the retention is raised, rows deleted under the old value stay gone, and
+  the report cannot tell.
+
+When both limits apply, the state is `older_than_history`, and the two flags
+`capped` and `older_than_history` are both set.
 
 ## REST API surface (T5, #453 + G9.2-T5 #597 + G9.3-T5 #861 + G9.3-T4 #860 + G9.3-T3 #859)
 
@@ -2446,6 +2581,59 @@ behaviour is controlled by `Settings.topology_estate_graph`
   read operations passively enrich `graph_node`, `graph_edge`, and
   `graph_node_identity` while `TOPOLOGY_ESTATE_GRAPH=true`.
 
+## Estate health and status (`topology/health.py`, `topology/estate_status.py`)
+
+**One way to read health.** `load_estate_health(session, tenant_id)` answers
+the console map, the node drawer, `query_topology` and the status route. It
+reads the tenant's sensors, starts at the nodes whose own sensors fail, and
+reads only the edges within 4 hops of them, one query per hop. It never loads
+the whole graph. A failure goes from a dependency to what depends on it, and
+both ways over `same-as`. Retired nodes, `legacy:` nodes, retired edges and
+replaced edges carry no failure.
+
+**Status of a node** (`NodeHealth.status`) is what its own sensors say:
+
+| Status | Meaning |
+| --- | --- |
+| `critical`, `warning`, `healthy` | The worst state its sensors report. |
+| `unknown` | It has a sensor, but none gives an answer: no result, late, skipped or paused. |
+| `unmonitored` | It has no sensor. |
+
+A sensor is late when its next run is overdue, the same rule as on a Dashboard
+(`checks/rollup.py`, `is_overdue`). An old `ok` then counts as `unknown`. An
+old failure stays a failure.
+
+**`GET /ui/topology/api/status`** (console sign-in, role `operator`) is for a
+view that polls. `?node=<id>` (at most 100) and `?group=<target id>` or
+`?group=unassigned` (at most 50) name what the view shows; more than that gets
+422. The answer has:
+
+- **Health counts** of the tenant and of each named group. The five states add
+  up to all live nodes. `impacted_critical` and `impacted_warning` count nodes
+  with no failure of their own that a failure reaches from a dependency. A
+  node is never in both.
+- **Discovery** per target: `fresh`, `stale` (no success for two refresh
+  cycles), `never`, `skipped` (the latest refresh asked the target nothing:
+  no discovery for the product, or the estate-graph switch holds it) or
+  `removed`. The source is the audit row of the refresh; its `target_read`
+  says whether MEHO asked the target. The newest row per target comes from the
+  partial index `audit_log_topology_refresh_idx` (migration `0217`).
+  `last_seen` cannot answer this, because a normal read moves it too. MEHO
+  does not store why a scheduled refresh failed: such a target turns `stale`.
+- **Sensor gaps:** sensors with no answer, late, skipped, paused, and
+  `not_on_map` (on no live node, so no node shows their state).
+- **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant.
+  An id of another tenant looks the same as one that never existed.
+
+All reads of one answer see one database snapshot. When the database cannot
+answer, the route says 503 and gives no counts.
+
+**No cache.** On PostgreSQL 16 with 10,000 nodes, 30,000 edges and 400 sensors
+per tenant and 400,000 audit rows, one status call takes about 60 ms, of which
+12 ms is database time. The health part went from about 640 ms to 28 ms.
+`tests/integration/test_topology_estate_status_pg.py` runs each statement under
+`EXPLAIN (ANALYZE)` and fails when an edge or audit read scans the whole table.
+
 ## Operator Console graph view (Topology UI v2)
 
 `ui/routes/topology/drift.py`, `ui/routes/topology/graph.py`,
@@ -2464,12 +2652,14 @@ layer large-estate usability and visual drift onto `GET /ui/topology?view=graph`
   refreshes; **Export PNG** downloads `cy.png({full: true, scale: 2})`.
 - **Visual drift overlay (`drift.py`, `graph.py`):** Enabled when `?drift=`
   matches `1h` / `24h` / `7d` / `30d` or a non-future ISO-8601 timestamp
-  (clamped to `_MAX_DRIFT_LOOKBACK = 30d`). `compute_graph_drift` issues
-  DB-bounded history queries (`_MAX_HISTORY_SCAN = 2000` per scan, flagging
-  `DriftOverlay.truncated` -> `(window capped)`), excludes `legacy:` snapshots
-  and live/resurrected nodes and edges, enforces `_MAX_GHOST_NODES` (100) /
-  `_MAX_GHOST_EDGES` (200), and mirrors `list_nodes`'s `?kind=` / `?q=`
-  filters on ghost nodes.
+  (clamped to `_MAX_DRIFT_LOOKBACK = 30d`). The console module only draws; what
+  changed comes from [the drift service](#drift-service). The banner counts
+  every changed asset that matches `?kind=` / `?q=`, also those the 500-node page
+  leaves out. At most `_MAX_GHOST_NODES` (100) removed nodes and
+  `_MAX_GHOST_EDGES` (200) removed edges are drawn. The banner says which limit
+  applies: `(window capped)`, `(starts before kept history)`,
+  `(not all removed drawn)`, `(shown 500 nodes only)`. Changed edges that were
+  neither added nor removed are in the service report, not on the map.
 
 ## References
 

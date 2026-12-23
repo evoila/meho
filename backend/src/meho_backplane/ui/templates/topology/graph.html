@@ -171,6 +171,16 @@
           (window capped)
         </span>
       {% endif %}
+      {% if drift_older_than_history | default(false) %}
+        <span class="badge badge-ghost badge-xs font-mono" data-test="drift-older-than-history">
+          (starts before kept history)
+        </span>
+      {% endif %}
+      {% if drift_ghosts_cut | default(false) %}
+        <span class="badge badge-ghost badge-xs font-mono" data-test="drift-ghosts-cut">
+          (not all removed drawn)
+        </span>
+      {% endif %}
       {% if drift_scope_capped | default(false) %}
         <span class="badge badge-ghost badge-xs font-mono" data-test="drift-scope-capped">
           (shown {{ graph_node_cap }} nodes only)
@@ -264,7 +274,7 @@
   </form>
 
   {# ---------- Operational Lens Bar + Live Health + Controls ---------- #}
-  {% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
+  {% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unmonitored": 0, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
   <div class="rounded-box border border-base-300 bg-base-100 px-3.5 py-2.5 shadow-sm space-y-2">
     <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
       {# Instant client-side lens buttons #}

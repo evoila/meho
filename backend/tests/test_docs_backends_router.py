@@ -393,7 +393,7 @@ async def test_adapter_unconfigured_fails_closed(monkeypatch: pytest.MonkeyPatch
 
 async def test_adapter_bounds_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     """The adapter inherits the bounded corpus timeout (no unbounded hang)."""
-    _pin_settings(monkeypatch, corpus_url=_CORPUS_URL, corpus_timeout_seconds=3.5)
+    _pin_settings(monkeypatch, corpus_url=_CORPUS_URL)
     captured_timeout: list[httpx.Timeout] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -404,7 +404,7 @@ async def test_adapter_bounds_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     await CorpusHttpBackend().search(_make_operator(), "q", backend_ref=None)
 
     assert captured_timeout
-    assert captured_timeout[0].read == 3.5
+    assert captured_timeout[0].read == 10.0
 
 
 async def test_adapter_blank_ref_endpoint_uses_legacy(monkeypatch: pytest.MonkeyPatch) -> None:

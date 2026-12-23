@@ -378,7 +378,7 @@ func renderHTTPStatus(
 			output.InsufficientRole(fmt.Sprintf(
 				"call %s: HTTP 403: %s (this verb requires tenant_admin role)",
 				backplaneURL, bodyStr,
-			)),
+			)).WithRefusal(http.StatusForbidden, bodyStr),
 			jsonOut,
 		)
 	case http.StatusConflict:

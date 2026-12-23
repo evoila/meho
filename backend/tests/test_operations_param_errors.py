@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from meho_backplane.input_refusal import KEY_MARK
+from meho_backplane.operations._param_errors import schema_path
 from meho_backplane.operations._validate import validate_params
 
 _SECRET = "eyJtoken" + "$value!123" + "abcdef"
@@ -69,40 +71,38 @@ def test_required_names_only_the_missing_property() -> None:
     }
 
 
-def test_additional_properties_names_key_and_declared_params() -> None:
+def test_additional_properties_marks_the_key_and_names_declared_params() -> None:
     schema = {
         "type": "object",
         "properties": {"path": {"type": "string"}},
         "additionalProperties": False,
     }
     (entry,) = validate_params(schema, {"path": "a", "pth": _BAD})
-    assert entry["expected"] == """undeclared property: "pth" (not in the op's declared params)"""
+    assert entry["expected"] == "undeclared property: <key> (not in the op's declared params)"
     assert entry["remediation"] == 'remove the undeclared property; declared params are: "path"'
     assert _SECRET not in json.dumps(entry)
 
 
-def test_undeclared_key_that_looks_like_a_secret_is_redacted() -> None:
+def test_undeclared_key_that_looks_like_a_secret_is_the_mark() -> None:
     schema = {"type": "object", "properties": {}, "additionalProperties": False}
     (entry,) = validate_params(schema, {_BAD: 1})
     assert _SECRET not in json.dumps(entry)
-    assert "[REDACTED:" in entry["expected"]
+    assert entry["expected"].startswith("undeclared property: <key> (")
 
 
-def test_path_under_a_dynamic_key_is_redacted() -> None:
+def test_path_under_a_dynamic_key_holds_the_mark() -> None:
     schema = {"type": "object", "additionalProperties": {"type": "integer"}}
     (entry,) = validate_params(schema, {_BAD: "not an int"})
     assert _SECRET not in json.dumps(entry)
-    assert entry["path"].startswith("$[")
-    assert "[REDACTED:" in entry["path"]
+    assert entry["path"] == "$.<key>"
 
 
-def test_path_under_a_nested_dynamic_key_is_redacted() -> None:
+def test_path_under_a_nested_dynamic_key_holds_the_mark() -> None:
     tags = {"type": "object", "patternProperties": {".*": {"type": "integer"}}}
     schema = {"type": "object", "properties": {"tags": tags}}
     (entry,) = validate_params(schema, {"tags": {_BAD: "not an int"}})
     assert _SECRET not in json.dumps(entry)
-    assert entry["path"].startswith("$.tags[")
-    assert "[REDACTED:" in entry["path"]
+    assert entry["path"] == "$.tags.<key>"
 
 
 _CREDENTIAL = "examplecredential123456"
@@ -119,11 +119,11 @@ _CREDENTIAL = "examplecredential123456"
     ],
     ids=["double-quoted", "single-quoted", "newline", "tab", "backslash"],
 )
-def test_quoted_or_escaped_credential_key_is_redacted_in_expected(key: str) -> None:
+def test_quoted_or_escaped_credential_key_is_not_in_expected(key: str) -> None:
     schema = {"type": "object", "properties": {}, "additionalProperties": False}
     (entry,) = validate_params(schema, {key: 1})
     assert _CREDENTIAL not in json.dumps(entry)
-    assert "[REDACTED:" in entry["expected"]
+    assert entry["expected"].startswith("undeclared property: <key> (")
 
 
 @pytest.mark.parametrize(
@@ -137,23 +137,22 @@ def test_quoted_or_escaped_credential_key_is_redacted_in_expected(key: str) -> N
     ],
     ids=["double-quoted", "single-quoted", "newline", "tab", "backslash"],
 )
-def test_quoted_or_escaped_credential_key_is_redacted_in_path(key: str) -> None:
+def test_quoted_or_escaped_credential_key_is_not_in_the_path(key: str) -> None:
     schema = {"type": "object", "additionalProperties": {"type": "integer"}}
     (entry,) = validate_params(schema, {key: "not an int"})
     assert _CREDENTIAL not in json.dumps(entry)
-    assert entry["path"].startswith("$['")
-    assert "[REDACTED:" in entry["path"]
+    assert entry["path"] == "$.<key>"
 
 
 def test_path_keeps_the_json_path_shape() -> None:
-    inner = {"type": "object", "additionalProperties": {"type": "integer"}}
+    inner = {"type": "object", "properties": {"it's": {"type": "integer"}}}
     schema = {"type": "object", "properties": {"tags": {"type": "array", "items": inner}}}
     (entry,) = validate_params(schema, {"tags": [{"a": 1}, {"it's": "x"}]})
     assert entry["path"] == "$.tags[1]['it\\'s']"
 
 
 def test_path_under_an_oversized_key_is_capped() -> None:
-    schema = {"type": "object", "additionalProperties": {"type": "integer"}}
+    schema = {"type": "object", "properties": {"k" * 10_000: {"type": "integer"}}}
     (entry,) = validate_params(schema, {"k" * 10_000: "not an int"})
     assert entry["path"] == "$['" + "k" * 39 + "…']"
 
@@ -193,3 +192,112 @@ def test_pattern_hint_without_description_stays_fixed() -> None:
     schema = {"type": "object", "properties": {"f": {"type": "string", "pattern": "^x$"}}}
     (entry,) = validate_params(schema, {"f": _BAD})
     assert entry["remediation"] == "change the value so it matches the pattern"
+
+
+# ------------------------------------ one rule: only a declared name keeps its text
+
+_INT = {"type": "integer"}
+
+
+@pytest.mark.parametrize(
+    ("schema", "params", "path"),
+    [
+        ({"properties": {"count": _INT}}, {"count": "x"}, "$.count"),
+        (
+            {"properties": {"spec": {"properties": {"size": _INT}}}},
+            {"spec": {"size": "x"}},
+            "$.spec.size",
+        ),
+        ({"allOf": [{"properties": {"count": _INT}}]}, {"count": "x"}, "$.count"),
+        (
+            {"$ref": "#/$defs/a~1b", "$defs": {"a/b": {"properties": {"count": _INT}}}},
+            {"count": "x"},
+            "$.count",
+        ),
+        (
+            {"properties": {"list": {"prefixItems": [{"properties": {"n": _INT}}]}}},
+            {"list": [{"n": "x"}]},
+            "$.list[0].n",
+        ),
+        (
+            {"properties": {"env": {"additionalProperties": {"properties": {"ref": _INT}}}}},
+            {"env": {_BAD: {"ref": "x"}}},
+            "$.env.<key>.ref",
+        ),
+        (
+            # The name is declared, but at another spot.
+            {"properties": {"name": {}, "labels": {"additionalProperties": _INT}}},
+            {"labels": {"name": "x"}},
+            "$.labels.<key>",
+        ),
+        (
+            # A property that has the name of a schema word is a plain name.
+            {"properties": {"properties": {"additionalProperties": _INT}}},
+            {"properties": {"items": "x"}},
+            "$.properties.<key>",
+        ),
+        ({"propertyNames": {"maxLength": 3}}, {_BAD: 1}, "$"),
+    ],
+    ids=[
+        "top-level",
+        "nested",
+        "all-of",
+        "ref",
+        "list-item",
+        "declared-below-a-sent-key",
+        "declared-at-another-spot",
+        "named-like-a-schema-word",
+        "rule-for-the-key-itself",
+    ],
+)
+def test_a_key_keeps_its_name_only_where_the_schema_declares_it(
+    schema: dict[str, Any], params: dict[str, Any], path: str
+) -> None:
+    (entry,) = validate_params(schema, params)
+    assert entry["path"] == path
+    assert _SECRET not in json.dumps(entry)
+
+
+def test_the_mark_does_not_depend_on_the_order_of_the_keys() -> None:
+    """The database can store the keys of a map in another order than they were sent."""
+    schema = {"properties": {"labels": {"additionalProperties": {"type": "string"}}}}
+    sent = validate_params(schema, {"labels": {"z": 7, "a": "ok"}})
+    stored = validate_params(schema, {"labels": {"a": "ok", "z": 7}})
+    assert sent == stored
+    assert sent[0]["path"] == "$.labels.<key>"
+
+
+def test_each_undeclared_key_has_its_own_mark_and_the_list_is_bounded() -> None:
+    schema = {"additionalProperties": False}
+    (two,) = validate_params(schema, {"a": 1, "b": 2})
+    (many,) = validate_params(schema, {f"k{n}": n for n in range(12)})
+    assert "undeclared property: <key>, <key> (" in two["expected"]
+    assert "<key> (+2 more) (" in many["expected"]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        None,
+        {},
+        [],
+        "text",
+        {"properties": None},
+        {"properties": ["name"]},
+        {"allOf": "text", "anyOf": None, "dependentSchemas": []},
+        {"$ref": "#/$defs/none"},
+        {"$ref": "https://example.com/schema.json"},
+        {"$ref": "#name", "$defs": {"a": {"$anchor": "name"}}},
+        {"$ref": 7},
+        {"$ref": "#"},
+    ],
+)
+def test_a_schema_the_walk_cannot_read_declares_nothing(schema: object) -> None:
+    assert schema_path(["name", 0, ""], schema) == f"$.{KEY_MARK}[0].{KEY_MARK}"
+
+
+def test_a_schema_that_refers_to_itself_is_walked_to_the_end() -> None:
+    node: dict[str, Any] = {"properties": {"child": {"$ref": "#/$defs/node"}, "size": _INT}}
+    schema = {"$ref": "#/$defs/node", "$defs": {"node": node}}
+    (entry,) = validate_params(schema, {"child": {"child": {"size": "x"}}})
+    assert entry["path"] == "$.child.child.size"

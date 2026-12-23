@@ -477,7 +477,7 @@ def test_registry_route_registered_before_detail() -> None:
     )
     assert registry_index < detail_index, (
         "the literal /ui/connectors/registry route must register before the "
-        "parametrised /ui/connectors/{name} detail route (first-match-wins)"
+        "parametrised /ui/connectors/{name} old address (first-match-wins)"
     )
     # Each literal-suffixed action route also precedes the bare detail GET.
     for action in ("enable", "disable"):

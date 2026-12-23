@@ -49,7 +49,7 @@ backplane's local answer pipeline. :meth:`CorpusHttpBackend.answer` then calls
   (:func:`~meho_backplane.auth.corpus.derive_answer_url`).
 
 Same transport posture as search (SSRF screen, service credential, body
-never echoed), with its own ``CORPUS_ANSWER_TIMEOUT_SECONDS`` bound. The
+never echoed), with its own 60 s bound. The
 product / version refinements reach the answer call through the same
 per-collection gates as search
 (:func:`~meho_backplane.docs_search.forwarded_scope`, #3912): the soft scope
@@ -70,7 +70,7 @@ then calls :func:`~meho_backplane.auth.corpus.read_corpus` against:
   (:func:`~meho_backplane.auth.corpus.derive_read_url`).
 
 Same transport posture as search (SSRF screen, service credential, body never
-echoed, ``CORPUS_TIMEOUT_SECONDS``), plus the per-person caller header.
+echoed, 10 s bound), plus the per-person caller header.
 
 Readiness + per-project rebuild serialization (T6 #1555)
 -------------------------------------------------------
@@ -137,7 +137,7 @@ class CorpusHttpBackend(SearchBackend):
 
     Behaviourally identical to a direct
     :func:`~meho_backplane.auth.corpus.search_corpus` call: forwards the
-    operator JWT, bounds the request by ``settings.corpus_timeout_seconds``,
+    operator JWT, bounds the request by 10 s,
     and fails closed to one :class:`CorpusUnavailable`. The only addition
     is per-collection endpoint / audience resolution from ``backend.ref``.
     """

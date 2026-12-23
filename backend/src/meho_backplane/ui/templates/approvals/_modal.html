@@ -128,6 +128,9 @@
                              request; disable Approve and keep Deny
     own_request           -- bool: the person asked for this request (they
                              can withdraw it)
+    asker_blocked         -- bool: the login that asked for this pending
+                             request is blocked in MEHO; shows a warning line
+                             without changing the Approve or Deny buttons
     self_approval_blocked -- bool: the person may not approve their own change
     self_approval_error   -- bool: the failed decision was a 403 for the
                              person's own request (an approve or a reject) —
@@ -260,6 +263,12 @@
           </div>
         </div>
       {% endif %}
+    {% endif %}
+
+    {% if request.status == "pending" and asker_blocked is defined and asker_blocked %}
+      <div class="alert alert-warning mt-4 text-sm" role="alert" data-testid="approval-asker-blocked">
+        <p>The login that asked is blocked in MEHO. If you approve, the request will not run.</p>
+      </div>
     {% endif %}
 
     {% if topology_impact is defined and topology_impact and (topology_impact.dependent_count > 0 or topology_impact.high_risk_dependents or topology_impact.upstream_unhealthy_root_causes) %}

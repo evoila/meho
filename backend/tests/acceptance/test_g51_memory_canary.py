@@ -207,12 +207,9 @@ from .conftest import DOCKER_AVAILABLE, SKIP_REASON
 _MEMORY_CANARY_ENV: dict[str, str] = {
     "KEYCLOAK_ISSUER_URL": _ISSUER,
     "KEYCLOAK_AUDIENCE": _AUDIENCE,
-    "KEYCLOAK_JWKS_CACHE_TTL_SECONDS": "300",
-    "KEYCLOAK_JWT_LEEWAY_SECONDS": "30",
     "VAULT_ADDR": "https://vault.test",
     "VAULT_OIDC_ROLE": "meho-mcp",
     "VAULT_OIDC_MOUNT_PATH": "jwt",
-    "VAULT_TIMEOUT_SECONDS": "5.0",
 }
 
 

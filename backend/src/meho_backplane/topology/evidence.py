@@ -46,6 +46,7 @@ __all__ = [
     "Freshness",
     "RelationClass",
     "classify_freshness",
+    "old_observation_before",
     "relation_class_for",
     "relation_class_kind_filter",
     "stale_rows_evidence",
@@ -162,6 +163,11 @@ def stale_rows_evidence(*, include_stale: bool, named_rows: str | None) -> dict[
     return {"stale_rows": "excluded", "stale_rows_note": note}
 
 
+def old_observation_before(now: datetime, *, refresh_interval_seconds: int) -> datetime:
+    """A row last seen before this instant is an ``old_observation``."""
+    return now - timedelta(seconds=refresh_interval_seconds * _OLD_AFTER_INTERVALS)
+
+
 def classify_freshness(
     source: str | None,
     last_seen: datetime | None,
@@ -174,7 +180,6 @@ def classify_freshness(
         return "stale"
     if source == "curated":
         return "asserted"
-    old_after = timedelta(seconds=refresh_interval_seconds * _OLD_AFTER_INTERVALS)
-    if now - last_seen > old_after:
+    if last_seen < old_observation_before(now, refresh_interval_seconds=refresh_interval_seconds):
         return "old_observation"
     return "observed"

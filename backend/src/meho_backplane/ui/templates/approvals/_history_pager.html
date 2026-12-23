@@ -39,6 +39,8 @@
   <span class="text-sm text-subtle">
     Showing {{ offset + 1 }}&ndash;{{ offset + requests | length }}
   </span>
+  {#- How many rows the page has now; the "Show" button sends it. -#}
+  <input type="hidden" name="shown" value="{{ offset + requests | length }}" />
   {% if has_more %}
     <button
       type="button"

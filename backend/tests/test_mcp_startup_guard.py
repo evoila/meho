@@ -3,11 +3,10 @@
 
 """Startup guard for an unresolvable MCP resource URI (G0.8-T4, #633).
 
-The ``/mcp`` router is mounted unconditionally. A deploy that sets
-neither ``MCP_RESOURCE_URI`` nor ``BACKPLANE_URL`` leaves the resolved
-MCP audience empty, so every ``/mcp`` request fails closed with a 401
-and no signal points at the cause — the consumer dogfood signal was an
-operator staring at a context-free 401 with the surface dark.
+The ``/mcp`` router is mounted unconditionally. A deploy that does
+not set ``BACKPLANE_URL`` leaves the MCP audience empty, so every ``/mcp``
+request fails closed with a 401 and no signal points at the cause: an operator
+is left staring at a context-free 401 with the surface dark.
 
 :func:`meho_backplane.main._assert_mcp_resource_uri_configured` runs in
 the FastAPI lifespan and converts that silent-dark-surface failure into
@@ -37,7 +36,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     autouse fixtures pin only ``DATABASE_URL`` / ``RETRIEVAL_MODEL_CACHE_DIR``
     / ``BACKPLANE_URL``. These tests target the MCP-audience guard
     specifically, so they own the rest of the required surface and let
-    each test drive only ``BACKPLANE_URL`` / ``MCP_RESOURCE_URI``.
+    each test drive only ``BACKPLANE_URL``.
     """
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
@@ -47,12 +46,12 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
+@pytest.mark.parametrize("backplane_url", ["", "   ", "/"])
 def test_guard_raises_runtimeerror_with_remediation_when_unresolvable(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, backplane_url: str
 ) -> None:
-    """Neither env var set → the guard raises with the actionable message."""
-    monkeypatch.setenv("BACKPLANE_URL", "")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
+    """``BACKPLANE_URL`` not set → the guard raises with the actionable message."""
+    monkeypatch.setenv("BACKPLANE_URL", backplane_url)
     get_settings.cache_clear()
     try:
         with pytest.raises(RuntimeError) as exc_info:
@@ -62,7 +61,6 @@ def test_guard_raises_runtimeerror_with_remediation_when_unresolvable(
 
     message = str(exc_info.value)
     assert message == AUDIENCE_NOT_CONFIGURED_REMEDIATION
-    assert "MCP_RESOURCE_URI" in message
     assert "BACKPLANE_URL" in message
     assert "oidc-audience-mapper" in message
     assert "docs/cross-repo/mcp-client-setup.md" in message
@@ -81,7 +79,6 @@ def test_lifespan_aborts_startup_when_unresolvable(
     worse than a loud crash.
     """
     monkeypatch.setenv("BACKPLANE_URL", "")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     try:
         with (
@@ -104,7 +101,6 @@ def test_lifespan_boots_when_backplane_url_resolves(
     must reach a serving state — ``GET /`` returns its identity payload.
     """
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     try:
         with TestClient(app) as client:
@@ -114,14 +110,12 @@ def test_lifespan_boots_when_backplane_url_resolves(
         get_settings.cache_clear()
 
 
-def test_guard_passes_with_explicit_mcp_resource_uri(
+def test_the_old_variable_alone_does_not_let_the_app_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An explicit ``MCP_RESOURCE_URI`` (non-default mount) satisfies the guard."""
+    """``MCP_RESOURCE_URI`` no longer stands in for a missing ``BACKPLANE_URL``."""
     monkeypatch.setenv("BACKPLANE_URL", "")
     monkeypatch.setenv("MCP_RESOURCE_URI", "https://meho.test/api/mcp")
     get_settings.cache_clear()
-    try:
-        _assert_mcp_resource_uri_configured()  # must not raise
-    finally:
-        get_settings.cache_clear()
+    with pytest.raises(RuntimeError, match="audience_not_configured"), TestClient(app):
+        pass

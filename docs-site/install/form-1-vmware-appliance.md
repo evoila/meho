@@ -290,7 +290,8 @@ appliance's own certificate until they trust its CA. Use the same
 says how.
 
 **You now have a running MEHO and a logged-in admin.** Go on with
-[the setup page and the settings file](setup-page.md). The rest of this
+[the setup page and the settings file](setup-page.md).
+Then [add your first system in the web console](../guides/first-system-in-the-console.md). The rest of this
 chapter is for later.
 
 ## Without the wizard

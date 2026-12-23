@@ -1259,7 +1259,7 @@ def vault_kv_write_target_path(op_id: str, params: dict[str, Any]) -> str:
     handlers apply (default mount ``"secret"``; ``path`` is the location
     under the mount, no leading slash). A ``KeyError`` propagates if
     ``path`` is absent — but the dispatcher only reaches the preflight
-    after :func:`~meho_backplane.operations.dispatcher.validate_params`
+    after :func:`~meho_backplane.operations._validate.validate_params`
     has confirmed ``path`` is present, so the key is always set here.
     """
     mount = str(params.get("mount", _DEFAULT_KV_MOUNT)).strip()

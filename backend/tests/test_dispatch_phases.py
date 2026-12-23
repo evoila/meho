@@ -47,11 +47,12 @@ from meho_backplane.operations.composite import approved_run_var
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.settings import get_settings
 
-_TENANT_A = uuid.UUID("00000000-0000-0000-0000-00000000a253")
-_TENANT_B = uuid.UUID("00000000-0000-0000-0000-00000000b253")
+_TENANT_A = uuid.UUID("00000000-0000-0000-0000-00000000a001")
+_TENANT_B = uuid.UUID("00000000-0000-0000-0000-00000000b002")
 _CONNECTOR = "phasedemo-1.0"
 _OP = "phasedemo.thing.read"
-_CANARY = "made-up-secret-t253"
+_CANARY = "made-up-secret-phase-test"
+_SLOT = "slot-phase-test"
 
 
 def _operator(tenant_id: uuid.UUID = _TENANT_A) -> Operator:
@@ -199,9 +200,7 @@ async def test_an_empty_operation_name_is_not_found() -> None:
 @pytest.fixture
 def released(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The call takes a slot; the returned mock is the call that gives it back."""
-    monkeypatch.setattr(
-        dispatcher, "stop_before_gate", AsyncMock(return_value=(None, "slot-of-t253"))
-    )
+    monkeypatch.setattr(dispatcher, "stop_before_gate", AsyncMock(return_value=(None, _SLOT)))
     release = AsyncMock()
     monkeypatch.setattr(dispatcher, "release_dispatch_slot", release)
     return release
@@ -226,7 +225,7 @@ async def test_a_call_that_passes_every_phase_runs_and_gives_its_slot_back(
     result = await _dispatch()
 
     assert result.status == "ok", result
-    released.assert_awaited_once_with("slot-of-t253")
+    released.assert_awaited_once_with(_SLOT)
 
 
 @pytest.mark.usefixtures("tenant_a_operation")
@@ -244,7 +243,7 @@ async def test_a_verdict_that_is_not_a_known_yes_never_runs(
     run.assert_not_awaited()
     (row,) = await _rows(_TENANT_A)
     assert row.policy_decision == PermissionVerdict.DENY.value
-    released.assert_awaited_once_with("slot-of-t253")
+    released.assert_awaited_once_with(_SLOT)
 
 
 @pytest.mark.usefixtures("tenant_a_operation")
@@ -261,7 +260,7 @@ async def test_a_block_list_that_cannot_be_read_refuses_the_call_with_a_row(
     assert result.extras["error_code"] == "principal_block_check_unavailable"
     run.assert_not_awaited()
     assert len(await _rows(_TENANT_A)) == 1
-    released.assert_awaited_once_with("slot-of-t253")
+    released.assert_awaited_once_with(_SLOT)
 
 
 @pytest.mark.usefixtures("tenant_a_operation")
@@ -286,7 +285,7 @@ async def test_a_phase_that_raises_leaves_nothing_behind(
         policy_decision_var.reset(decision)
         reveal_secret_var.reset(reveal)
     run.assert_not_awaited()
-    released.assert_awaited_once_with("slot-of-t253")
+    released.assert_awaited_once_with(_SLOT)
 
 
 @pytest.mark.usefixtures("tenant_a_operation")

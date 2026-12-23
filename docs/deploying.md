@@ -995,6 +995,8 @@ until the release adds them here
 Non-obvious values you may need to set post-install. Full documentation for
 each lives inline in
 [`../deploy/charts/meho/values.yaml`](../deploy/charts/meho/values.yaml).
+The variables an installer gives, and what each add-on needs, are in
+[What you give at install](../docs-site/install/what-you-give.md).
 
 - **`config.targetSsrfAllowlist`** → `MEHO_TARGET_SSRF_ALLOWLIST`. The
   backplane refuses to register or dial a target whose host resolves to a

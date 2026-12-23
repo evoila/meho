@@ -185,6 +185,8 @@ That is all. Leave `postgres.credentialsSecret`, `vault.address`,
 `config.vaultAddr`, `config.keycloakIssuerUrl` and `keycloak.issuer`
 empty. The chart sets them, and Helm stops with an error that names the
 key if you set one. You never type a database password.
+[What you give at install](what-you-give.md) lists what the install fills
+by itself and what each add-on needs.
 
 ### Tell the chart where your ingress controller runs
 

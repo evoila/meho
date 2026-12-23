@@ -139,6 +139,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_gateway_mint_callers_name_the_approval.py",
     # Every guide and codebase docs page.
     "tests/cross/test_people_behind_docs.py",
+    # The page "What you give at install" against backend/src and the Helm chart.
+    "tests/cross/test_install_docs_page.py",
     # Clean-ups that skip the block check, read from every module in the package.
     "tests/cross/test_principal_block_cleanup_guard.py",
     # Sets of credential class names, read from every module in the package.

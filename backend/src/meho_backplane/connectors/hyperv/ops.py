@@ -54,11 +54,10 @@ and :mod:`~meho_backplane.connectors.msad.ops`; the composition pattern
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.connectors._shared.pwsh import pwsh_run
-from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -180,41 +179,8 @@ def drive_letter_path(path: object) -> str:
     return str(path)
 
 
-@dataclass(frozen=True)
-class HypervOp:
-    """Metadata for one hyperv op the connector registers at startup.
-
-    Fields mirror the keyword arguments
-    :func:`~meho_backplane.operations.typed_register.register_typed_operation`
-    accepts so the connector's ``register_operations()`` classmethod can splat
-    the dataclass into the helper. ``handler_attr`` is the attribute name on
-    :class:`~meho_backplane.connectors.hyperv.connector.HypervConnector` exposing
-    the async handler; the connector resolves the bound method against itself at
-    registration time (identical shape to
-    :class:`~meho_backplane.connectors.winsrv.ops.WinsrvOp`).
-    """
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any] | None
-    group_key: str | None
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool | None = None
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
+#: The row type of the operation tables of this connector.
+HypervOp = TypedOpSpec
 
 
 def normalise_json_rows(payload: Any) -> list[dict[str, Any]]:

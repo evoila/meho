@@ -33,8 +33,8 @@ shape — no per-endpoint DSL.
   probe, the read/write handlers, and `register_operations`.
 - `ProxmoxCredentials` (`session.py`) — resolved credential material,
   discriminated by `mode` (`"token"` or `"ticket"`).
-- `ProxmoxOp` (`ops.py`) — the op-metadata dataclass the registrar splats into
-  `register_typed_operation`.
+- `ProxmoxOp` (`ops.py`) — the shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`)
+  under a local name.
 - `ProxmoxPathError` / `ProxmoxMethodError` (`ops.py`) — handler-layer
   allowlist rejections (both `ValueError` subclasses → `connector_error`).
 

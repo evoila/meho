@@ -56,6 +56,7 @@ from meho_backplane.connectors._shared.fingerprint import (
     failure_reason,
     unreachable_fingerprint,
 )
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.mongodb import queries
@@ -358,55 +359,12 @@ class MongoDbConnector(Connector):
         eager-imported every connector module. Idempotent across pod restarts,
         mirroring the postgres / loki shape.
         """
-        from meho_backplane.operations.typed_register import register_typed_operation
-
-        for op in MONGO_OPS:
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"MongoDbConnector op {op.op_id!r} declares handler_attr="
-                    f"{op.handler_attr!r} but the class has no such attribute"
-                )
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = MONGO_WHEN_TO_USE_BY_GROUP.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"MongoDbConnector op {op.op_id!r} declares group_key="
-                        f"{op.group_key!r} but no curated when_to_use exists for that key. "
-                        "Add an entry to MONGO_WHEN_TO_USE_BY_GROUP in mongodb/ops.py."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                changes_rights=op.changes_rights,
-                caller_address=op.caller_address,
-                llm_instructions=op.llm_instructions,
-            )
+        registered = await register_typed_op_specs(
+            cls, MONGO_OPS, when_to_use_by_group=MONGO_WHEN_TO_USE_BY_GROUP
+        )
         _log().info(
             "mongodb_operations_registered",
-            count=len(MONGO_OPS),
+            count=registered,
             product=cls.product,
             version=cls.version,
             impl_id=cls.impl_id,

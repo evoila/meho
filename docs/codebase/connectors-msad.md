@@ -345,7 +345,8 @@ carry `PasswordLastSet` and `PasswordExpires` as ISO 8601 text (see
 - **Shared pwsh transport** (`_shared/pwsh.py`, #3260) — `pwsh_run`,
   `ps_single_quote` (the `shlex.quote` analogue), `encode_pwsh_command`,
   `strip_clixml`, `PwshRunError`.
-- **Op metadata** (`ops.py`) — `MsadOp` frozen dataclass (mirrors `WinsrvOp`),
+- **Op metadata** (`ops.py`) — `MsadOp` (the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name),
   `MSAD_OPS` (`about` + the eight per-module tuples), `MSAD_WHEN_TO_USE_BY_GROUP`
   (curated per-group blurbs, registration fails closed without them),
   `normalise_json_rows`, `validate_limit`, and `ad_list_read` (the shared

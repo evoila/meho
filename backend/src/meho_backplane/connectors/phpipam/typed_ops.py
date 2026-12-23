@@ -17,13 +17,12 @@ a fresh install with nothing to ingest.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec, register_typed_op_specs
 from meho_backplane.connectors.phpipam import _schemas as schemas
-from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.retrieval.embedding import EmbeddingService
@@ -46,32 +45,8 @@ _UNTRUSTED: Final[str] = (
 )
 
 
-@dataclass(frozen=True)
-class PhpipamTypedOp:
-    """One phpIPAM typed operation, as the registrar passes it on."""
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any]
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any]
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool | None = None
-    #: What a call does (``register_typed_operation``). None means "not
-    #: declared"; every op of this package declares all six.
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
+#: The row type of the operation tables of this connector.
+PhpipamTypedOp = TypedOpSpec
 
 
 PHPIPAM_WHEN_TO_USE_BY_GROUP: Final[dict[str, str]] = {
@@ -98,6 +73,7 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         ),
         parameter_schema=schemas.SUBNET_LIST_PARAMS,
         response_schema=schemas.SUBNET_LIST_RESPONSE,
+        group_key=GROUP_IPAM,
         tags=(*_TAGS, "read-only"),
         safety_level="safe",
         requires_approval=False,
@@ -137,6 +113,7 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         ),
         parameter_schema=schemas.FREE_ADDRESSES_PARAMS,
         response_schema=schemas.FREE_ADDRESSES_RESPONSE,
+        group_key=GROUP_IPAM,
         tags=(*_TAGS, "read-only", "free"),
         safety_level="safe",
         requires_approval=False,
@@ -177,6 +154,7 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         ),
         parameter_schema=schemas.RESERVE_PARAMS,
         response_schema=schemas.RESERVE_RESPONSE,
+        group_key=GROUP_IPAM,
         tags=(*_TAGS, "write", "reserve"),
         safety_level="caution",
         requires_approval=True,
@@ -229,6 +207,7 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         ),
         parameter_schema=schemas.RELEASE_PARAMS,
         response_schema=schemas.RELEASE_RESPONSE,
+        group_key=GROUP_IPAM,
         tags=(*_TAGS, "write", "release"),
         safety_level="dangerous",
         requires_approval=True,
@@ -279,40 +258,16 @@ async def register_phpipam_typed_operations(
     twice: an unchanged operation is not embedded again.
     """
     from meho_backplane.connectors.phpipam.connector import PhpipamConnector
-    from meho_backplane.operations.typed_register import register_typed_operation
 
-    for op in PHPIPAM_TYPED_OPS:
-        await register_typed_operation(
-            product=PhpipamConnector.product,
-            version=PhpipamConnector.version,
-            impl_id=PhpipamConnector.impl_id,
-            op_id=op.op_id,
-            handler=getattr(PhpipamConnector, op.handler_attr),
-            summary=op.summary,
-            description=op.description,
-            parameter_schema=op.parameter_schema,
-            response_schema=op.response_schema,
-            group_key=GROUP_IPAM,
-            when_to_use=PHPIPAM_WHEN_TO_USE_BY_GROUP[GROUP_IPAM],
-            tags=list(op.tags),
-            safety_level=op.safety_level,
-            requires_approval=op.requires_approval,
-            hard_to_undo=op.hard_to_undo,
-            changes_rights=op.changes_rights,
-            effect=op.effect,
-            deletes=op.deletes,
-            cannot_be_undone=op.cannot_be_undone,
-            runs_caller_code=op.runs_caller_code,
-            turns_off_safeguard=op.turns_off_safeguard,
-            interrupts_service=op.interrupts_service,
-            credential=op.credential,
-            caller_address=op.caller_address,
-            llm_instructions=op.llm_instructions,
-            embedding_service=embedding_service,
-        )
+    registered = await register_typed_op_specs(
+        PhpipamConnector,
+        PHPIPAM_TYPED_OPS,
+        when_to_use_by_group=PHPIPAM_WHEN_TO_USE_BY_GROUP,
+        embedding_service=embedding_service,
+    )
     _log.info(
         "phpipam_typed_operations_registered",
-        count=len(PHPIPAM_TYPED_OPS),
+        count=registered,
         product=PhpipamConnector.product,
         version=PhpipamConnector.version,
         impl_id=PhpipamConnector.impl_id,

@@ -1340,8 +1340,8 @@ approval never covers them.
   `register_operations` plus the per-op bound-method shims, and the
   `parse_os_release` / `parse_fingerprint_output` / `_derive_vendor`
   parse helpers.
-- `LinuxOp` (`connectors/linux/ops.py`) — the frozen op-metadata
-  dataclass mirroring `Rke2Op`; `LINUX_OPS` is the merged registration
+- `LinuxOp` (`connectors/linux/ops.py`) — the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name; `LINUX_OPS` is the merged registration
   tuple, `LINUX_WHEN_TO_USE_BY_GROUP` the curated group blurbs,
   `normalise_json_rows` the `{rows, total}` envelope helper, and
   `ensure_path_under_root` / `confine_read_path` / `LINUX_READ_ROOTS` /

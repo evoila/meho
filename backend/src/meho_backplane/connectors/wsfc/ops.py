@@ -68,10 +68,9 @@ name still surfaces.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
-from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 
 __all__ = [
     "SSH_TRANSPORT_NOTE",
@@ -152,44 +151,8 @@ SSH_TRANSPORT_NOTE: str = (
 )
 
 
-@dataclass(frozen=True)
-class WsfcOp:
-    """Metadata for one wsfc op the connector registers at startup.
-
-    Fields mirror the keyword arguments
-    :func:`~meho_backplane.operations.typed_register.register_typed_operation`
-    accepts so the connector's ``register_operations()`` classmethod can splat
-    the dataclass into the helper without per-op boilerplate. ``handler_attr``
-    is the attribute name on
-    :class:`~meho_backplane.connectors.wsfc.connector.WsfcConnector` that
-    exposes the async handler; the connector resolves the bound method against
-    itself at registration time so the dispatcher's
-    :func:`~meho_backplane.operations._handler_resolve.import_handler` walk
-    recovers the callable from the persisted ``module.ClassName.method`` path.
-    """
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any] | None
-    group_key: str | None
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool | None = None
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
-    level_reason: str | None = None
+#: The row type of the operation tables of this connector.
+WsfcOp = TypedOpSpec
 
 
 def normalise_json_rows(payload: Any) -> list[dict[str, Any]]:

@@ -293,8 +293,8 @@ Source: `backend/src/meho_backplane/connectors/rke2/`.
   like `rke2.yaml` / `registries.yaml` rejected) on top of the write op's
   `bound_config_path` traversal/root/`.yaml` checks.
 
-- **Op metadata** (`ops.py`) — `Rke2Op` frozen dataclass (mirrors
-  `Bind9Op`), `SSH_TRANSPORT_NOTE` (the plain-SSH reminder
+- **Op metadata** (`ops.py`) — `Rke2Op` (the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name), `SSH_TRANSPORT_NOTE` (the plain-SSH reminder
   copied into every op's `when_to_use`), `_RKE2_ABOUT_OP`, and `RKE2_OPS`
   (`about` + the `READ_OPS` read tuple — posture + `.service.status` +
   `.config.get` — + the `WRITE_OPS` write tuple + the `SNAPSHOT_OPS` tuple,

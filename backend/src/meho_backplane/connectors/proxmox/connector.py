@@ -65,6 +65,7 @@ from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
 )
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.http import (
     HttpConnector,
@@ -570,7 +571,6 @@ class ProxmoxConnector(HttpConnector):
             PROXMOX_WHEN_TO_USE_WRITE_BY_GROUP,
             PROXMOX_WRITE_OPS,
         )
-        from meho_backplane.operations.typed_register import register_typed_operation
 
         read_count = len(PROXMOX_READ_OPS)
         write_count = len(PROXMOX_WRITE_OPS)
@@ -580,56 +580,12 @@ class ProxmoxConnector(HttpConnector):
             **PROXMOX_WHEN_TO_USE_WRITE_BY_GROUP,
         }
 
-        for op in (*PROXMOX_READ_OPS, *PROXMOX_WRITE_OPS):
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"ProxmoxConnector op {op.op_id!r} declares "
-                    f"handler_attr={op.handler_attr!r} but the class has no such attribute"
-                )
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = when_to_use_by_group.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"ProxmoxConnector op {op.op_id!r} declares "
-                        f"group_key={op.group_key!r} but no curated when_to_use "
-                        f"exists for that key. Add an entry to "
-                        f"PROXMOX_WHEN_TO_USE_BY_GROUP (ops.py) or "
-                        f"PROXMOX_WHEN_TO_USE_WRITE_BY_GROUP (ops_write.py)."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                hard_to_undo=op.hard_to_undo,
-                changes_rights=op.changes_rights,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                caller_address=op.caller_address,
-                llm_instructions=op.llm_instructions,
-            )
+        registered = await register_typed_op_specs(
+            cls, (*PROXMOX_READ_OPS, *PROXMOX_WRITE_OPS), when_to_use_by_group=when_to_use_by_group
+        )
         _log.info(
             "proxmox_operations_registered",
-            count=read_count + write_count,
+            count=registered,
             read_count=read_count,
             write_count=write_count,
             product=cls.product,

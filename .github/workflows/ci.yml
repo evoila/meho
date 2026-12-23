@@ -221,7 +221,7 @@ on:
   # stale-but-green PR from landing a broken combination on main.
   merge_group:
   # Nightly full run on `main` (#4910). This is the only run that produces
-  # the SonarCloud coverage artifact: the 10 `python-coverage` shards and
+  # the SonarCloud coverage artifact: the 15 `python-coverage` shards and
   # `python-coverage-combine` run here and on a PR with the
   # `ci-coverage-validate` label, not after every merge. quality-gate.yml
   # analyzes only this run. It starts at 02:17 UTC (#5429). Minute 17, not
@@ -3363,7 +3363,7 @@ jobs:
           fi
 
   python-coverage:
-    name: Python coverage (SonarCloud, shard ${{ matrix.shard }}/10)
+    name: Python coverage (SonarCloud, shard ${{ matrix.shard }}/15)
     # Restores the SonarCloud Clean-as-You-Code coverage artifact that #1982
     # had to drop from the required unit lane to stop the OOM kill. This job
     # is deliberately:
@@ -3431,9 +3431,9 @@ jobs:
     # serial wall at ~57 min — past the 45-min step cap, the 55-min job cap,
     # and brushing the ~60-min external pod reap, so a monolithic sweep was
     # structurally out of road (proven by run 33149016521: healthy 14Gi pod,
-    # steady progress, killed at 93%). The sweep now runs as 10 stride shards
+    # steady progress, killed at 93%). The sweep now runs as 15 stride shards
     # of the sorted test-file list (#3172 started with 3, #4748 went to 5,
-    # #4758 to 8, #7103 to 10), fanned into the python-coverage-combine
+    # #4758 to 8, #7103 to 10, then 15), fanned into the python-coverage-combine
     # job below which merges all shards' parallel data and uploads the
     # single `python-coverage` artifact — the quality-gate.yml contract is
     # unchanged. A shard's memory grows with the number of tests in its one
@@ -3451,6 +3451,8 @@ jobs:
     # -n 3, like the unit shards (devops.md "Runner-CPU rule"). Measured with
     # 8 shards: pytest 17-37 min, program memory 3.4-3.8 GiB. A fourth worker
     # would leave too little memory, so the count went to 10 for headroom.
+    # 15 SHARDS: on 20-23 Dec 2026 the 10 shards ran 33-47 min, and about half
+    # of them hit the 45-min step cap each night, so no test map was made.
     # If a shard's wall approaches its 45-min step cap, or its memory nears
     # the runner's limit, raise the shard count — bump the matrix, TOTAL in
     # the pytest step AND the combine job's download steps, in lockstep
@@ -3477,7 +3479,7 @@ jobs:
     # runs in the merge queue.
     runs-on: meho-runners-ci-heavy
     strategy:
-      # 10 stride shards (#3172 started with 3) — see the SHARDED paragraph in
+      # 15 stride shards (#3172 started with 3) — see the SHARDED paragraph in
       # the header comment. fail-fast off: one shard's red tests must not
       # cancel the other shards' coverage data (partial coverage beats none).
       fail-fast: false
@@ -3485,7 +3487,7 @@ jobs:
       # set in python-unit-shard.
       max-parallel: *nightly-heavy-max-parallel
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     # RESOLVED 2026-08-27 (#3172; formerly a TODO(ops) asking for a new
     # larger-memory pool + a runs-on move): the recurring ~47-min OOM /
     # runner-loss on this pool — which silently killed coverage on every main
@@ -3643,6 +3645,11 @@ jobs:
           MEHO_REDACTION_SPACY_MODEL=en_core_web_sm \
             uv run python -c "from meho_backplane.redaction import get_engines; get_engines('en')"
 
+      # The console script tests run node and the chart tests run helm, as in
+      # the unit shards. The heavy runner image has neither.
+      - *unit-helm
+      - *unit-node
+
       - name: Pull the test images
         # Gets every test image of this job before pytest starts. An image
         # that is on the runner is used with no pull. A missing image gets
@@ -3667,7 +3674,7 @@ jobs:
         # 30 per shard (#3172): set when 3 shards ran ~19 min each (57-min
         # serial total / 3 shards at 13,311 tests). With 8 shards (#4758)
         # a shard ran ~15-20 min, so 30 left headroom inside the 55-min job
-        # cap. The cap is now 45 and the matrix has 10 shards (see the two
+        # cap. The cap is now 45 and the matrix has 15 shards (see the two
         # notes below). A shard that hits this cap loses ALL its coverage
         # data (its processes are killed before they write), so raise the
         # shard count before any shard gets near it.
@@ -3750,13 +3757,13 @@ jobs:
           MEMORY_TAIL_PID=$!
           trap 'kill "${MEMORY_TAIL_PID}" 2>/dev/null' EXIT
           # Deterministic stride shard (#3172): the sorted test-file list,
-          # every 8th file to this shard. File-level split keeps conftest
+          # every 15th file to this shard. File-level split keeps conftest
           # semantics identical to a full run; stride (vs contiguous
           # blocks) spreads the heavyweight suites across shards. The
-          # ten shards partition the full set exactly (NR mod 10 hits
+          # 15 shards partition the full set exactly (NR mod 15 hits
           # each residue once); integration stays excluded by the find,
           # matching the old --ignore.
-          TOTAL=10
+          TOTAL=15
           SHARD="${{ matrix.shard }}"
           mapfile -t SHARD_FILES < <(find tests -name 'test_*.py' -not -path 'tests/integration/*' | sort | awk -v s="${SHARD}" -v t="${TOTAL}" 'NR % t == s - 1')
           echo "shard ${SHARD}/${TOTAL}: ${#SHARD_FILES[@]} test files"
@@ -3793,7 +3800,7 @@ jobs:
         # for THIS shard — the python-coverage-combine job below merges every
         # shard's set and writes the single coverage.xml quality-gate.yml
         # consumes (#3172). `.coveragerc.ci` sets relative_files=true, so
-        # data from ten different runners combines cleanly.
+        # data from 15 different runners combines cleanly.
         # include-hidden-files: upload-artifact v4+ excludes dotfiles by
         # default, and every coverage data file is a dotfile.
         # timeout-minutes (#3172): same job-cap-cancel hole as every
@@ -3883,7 +3890,7 @@ jobs:
           if [ -r "${cg}/cpu.max" ]; then
             echo "- CPU limit: $(awk '{ if ($1 == "max") print "none"; else printf "%.1f CPUs", $1 / $2 }' "${cg}/cpu.max")."
           fi
-          echo "::notice title=Peak memory (coverage shard ${{ matrix.shard }}/10)::peak ${peak}; working set $(mib "${ws_max}"); program memory $(mib "${anon_max}"); nproc $(nproc)"
+          echo "::notice title=Peak memory (coverage shard ${{ matrix.shard }}/15)::peak ${peak}; working set $(mib "${ws_max}"); program memory $(mib "${anon_max}"); nproc $(nproc)"
           exit 0
 
   python-coverage-combine:
@@ -3910,11 +3917,11 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository &&
         contains(github.event.pull_request.labels.*.name, 'ci-coverage-validate')))
     runs-on: meho-runners-ci
-    # 37 > the 33 min of bounded step caps below + ~1-2 min of honest
+    # 47 > the 43 min of bounded step caps below + ~1-2 min of honest
     # checkout/uv/sync — the step caps always fire before this job cap, so
     # a stall degrades to an absorbed step failure, never a run-level
     # cancellation (the #2800/#3172 leak).
-    timeout-minutes: 37
+    timeout-minutes: 47
     continue-on-error: true
     defaults:
       run:
@@ -3938,7 +3945,7 @@ jobs:
 
       - name: Download shard 1 coverage data
         id: shard-1
-        # Same pinned download-artifact as quality-gate.yml. Ten explicit
+        # Same pinned download-artifact as quality-gate.yml. 15 explicit
         # name-addressed downloads (not a pattern match) keep the step free
         # of newer-action feature dependencies; continue-on-error tolerates
         # a shard that produced no artifact (see the job header).
@@ -4030,11 +4037,56 @@ jobs:
           name: python-coverage-data-shard-10
           path: backend
 
+      - name: Download shard 11 coverage data
+        id: shard-11
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-coverage-data-shard-11
+          path: backend
+
+      - name: Download shard 12 coverage data
+        id: shard-12
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-coverage-data-shard-12
+          path: backend
+
+      - name: Download shard 13 coverage data
+        id: shard-13
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-coverage-data-shard-13
+          path: backend
+
+      - name: Download shard 14 coverage data
+        id: shard-14
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-coverage-data-shard-14
+          path: backend
+
+      - name: Download shard 15 coverage data
+        id: shard-15
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-coverage-data-shard-15
+          path: backend
+
       - name: Combine coverage + write XML (offline, all shards)
         # Runs in this fan-in job with every shard's pytest long gone, so
         # `coverage combine` merges the downloaded per-worker parallel data
         # files standalone (cheap). Uses .coveragerc.ci (relative_files=true)
-        # so paths are repo-relative across the ten shard runners and for
+        # so paths are repo-relative across the 15 shard runners and for
         # SonarCloud cross-job mapping (#1987 AC6).
         #
         # `if: always()` + the ls guard: combine whatever shards delivered —
@@ -4055,9 +4107,9 @@ jobs:
         # RELEASING.md tag gate. A step cap converts that hang into an
         # absorbed step FAILURE — run stays `success`, coverage degrades to
         # "none for this run", the documented lossy contract. This fan-in
-        # job's budget: downloads 10 x 2 + this step 4 + upload 2 + the test
-        # map 5 + its upload 2 = 33 min of bounded steps + checkout/uv/sync
-        # (~1-2 min honest) under the 37-min job cap, so step caps always
+        # job's budget: downloads 15 x 2 + this step 4 + upload 2 + the test
+        # map 5 + its upload 2 = 43 min of bounded steps + checkout/uv/sync
+        # (~1-2 min honest) under the 47-min job cap, so step caps always
         # fire first.
         if: always()
         timeout-minutes: 4
@@ -4099,7 +4151,7 @@ jobs:
         # when started by hand), and only on `main`: pull requests take only
         # a map of a run on `main`, and the list they read holds only the
         # newest maps. The branch is checked in the shell, where `!=` is
-        # exact (an `if:` compares names without regard to case). It is made only when all 10 shards delivered their
+        # exact (an `if:` compares names without regard to case). It is made only when all 15 shards delivered their
         # data: a map from partial data would pick too few tests. The download steps and the
         # junit count below are not proof of that: a crashed worker leaves
         # a junit file but no coverage data, and the download still works.
@@ -4119,7 +4171,10 @@ jobs:
           steps.shard-3.outcome == 'success' && steps.shard-4.outcome == 'success' &&
           steps.shard-5.outcome == 'success' && steps.shard-6.outcome == 'success' &&
           steps.shard-7.outcome == 'success' && steps.shard-8.outcome == 'success' &&
-          steps.shard-9.outcome == 'success' && steps.shard-10.outcome == 'success'
+          steps.shard-9.outcome == 'success' && steps.shard-10.outcome == 'success' &&
+          steps.shard-11.outcome == 'success' && steps.shard-12.outcome == 'success' &&
+          steps.shard-13.outcome == 'success' && steps.shard-14.outcome == 'success' &&
+          steps.shard-15.outcome == 'success'
         # No map tonight is fine: pull requests then run all the shards.
         continue-on-error: true
         timeout-minutes: 5
@@ -4129,8 +4184,8 @@ jobs:
             exit 0
           fi
           mapfile -t junit < <(ls pytest-coverage-junit-*.xml 2>/dev/null)
-          if [ "${#junit[@]}" -ne 10 ]; then
-            echo "::warning::found ${#junit[@]} of 10 junit files; no test map tonight"
+          if [ "${#junit[@]}" -ne 15 ]; then
+            echo "::warning::found ${#junit[@]} of 15 junit files; no test map tonight"
             exit 0
           fi
           uv run python tests/_unit_test_map.py build --data .coverage \

@@ -595,6 +595,12 @@ def _timed_scan(count: int) -> float:
     return best
 
 
+#: The scan takes about 2.0 s on the nightly runner (2.01 to 2.07 s on
+#: 20-23 December 2026) and about half that on a laptop, so a limit of 2.0 s
+#: failed good code. How the time grows is checked in the next test.
+_SCAN_LIMIT_S: Final = 3.0
+
+
 def test_large_newest_first_answer_is_scanned_in_time() -> None:
     lines: list[str] = []
     for index in range(4000):
@@ -607,13 +613,13 @@ def test_large_newest_first_answer_is_scanned_in_time() -> None:
     [seconds], _ = _timed(
         lambda: fastest_times(
             [lambda: results.append(redact(answer, get_default_policy(), op="loki.query_range"))],
-            lambda fastest: fastest[0] < wallclock_limit(2.0),
+            lambda fastest: fastest[0] < wallclock_limit(_SCAN_LIMIT_S),
         )
     )
     out = _lines(results[-1].redacted)  # type: ignore[arg-type]
     assert out[0] == "line 3999"
     assert out[-2] == _BLOCK
-    assert seconds < wallclock_limit(2.0), (
+    assert seconds < wallclock_limit(_SCAN_LIMIT_S), (
         f"the fastest of {len(results)} scans took {seconds:.2f}s"
     )
 

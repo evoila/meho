@@ -12,7 +12,6 @@ section on ``docs-site/install/openbao-unseal-key.md``.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -29,17 +28,58 @@ _UNSEAL_PAGE = "docs-site/install/openbao-unseal-key.md"
 _HARDENING_PAGE = "docs-site/install/hardening-guide.md"
 _KEYHOLDER_HEADING = "### From self-unseal to keyholder at boot"
 
-_UNSEAL_CMD_RE = re.compile(
-    r"\b(?:get|delete|extract)\s+"
-    r"(?:--?[A-Za-z0-9-]+(?:=\S+)?\s+(?:(?!--?)(?!secrets?(?:/|\s))\S+\s+)?)*"
-    r"secrets?(?:/|\s+)[^\n]*core-vault-unseal",
-)
+_UNSEAL_VERBS = frozenset({"get", "delete", "extract"})
+_SECRET_TOKENS = frozenset({"secret", "secrets"})
+_SECRET_PREFIXES = ("secret/", "secrets/")
+
+
+def _join_continuations(text: str) -> list[str]:
+    joined: list[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        if raw.endswith("\\"):
+            buf += raw[:-1] + " "
+        else:
+            joined.append(buf + raw)
+            buf = ""
+    if buf:
+        joined.append(buf)
+    return joined
+
+
+def _is_unseal_secret_command(line: str) -> bool:
+    """Linear-time check for a get/delete/extract command on a core-vault-unseal Secret."""
+    if "core-vault-unseal" not in line:
+        return False
+    tokens = [tok.strip("`'\",;()") for tok in line.split()]
+    for idx, tok in enumerate(tokens):
+        if tok not in _UNSEAL_VERBS:
+            continue
+        pos = idx + 1
+        while pos < len(tokens):
+            cur = tokens[pos]
+            if cur in _SECRET_TOKENS or cur.startswith(_SECRET_PREFIXES):
+                return any("core-vault-unseal" in item for item in tokens[pos:])
+            if cur.startswith("-"):
+                pos += 1
+                if (
+                    "=" not in cur
+                    and pos < len(tokens)
+                    and not tokens[pos].startswith("-")
+                    and tokens[pos] not in _SECRET_TOKENS
+                    and not tokens[pos].startswith(_SECRET_PREFIXES)
+                ):
+                    pos += 1
+                continue
+            break
+    return False
 
 
 def _unseal_secret_commands(markdown: str) -> list[str]:
     """Return any command line in *markdown* that reads or deletes the unseal Secret."""
-    joined = re.sub(r"\\\n\s*", " ", markdown)
-    return [line.strip() for line in joined.splitlines() if _UNSEAL_CMD_RE.search(line)]
+    return [
+        line.strip() for line in _join_continuations(markdown) if _is_unseal_secret_command(line)
+    ]
 
 
 def _split_heading_section(markdown: str, heading_prefix: str) -> tuple[str, str]:
@@ -177,6 +217,14 @@ def test_hardening_guide_distinguishes_form_3_self_unseal_from_forms_1_and_2() -
         (
             "oc extract secret/meho-core-vault-unseal --to=-",
             True,
+        ),
+        (
+            "kubectl get " + "-- - " * 200 + "secret meho-core-vault-unseal",
+            True,
+        ),
+        (
+            "kubectl get " + "-- - " * 200 + "configmap meho-core-vault-unseal",
+            False,
         ),
         (
             "kubectl -n meho get secret meho-core-first-login -o jsonpath='{.data.admin_password}'",

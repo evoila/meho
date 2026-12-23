@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -422,17 +421,56 @@ data:
 """
 
 
-_UNSEAL_READ_OR_DELETE_RE = re.compile(
-    r"\b(?:get|delete|extract)\s+"
-    r"(?:--?[A-Za-z0-9-]+(?:=\S+)?\s+(?:(?!--?)(?!secrets?(?:/|\s))\S+\s+)?)*"
-    r"secrets?(?:/|\s+)[^\n]*core-vault-unseal",
-)
+_UNSEAL_VERBS = frozenset({"get", "delete", "extract"})
+_SECRET_TOKENS = frozenset({"secret", "secrets"})
+_SECRET_PREFIXES = ("secret/", "secrets/")
+
+
+def _join_continuations(text: str) -> list[str]:
+    joined: list[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        if raw.endswith("\\"):
+            buf += raw[:-1] + " "
+        else:
+            joined.append(buf + raw)
+            buf = ""
+    if buf:
+        joined.append(buf)
+    return joined
+
+
+def _is_unseal_secret_command(line: str) -> bool:
+    """Linear-time check for a get/delete/extract command on a core-vault-unseal Secret."""
+    if "core-vault-unseal" not in line:
+        return False
+    tokens = [tok.strip("`'\",;()") for tok in line.split()]
+    for idx, tok in enumerate(tokens):
+        if tok not in _UNSEAL_VERBS:
+            continue
+        pos = idx + 1
+        while pos < len(tokens):
+            cur = tokens[pos]
+            if cur in _SECRET_TOKENS or cur.startswith(_SECRET_PREFIXES):
+                return any("core-vault-unseal" in item for item in tokens[pos:])
+            if cur.startswith("-"):
+                pos += 1
+                if (
+                    "=" not in cur
+                    and pos < len(tokens)
+                    and not tokens[pos].startswith("-")
+                    and tokens[pos] not in _SECRET_TOKENS
+                    and not tokens[pos].startswith(_SECRET_PREFIXES)
+                ):
+                    pos += 1
+                continue
+            break
+    return False
 
 
 def _finds_unseal_secret_command(text: str) -> list[str]:
     """Return any command line in *text* that reads or deletes the unseal Secret."""
-    joined = re.sub(r"\\\n\s*", " ", text)
-    return [line.strip() for line in joined.splitlines() if _UNSEAL_READ_OR_DELETE_RE.search(line)]
+    return [line.strip() for line in _join_continuations(text) if _is_unseal_secret_command(line)]
 
 
 def test_notes_never_read_or_delete_the_unseal_key(tmp_path: Path) -> None:
@@ -509,10 +547,16 @@ def test_notes_never_read_or_delete_the_unseal_key(tmp_path: Path) -> None:
         "kubectl delete -n meho secret test-core-vault-unseal",
         "kubectl -n meho delete secrets test-core-vault-unseal",
         "oc extract secret/test-core-vault-unseal --to=-",
+        "kubectl get " + "-- - " * 50 + "secret test-core-vault-unseal",
     ],
 )
 def test_unseal_notes_guard_catches_read_or_delete_commands(sample: str) -> None:
     assert _finds_unseal_secret_command(sample), sample
+
+
+def test_unseal_notes_guard_handles_repeated_flags_in_linear_time() -> None:
+    non_secret = "kubectl get " + "-- - " * 200 + "configmap test-core-vault-unseal"
+    assert _finds_unseal_secret_command(non_secret) == []
 
 
 def _setup_docs(*extra: str, release: str = "test") -> dict[str, dict[str, Any]]:

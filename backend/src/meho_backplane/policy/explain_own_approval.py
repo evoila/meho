@@ -96,7 +96,7 @@ def request_of_call(
     (:func:`~meho_backplane.operations.people_behind.find_people_behind`).
     Call it with the call's actor bound, as the call has it.
     """
-    from meho_backplane.operations.dispatcher import stamp_card_levels
+    from meho_backplane.operations._dispatch.approval_card import stamp_card_levels
 
     effect: dict[str, object] = {}
     stamp_card_levels(effect, descriptor.safety_level, level_in_force)

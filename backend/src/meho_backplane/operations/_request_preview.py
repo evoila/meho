@@ -478,7 +478,7 @@ async def _resolve_descriptor(
         }
 
     # Imported lazily: the dispatcher imports this module at load time.
-    from meho_backplane.operations.dispatcher import descriptor_requires_target
+    from meho_backplane.operations._dispatch.find_operation import descriptor_requires_target
 
     if descriptor.source_kind == "ingested" and is_license_read(descriptor.method, descriptor.path):
         # Same answer and order as ``dispatch``: an ingested read of
@@ -659,7 +659,7 @@ async def _not_started_envelope(
 ) -> dict[str, Any] | None:
     """The refusal of a new call of a blocked login, or while MEHO stops; else ``None``."""
     # Imported lazily: the dispatcher imports this module at load time.
-    from meho_backplane.operations.dispatcher import new_call_refusal
+    from meho_backplane.operations._dispatch.call_checks import new_call_refusal
 
     refused = await new_call_refusal(op_id, operator)
     if refused is None:
@@ -697,7 +697,7 @@ async def _stop_of_the_call(
     the gate, allows the target.
     """
     # Imported lazily: the dispatcher imports this module at load time.
-    from meho_backplane.operations.dispatcher import stop_before_gate
+    from meho_backplane.operations._dispatch.call_checks import stop_before_gate
 
     op_id = descriptor.op_id
     stop, _ = await stop_before_gate(
@@ -944,7 +944,7 @@ def _level_fields(descriptor: EndpointDescriptor, level_in_force: str | None) ->
     operation's own row. With no *level_in_force* both are the row's level.
     """
     # Imported lazily: the dispatcher imports this module at load time.
-    from meho_backplane.operations.dispatcher import stamp_card_levels
+    from meho_backplane.operations._dispatch.approval_card import stamp_card_levels
 
     fields: dict[str, Any] = {"requires_approval": descriptor.requires_approval}
     stamp_card_levels(fields, descriptor.safety_level, level_in_force)
@@ -1050,7 +1050,7 @@ async def _build_ingested_preview(
     the call loads them, so the preview picks the class the call runs.
     """
     # Imported lazily: the dispatcher imports this module at load time.
-    from meho_backplane.operations.dispatcher import _restore_saved_ingest_profiles
+    from meho_backplane.operations._dispatch.connector_step import _restore_saved_ingest_profiles
 
     await _restore_saved_ingest_profiles(target)
     cls, label, exc_message = resolve_connector_or_label(target)

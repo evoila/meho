@@ -208,7 +208,7 @@ async def _target_read_connector(
     if verdict is PermissionVerdict.DENY:
         return None, TARGET_READ_NOT_ALLOWED_NOTE
     # Imported lazily: the dispatcher imports the preview modules.
-    from meho_backplane.operations.dispatcher import _resolve_connector_instance
+    from meho_backplane.operations._dispatch.connector_step import _resolve_connector_instance
 
     try:
         instance, resolution_error, _ = await _resolve_connector_instance(descriptor, target)

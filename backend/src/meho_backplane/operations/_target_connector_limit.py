@@ -145,7 +145,9 @@ async def _picked_connector(descriptor: EndpointDescriptor, target: Any) -> type
 async def _picked_connector_class(target: Any, *, ingested: bool) -> type[Connector] | None:
     if ingested:
         # Imported lazily: the dispatcher imports this module at load time.
-        from meho_backplane.operations.dispatcher import _restore_saved_ingest_profiles
+        from meho_backplane.operations._dispatch.connector_step import (
+            _restore_saved_ingest_profiles,
+        )
 
         await _restore_saved_ingest_profiles(target)
     cls, label, _message = resolve_connector_or_label(target)

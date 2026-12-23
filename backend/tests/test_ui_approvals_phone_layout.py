@@ -285,7 +285,7 @@ def test_request_decided_between_batches_does_not_hide_a_waiting_request() -> No
     # request just before the last query. With a counted offset
     # the queue moves up by one row, and the last query would start after the
     # oldest request: the one waiting for this person.
-    # The bell's count comes from count_pending, so the list page calls list_pending six times.
+    # The bell's count comes from read_pending_set, so the list page calls list_pending six times.
     _seed_newer_others_and_one_older_waiting()
     operator = AsyncMock(return_value=_operator(tenant_id=_TENANT_A))
     real_list_pending = routes.list_pending

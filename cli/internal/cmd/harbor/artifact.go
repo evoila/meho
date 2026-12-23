@@ -118,7 +118,7 @@ func runArtifactList(cmd *cobra.Command, projectName, repoName, targetName strin
 					})
 				}
 				return output.RenderError(cmd.ErrOrStderr(),
-					output.InsufficientRole(fmt.Sprintf("read stored artifact list (%s): HTTP 403: %s", h.HandleID, apiErr.Body)),
+					output.InsufficientRole(fmt.Sprintf("read stored artifact list (%s): HTTP 403: %s", h.HandleID, apiErr.Body)).WithRefusal(apiErr.StatusCode, apiErr.Body),
 					false)
 			}
 			return renderArtifactFetchError(cmd, backplaneURL, ferr)

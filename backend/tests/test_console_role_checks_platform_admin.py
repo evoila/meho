@@ -134,7 +134,7 @@ CHECKS: Final[tuple[Check, ...]] = (
     ),
     Check(
         "1-target-probe",
-        "/ui/connectors/no-such-target/probe",
+        "/ui/connectors/target/no-such-target/probe",
         404,
         _TARGET_WRITE,
         _TARGET_WRITE,
@@ -399,7 +399,7 @@ def test_the_account_page_shows_the_role_that_meho_decides_with(group: str, role
 
 # -- checks that move to the helper and keep their answers ----------------------
 
-_UNMARK: Final = "/ui/connectors/no-such-target/high-risk/unmark"
+_UNMARK: Final = "/ui/connectors/target/no-such-target/high-risk/unmark"
 _UNMARK_FORM: Final = {"reason": "a plain test box", "target_id": _SESSION_ID}
 _UNMARK_REFUSAL: Final = "this needs a tenant admin or a Platform Admin"
 _NOT_A_PERSON: Final = "human_principal_required"

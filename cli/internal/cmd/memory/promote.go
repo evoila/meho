@@ -326,7 +326,7 @@ func renderPromoteHTTPStatus(
 		// :func:`api.v1.memory.promote`); decodeDetailString unwraps
 		// it.
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(decodeDetailString(string(body))),
+			output.InsufficientRole(decodeDetailString(string(body))).WithRefusal(http.StatusForbidden, string(body)),
 			jsonOut,
 		)
 	default:

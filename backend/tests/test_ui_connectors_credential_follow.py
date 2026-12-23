@@ -4,7 +4,7 @@
 """Tests of the credential card while its write waits for approval.
 
 After a submit waits for approval, the card asks the server every few seconds
-(``GET /ui/connectors/{name}/credential?approval=<id>&seen=<state>``). The
+(``GET /ui/connectors/target/{name}/credential?approval=<id>&seen=<state>``). The
 server answers 204 while nothing changed, and the whole card when the state
 changed: the new version after the write ran, or one sentence when the request
 ended without a stored credential. A final state has no poll, so the asking
@@ -51,7 +51,7 @@ from tests.test_ui_vault_writes import (  # noqa: F401  (_bff_env is an autouse 
     _seed_tenant,
 )
 
-_CARD = "/ui/connectors/web-1/credential"
+_CARD = "/ui/connectors/target/web-1/credential"
 _WEB_1_PATH = f"tenants/{_TENANT_A}/web-1"
 _REPLACES = (
     "The write replaces the whole secret at this path: a field that is stored there now "

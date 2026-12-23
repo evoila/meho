@@ -217,7 +217,7 @@ def test_a_tenant_with_no_target_has_only_the_install_step_done() -> None:
     assert 'href="/ui/first-start"' in body
     assert 'hx-get="/ui/connectors/create"' in body
     assert 'id="connectors-modal-container"' in body
-    assert "/ui/connectors/tc-1" not in body
+    assert "/ui/connectors/target/tc-1" not in body
     assert 'data-field="next"' not in body
 
 
@@ -240,14 +240,14 @@ def test_each_button_opens_the_page_or_form_of_its_step() -> None:
     assert 'href="/ui/first-start"' in body
     assert 'href="/ui/get-started?product=tcprod#step-3"' in body
     assert 'hx-get="/ui/connectors/create?product=tcprod"' in body
-    assert 'href="/ui/connectors/web%201%2Fa#credential-card-slot"' in body
-    assert 'href="/ui/connectors/web%201%2Fa#test-connection-card"' in body
+    assert 'href="/ui/connectors/target/web%201%2Fa#credential-card-slot"' in body
+    assert 'href="/ui/connectors/target/web%201%2Fa#test-connection-card"' in body
 
 
 def test_the_target_page_has_the_two_cards_the_buttons_point_to() -> None:
     _register()
     _target()
-    page = _get("/ui/connectors/tc-1").text
+    page = _get("/ui/connectors/target/tc-1").text
     assert 'id="credential-card-slot"' in page
     assert 'id="test-connection-card"' in page
 
@@ -273,9 +273,9 @@ def test_the_guide_follows_the_newest_target_until_one_is_tested() -> None:
     now = datetime.now(UTC)
     _target("old", created_at=now - timedelta(days=2))
     _target("new", created_at=now)
-    assert "/ui/connectors/new#credential-card-slot" in _open_page()
+    assert "/ui/connectors/target/new#credential-card-slot" in _open_page()
     _target("tested", created_at=now - timedelta(days=9), fingerprint=_DETECTED, worked="ok")
-    assert "/ui/connectors/tested#credential-card-slot" in _open_page()
+    assert "/ui/connectors/target/tested#credential-card-slot" in _open_page()
 
 
 # ---------------------------------------------------------------------------
@@ -419,7 +419,7 @@ def test_an_operator_sees_the_steps_but_no_admin_button(calls: dict[str, list[st
     assert "/ui/connectors/create" not in body
     assert "#test-connection-card" not in body
     # Step 4 stays open to an Operator.
-    assert 'href="/ui/connectors/tc-1#credential-card-slot"' in body
+    assert 'href="/ui/connectors/target/tc-1#credential-card-slot"' in body
     # The site checks are for an Admin, so they do not run and are not "done".
     assert _states(body)["install"] == "unknown"
     assert calls["site"] == []

@@ -228,7 +228,7 @@ func renderHTTPStatus(
 		)
 	case http.StatusForbidden:
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.InsufficientRole(decodeDetail(body, bodyStr)),
+			output.InsufficientRole(decodeDetail(body, bodyStr)).WithRefusal(http.StatusForbidden, bodyStr),
 			jsonOut,
 		)
 	case http.StatusNotFound:

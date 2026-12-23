@@ -440,7 +440,7 @@ async def _resolve_target(db_session: AsyncSession, row: AuditLog) -> TargetRef:
     )
     if name is None:
         return TargetRef(id=target_id, name=None, href=None)
-    href = f"/ui/connectors/{quote(name, safe='')}"
+    href = f"/ui/connectors/target/{quote(name, safe='')}"
     return TargetRef(id=target_id, name=name, href=href)
 
 

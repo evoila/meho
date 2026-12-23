@@ -185,15 +185,13 @@ The workflow has four jobs:
    - Never delete the marker on the GitHub release: without it, the next
      release would skip its update test.
 
-**After the upload.** Add the download links of the four files to the
-release notes. A second run finds them and changes nothing:
+   After the upload, the job adds the download links of the four files to
+   the release notes (`deploy/appliance/release-notes-download.sh`). A
+   second run finds them and changes nothing.
 
-```bash
-GITHUB_REPOSITORY=evoila/meho deploy/appliance/release-notes-download.sh v<version> form-1 <bucket>
-```
-
-When this is the newest appliance, also change the version in the form-1
-row of "Download" in `README.md`, and in the download part of meho.ai.
+**After the upload.** When this is the newest appliance, change the
+version in the form-1 row of "Download" in `README.md`, and in the
+download part of meho.ai.
 
 Only `sign` and `upload` may get a GitHub sign-in token.
 

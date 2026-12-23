@@ -25,6 +25,10 @@ corePostgres:
   enabled: true
 coreKeycloak:
   enabled: true
+  companyLogin:
+    # `meho-host company-login` connects a company login after the install.
+    # Its Keycloak account gets the right to do so at the first start.
+    allowLater: true
 coreVault:
   enabled: true
 # The web console. The chart's secrets Job makes its Secret (#4041); these

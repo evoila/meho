@@ -77,8 +77,12 @@ class CompanyKeycloak(FakeKeycloak):
         self.forbidden = False
         # Usernames of the people that came in through the company login.
         self.linked: set[str] = set()
+        # Usernames of the people that also have a Keycloak password.
+        self.with_password: set[str] = set()
         # Says which requests (method, path) time out instead of answering.
         self.times_out: Callable[[str, str], bool] | None = None
+        # Replies that replace the fake's own: (method, end of the path) -> reply.
+        self.answers: dict[tuple[str, str], Reply] = {}
         # Settings of the steps of the realm file's flows: step id -> config id.
         self.step_configs: dict[str, str] = {}
 
@@ -122,6 +126,10 @@ class CompanyKeycloak(FakeKeycloak):
         if self.times_out is not None and self.times_out(method, path):
             self.calls.append((method, path))
             raise RealmStageError("Keycloak request failed: ReadTimeout")
+        for (wanted, end), reply in self.answers.items():
+            if method == wanted and path.endswith(end):
+                self.calls.append((method, path))
+                return copy.deepcopy(reply)
         return await super().call(method, path, json=json, params=params)
 
     def _get(self, path: str, body: Any, params: dict[str, str]) -> Reply:
@@ -156,6 +164,9 @@ class CompanyKeycloak(FakeKeycloak):
             user = self._user_by_id(match.group(1))
             links = [{"identityProvider": "company", "userId": "x", "userName": user["username"]}]
             return Reply(200, links if user["username"] in self.linked else [])
+        if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/credentials", path):
+            name = self._user_by_id(match.group(1))["username"]
+            return Reply(200, [{"type": "password"}] if name in self.with_password else [])
         if match := re.fullmatch(rf"{_IDP}/([^/]+)/mappers", path):
             alias = match.group(1)
             return Reply(

@@ -68,6 +68,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope
 from meho_backplane.checks.runner_binding import SensorRunnerBindingError
 from meho_backplane.checks.schemas import SensorCreate, SensorRead, SensorResultsQuery
+from meho_backplane.checks.sensor_delete import delete_sensor
 from meho_backplane.checks.service import (
     SensorAdminService,
     SensorConnectorMismatchError,
@@ -552,8 +553,12 @@ async def _delete_handler(
         audit_op_class="write",
         audit_sensor_id=str(sensor_id),
     )
-    service = SensorAdminService()
-    deleted = await service.delete(operator.tenant_id, sensor_id)
+    deleted = await delete_sensor(
+        operator,
+        operator.tenant_id,
+        sensor_id,
+        route=("MCP", "meho_sensor_delete"),
+    )
     if not deleted:
         raise McpInvalidParamsError("sensor_not_found")
     return {"sensor_id": str(sensor_id), "deleted": True}
@@ -566,7 +571,8 @@ register_mcp_tool(
         surface=ToolSurface.OPERATOR,
         description=(
             "Hard-delete one sensor by id. A person with "
-            "tenant_admin only. Removes the row (no tombstone). Cross-tenant / absent id "
+            "tenant_admin only. Removes the row and its history; the audit "
+            "log keeps its settings. Cross-tenant / absent id "
             "-> 'sensor_not_found' (existence not leaked across tenants). "
             "Response: {sensor_id, deleted: true}."
         ),

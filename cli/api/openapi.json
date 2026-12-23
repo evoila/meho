@@ -12767,7 +12767,7 @@
           "sensors"
         ],
         "summary": "Delete Sensor",
-        "description": "Hard-delete one sensor by id.\n\n``tenant_admin`` only. A cross-tenant / absent id returns 404\n``sensor_not_found`` -- never 403 -- so the existence of a sensor is\nnot leaked across the tenant boundary. The delete is a hard ``DELETE``:\nno tombstone row is retained.",
+        "description": "Hard-delete one sensor by id.\n\n``tenant_admin`` only. A cross-tenant / absent id returns 404\n``sensor_not_found`` -- never 403 -- so the existence of a sensor is\nnot leaked across the tenant boundary. The delete runs at once and\nremoves the row and its result history. The audit log keeps the\nsensor's settings.",
         "operationId": "delete_sensor_api_v1_sensors__sensor_id__delete",
         "parameters": [
           {

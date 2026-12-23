@@ -558,8 +558,11 @@ For such a write:
   `clientId` of one; a `client.create` with the `clientId` of one; a
   `client.delete` of one (the delete card names the client); a protocol
   mapper on one or of a sign-in claim; a scope mapper of a sign-in claim;
-  and a `realm.update` of other keys than names, mail, events and
-  languages;
+  a `realm.update` of other keys than names, mail, events and
+  languages; and every `authflow.ensure_approval_flow` and
+  `authflow.ensure_approval_touch`, at the first set-up and later. An
+  install with one platform admin still runs these two: that person asks
+  and then approves;
 - a standing grant, an older grant row and a run approval never cover it:
   each call that waits needs its own approval;
 - no operation setting turns its approval off. An edit that tries is

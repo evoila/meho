@@ -171,13 +171,15 @@ A platform admin's way back:
   sign-in, 401 `fresh_sign_in_required`. The block stays in both cases.
 - The audit row `principal.unblock` holds the reason and the sign-in
   (`sign_in`).
-- The sign-in of an own unblock must not have approved anything. A
-  sign-in that already approved
+- The sign-in of an own unblock is good for one own unblock, and it must
+  not have approved anything. A sign-in that already removed an own block,
+  in this tenant or in another one (a `principal.unblock` row with the same
+  `sign_in_key`), or that already approved
   a request (an `approval.decision` row with the same `sign_in_key`) or
   the operation list of a run (the audit row of a `run_approval.approve`
   request that MEHO answered with 2xx, with the same `sign_in_key`) cannot
   remove the own block: 401 `fresh_sign_in_already_used`, and the block
-  stays. A refused approve uses up no sign-in. The unblock reads the person's earlier
+  stays. A refused approve and a refused unblock use up no sign-in. The unblock reads the person's earlier
   audit rows through `earlier_sign_in_uses` in `auth/sign_in_use.py`, under
   the advisory lock of the sign-in. Both approves take the same lock and
   commit their audit row together with the approve. An approve asks nothing about its
@@ -500,7 +502,9 @@ CLI: `meho principal block <sub> --reason <text>`,
 `meho principal unblock <sub> [--reason <text>]`, `meho principal blocked`.
 On a 401 with the challenge, `unblock` opens the browser approval sign-in
 (the same way as `meho approvals approve`) and sends the call again with
-that token; the token stays in memory for this one run. This holds also
+that token; the token stays in memory for this one run. On a 401
+`fresh_sign_in_already_used` it says to run the same command again, which
+opens a new browser sign-in. This holds also
 when the challenge comes in the answer after the stored login was renewed.
 
 Console: the page `/ui/blocked-people` lists the blocks the admin may see

@@ -201,7 +201,7 @@ class OwnBlockStaysError(Exception):
 
 
 class SignInAlreadyUsedError(Exception):
-    """The fresh sign-in of an own-login unblock already approved a request."""
+    """The fresh sign-in of an own-login unblock was already used for another step."""
 
 
 class BlockSetChangedError(Exception):
@@ -674,7 +674,10 @@ async def _delete_read_blocks(session: AsyncSession, blocks: list[BlockedPerson]
 async def _refuse_used_sign_in(
     session: AsyncSession, operator: Operator, sign_in: dict[str, Any]
 ) -> None:
-    """Raise :class:`SignInAlreadyUsedError` when an approve already used the sign-in.
+    """Raise :class:`SignInAlreadyUsedError` when the sign-in was already used.
+
+    An approve is a use, and so is an earlier removal of the person's own
+    block, in any tenant.
 
     Raises :class:`PrincipalBlockUnavailableError` when the lock or the
     audit rows cannot be read, so nothing is removed.
@@ -696,7 +699,7 @@ async def _refuse_used_sign_in(
         operation="sign_in_check",
         error=PrincipalBlockUnavailableError,
     )
-    if any(use.kind == "approval" for use in uses):
+    if uses:
         _log.warning("principal_unblock_sign_in_reused")
         raise SignInAlreadyUsedError
 
@@ -723,9 +726,9 @@ async def unblock_principal(
     the lock of the sign-in or the audit rows cannot be read, or the table
     cannot be written; then nothing is removed. *reason* and *sign_in*
     (the proof of a fresh sign-in) go into the audit row when they are
-    given. A *sign_in* that an ``approval.decision`` audit row already
-    names is used up: the call raises :class:`SignInAlreadyUsedError` and
-    removes nothing. The scan and the removal run under the advisory lock
+    given. A *sign_in* that already approved something or already removed
+    an own block, in any tenant, is used up: the call raises
+    :class:`SignInAlreadyUsedError` and removes nothing. The scan and the removal run under the advisory lock
     of the sign-in (:mod:`meho_backplane.auth.sign_in_use`). *route* is
     the method and path the audit row names; the default is the REST
     route. When *shown* is given (the :func:`block_set_digest` of the

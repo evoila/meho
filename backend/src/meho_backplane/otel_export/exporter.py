@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Hold a fixed number of events in memory and send them as OTLP/HTTP JSON.
+
+:meth:`OtlpExporter.offer` only adds to the line; it never waits and never
+raises. One background task sends the line every few seconds.
+
+* The collector is down or busy: the events stay in the line and are sent
+  again later, with a longer wait after each failure. When the line is full,
+  each new event is dropped and counted.
+* The collector refuses a batch: that batch is dropped and counted. The OTLP
+  standard does not allow sending it again.
+
+The counts of dropped events are on ``/metrics`` and are also sent to the
+collector. A log line about a failure names the kind of failure only, never
+the answer of the collector, which can repeat what was sent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from collections import Counter, deque
+from datetime import UTC, datetime
+from enum import Enum
+from itertools import islice
+from typing import Any, Final, Literal
+
+import httpx
+import structlog
+from prometheus_client import Counter as PrometheusCounter
+
+from meho_backplane.otel_export.schema import (
+    METRIC_LABELS,
+    AuditExportEvent,
+    log_record,
+    otlp_attributes,
+    unix_nano,
+)
+from meho_backplane.version import deployed_version_label
+
+__all__ = ["DROP_REASONS", "OTEL_EXPORT_DROPPED_TOTAL", "DropReason", "OtlpExporter"]
+
+_log = structlog.get_logger(__name__)
+
+#: Why an event did not reach the collector: the line was full, the collector
+#: refused it, MEHO could not build it, or MEHO stopped before it was sent.
+DropReason = Literal["queue_full", "refused", "invalid", "shutdown"]
+DROP_REASONS: Final[tuple[DropReason, ...]] = ("queue_full", "refused", "invalid", "shutdown")
+
+OTEL_EXPORT_DROPPED_TOTAL: PrometheusCounter = PrometheusCounter(
+    "meho_otel_export_dropped_total",
+    "Audit events that did not reach the OpenTelemetry collector, by reason.",
+    ["reason"],
+)
+
+_QUEUE_LIMIT: Final[int] = 4096
+_BATCH_LIMIT: Final[int] = 512
+_SEND_EVERY_SECONDS: Final[float] = 5.0
+_LONGEST_WAIT_SECONDS: Final[float] = 60.0
+_METRICS_EVERY_SECONDS: Final[float] = 60.0
+_REQUEST_LIMIT_SECONDS: Final[float] = 10.0
+#: How long the last send may take when MEHO stops.
+_LAST_SEND_SECONDS: Final[float] = 3.0
+_ANSWER_LIMIT_BYTES: Final[int] = 64 * 1024
+
+#: The answers after which the OTLP standard allows the same request again.
+_TRY_AGAIN: Final[frozenset[int]] = frozenset({408, 429, 502, 503, 504})
+
+
+class _Sent(Enum):
+    ACCEPTED = "accepted"
+    TRY_AGAIN = "try_again"
+    REFUSED = "refused"
+
+
+class OtlpExporter:
+    """Send audit events and their counts to the collector at *endpoint*."""
+
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        queue_limit: int = _QUEUE_LIMIT,
+    ) -> None:
+        self._endpoint = endpoint
+        self._client = httpx.AsyncClient(transport=transport, timeout=_REQUEST_LIMIT_SECONDS)
+        self._queue: deque[AuditExportEvent] = deque()
+        self._queue_limit = queue_limit
+        self._events: Counter[tuple[str, ...]] = Counter()
+        self._redaction_hits = 0
+        self._dropped: Counter[str] = Counter(dict.fromkeys(DROP_REASONS, 0))
+        #: Tries in a row that the collector could not take; sets the wait.
+        self._failures = 0
+        #: Signals whose last send failed, so each failure is logged once.
+        self._failing: set[str] = set()
+        self._metrics_due = 0.0
+        self._started = unix_nano(datetime.now(UTC))
+        # A new id at each start: the counts start at zero again, and two
+        # copies of MEHO must not write to the same series.
+        self._resource = {
+            "attributes": otlp_attributes(
+                {
+                    "service.name": "meho-backplane",
+                    "service.version": deployed_version_label(),
+                    "service.instance.id": uuid.uuid4(),
+                }
+            )
+        }
+        self._task: asyncio.Task[None] | None = None
+
+    def offer(self, event: AuditExportEvent) -> None:
+        """Count *event* and put it in the line, or drop it when the line is full."""
+        labels = event.metric_labels()
+        self._events[tuple(labels[name] for name in METRIC_LABELS)] += 1
+        self._redaction_hits += event.redaction_hits or 0
+        if len(self._queue) >= self._queue_limit:
+            self.drop("queue_full")
+            return
+        self._queue.append(event)
+
+    def drop(self, reason: DropReason, count: int = 1) -> None:
+        """Count *count* events that will not be sent."""
+        self._dropped[reason] += count
+        OTEL_EXPORT_DROPPED_TOTAL.labels(reason=reason).inc(count)
+
+    def start(self) -> None:
+        """Start the background task that sends the line."""
+        self._task = asyncio.create_task(self._run(), name="otel-export")
+
+    async def stop(self) -> None:
+        """Send what still waits, for a few seconds at most, then close."""
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.wait({self._task})
+        try:
+            async with asyncio.timeout(_LAST_SEND_SECONDS):
+                self._metrics_due = 0.0
+                await self.send_waiting()
+        except TimeoutError:
+            pass
+        if self._queue:
+            _log.warning("otel_export_events_lost_at_stop", count=len(self._queue))
+            self.drop("shutdown", len(self._queue))
+            self._queue.clear()
+        await self._client.aclose()
+
+    async def _run(self) -> None:
+        while True:
+            wait = min(_SEND_EVERY_SECONDS * 2 ** min(self._failures, 8), _LONGEST_WAIT_SECONDS)
+            await asyncio.sleep(wait)
+            await self.send_waiting()
+
+    async def send_waiting(self) -> None:
+        """Send the waiting events, then the counts when they are due."""
+        while self._queue:
+            # An event leaves the line only after the collector answered.
+            batch = list(islice(self._queue, _BATCH_LIMIT))
+            sent, rejected = await self._post("logs", self._logs_body(batch))
+            if sent is _Sent.TRY_AGAIN:
+                return
+            for _ in batch:
+                self._queue.popleft()
+            lost = len(batch) if sent is _Sent.REFUSED else min(rejected, len(batch))
+            if lost:
+                self.drop("refused", lost)
+        if time.monotonic() >= self._metrics_due:
+            # The counts are totals since the start, so a lost one does no harm.
+            sent, _ = await self._post("metrics", self._metrics_body())
+            if sent is not _Sent.TRY_AGAIN:
+                self._metrics_due = time.monotonic() + _METRICS_EVERY_SECONDS
+
+    async def _post(self, signal: Literal["logs", "metrics"], body: Any) -> tuple[_Sent, int]:
+        """Send *body*; return what the collector did and how many events it rejected."""
+        try:
+            async with (
+                asyncio.timeout(_REQUEST_LIMIT_SECONDS),
+                self._client.stream(
+                    "POST",
+                    f"{self._endpoint}/v1/{signal}",
+                    content=json.dumps(body, separators=(",", ":")).encode(),
+                    headers={"Content-Type": "application/json"},
+                ) as response,
+            ):
+                status = response.status_code
+                rejected = await _rejected_count(response) if status // 100 == 2 else None
+        except (httpx.TransportError, OSError) as exc:
+            # ``TimeoutError`` is an ``OSError``. Only the class: the text can hold the address.
+            return self._note(signal, _Sent.TRY_AGAIN, type(exc).__name__), 0
+        except Exception as exc:
+            return self._note(signal, _Sent.REFUSED, type(exc).__name__), 0
+        if rejected is not None:
+            return self._note(signal, _Sent.ACCEPTED, None), rejected
+        sent = _Sent.TRY_AGAIN if status in _TRY_AGAIN else _Sent.REFUSED
+        problem = "not_an_otlp_answer" if status // 100 == 2 else f"http_{status}"
+        return self._note(signal, sent, problem), 0
+
+    def _note(self, signal: str, sent: _Sent, problem: str | None) -> _Sent:
+        """Log the first failure of *signal* and its recovery, not each try."""
+        self._failures = self._failures + 1 if sent is _Sent.TRY_AGAIN else 0
+        if problem is None and signal in self._failing:
+            self._failing.remove(signal)
+            _log.info("otel_export_recovered", signal=signal)
+        elif problem is not None and signal not in self._failing:
+            self._failing.add(signal)
+            _log.warning("otel_export_failed", signal=signal, result=sent.value, problem=problem)
+        return sent
+
+    def _logs_body(self, events: list[AuditExportEvent]) -> dict[str, Any]:
+        records = [log_record(event) for event in events]
+        scope = {"scope": {"name": "meho.audit"}, "logRecords": records}
+        return {"resourceLogs": [{"resource": self._resource, "scopeLogs": [scope]}]}
+
+    def _metrics_body(self) -> dict[str, Any]:
+        now = unix_nano(datetime.now(UTC))
+
+        def total(name: str, points: list[tuple[dict[str, str], int]]) -> dict[str, Any]:
+            data = [
+                {
+                    "attributes": otlp_attributes(labels),
+                    "startTimeUnixNano": self._started,
+                    "timeUnixNano": now,
+                    "asInt": str(value),
+                }
+                for labels, value in points
+            ]
+            # Temporality 2: each value is the total since the start.
+            return {
+                "name": name,
+                "sum": {"aggregationTemporality": 2, "isMonotonic": True, "dataPoints": data},
+            }
+
+        events = [
+            (dict(zip(METRIC_LABELS, values, strict=True)), count)
+            for values, count in self._events.items()
+        ]
+        metrics = [
+            total("meho.audit.redaction_hits", [({}, self._redaction_hits)]),
+            total(
+                "meho.otel_export.dropped", [({"reason": r}, n) for r, n in self._dropped.items()]
+            ),
+        ]
+        if events:
+            metrics.append(total("meho.audit.events", events))
+        scope = {"scope": {"name": "meho.audit"}, "metrics": metrics}
+        return {"resourceMetrics": [{"resource": self._resource, "scopeMetrics": [scope]}]}
+
+
+async def _rejected_count(response: httpx.Response) -> int | None:
+    """How many events a 2xx answer rejected; ``None`` when it is not an OTLP answer.
+
+    An empty body is a full success. A web page is not: then the address is
+    not a collector, and nothing was stored.
+    """
+    body = b""
+    async for chunk in response.aiter_bytes():
+        body += chunk
+        if len(body) > _ANSWER_LIMIT_BYTES:
+            return None
+    if not body.strip():
+        return 0
+    try:
+        answer = json.loads(body)
+        rejected = int((answer.get("partialSuccess") or {}).get("rejectedLogRecords") or 0)
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return None
+    return rejected if rejected >= 0 else None

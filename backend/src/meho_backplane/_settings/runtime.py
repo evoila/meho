@@ -213,6 +213,12 @@ class RuntimeSettings(BaseModel):
     runner_check_results_retention_days:
         Days the clean-up job keeps raw runner result rows (default 7;
         ``0`` keeps them). Env ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    otel_exporter_otlp_endpoint:
+        Base address of an OpenTelemetry collector (OTLP over HTTP). When
+        set, MEHO sends a scrubbed copy of each saved audit row there; when
+        empty (the default) it sends nothing. Checked at start by
+        :func:`meho_backplane.otel_export.otel_export`, not here, so the
+        error cannot repeat the value. Env ``OTEL_EXPORTER_OTLP_ENDPOINT``.
     """
 
     # Checks per-tick evidence retention (#2756, Initiative #2780) -- the
@@ -491,6 +497,8 @@ class RuntimeSettings(BaseModel):
         default="secret/data/agents/{tenant_id}_{client_id}/credentials"
     )
 
+    otel_exporter_otlp_endpoint: str = Field(default="", repr=False)
+
     @field_validator("agent_model_backend")
     @classmethod
     def _agent_model_backend_must_be_known(cls, value: str) -> str:
@@ -704,4 +712,5 @@ def runtime_env() -> dict[str, Any]:
             "SCHEDULER_AGENT_VAULT_PATH_PATTERN",
             "secret/data/agents/{tenant_id}_{client_id}/credentials",
         ),
+        otel_exporter_otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip(),
     )

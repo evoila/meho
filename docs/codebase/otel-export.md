@@ -1,0 +1,72 @@
+# Export to an OpenTelemetry collector
+
+Code: `backend/src/meho_backplane/otel_export/`. Tests:
+`backend/tests/test_otel_export.py`. Why it is built this way:
+[decision record](../decisions/2026-12-23-otlp-export.md).
+
+MEHO sends a scrubbed copy of each saved audit row to a collector, as OTLP
+logs, and a few counts, as OTLP metrics. PostgreSQL stays the record. The
+copy can be lost; the audit row cannot.
+
+## Turn it on
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the base address of the collector, for
+example through `extraEnv` of the chart. MEHO adds `/v1/logs` and
+`/v1/metrics`. With `networkPolicy.enabled`, also allow the collector in
+`networkPolicy.extraEgress`.
+
+```yaml
+extraEnv:
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://otel-collector.monitoring.svc:4318
+```
+
+Empty means off: no task runs and nothing is sent. A value MEHO cannot use
+stops the start. The collector must accept OTLP over HTTP with JSON (port
+4318 by default); gRPC (port 4317) does not work. MEHO reads no other
+`OTEL_*` variable.
+
+## How a row travels
+
+1. A writer adds an `AuditLog` row. After the insert, a SQLAlchemy hook in
+   `audit_feed.py` copies the allowed fields (`schema.py`).
+2. When the outer transaction is saved, a second hook gives the copy to the
+   exporter. A rolled-back row or savepoint is forgotten.
+3. `OtlpExporter.offer` counts the event and adds it to a line of at most
+   4096 events. It never waits.
+4. A background task sends the line every 5 seconds, 512 events at a time,
+   and the counts every 60 seconds.
+
+The export wraps the whole lifespan in `main.py`, so it also covers the
+audit rows of the start and of the drain.
+
+## What the answer of the collector does
+
+| Answer | MEHO |
+|---|---|
+| 2xx with an OTLP body or no body | Done. Events in `rejectedLogRecords` count as `refused`. |
+| 2xx with another body, for example a web page | Drops the batch: `refused`. The address is not a collector. |
+| 408, 429, 502, 503, 504, no connection, no answer in 10 seconds | Keeps the batch and tries again, after 5 to 60 seconds. |
+| Any other answer, also a redirect | Drops the batch: `refused`. |
+
+One log line tells the first failure (`otel_export_failed`) and one the
+recovery (`otel_export_recovered`). They name the kind of failure, never the
+text of the collector.
+
+## Counts
+
+| Metric at the collector | Labels |
+|---|---|
+| `meho.audit.events` | `event_class`, `op_class`, `outcome`, `policy_decision` |
+| `meho.audit.redaction_hits` | none |
+| `meho.otel_export.dropped` | `reason` |
+
+`/metrics` has the losses too, as `meho_otel_export_dropped_total`, by
+`reason`: `queue_full`, `refused`, `invalid` (the row did not fit the
+schema) and `shutdown` (not sent when MEHO stopped).
+
+## Add a field
+
+Add it to `AuditExportEvent` and to `event_from_row`, and to the test that
+pins the whole event. Ask first: can a caller or a target put text in it? If
+yes, it does not leave. A new metric label needs a fixed list of values.

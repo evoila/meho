@@ -6569,7 +6569,10 @@ async def record_approval_step_event(
     It also starts the push messages to the browsers of the people who may
     approve the request (:func:`~meho_backplane.web_push.send.notify_approval_step`).
     Every caller runs this after its commit, so a message never goes out
-    for a request whose audit row did not commit.
+    for a request whose audit row did not commit. Next to it, and
+    independent of it, starts the notice to the tenant's chat channels for
+    a new request
+    (:func:`~meho_backplane.chatops_notify.dispatcher.notify_approval_waits`).
 
     An ``approved`` event also carries ``reviewed_by`` (who approved),
     ``self_approved`` and, when :func:`approve_request` set it,
@@ -6582,6 +6585,7 @@ async def record_approval_step_event(
     other pending requests also carries ``chain_step`` / ``chain_total``
     (#3596): "this is step k of N waiting under this change ticket".
     """
+    from meho_backplane.chatops_notify.dispatcher import notify_approval_waits
     from meho_backplane.operations.addon_step_events import AddonStepEventService
     from meho_backplane.web_push.send import notify_approval_step
 
@@ -6589,6 +6593,10 @@ async def record_approval_step_event(
     # only starts a background task, so it never slows the caller, and
     # never raises.
     notify_approval_step(tenant_id=tenant_id, request=request, decision=decision)
+    # The same for the chat channels (chatops_notify/dispatcher.py).
+    notify_approval_waits(
+        tenant_id=tenant_id, request=request, decision=decision, audit_id=audit_id
+    )
     payload: dict[str, object] = {
         "approval_request_id": str(request.id),
         "decision": decision,

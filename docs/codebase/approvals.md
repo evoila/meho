@@ -7263,6 +7263,10 @@ messages on per browser on the account page
 ([ui.md, "Approval notifications"](ui.md#approval-notifications)). The
 whole feature is off until an admin sets `WEB_PUSH_ENABLED`.
 
+A tenant can also tell a shared Slack channel that an approval waits
+([chatops.md](chatops.md#the-notice)). The rest of this section is about
+the push messages.
+
 **When.** `record_approval_step_event` calls
 `web_push.send.notify_approval_step`. Every caller runs that function only
 after the transaction with the audit row has committed (table in

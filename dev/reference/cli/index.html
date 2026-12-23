@@ -3304,6 +3304,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-addon-set-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho addon set-operations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-addon-show" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -11095,6 +11106,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-addon-set-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho addon set-operations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-addon-show" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -18760,7 +18782,7 @@
 <h2 id="current-tenant">Current tenant<a class="headerlink" href="#current-tenant" title="Permanent link">&para;</a></h2>
 <p>One login can be in several tenants. MEHO then works in one current tenant, and every command sends it in the <code>Meho-Tenant</code> header. Choose it with <code>meho tenants use &lt;name&gt;</code>; without a name, <code>meho tenants use</code> lists your tenants and marks the current one. No new login is needed. <code>$MEHO_TENANT</code> (a tenant name or ID) wins over the stored choice for one shell. A login in one tenant needs none of this.</p>
 <h2 id="meho-addon"><code>meho addon</code><a class="headerlink" href="#meho-addon" title="Permanent link">&para;</a></h2>
-<p>Manage add-on pairings (pair / list / show / unpair)</p>
+<p>Manage add-on pairings (pair / list / show / set-operations / unpair)</p>
 <div class="highlight"><pre><span></span><code>meho addon
 </code></pre></div>
 <h3 id="meho-addon-list"><code>meho addon list</code><a class="headerlink" href="#meho-addon-list" title="Permanent link">&para;</a></h3>
@@ -18782,6 +18804,16 @@
 <li><code>--min-backplane-version</code> — oldest MEHO contract version the add-on accepts (required)</li>
 <li><code>--operations</code> — let the add-on use operations (its login gets the operator role)</li>
 <li><code>--owner-sub</code> — OIDC sub of the pairing's owner (defaults to the caller)</li>
+</ul>
+<h3 id="meho-addon-set-operations"><code>meho addon set-operations</code><a class="headerlink" href="#meho-addon-set-operations" title="Permanent link">&para;</a></h3>
+<p>Ask to turn a paired add-on's access to operations on or off (waits for an Admin)</p>
+<div class="highlight"><pre><span></span><code>meho addon set-operations &lt;name&gt; (--on | --off) [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--json</code> — emit the answer as JSON, with the approval request id, instead of the human summary</li>
+<li><code>--off</code> — take the add-on's access to operations away</li>
+<li><code>--on</code> — let the add-on use operations</li>
 </ul>
 <h3 id="meho-addon-show"><code>meho addon show</code><a class="headerlink" href="#meho-addon-show" title="Permanent link">&para;</a></h3>
 <p>Show one add-on pairing by name (operator)</p>

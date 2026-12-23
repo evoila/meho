@@ -18,14 +18,14 @@ import ipaddress
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.exc import OperationalError
-from structlog.contextvars import bound_contextvars
+from structlog.contextvars import bind_contextvars, bound_contextvars, unbind_contextvars
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.chatops import webhooks
@@ -153,10 +153,20 @@ async def _channel(
 
 
 async def _request(
-    *, tenant_id: uuid.UUID = _TENANT, status: str = "pending", effect: Any = None
+    *,
+    tenant_id: uuid.UUID = _TENANT,
+    status: str = "pending",
+    effect: Any = None,
+    expires_at: datetime | None = None,
+    created_at: datetime | None = None,
 ) -> ApprovalRequest:
     """A saved request with a made-up secret in every free text."""
     level = {"safety_level": "caution", "registered_level": "caution"}
+    extra: dict[str, Any] = {}
+    if created_at is not None:
+        extra["created_at"] = created_at
+    if expires_at is not None:
+        extra["expires_at"] = expires_at
     request = ApprovalRequest(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
@@ -170,6 +180,7 @@ async def _request(
         work_ref=f"ticket-{_SECRET}",
         agent_session_id=uuid.uuid4(),
         status=status,
+        **extra,
     )
     async with get_sessionmaker()() as session:
         session.add(request)
@@ -276,8 +287,8 @@ async def test_no_secret_in_the_logs_and_audit_rows_of_a_failure(
 
 
 def test_the_link_cannot_end_the_slack_link_early() -> None:
-    text = slack_payload("https://meho.example.com/a?b&c<d>")["blocks"][1]["text"]["text"]
-    assert text == "<https://meho.example.com/a?b&amp;c&lt;d&gt;|Open the approvals page>"
+    text = slack_payload("https://meho.example.com/a?b&c<d>|spoof")["blocks"][1]["text"]["text"]
+    assert text == "<https://meho.example.com/a?b&amp;c&lt;d&gt;%7Cspoof|Open the approvals page>"
 
 
 @pytest.mark.parametrize("decision", ["approved", "rejected", "expired", "withdrawn"])
@@ -618,3 +629,213 @@ async def test_one_broken_channel_does_not_stop_the_other(slack: _Slack) -> None
     assert slack.urls == [_url(_OTHER_KEY)]
     assert (503, "not_sent") in await _results()
     assert (200, "delivered") in await _results()
+
+
+async def test_queue_full_and_no_loop_warnings_never_leak_caller_contextvars(
+    slack: _Slack,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Synchronous warnings emit in an empty context so bound caller fields never attach."""
+    await _channel()
+    request = await _request()
+
+    bind_contextvars(target_name=_SECRET)
+    try:
+        monkeypatch.setattr(dispatcher, "MAX_WAITING", 0)
+        await _step(request)
+        dropped_text = _text(capfd, caplog)
+        assert "chatops_notice_dropped" in dropped_text
+        assert _SECRET not in dropped_text
+
+        monkeypatch.setattr(dispatcher, "MAX_WAITING", 10)
+    finally:
+        unbind_contextvars("target_name")
+
+    def _call_without_loop() -> None:
+        bind_contextvars(target_name=_SECRET)
+        try:
+            dispatcher.notify_approval_waits(
+                tenant_id=_TENANT,
+                request=request,
+                decision="pending",
+                audit_id=uuid.uuid4(),
+            )
+        finally:
+            unbind_contextvars("target_name")
+
+    await asyncio.to_thread(_call_without_loop)
+    skipped_text = _text(capfd, caplog)
+    assert "chatops_notice_skipped" in skipped_text
+    assert _SECRET not in skipped_text
+
+    assert slack.requests == []
+    assert await _audit() == []
+
+
+@pytest.mark.parametrize("admin_action", ["replace_url", "disable"])
+async def test_claim_locks_channel_row_and_serializes_with_concurrent_update(
+    slack: _Slack,
+    monkeypatch: pytest.MonkeyPatch,
+    admin_action: str,
+) -> None:
+    """``_claim`` locks the channel row with ``FOR UPDATE`` and sees a racing admin commit."""
+    channel = await _channel(_KEY)
+    request = await _request()
+    real_sessionmaker = get_sessionmaker()
+    captured_selects: list[Select[Any]] = []
+    admin_ran = False
+
+    async def _run_admin_patch_in_second_session() -> None:
+        async with real_sessionmaker() as admin_session:
+            row = await admin_session.scalar(
+                select(ApprovalChatopsChannel)
+                .where(
+                    ApprovalChatopsChannel.id == channel.id,
+                    ApprovalChatopsChannel.tenant_id == _TENANT,
+                )
+                .with_for_update()
+            )
+            assert row is not None
+            if admin_action == "replace_url":
+                seal_webhook_url(row, _url(_OTHER_KEY))
+            else:
+                row.enabled = False
+            await admin_session.commit()
+
+    class _SpySessionContext:
+        def __init__(self) -> None:
+            self._inner = real_sessionmaker()
+
+        async def __aenter__(self) -> Any:
+            session = await self._inner.__aenter__()
+            real_scalar = session.scalar
+
+            async def _spy_scalar(stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                nonlocal admin_ran
+                if isinstance(stmt, Select):
+                    froms = {t.name for t in stmt.get_final_froms() if hasattr(t, "name")}
+                    if "approval_chatops_channel" in froms:
+                        captured_selects.append(stmt)
+                        if not admin_ran:
+                            admin_ran = True
+                            # Concurrent admin PATCH commits on a second session before
+                            # ``_claim`` reads the locked row.
+                            await _run_admin_patch_in_second_session()
+                return await real_scalar(stmt, *args, **kwargs)
+
+            monkeypatch.setattr(session, "scalar", _spy_scalar)
+            return session
+
+        async def __aexit__(self, *args: Any) -> Any:
+            return await self._inner.__aexit__(*args)
+
+    monkeypatch.setattr(dispatcher, "get_sessionmaker", lambda: _SpySessionContext)
+
+    await _step(request)
+    await wait_for_sends_for_testing()
+
+    assert captured_selects, "expected _claim to SELECT ApprovalChatopsChannel"
+    assert any(stmt._for_update_arg is not None for stmt in captured_selects)
+    if admin_action == "replace_url":
+        assert slack.urls == [_url(_OTHER_KEY)]
+        assert await _results() == [(202, "started"), (200, "delivered")]
+    else:
+        assert slack.requests == []
+        assert await _audit() == []
+
+
+async def test_claim_refuses_non_slack_channel_directly(slack: _Slack) -> None:
+    """Even a direct ``_claim`` call enforces the Slack provider check."""
+    channel = await _channel(provider="mattermost")
+    request = await _request()
+    step = dispatcher._Step(
+        tenant_id=_TENANT,
+        request_id=request.id,
+        audit_id=uuid.uuid4(),
+        risk_level="caution",
+        agent_session_id=request.agent_session_id,
+        session_from_client=False,
+    )
+    claimed = await dispatcher._claim(step, channel.id)
+    assert claimed is None
+    assert slack.requests == []
+    assert await _audit() == []
+
+
+@pytest.mark.parametrize("expiry_case", ["past_aware", "past_naive", "legacy_null_overdue"])
+async def test_overdue_pending_request_is_not_claimed_or_sent(
+    slack: _Slack, expiry_case: str
+) -> None:
+    """A pending request past its deadline must never be claimed or sent."""
+    await _channel()
+    now = datetime.now(UTC)
+    if expiry_case == "past_aware":
+        request = await _request(expires_at=now - timedelta(seconds=1))
+    elif expiry_case == "past_naive":
+        request = await _request(expires_at=(now - timedelta(minutes=5)).replace(tzinfo=None))
+    else:
+        ttl = timedelta(seconds=get_settings().approval_default_ttl_seconds)
+        request = await _request(created_at=now - ttl - timedelta(seconds=5))
+
+    await _step(request)
+    await wait_for_sends_for_testing()
+    assert slack.requests == []
+    assert await _audit() == []
+
+
+async def test_pending_request_with_future_deadline_is_sent(slack: _Slack) -> None:
+    await _channel()
+    request = await _request(expires_at=datetime.now(UTC) + timedelta(minutes=10))
+    await _step(request)
+    await wait_for_sends_for_testing()
+    assert len(slack.requests) == 1
+    assert await _results() == [(202, "started"), (200, "delivered")]
+
+
+async def test_many_channels_deliver_in_bounded_batches(
+    slack: _Slack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fan-out loads channel ids in bounded keyset batches and caps active workers."""
+    keys = [f"MadeUpBatchKey{index:04d}01234567" for index in range(20)]
+    for index, key in enumerate(keys):
+        await _channel(key, label=f"Ops room {index:02d}")
+
+    monkeypatch.setattr(dispatcher, "CHANNEL_BATCH_SIZE", 8)
+    batch_sizes: list[int] = []
+    real_next_batch = dispatcher._next_channel_batch
+
+    async def _recording_next_batch(*args: Any, **kwargs: Any) -> list[uuid.UUID]:
+        batch = await real_next_batch(*args, **kwargs)
+        batch_sizes.append(len(batch))
+        return batch
+
+    active_sends = 0
+    peak_sends = 0
+    real_send = dispatcher._send
+
+    async def _recording_send(*args: Any, **kwargs: Any) -> None:
+        nonlocal active_sends, peak_sends
+        active_sends += 1
+        peak_sends = max(peak_sends, active_sends)
+        try:
+            await real_send(*args, **kwargs)
+        finally:
+            active_sends -= 1
+
+    async def _yield_once() -> None:
+        await asyncio.sleep(0)
+
+    slack.before = _yield_once
+    monkeypatch.setattr(dispatcher, "_next_channel_batch", _recording_next_batch)
+    monkeypatch.setattr(dispatcher, "_send", _recording_send)
+
+    await _step(await _request())
+    await wait_for_sends_for_testing()
+
+    assert batch_sizes == [8, 8, 4]
+    assert peak_sends <= dispatcher.MAX_SENDS
+    assert slack.most_running <= dispatcher.MAX_SENDS
+    assert len(slack.requests) == 20
+    assert set(slack.urls) == {_url(key) for key in keys}

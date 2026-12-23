@@ -63,11 +63,15 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models.approvals import CHATOPS_MIN_RISK_LEVELS
 from meho_backplane.operations._audit import SESSION_FROM_CLIENT_KEY
 from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError
-from meho_backplane.operations.approval_queue import approval_risk_level
+from meho_backplane.operations.approval_queue import (
+    approval_deadline_passed,
+    approval_risk_level,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.web_push.send import APPROVALS_PAGE
 
 __all__ = [
+    "CHANNEL_BATCH_SIZE",
     "MAX_SENDS",
     "MAX_WAITING",
     "NOTIFY_OP_ID",
@@ -83,6 +87,8 @@ _log = structlog.get_logger(__name__)
 MAX_WAITING: Final = 100
 #: At most this many sends run at once in one copy of MEHO.
 MAX_SENDS: Final = 4
+#: Number of channel ids loaded per keyset page when fanning out one notice.
+CHANNEL_BATCH_SIZE: Final = MAX_SENDS * 4
 #: The limit for one send, with its name lookup.
 SEND_TIMEOUT_SECONDS: Final = 10.0
 #: ``op_id`` and ``path`` of the audit rows of a notice.
@@ -114,6 +120,11 @@ class _Step:
         )
 
 
+def _warn_in_empty_context(event: str, **fields: str) -> None:
+    """Log *event* in an empty context so caller log fields never attach to it."""
+    contextvars.Context().run(_log.warning, event, **fields)
+
+
 def notify_approval_waits(
     *, tenant_id: uuid.UUID, request: ApprovalRequest, decision: str, audit_id: uuid.UUID
 ) -> None:
@@ -129,7 +140,9 @@ def notify_approval_waits(
         if not get_settings().approval_handoff_encryption_key.get_secret_value():
             return
         if len(_TASKS) >= MAX_WAITING:
-            _log.warning("chatops_notice_dropped", tenant_id=str(tenant_id), reason="queue_full")
+            _warn_in_empty_context(
+                "chatops_notice_dropped", tenant_id=str(tenant_id), reason="queue_full"
+            )
             return
         step = _Step(
             tenant_id=tenant_id,
@@ -141,27 +154,55 @@ def notify_approval_waits(
         )
         # An empty context: no log field or audit field of the call that
         # waits reaches the background task.
-        task = asyncio.create_task(
-            _notify(step), name="chatops-notice", context=contextvars.Context()
-        )
+        coro = _notify(step)
+        try:
+            task = asyncio.create_task(coro, name="chatops-notice", context=contextvars.Context())
+        except Exception:
+            coro.close()
+            raise
         _TASKS.add(task)
         task.add_done_callback(_TASKS.discard)
     except Exception as exc:
-        _log.warning("chatops_notice_skipped", error=type(exc).__name__)
+        _warn_in_empty_context("chatops_notice_skipped", error=type(exc).__name__)
+
+
+async def _next_channel_batch(
+    tenant_id: uuid.UUID, after_id: uuid.UUID | None, batch_size: int
+) -> list[uuid.UUID]:
+    """Read one id-ordered page of enabled Slack channels for *tenant_id*."""
+    query = (
+        select(ApprovalChatopsChannel.id)
+        .where(
+            ApprovalChatopsChannel.tenant_id == tenant_id,
+            ApprovalChatopsChannel.enabled.is_(True),
+            ApprovalChatopsChannel.provider == WebhookProvider.SLACK.value,
+        )
+        .order_by(ApprovalChatopsChannel.id)
+        .limit(batch_size)
+    )
+    if after_id is not None:
+        query = query.where(ApprovalChatopsChannel.id > after_id)
+    async with _sends, get_sessionmaker()() as session:
+        return list((await session.scalars(query)).all())
+
+
+async def _send_batch(step: _Step, channel_ids: list[uuid.UUID], page: str) -> None:
+    """Deliver one page of channel ids with at most :data:`MAX_SENDS` workers."""
+    pending = iter(channel_ids)
+
+    async def _worker() -> None:
+        for channel_id in pending:
+            await _send(step, channel_id, page)
+
+    worker_count = min(len(channel_ids), max(1, MAX_SENDS))
+    await asyncio.gather(*(_worker() for _ in range(worker_count)))
 
 
 async def _notify(step: _Step) -> None:
     """Send the notice to every channel of the tenant that wants it."""
     try:
-        async with _sends, get_sessionmaker()() as session:
-            channels = await session.scalars(
-                select(ApprovalChatopsChannel.id).where(
-                    ApprovalChatopsChannel.tenant_id == step.tenant_id,
-                    ApprovalChatopsChannel.enabled.is_(True),
-                    ApprovalChatopsChannel.provider == WebhookProvider.SLACK.value,
-                )
-            )
-            channel_ids = channels.all()
+        batch_size = max(1, CHANNEL_BATCH_SIZE)
+        channel_ids = await _next_channel_batch(step.tenant_id, None, batch_size)
         if not channel_ids:
             return
         base = get_settings().backplane_url.strip().rstrip("/")
@@ -169,7 +210,13 @@ async def _notify(step: _Step) -> None:
             _log.warning("chatops_notice_skipped", error="backplane_url_missing")
             return
         page = f"{base}{APPROVALS_PAGE}"
-        await asyncio.gather(*(_send(step, channel_id, page) for channel_id in channel_ids))
+        while True:
+            await _send_batch(step, channel_ids, page)
+            if len(channel_ids) < batch_size:
+                break
+            channel_ids = await _next_channel_batch(step.tenant_id, channel_ids[-1], batch_size)
+            if not channel_ids:
+                break
     except Exception as exc:
         _log.warning(
             "chatops_notice_failed", tenant_id=str(step.tenant_id), error=type(exc).__name__
@@ -206,21 +253,35 @@ async def _claim(step: _Step, channel_id: uuid.UUID) -> ApprovalChatopsChannel |
     """Commit the audit row "started"; ``None`` when nothing may be sent."""
     async with get_sessionmaker()() as session:
         channel = await session.scalar(
-            select(ApprovalChatopsChannel).where(
+            select(ApprovalChatopsChannel)
+            .where(
                 ApprovalChatopsChannel.id == channel_id,
                 ApprovalChatopsChannel.tenant_id == step.tenant_id,
                 ApprovalChatopsChannel.enabled.is_(True),
+                ApprovalChatopsChannel.provider == WebhookProvider.SLACK.value,
             )
+            .with_for_update()
         )
-        status = await session.scalar(
-            select(ApprovalRequest.status).where(
-                ApprovalRequest.id == step.request_id,
-                ApprovalRequest.tenant_id == step.tenant_id,
+        request_row = (
+            await session.execute(
+                select(
+                    ApprovalRequest.status,
+                    ApprovalRequest.expires_at,
+                    ApprovalRequest.created_at,
+                ).where(
+                    ApprovalRequest.id == step.request_id,
+                    ApprovalRequest.tenant_id == step.tenant_id,
+                )
             )
-        )
+        ).one_or_none()
         if (
             channel is None
-            or status != ApprovalRequestStatus.PENDING.value
+            or request_row is None
+            or request_row.status != ApprovalRequestStatus.PENDING.value
+            or approval_deadline_passed(
+                expires_at=request_row.expires_at,
+                created_at=request_row.created_at,
+            )
             or not step.reaches(channel.min_risk_level)
         ):
             return None

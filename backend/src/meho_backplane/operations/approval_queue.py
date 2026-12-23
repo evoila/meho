@@ -345,6 +345,7 @@ __all__ = [
     "SelfApprovalForbiddenError",
     "UnauthorizedApprovalError",
     "WithdrawForbiddenError",
+    "approval_deadline_passed",
     "approval_expired_reason",
     "approval_relation",
     "approval_release_changed",
@@ -5412,6 +5413,20 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
+def _deadline_passed_values(
+    expires_at: datetime | None,
+    created_at: datetime,
+    cutoff: datetime,
+    default_ttl: timedelta | None,
+) -> bool:
+    cutoff = _as_utc(cutoff)
+    if expires_at is not None:
+        return _as_utc(expires_at) <= cutoff
+    if default_ttl is None:
+        return False
+    return _as_utc(created_at) <= cutoff - default_ttl
+
+
 def _deadline_has_passed(
     request: ApprovalRequest,
     cutoff: datetime,
@@ -5429,12 +5444,22 @@ def _deadline_has_passed(
     lock-step with :func:`_deadline_passed_clause` means an overdue request
     the approve path refuses is exactly one the sweep would expire.
     """
-    cutoff = _as_utc(cutoff)
-    if request.expires_at is not None:
-        return _as_utc(request.expires_at) <= cutoff
-    if default_ttl is None:
-        return False
-    return _as_utc(request.created_at) <= cutoff - default_ttl
+    return _deadline_passed_values(request.expires_at, request.created_at, cutoff, default_ttl)
+
+
+def approval_deadline_passed(
+    *,
+    expires_at: datetime | None,
+    created_at: datetime,
+    now: datetime | None = None,
+) -> bool:
+    """True when a pending request has passed its expiry deadline."""
+    return _deadline_passed_values(
+        expires_at,
+        created_at,
+        now if now is not None else _now(),
+        _resolve_default_ttl(),
+    )
 
 
 async def expire_stale_requests(

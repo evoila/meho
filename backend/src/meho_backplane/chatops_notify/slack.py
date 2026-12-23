@@ -21,7 +21,7 @@ def slack_payload(page: str) -> dict[str, Any]:
     The link is text and not a button: a Slack button also sends a click
     back to the Slack app, and MEHO reads nothing from the chat.
     """
-    link = page.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    link = page.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "%7C")
     return {
         # Slack shows this text in the notification on the phone or desktop.
         "text": NOTICE,

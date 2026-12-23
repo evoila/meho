@@ -818,8 +818,8 @@ in three things:
   `first-login.txt` has two lines: `admin_password` and
   `admin_username`.
 - You log in once, as `admin`.
-- The line `Approvals:` of `meho status` starts with
-  `you may approve your own changes`, and then names the exceptions.
+- The line `Approvals:` of `meho status` starts with:
+  `you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, who may approve one they asked for, also with a token or an agent; one that can change the approval sign-in never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login`.
 
 ## Step 7: The OpenBao unseal key
 

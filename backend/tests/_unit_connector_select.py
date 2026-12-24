@@ -105,6 +105,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_flight_recorder_secret_field_guard.py",
     # Generated reference docs, maturity labels and the MCP tool list.
     "tests/cross/test_reference_docs_drift.py",
+    "tests/cross/test_cloud_risk_levels.py",
     "tests/cross/test_maturity_surface_drift.py",
     "tests/cross/test_mcp_surface_conformance.py",
     # The target product list in the OpenAPI document.

@@ -63,7 +63,7 @@ future EKS-specific transport would land as a sibling row under
 `("k8s", "1.x", "<other-impl>")` and the dispatcher picks via
 `target.preferred_impl_id`.
 
-The connector has 44 ops. The read ops are `safety_level="safe"` and
+The read ops are `safety_level="safe"` and
 need no approval. Every change op has `requires_approval=True`, so a
 person must approve it before it runs:
 
@@ -77,6 +77,7 @@ person must approve it before it runs:
 | storage | `k8s.persistentvolume.list`, `k8s.persistentvolumeclaim.list`, `k8s.storageclass.list` | — |
 | custom_resources | `k8s.crd.list`, `k8s.cr.list`, `k8s.cr.info` | — |
 | access | `k8s.auth.can_i`, `k8s.auth.rules`, `k8s.admission_webhook.list` | — |
+| vks (vSphere Supervisor targets) | `k8s.vks.cluster.list`, `k8s.vks.cluster.info`, `k8s.vks.machine.list`, `k8s.vks.release.list`, `k8s.vks.cluster_class.list` | — |
 | events | `k8s.event.list` | — |
 | logs | `k8s.logs` | — |
 | exec | — | `k8s.exec` (`dangerous`) |

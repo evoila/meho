@@ -38,6 +38,14 @@ import meho_backplane.operations.result_query as result_query_core
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.github.composites._issues import _hit, _linked
 from meho_backplane.connectors.github.free_text import INGESTED_TEXT_OPS
+from meho_backplane.connectors.kubernetes._vks_rows import (
+    cluster_class_row,
+    cluster_row,
+    condition_rows,
+    control_plane_classes,
+    machine_row,
+    release_row,
+)
 from meho_backplane.connectors.kubernetes.ops_customresource import custom_resource_row
 from meho_backplane.connectors.linux.ops_file import _log_rows
 from meho_backplane.connectors.linux.ops_inspect import _JOURNAL_RC_PREFIX, parse_journal_output
@@ -190,6 +198,35 @@ def _k8s_job(count: int) -> Any:
         "containers": [{"name": "app", "image": "app:1"}],
         "pods": [{"name": "backup-1-x"}],
         "pods_truncated": False,
+    }
+
+
+def _vks_object(name: str, count: int = 1) -> dict[str, Any]:
+    """A VKS object with *count* failing conditions; their messages hold the attack."""
+    failing = {"type": "Ready", "status": "False", "reason": "NoQuorum", "message": _ATTACK}
+    return {
+        "metadata": {"name": name, "namespace": "team-a"},
+        "status": {"conditions": [failing] * count},
+    }
+
+
+def _vks_list(row: Callable[[dict[str, Any]], dict[str, Any]]) -> Callable[[int], Any]:
+    return lambda count: {
+        "rows": [row(_vks_object(f"demo-{i}")) for i in range(count)],
+        "total": count,
+    }
+
+
+def _vks_cluster(count: int) -> Any:
+    cluster = _vks_object("demo-a", count)
+    return {
+        **cluster_row(cluster, [], made_with="Cluster"),
+        **control_plane_classes(cluster),
+        "conditions": condition_rows(cluster),
+        "node_pools": [],
+        "machines": [machine_row(_vks_object("m-1"))],
+        "machines_total": 1,
+        "machines_truncated": False,
     }
 
 
@@ -390,6 +427,19 @@ _CASES: dict[str, _Case] = {
     "k8s.pod.info": _Case(_k8s_pod, path="/conditions/0", partial=True),
     "k8s.deployment.info": _Case(_k8s_deployment, path="/conditions/0/message"),
     "k8s.job.info": _Case(_k8s_job, path="/conditions/0", partial=True),
+    "k8s.vks.cluster.info": _Case(_vks_cluster, path="/conditions/0"),
+    "k8s.vks.cluster.list": _Case(
+        _vks_list(lambda item: cluster_row(item, [], made_with="Cluster")),
+        select=("name", "failure_message"),
+    ),
+    "k8s.vks.cluster_class.list": _Case(
+        _vks_list(cluster_class_row), select=("name", "failure_message")
+    ),
+    "k8s.vks.machine.list": _Case(_vks_list(machine_row), select=("name", "failure_message")),
+    "k8s.vks.release.list": _Case(
+        _vks_list(lambda item: release_row(item, kind="KubernetesRelease")),
+        select=("name", "failure_message"),
+    ),
     "k8s.logs": _Case(_k8s_logs, select=("value",)),
     "k8s.logs.read": _Case(_log_read, select=("time", "line")),
     "linux.journal.tail": _Case(_linux_journal, select=("unit", "message")),

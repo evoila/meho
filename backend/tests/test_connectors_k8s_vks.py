@@ -12,15 +12,17 @@ written by hand from the vendor's API reference, with made-up names.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
+from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 import jsonschema
 import pytest
+from aiohttp import web
 from kubernetes_asyncio import client
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -28,9 +30,16 @@ from meho_backplane.connectors.kubernetes import KUBERNETES_OPS, KubernetesConne
 from meho_backplane.connectors.kubernetes._vks_api import (
     VKS_KINDS,
     VksAnswerError,
+    VksNameError,
     VksNotServedError,
 )
+from meho_backplane.connectors.kubernetes._wire_span import instrument_api_client
 from meho_backplane.connectors.kubernetes.ops_vks import OPS, VksClusterNotFoundError
+from meho_backplane.connectors.kubernetes.redaction import (
+    LAST_APPLIED_ANNOTATION,
+    REDACTED_PREFIX,
+)
+from meho_backplane.flight_recorder import capture
 from meho_backplane.settings import get_settings
 
 _CONNECTOR = "meho_backplane.connectors.kubernetes.connector"
@@ -90,12 +99,15 @@ class _FakeSupervisor(client.ApiClient):
         path = resource_path.format(**path_params)
         query = dict(query_params)
         self.requests.append((path, query))
+        body: Any = None
         for part, error in self.errors.items():
             if part in path:
                 if isinstance(error, Exception):
                     raise error
-                return error
-        body = self._answer(path, query)
+                body = error
+                break
+        else:
+            body = self._answer(path, query)
         wanted = kwargs["response_types_map"][200]
         if wanted == "object":
             return body
@@ -545,8 +557,34 @@ async def test_cluster_list_passes_every_error_on(part: str, error: Exception) -
 
 @pytest.mark.parametrize(
     "answer",
-    ["<html>", None, {}, {"items": None}, {"items": ["text"]}],
-    ids=["text", "nothing", "no-items", "null-items", "text-items"],
+    [
+        "<html>",
+        None,
+        {},
+        {"items": None},
+        {"items": ["text"]},
+        {"items": [{"metadata": "text"}]},
+        {"items": [{"metadata": {"name": ["demo-a"]}}]},
+        {"items": [], "metadata": "text"},
+        {"items": [], "metadata": ["continue"]},
+        {"items": [], "metadata": {"continue": ["2"]}},
+        {"items": [], "metadata": {"continue": {"token": "2"}}},
+        {"items": [], "metadata": {"continue": 0}},
+    ],
+    ids=[
+        "text",
+        "nothing",
+        "no-items",
+        "null-items",
+        "text-items",
+        "text-metadata",
+        "list-name",
+        "text-list-metadata",
+        "list-list-metadata",
+        "list-token",
+        "object-token",
+        "number-token",
+    ],
 )
 async def test_a_list_that_is_not_a_list_is_an_error(answer: Any) -> None:
     api = _FakeSupervisor(_NEW, errors={"/clusters": answer})
@@ -559,6 +597,53 @@ async def test_a_page_that_repeats_is_an_error() -> None:
     api = _FakeSupervisor(_NEW, errors={"/clusters": page})
     with pytest.raises(VksAnswerError, match="twice"):
         await _run(api, "k8s.vks.cluster.list", {"all_namespaces": True})
+
+
+async def test_a_list_that_never_ends_is_an_error_and_not_a_cut_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("meho_backplane.connectors.kubernetes._vks_api._MAX_PAGES", 3)
+    fits = _FakeSupervisor(_NEW, {"clusters": [_cluster(f"c-{n}") for n in range(3)]}, page_size=1)
+    assert (await _run(fits, "k8s.vks.cluster.list", {"all_namespaces": True}))["total"] == 3
+    api = _FakeSupervisor(_NEW, {"clusters": [_cluster(f"c-{n}") for n in range(4)]}, page_size=1)
+    with pytest.raises(VksAnswerError, match="3 pages"):
+        await _run(api, "k8s.vks.cluster.list", {"all_namespaces": True})
+    assert len([path for path, _ in api.requests if path.endswith("/clusters")]) == 3
+
+
+@pytest.mark.parametrize(
+    ("part", "answer"),
+    [
+        ("/apis/", {"groups": None}),
+        ("/apis/", {}),
+        ("/apis/", {"groups": [{"name": _CAPI, "versions": None}]}),
+        ("/apis/cluster.x-k8s.io/v1beta2/", {"groupVersion": f"{_CAPI}/v1beta2"}),
+        (
+            "/apis/cluster.x-k8s.io/v1beta2/",
+            {"groupVersion": f"{_CAPI}/v1beta2", "resources": None},
+        ),
+    ],
+)
+async def test_a_broken_list_of_served_kinds_does_not_read_as_not_served(
+    part: str, answer: dict[str, Any]
+) -> None:
+    api = _FakeSupervisor(_NEW, errors={part: answer})
+    with pytest.raises(VksAnswerError, match="no valid list"):
+        await _run(api, "k8s.vks.cluster.list", {"all_namespaces": True})
+
+
+async def test_wrong_types_inside_an_object_do_not_break_the_list() -> None:
+    odd = _cluster(conditions=[_condition("Available"), {"status": "False", "reason": "NoType"}])
+    odd["status"]["conditions"].append({"type": ["list"], "status": "False"})
+    odd["spec"]["topology"]["workers"]["machineDeployments"] = [{"name": ["list"], "replicas": 1}]
+    deployment = _deployment("pool-1", 1, 1)
+    deployment["metadata"]["labels"]["topology.cluster.x-k8s.io/deployment-name"] = ["list"]
+    broken = {"metadata": {"name": "x", "namespace": ["list"]}, "spec": "text"}
+    api = _FakeSupervisor(_NEW, {"clusters": [odd], "machinedeployments": [deployment, broken]})
+    row = (await _run(api, "k8s.vks.cluster.list", {"all_namespaces": True}))["rows"][0]
+    # The conditions without a usable name still count as a fault, but give no made-up name.
+    assert (row["health"], row["failing_conditions"]) == ("degraded", [])
+    assert row["failure_reason"] == "NoType"
 
 
 # ---------------------------------------------------------------------------
@@ -661,13 +746,60 @@ async def test_machine_list_of_a_cluster_without_machines_is_empty() -> None:
     assert await _run(api, "k8s.vks.machine.list", _ONE) == {"rows": [], "total": 0}
 
 
-@pytest.mark.parametrize("name", ["", "a,b=c", "a=b", "../x", "A", None, 7])
-@pytest.mark.parametrize("field_name", ["cluster_name", "namespace"])
-def test_a_name_that_could_change_the_request_is_refused(field_name: str, name: Any) -> None:
-    for op_id in ("k8s.vks.cluster.info", "k8s.vks.machine.list"):
-        op = next(op for op in OPS if op.op_id == op_id)
-        with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({**_ONE, field_name: name}, op.parameter_schema)
+_ALL_PARAMS: dict[str, dict[str, Any]] = {
+    "k8s.vks.cluster.list": {"namespace": "team-a"},
+    "k8s.vks.cluster.info": _ONE,
+    "k8s.vks.machine.list": _ONE,
+    "k8s.vks.cluster_class.list": {"namespace": "team-a"},
+}
+_NAME_FIELDS = [(op_id, name) for op_id, params in _ALL_PARAMS.items() for name in params]
+_BAD_NAMES = [
+    "",
+    "a,b=c",
+    "a=b",
+    "../x",
+    "..",
+    "a/b",
+    "a\\b",
+    "a%2fb",
+    "a%2eb",
+    "a%252fb",
+    "a\r\nb",
+    "a\x00",
+    "A",
+    "-a",
+]
+
+
+@pytest.mark.parametrize("name", [*_BAD_NAMES, "a" * 64, None, 7])
+@pytest.mark.parametrize(("op_id", "field_name"), _NAME_FIELDS)
+def test_a_name_that_could_change_the_request_is_refused(
+    op_id: str, field_name: str, name: Any
+) -> None:
+    op = next(op for op in OPS if op.op_id == op_id)
+    jsonschema.validate(_ALL_PARAMS[op_id], op.parameter_schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**_ALL_PARAMS[op_id], field_name: name}, op.parameter_schema)
+
+
+# A Python pattern lets one line break at the end through, so the handler checks too.
+@pytest.mark.parametrize("name", [*_BAD_NAMES, "a..b/", "a\n", "a" * 254])
+@pytest.mark.parametrize(("op_id", "field_name"), _NAME_FIELDS)
+async def test_the_handler_itself_sends_no_request_with_a_bad_name(
+    op_id: str, field_name: str, name: str
+) -> None:
+    api = _FakeSupervisor(_BOTH, {"clusters": [_cluster()]})
+    op = next(op for op in OPS if op.op_id == op_id)
+    connector = KubernetesConnector()
+    with (
+        patch.object(connector, "_get_api_client", AsyncMock(return_value=api)),
+        pytest.raises(VksNameError, match="no request"),
+    ):
+        await getattr(connector, op.handler_attr)(
+            _operator(), _Target(), {**_ALL_PARAMS[op_id], field_name: name}
+        )
+    # Only "what do you serve" was asked: nothing about a namespace or an object.
+    assert not [path for path, _ in api.requests if "/namespaces/" in path]
 
 
 # ---------------------------------------------------------------------------
@@ -763,6 +895,122 @@ async def test_a_refused_shared_namespace_is_an_error() -> None:
     api = _FakeSupervisor(_NEW, errors={f"/namespaces/{_SHARED}/": refused})
     with pytest.raises(client.ApiException):
         await _run(api, "k8s.vks.cluster_class.list", {"namespace": "team-a"})
+
+
+# ---------------------------------------------------------------------------
+# The recorded trace
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def scope() -> Iterator[capture._CaptureScope]:
+    """Record a trace, as the dispatcher does for a call."""
+    recording = capture._CaptureScope(audit_id=uuid4(), tenant_id=_TENANT, target_id=None)
+    context = capture._OpContext(
+        op_id="k8s.vks.cluster.info",
+        connector_id="kubernetes",
+        impl_id="kubernetes-1",
+        product="kubernetes",
+        tags=(),
+        body_paths=(),
+        delete_shaped_patterns=(),
+    )
+    capture_token = capture._active_capture_var.set(recording)
+    context_token = capture._op_context_var.set(context)
+    try:
+        yield recording
+    finally:
+        capture._op_context_var.reset(context_token)
+        capture._active_capture_var.reset(capture_token)
+
+
+def _with_manifest_annotation(obj: dict[str, Any]) -> dict[str, Any]:
+    """*obj* as ``kubectl apply`` leaves it: the whole manifest is in an annotation."""
+    annotations = {LAST_APPLIED_ANNOTATION: json.dumps(obj)}
+    return {**obj, "metadata": {**obj["metadata"], "annotations": annotations}}
+
+
+@pytest.fixture
+async def recorded_client() -> AsyncIterator[client.ApiClient]:
+    """The real client with trace recording, against a small HTTP server."""
+    schema = {"openAPIV3Schema": {"type": "string", "default": _MADE_UP_SECRET}}
+    cluster_class = {
+        "metadata": {"name": "own", "namespace": "team-a"},
+        "spec": {"variables": [{"name": "proxyPassword", "required": True, "schema": schema}]},
+        "status": {
+            "variables": [
+                {"name": "proxyPassword", "definitions": [{"required": True, "schema": schema}]}
+            ]
+        },
+    }
+    tanzu = _tanzu_cluster("demo-a")
+    tanzu["spec"]["settings"] = {"network": {"proxy": {"httpProxy": _MADE_UP_SECRET}}}
+    supervisor = _FakeSupervisor(
+        _BOTH,
+        {
+            "clusters": [_with_manifest_annotation(_cluster())],
+            "clusterclasses": [_with_manifest_annotation(cluster_class)],
+            "tanzukubernetesclusters": [_with_manifest_annotation(tanzu)],
+        },
+    )
+    kinds = {kind.plural: kind.kind for kind in VKS_KINDS}
+
+    async def _handle(request: web.Request) -> web.Response:
+        path = unquote(request.path)
+        try:
+            body = supervisor._answer(path, {**request.query, **_limit(request)})
+        except client.ApiException as exc:
+            return web.json_response({"kind": "Status", "code": exc.status}, status=exc.status)
+        # The API server names the kind and the version on every answer.
+        parts = path.split("/")
+        for plural in set(parts) & set(kinds):
+            about = {"apiVersion": "/".join(parts[2:4])}
+            kind = kinds[plural]
+            if "items" in body:
+                items = [{**about, "kind": kind, **item} for item in body["items"]]
+                body = {**about, "kind": f"{kind}List", **body, "items": items}
+            else:
+                body = {**about, "kind": kind, **body}
+        return web.json_response(body)
+
+    def _limit(request: web.Request) -> dict[str, int]:
+        return {"limit": int(request.query["limit"])} if "limit" in request.query else {}
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", _handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    api = instrument_api_client(
+        client.ApiClient(configuration=client.Configuration(host=f"http://127.0.0.1:{port}"))
+    )
+    try:
+        yield api
+    finally:
+        await api.close()
+        await supervisor.close()
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize(("op_id", "params"), list(_ALL_PARAMS.items()))
+async def test_the_trace_of_a_read_holds_no_secret(
+    recorded_client: client.ApiClient,
+    scope: capture._CaptureScope,
+    op_id: str,
+    params: dict[str, Any],
+) -> None:
+    op = next(op for op in OPS if op.op_id == op_id)
+    connector = KubernetesConnector()
+    with patch.object(connector, "_get_api_client", AsyncMock(return_value=recorded_client)):
+        await getattr(connector, op.handler_attr)(_operator(), _Target(), params)
+    recorded = json.dumps([dict(span.attributes) for span in scope.spans])
+    assert _MADE_UP_SECRET not in recorded
+    if op_id != "k8s.vks.machine.list":
+        # The objects were recorded, with the values masked: not just left out.
+        assert REDACTED_PREFIX in recorded
+        assert LAST_APPLIED_ANNOTATION in recorded
 
 
 # ---------------------------------------------------------------------------

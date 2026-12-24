@@ -18,19 +18,23 @@ from __future__ import annotations
 from typing import Any
 
 __all__ = [
-    "CLUSTER_NAME_LABEL",
+    "ObjectKey",
     "cluster_class_row",
     "cluster_row",
     "condition_rows",
     "control_plane_classes",
     "machine_row",
     "node_pool_rows",
+    "object_key",
+    "owner_key",
     "release_row",
     "tanzu_cluster_row",
     "tanzu_node_pool_rows",
 ]
 
-CLUSTER_NAME_LABEL = "cluster.x-k8s.io/cluster-name"
+#: Namespace and name.
+ObjectKey = tuple[str | None, str | None]
+
 _CONTROL_PLANE_LABEL = "cluster.x-k8s.io/control-plane"
 _NODE_POOL_LABEL = "topology.cluster.x-k8s.io/deployment-name"
 _LEGACY_RELEASE_LABEL = "run.tanzu.vmware.com/legacy-tkr"
@@ -72,6 +76,16 @@ def _total(values: list[int | None]) -> int | None:
     return sum(known) if len(known) == len(values) else None
 
 
+def object_key(obj: dict[str, Any]) -> ObjectKey:
+    """Namespace and name of an object."""
+    return _str(_meta(obj).get("namespace")), _str(_meta(obj).get("name"))
+
+
+def owner_key(obj: dict[str, Any]) -> ObjectKey:
+    """Namespace and name of the cluster a machine or a MachineDeployment belongs to."""
+    return object_key(obj)[0], _str(_dict(obj.get("spec")).get("clusterName"))
+
+
 def _meta(obj: dict[str, Any]) -> dict[str, Any]:
     return _dict(obj.get("metadata"))
 
@@ -97,7 +111,7 @@ def _failing(obj: dict[str, Any]) -> list[dict[str, Any]]:
     failing = [
         condition
         for condition in _conditions(obj)
-        if condition.get("type") not in _NOT_A_FAULT and condition.get("status") != "True"
+        if _str(condition.get("type")) not in _NOT_A_FAULT and condition.get("status") != "True"
     ]
     # "False" is a known fault, "Unknown" is not, so the known ones come first.
     return sorted(failing, key=lambda condition: condition.get("status") != "False")
@@ -116,7 +130,9 @@ def _failure_columns(obj: dict[str, Any]) -> dict[str, Any]:
     else:
         reason, message = first.get("reason"), first.get("message")
     return {
-        "failing_conditions": [str(condition.get("type")) for condition in failing],
+        "failing_conditions": [
+            name for condition in failing if (name := _str(condition.get("type")))
+        ],
         "failure_reason": _str(reason),
         "failure_message": _str(message),
     }
@@ -180,9 +196,10 @@ def node_pool_rows(
     so it counts zero ready nodes.
     """
     variables = _topology(cluster).get("variables")
-    planned = {pool.get("name"): pool for pool in _topology_pools(cluster)}
-    built: dict[Any, dict[str, Any]] = {
-        _labels(item).get(_NODE_POOL_LABEL) or _meta(item).get("name"): item for item in deployments
+    planned = {_str(pool.get("name")): pool for pool in _topology_pools(cluster)}
+    built = {
+        _str(_labels(item).get(_NODE_POOL_LABEL)) or _str(_meta(item).get("name")): item
+        for item in deployments
     }
     rows = []
     for name in [*planned, *(name for name in built if name not in planned)]:
@@ -192,7 +209,7 @@ def node_pool_rows(
         wanted = _int(_dict(item.get("spec")).get("replicas"))
         rows.append(
             {
-                "name": _str(name),
+                "name": name,
                 "class": _str(plan.get("class")),
                 "vm_class": _variable("vmClass", _overrides(plan), variables),
                 "storage_class": _variable("storageClass", _overrides(plan), variables),

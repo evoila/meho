@@ -9,7 +9,6 @@ from typing import Any
 
 from meho_backplane.connectors.kubernetes.ops_listparams import (
     ALL_NAMESPACES_PARAM,
-    NAMESPACE_PARAM,
     NAMESPACE_XOR_ALL_NAMESPACES,
 )
 
@@ -180,6 +179,18 @@ _CLUSTER_CLASS: dict[str, Any] = {
 
 _NAME_PATTERN = r"^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$"
 
+
+def _namespace(description: str) -> dict[str, Any]:
+    """A namespace goes into the request path, so only a real namespace name fits."""
+    return {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 63,
+        "pattern": r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+        "description": description,
+    }
+
+
 #: The cluster name goes into a label selector, so the pattern keeps out a
 #: comma or an equals sign that would change the selector.
 _ONE_CLUSTER: dict[str, Any] = {
@@ -192,13 +203,7 @@ _ONE_CLUSTER: dict[str, Any] = {
             "pattern": _NAME_PATTERN,
             "description": "Exact cluster name, from k8s.vks.cluster.list.",
         },
-        "namespace": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 63,
-            "pattern": _NAME_PATTERN,
-            "description": "vSphere namespace of the cluster.",
-        },
+        "namespace": _namespace("vSphere namespace of the cluster."),
     },
     "required": ["cluster_name", "namespace"],
     "additionalProperties": False,
@@ -207,7 +212,10 @@ _ONE_CLUSTER: dict[str, Any] = {
 
 CLUSTER_LIST_PARAMS: dict[str, Any] = {
     "type": "object",
-    "properties": {"namespace": NAMESPACE_PARAM, "all_namespaces": ALL_NAMESPACES_PARAM},
+    "properties": {
+        "namespace": _namespace("Namespace to list in. Required unless all_namespaces is true."),
+        "all_namespaces": ALL_NAMESPACES_PARAM,
+    },
     "oneOf": NAMESPACE_XOR_ALL_NAMESPACES,
     "additionalProperties": False,
     "examples": [{"all_namespaces": True}, {"namespace": "<vsphere-namespace>"}],
@@ -223,11 +231,7 @@ RELEASE_LIST_PARAMS: dict[str, Any] = {
 CLUSTER_CLASS_LIST_PARAMS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "namespace": {
-            "type": "string",
-            "minLength": 1,
-            "description": "vSphere namespace whose own cluster classes to list.",
-        },
+        "namespace": _namespace("vSphere namespace whose own cluster classes to list."),
         "include_shared": {
             "type": "boolean",
             "default": True,

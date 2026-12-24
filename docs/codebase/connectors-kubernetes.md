@@ -1821,7 +1821,10 @@ tested with hand-written objects, not yet against a real Supervisor.
 - **"Not served" is a fact, not a guess.** `_vks_api.py` first asks the API
   server which kinds it serves. Only a good answer without the kind means
   "not served". A 403, a 404 or a timeout is an error, never an empty list.
-- **Every page is read.** So `total` is the number of all objects.
+- **Every page is read.** So `total` is the number of all objects. A list
+  of more than 100 pages (500 objects each) is an error, never a cut list.
+- **Names are checked twice.** The parameter schema and `_vks_api.py` both
+  refuse a namespace or cluster name that is not a Kubernetes name.
 - **Ready means ready now.** `status.controlPlaneReady` is set once when the
   cluster is built and never changes after that. The rows use the conditions
   instead. A missing condition gives `null` or `unknown`.
@@ -1835,7 +1838,8 @@ tested with hand-written objects, not yet against a real Supervisor.
   to `TanzuKubernetesCluster`.
 - **No secrets.** Cluster variables can hold a proxy login. Only `vmClass`
   and `storageClass` are read from them. A class variable shows its name and
-  type, never its default value.
+  type, never its default value. The recorded trace masks them too, see
+  [Read-side Secret redaction](#read-side-secret-redaction-3501-redactionpy).
 - **Rights.** A user who may not list all namespaces must name one. A
   Supervisor older than VKS 3.4 has no `vmware-system-vks-public`; if
   reading it is refused, set `include_shared: false`.
@@ -1978,6 +1982,18 @@ of a packaged chart) and the kind-less items of a `HelmChartConfigList`
 are masked the same way. `k8s.meho.release.info` reads such objects, and
 the flight recorder (next paragraph) records the answer only in this
 masked form.
+
+The walk also masks the VKS cluster kinds, alone or in a list:
+
+- `Cluster`: every topology variable value, also in the `overrides` of the
+  control plane and the node pools. The VM class and storage class names stay.
+- `ClusterClass`: the default and example of each variable, and the values
+  of its patches. Names and types stay.
+- `TanzuKubernetesCluster`: the proxy settings.
+- All three: every annotation value (keys kept).
+
+Other products have a `Cluster` kind too. It is not touched when its API
+group is not `cluster.x-k8s.io` or `run.tanzu.vmware.com`.
 
 The redactor is wired into `custom_resource_row`
 (`ops_customresource.py`), the projection both `k8s.cr.list` and
@@ -2183,7 +2199,8 @@ a "200 but nothing happened" apply can be explained from the trace.
   `SecretList` (which carry no `kind` of their own). The normal body
   redaction then runs over the masked body. The same walk masks the
   values of a `kind: HelmChart` object and of the items of a
-  `HelmChartList` (`spec.valuesContent`, every `spec.set` value).
+  `HelmChartList` (`spec.valuesContent`, every `spec.set` value), and the
+  variable, proxy and patch values of the VKS cluster kinds.
 - Non-2xx (`ApiException`) and transport errors are recorded
   (`status` = HTTP code or `error:<ExceptionClass>`) and re-raised
   unchanged. With `_preload_content=False` the wrapper reads the body

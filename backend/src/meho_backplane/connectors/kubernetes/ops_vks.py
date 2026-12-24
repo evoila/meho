@@ -34,13 +34,15 @@ from meho_backplane.connectors.kubernetes._vks_api import (
     VksApi,
 )
 from meho_backplane.connectors.kubernetes._vks_rows import (
-    CLUSTER_NAME_LABEL,
+    ObjectKey,
     cluster_class_row,
     cluster_row,
     condition_rows,
     control_plane_classes,
     machine_row,
     node_pool_rows,
+    object_key,
+    owner_key,
     release_row,
     tanzu_cluster_row,
     tanzu_node_pool_rows,
@@ -80,23 +82,11 @@ def _answer(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {"rows": rows, "total": len(rows)}
 
 
-def _key(obj: dict[str, Any]) -> tuple[Any, Any]:
-    metadata = obj.get("metadata") or {}
-    return metadata.get("namespace"), metadata.get("name")
-
-
-def _owner(obj: dict[str, Any]) -> tuple[Any, Any]:
-    """Namespace and name of the cluster a machine or a MachineDeployment belongs to."""
-    return _key(obj)[0], (obj.get("spec") or {}).get("clusterName")
-
-
 async def _objects_of_cluster(
     api: VksApi, kind: Any, *, namespace: str, cluster_name: str
 ) -> list[dict[str, Any]]:
-    found = await api.list_all(
-        kind, namespace=namespace, label_selector=f"{CLUSTER_NAME_LABEL}={cluster_name}"
-    )
-    return [item for item in found if _owner(item) == (namespace, cluster_name)]
+    found = await api.list_all(kind, namespace=namespace, cluster_name=cluster_name)
+    return [item for item in found if owner_key(item) == (namespace, cluster_name)]
 
 
 async def _api(
@@ -116,19 +106,21 @@ async def k8s_vks_cluster_list(
     api = await _api(connector, target, operator)
     await api.require(CLUSTER, TANZU_CLUSTER)
     clusters = await api.list_all(CLUSTER, namespace=namespace)
-    tanzu = {_key(item): item for item in await api.list_all(TANZU_CLUSTER, namespace=namespace)}
-    deployments: dict[tuple[Any, Any], list[dict[str, Any]]] = defaultdict(list)
+    tanzu = {
+        object_key(item): item for item in await api.list_all(TANZU_CLUSTER, namespace=namespace)
+    }
+    deployments: dict[ObjectKey, list[dict[str, Any]]] = defaultdict(list)
     for item in await api.list_all(MACHINE_DEPLOYMENT, namespace=namespace):
-        deployments[_owner(item)].append(item)
+        deployments[owner_key(item)].append(item)
     rows = [
         cluster_row(
             cluster,
-            deployments[_key(cluster)],
-            made_with=(TANZU_CLUSTER if _key(cluster) in tanzu else CLUSTER).kind,
+            deployments[object_key(cluster)],
+            made_with=(TANZU_CLUSTER if object_key(cluster) in tanzu else CLUSTER).kind,
         )
         for cluster in clusters
     ]
-    have_cluster = {_key(cluster) for cluster in clusters}
+    have_cluster = {object_key(cluster) for cluster in clusters}
     rows += [tanzu_cluster_row(item) for key, item in tanzu.items() if key not in have_cluster]
     return _answer(rows)
 
@@ -216,10 +208,10 @@ async def k8s_vks_release_list(
     del params
     api = await _api(connector, target, operator)
     await api.require(KUBERNETES_RELEASE, TANZU_RELEASE)
-    rows: dict[Any, dict[str, Any]] = {}
+    rows: dict[ObjectKey, dict[str, Any]] = {}
     for kind in (KUBERNETES_RELEASE, TANZU_RELEASE):
         for item in await api.list_all(kind):
-            rows.setdefault(_key(item), release_row(item, kind=kind.kind))
+            rows.setdefault(object_key(item), release_row(item, kind=kind.kind))
     return _answer(list(rows.values()))
 
 

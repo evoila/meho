@@ -52,10 +52,12 @@ async def _read(
     groups: list[dict[str, Any]] | httpx.Response,
     members: dict[str, list[dict[str, Any]]],
     children: dict[str, list[dict[str, Any]]] | None = None,
+    *,
+    show_platform_admins: bool = True,
 ) -> TenantPeople:
     with respx.mock(assert_all_called=False) as mock:
         _mount(mock, groups, members, children)
-        return await read_tenant_people(_TENANT)
+        return await read_tenant_people(_TENANT, show_platform_admins=show_platform_admins)
 
 
 def _names(people: TenantPeople, kind: RoleGroup) -> list[str]:
@@ -84,6 +86,41 @@ async def test_each_person_is_under_the_role_of_their_group() -> None:
     assert people.no_access == ()
 
 
+@pytest.mark.parametrize("show", [True, False])
+async def test_platform_admins_are_in_no_group_of_the_answer_unless_asked_for(show: bool) -> None:
+    retired = _group("MEHO-Approvers", {"meho_tenant": [f"{_TENANT}:main:Approvers"]})
+    own_value = {**_user("own-value"), "attributes": {"platform_admin": ["True"]}}
+    people = await _read(
+        # The platform group is the last one: every group is read before one is left out.
+        [_admins_group(), _operators_group(), retired, _platform_group()],
+        {
+            "g-admins": [_user("first-admin"), _user("adam")],
+            "g-operators": [own_value, _user("olga")],
+            "MEHO-Approvers": [_user("petra"), _user("anna")],
+            "g-platform": [_user("first-admin"), _user("petra")],
+        },
+        show_platform_admins=show,
+    )
+    hidden = ("first-admin", "own-value", "petra")
+    assert [name in repr(people) for name in hidden] == [show] * len(hidden)
+    assert bool(people.platform_admins) is show
+    assert _names(people, RoleGroup.ADMINS) == (["adam", "first-admin"] if show else ["adam"])
+    assert _names(people, RoleGroup.OPERATORS) == (["olga", "own-value"] if show else ["olga"])
+    assert "anna" in repr(people.no_access)
+
+
+async def test_platform_admins_from_a_realm_role_give_no_list_without_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "made-up-role")
+    get_settings.cache_clear()
+    groups, members = [_admins_group()], {"g-admins": [_user("adam")]}
+    with pytest.raises(PeopleNotReadError) as raised:
+        await _read(groups, members, show_platform_admins=False)
+    assert raised.value.reason == "platform_admins_not_known"
+    assert _names(await _read(groups, members), RoleGroup.ADMINS) == ["adam"]
+
+
 async def test_the_groups_of_another_tenant_are_neither_shown_nor_read() -> None:
     other = {**_admins_group(_OTHER_TENANT), "id": "g-other-admins"}
     with respx.mock(assert_all_called=False) as mock:
@@ -91,7 +128,7 @@ async def test_the_groups_of_another_tenant_are_neither_shown_nor_read() -> None
         route = mock.get(f"{_ADMIN}/groups/g-other-admins/members").respond(
             200, json=[_user("person-of-the-other-tenant")]
         )
-        people = await read_tenant_people(_TENANT)
+        people = await read_tenant_people(_TENANT, show_platform_admins=True)
     assert "person-of-the-other-tenant" not in repr(people)
     assert not route.called
 
@@ -193,7 +230,7 @@ async def test_every_page_of_members_is_read() -> None:
                 httpx.Response(200, json=[_user("user-last")]),
             ]
         )
-        people = await read_tenant_people(_TENANT)
+        people = await read_tenant_people(_TENANT, show_platform_admins=True)
     assert len(_names(people, RoleGroup.OPERATORS)) == tenant_admins._PAGE_SIZE + 1
 
 
@@ -215,10 +252,55 @@ async def test_a_bad_answer_for_one_group_gives_no_list(members: httpx.Response)
         _mount(mock, [_admins_group(), _operators_group()], {"g-admins": [_user("adam")]})
         mock.get(f"{_ADMIN}/groups/g-operators/members").mock(return_value=members)
         with pytest.raises(PeopleNotReadError) as raised:
-            await read_tenant_people(_TENANT)
-    assert not raised.value.not_set_up
+            await read_tenant_people(_TENANT, show_platform_admins=True)
+    assert raised.value.reason == "read_failed"
     assert [log["event"] for log in logs].count("tenant_people_not_read") == 1
     assert _SECRET not in repr(logs) and "made-up-token" not in repr(logs)
+
+
+_ODD_ATTRIBUTES: list[Any] = [
+    None,
+    "text",
+    ["meho_tenant"],
+    {"meho_tenant": f"{_TENANT}:main:Admins"},
+    {"meho_tenant": None},
+    {"meho_tenant": [None]},
+    {"platform_admin": [True]},
+    {"tenant_role": {"0": "operator"}},
+]
+
+
+@pytest.mark.parametrize("show", [True, False])
+@pytest.mark.parametrize("attributes", _ODD_ATTRIBUTES, ids=repr)
+async def test_odd_attributes_of_a_group_or_a_member_give_no_list(
+    attributes: Any, show: bool
+) -> None:
+    odd_group = {**_group("g-odd"), "attributes": attributes}
+    odd_user = {**_user("eve"), "attributes": attributes}
+    parent = {**_operators_group(), "subGroupCount": 1}
+    for groups, members, children in (
+        ([_admins_group(), odd_group], [_user("adam")], None),
+        ([_admins_group(), parent], [_user("adam")], {"g-operators": [odd_group]}),
+        ([_admins_group()], [_user("adam"), odd_user], None),
+    ):
+        with pytest.raises(PeopleNotReadError) as raised:
+            await _read(
+                groups,
+                {"g-admins": members, "g-operators": [], "g-odd": []},
+                children,
+                show_platform_admins=show,
+            )
+        assert raised.value.reason == "read_failed"
+
+
+@pytest.mark.parametrize("group_id", [" ", ".", "..", "a/b", "a\\b", "a%2fb", "a\nb", 7])
+async def test_a_group_id_that_is_not_one_path_part_is_not_asked_for(group_id: Any) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        _mount(mock, [{**_admins_group(), "id": group_id}], {})
+        anything_else = mock.route().respond(200, json=[])
+        with pytest.raises(PeopleNotReadError):
+            await read_tenant_people(_TENANT, show_platform_admins=True)
+    assert not anything_else.called
 
 
 async def test_more_people_than_mehos_limit_give_no_list(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -232,7 +314,7 @@ async def test_a_refused_sign_in_of_the_admin_client_gives_no_list() -> None:
     with respx.mock(assert_all_called=False) as mock:
         mock.post(_TOKEN).respond(401)
         with pytest.raises(PeopleNotReadError):
-            await read_tenant_people(_TENANT)
+            await read_tenant_people(_TENANT, show_platform_admins=True)
 
 
 async def test_a_slow_read_gives_no_list(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,12 +327,12 @@ async def test_a_slow_read_gives_no_list(monkeypatch: pytest.MonkeyPatch) -> Non
         _mount(mock, [_operators_group()], {})
         mock.get(f"{_ADMIN}/groups/g-operators/members").mock(side_effect=slow)
         with pytest.raises(PeopleNotReadError):
-            await read_tenant_people(_TENANT)
+            await read_tenant_people(_TENANT, show_platform_admins=True)
 
 
 async def test_no_admin_client_is_told_apart(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_ID", "")
     get_settings.cache_clear()
     with pytest.raises(PeopleNotReadError) as raised:
-        await read_tenant_people(uuid.uuid4())
-    assert raised.value.not_set_up
+        await read_tenant_people(uuid.uuid4(), show_platform_admins=True)
+    assert raised.value.reason == "not_set_up"

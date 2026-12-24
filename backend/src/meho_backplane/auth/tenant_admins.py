@@ -75,7 +75,6 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
-from urllib.parse import quote
 
 import structlog
 
@@ -83,6 +82,7 @@ from meho_backplane.auth.claim_names import SERVICE_ACCOUNT_USERNAME_PREFIX
 from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminClient,
     KeycloakAdminNotConfiguredError,
+    encode_path_segment,
 )
 from meho_backplane.auth.operator import RoleGroup, TenantRole
 from meho_backplane.settings import Settings, get_settings
@@ -102,6 +102,7 @@ __all__ = [
     "only_admin_note",
     "platform_admin_count",
     "platform_admin_ids",
+    "read_attributes",
     "read_groups",
     "read_list",
     "read_members",
@@ -224,12 +225,29 @@ def _gives_admin(attributes: Mapping[str, Any], tenant_id: uuid.UUID) -> bool:
     )
 
 
-def _inherit(own: Any, parent: Mapping[str, Any]) -> dict[str, Any]:
-    """The group's own attributes; a missing one comes from the parent group."""
-    merged = dict(parent)
-    if isinstance(own, dict):
-        merged.update({k: v for k, v in own.items() if isinstance(v, list) and v})
-    return merged
+def read_attributes(row: Mapping[str, Any], what: str) -> dict[str, list[str]]:
+    """The attributes of a group or a login; a missing field is none, an odd shape raises.
+
+    Keycloak answers an object that holds a list of texts for each name. Any
+    other shape could hide a role, so it is not skipped.
+    """
+    raw = row.get("attributes", {})
+    if not isinstance(raw, dict) or not all(
+        isinstance(values, list) and all(isinstance(v, str) for v in values)
+        for values in raw.values()
+    ):
+        raise CannotReadError(f"the attributes of a {what} have an odd shape")
+    return raw
+
+
+def _inherit(own: Mapping[str, list[str]], parent: Mapping[str, Any]) -> dict[str, Any]:
+    """The group's own attributes; a missing or empty one comes from the parent group."""
+    return {**parent, **{key: values for key, values in own.items() if values}}
+
+
+def _group_path(group_id: str, part: str) -> str:
+    """The path of one list of a group. An id that is not one path part raises."""
+    return f"/groups/{encode_path_segment(group_id, what='group id')}/{part}"
 
 
 async def read_list(kc: KeycloakAdminClient, path: str, **params: str) -> list[dict[str, Any]]:
@@ -259,20 +277,19 @@ async def read_groups(kc: KeycloakAdminClient) -> list[RealmGroup]:
             if len(found) >= _MAX_GROUPS:
                 raise CannotReadError("the realm has too many groups")
             group_id = group.get("id")
-            if not isinstance(group_id, str) or not group_id:
+            if not isinstance(group_id, str) or not group_id.strip():
                 raise CannotReadError("a group has no id")
-            attributes = _inherit(group.get("attributes"), parent_attributes)
+            attributes = _inherit(read_attributes(group, "group"), parent_attributes)
             name = group.get("path") or group.get("name")
             found.append(RealmGroup(group_id, str(name or group_id), attributes))
             if group.get("subGroupCount", 1) != 0:
-                todo.append((f"/groups/{quote(group_id, safe='')}/children", attributes))
+                todo.append((_group_path(group_id, "children"), attributes))
     return found
 
 
 async def read_members(kc: KeycloakAdminClient, group: RealmGroup) -> list[dict[str, Any]]:
     """Every direct member of *group*, with their own attributes."""
-    path = f"/groups/{quote(group.id, safe='')}/members"
-    return await read_list(kc, path, briefRepresentation="false")
+    return await read_list(kc, _group_path(group.id, "members"), briefRepresentation="false")
 
 
 async def _admin_groups(

@@ -5104,12 +5104,16 @@ name, so their stored JWT subject intentionally remains the fail-open label.
   is in "Groups that give no access". A note marks a login in more than one
   role group, a login with a role value of its own, a login that is turned
   off, and a service login. Only a Platform Admin sees the names of the
-  platform admins, because they act in every tenant.
+  platform admins, because they act in every tenant. For another Admin they
+  are left out of every group on the page, also when they are in a role
+  group of the tenant or have the rights from a value of their own. With
+  `JWT_PLATFORM_ADMIN_ROLE_NAME` set, MEHO cannot tell who has the rights
+  from the realm role, so another Admin gets 403 and no list.
 
   The page never shows a part of the list. When MEHO has no Keycloak admin
-  client, or one read fails, is refused, is too slow (15 seconds) or is over
-  the limit of the group reader (1,000 groups, 2,000 members in one group),
-  it answers 503 with the reason. The log line is `tenant_people_not_read`.
+  client, or one read fails, is refused, has an odd shape, is too slow
+  (15 seconds) or is over the limit of the group reader (1,000 groups, 2,000
+  members in one group), it answers 503 with the reason. The log line is `tenant_people_not_read`.
 
 To move a person to another role group, change their groups in Keycloak.
 

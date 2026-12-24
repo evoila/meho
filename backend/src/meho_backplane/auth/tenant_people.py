@@ -16,6 +16,10 @@ The answer is the group a person is in. A value on the person's own login
 can win over the group, and a person in two role groups of the tenant
 cannot sign in: the page marks both (:class:`Person`).
 
+Platform admins act in every tenant, and one can also be in a role group of
+the tenant. The caller says whether the viewer may see who they are
+(``show_platform_admins``). If not, they are in no part of the answer.
+
 A read that fails, is too slow, is refused or has an odd answer raises
 :class:`PeopleNotReadError`. It never gives a part of the list.
 """
@@ -46,6 +50,7 @@ from meho_backplane.auth.tenant_admins import (
     RealmGroup,
     gives_platform_admin,
     is_service_account,
+    read_attributes,
     read_groups,
     read_members,
 )
@@ -72,11 +77,21 @@ _ROLE_ATTRIBUTES: Final = ("meho_tenant", "tenant_id", "tenant_role", "platform_
 
 
 class PeopleNotReadError(Exception):
-    """MEHO could not read the people. ``not_set_up``: there is no Keycloak admin client."""
+    """MEHO has no list of the people.
 
-    def __init__(self, *, not_set_up: bool = False) -> None:
-        self.not_set_up = not_set_up
-        super().__init__("not_set_up" if not_set_up else "read_failed")
+    * ``read_failed``: a read failed or its answer was odd.
+    * ``not_set_up``: there is no Keycloak admin client.
+    * ``platform_admins_not_known``: a realm role gives platform admin rights
+      too. The group reader does not see who has it, so MEHO cannot leave
+      the platform admins out for a viewer who may not see them.
+    """
+
+    def __init__(
+        self,
+        reason: Literal["read_failed", "not_set_up", "platform_admins_not_known"] = "read_failed",
+    ) -> None:
+        self.reason = reason
+        super().__init__(reason)
 
 
 @dataclass(frozen=True)
@@ -108,7 +123,10 @@ class GroupPeople:
 
 @dataclass(frozen=True)
 class TenantPeople:
-    """The groups of one tenant by role, those with no access, and the platform admins."""
+    """The groups of one tenant by role, those with no access, and the platform admins.
+
+    ``platform_admins`` is empty when the caller asked to leave them out.
+    """
 
     by_role: Mapping[RoleGroup, tuple[GroupPeople, ...]]
     no_access: tuple[GroupPeople, ...]
@@ -157,7 +175,7 @@ def _person(user: Mapping[str, Any], *, several_groups: bool) -> Person:
     if not isinstance(username, str) or not username:
         raise CannotReadError("a group member has no username")
     names = (user.get("firstName"), user.get("lastName"))
-    own = user.get("attributes")
+    own = read_attributes(user, "group member")
     return Person(
         id=_user_id(user),
         username=username,
@@ -165,7 +183,7 @@ def _person(user: Mapping[str, Any], *, several_groups: bool) -> Person:
         enabled=user.get("enabled") is not False,
         service_login=is_service_account(user),
         several_groups=several_groups,
-        own_values=isinstance(own, Mapping) and any(own.get(key) for key in _ROLE_ATTRIBUTES),
+        own_values=any(own.get(key) for key in _ROLE_ATTRIBUTES),
     )
 
 
@@ -193,9 +211,12 @@ def _with_people(
     )
 
 
-async def _people(kc: KeycloakAdminClient, tenant_id: uuid.UUID) -> TenantPeople:
+async def _people(
+    kc: KeycloakAdminClient, tenant_id: uuid.UUID, *, show_platform_admins: bool
+) -> TenantPeople:
     by_role: dict[str, list[tuple[RealmGroup, list[dict[str, Any]]]]] = defaultdict(list)
     platform: list[tuple[RealmGroup, list[dict[str, Any]]]] = []
+    platform_ids: set[str] = set()
     roles_of: dict[str, set[str]] = defaultdict(set)
     for group in await read_groups(kc):
         role = role_of_group(group, tenant_id)
@@ -203,12 +224,25 @@ async def _people(kc: KeycloakAdminClient, tenant_id: uuid.UUID) -> TenantPeople
         if role is None and not is_platform:
             continue
         members = await read_members(kc, group)
+        # A value on the person's own login gives these rights too.
+        platform_ids.update(
+            _user_id(user)
+            for user in members
+            if is_platform or gives_platform_admin(read_attributes(user, "group member"))
+        )
         if is_platform:
             platform.append((group, members))
         if role is not None:
             by_role[role].append((group, members))
             for user in members:
                 roles_of[_user_id(user)].add(role)
+    if not show_platform_admins:
+        platform = []
+        for groups in by_role.values():
+            groups[:] = [
+                (group, [user for user in members if _user_id(user) not in platform_ids])
+                for group, members in groups
+            ]
     several = frozenset(user_id for user_id, roles in roles_of.items() if len(roles) > 1)
     return TenantPeople(
         by_role={kind: _with_people(by_role[kind], several) for kind in RoleGroup},
@@ -218,20 +252,25 @@ async def _people(kc: KeycloakAdminClient, tenant_id: uuid.UUID) -> TenantPeople
 
 
 async def read_tenant_people(
-    tenant_id: uuid.UUID, settings: Settings | None = None
+    tenant_id: uuid.UUID, *, show_platform_admins: bool, settings: Settings | None = None
 ) -> TenantPeople:
     """Read the role groups of the tenant and the platform admins, with every member.
 
+    With *show_platform_admins* false, no platform admin is in the answer,
+    also not as a member of a role group of the tenant.
+
     Raises :class:`PeopleNotReadError` when MEHO cannot read all of them.
-    The platform admins act in every tenant: the caller decides who sees them.
     """
+    settings = settings or get_settings()
+    if settings.jwt_platform_admin_role_name and not show_platform_admins:
+        raise PeopleNotReadError("platform_admins_not_known")
     try:
-        kc = KeycloakAdminClient.from_settings(settings or get_settings())
+        kc = KeycloakAdminClient.from_settings(settings)
     except KeycloakAdminNotConfiguredError as exc:
-        raise PeopleNotReadError(not_set_up=True) from exc
+        raise PeopleNotReadError("not_set_up") from exc
     try:
         async with asyncio.timeout(_READ_TIMEOUT_S), kc:
-            return await _people(kc, tenant_id)
+            return await _people(kc, tenant_id, show_platform_admins=show_platform_admins)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, CannotReadError) else None
         structlog.get_logger(__name__).warning(

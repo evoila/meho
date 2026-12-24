@@ -15,9 +15,11 @@ Both pages only read.
 * **People and roles** (a person who is an Admin): who is in which role
   group of the current tenant, read from MEHO's own sign-in realm
   (:mod:`meho_backplane.auth.tenant_people`). Only a Platform Admin sees
-  the names of the platform admins, because they act in every tenant. When
-  MEHO cannot read all people, the page answers ``503`` with the reason and
-  shows no list.
+  the names of the platform admins, because they act in every tenant: for
+  another Admin they are left out of every group. When a realm role gives
+  platform admin rights too, MEHO cannot tell them apart, so another Admin
+  gets ``403`` and no list. When MEHO cannot read all people, the page
+  answers ``503`` with the reason and shows no list.
 """
 
 from __future__ import annotations
@@ -115,11 +117,19 @@ async def _people_page(request: Request, session: UISessionContext = _admin_pers
     """Who is in which role group of the current tenant."""
     operator = await ui_roles.lift_ui_operator(session)
     people: TenantPeople | None = None
-    not_set_up = False
+    not_read = ""
+    answer = status.HTTP_200_OK
     try:
-        people = await read_tenant_people(operator.tenant_id)
+        people = await read_tenant_people(
+            operator.tenant_id, show_platform_admins=operator.platform_admin
+        )
     except PeopleNotReadError as exc:
-        not_set_up = exc.not_set_up
+        not_read = exc.reason
+        answer = (
+            status.HTTP_403_FORBIDDEN
+            if exc.reason == "platform_admins_not_known"
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        )
     sections = [
         (approver_role_of(group_grant(kind).role, platform_admin=False), people.by_role[kind])
         for kind in RoleGroup
@@ -132,13 +142,11 @@ async def _people_page(request: Request, session: UISessionContext = _admin_pers
             "active_surface": "roles",
             "people": people,
             "sections": sections,
-            "not_set_up": not_set_up,
+            "not_read": not_read,
             "platform_admin": operator.platform_admin,
             "platform_admin_role": get_settings().jwt_platform_admin_role_name,
         },
-        status_code=status.HTTP_200_OK
-        if people is not None
-        else status.HTTP_503_SERVICE_UNAVAILABLE,
+        status_code=answer,
     )
 
 

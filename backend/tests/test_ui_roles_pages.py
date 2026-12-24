@@ -146,7 +146,12 @@ _MEMBERS = {
 
 
 def _people(
-    monkeypatch: pytest.MonkeyPatch, *, failing_group: str = "", **login: Any
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    failing_group: str = "",
+    groups: list[dict[str, Any]] = _GROUPS,
+    more_members: dict[str, list[dict[str, Any]]] | None = None,
+    **login: Any,
 ) -> httpx.Response:
     with (
         _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, **login) as (client, _csrf),
@@ -155,10 +160,11 @@ def _people(
         mock.post(f"{_DEFAULT_ISSUER}/protocol/openid-connect/token").respond(
             200, json={"access_token": "made-up-token"}
         )
-        mock.get(f"{_KC_ADMIN}/groups").respond(200, json=_GROUPS)
+        mock.get(f"{_KC_ADMIN}/groups").respond(200, json=groups)
         for group, members in _MEMBERS.items():
             mock.get(f"{_KC_ADMIN}/groups/{group}/members").respond(
-                500 if group == failing_group else 200, json=members
+                500 if group == failing_group else 200,
+                json=members + (more_members or {}).get(group, []),
             )
         answer: httpx.Response = client.get("/ui/roles/people")
         return answer
@@ -200,6 +206,60 @@ def test_only_a_platform_admin_sees_the_platform_admins(
     assert ("Only a Platform Admin sees their names" in page.text) is not bool(platform_admin)
 
 
+@pytest.mark.parametrize("platform_admin", [True, None])
+def test_a_platform_admin_in_a_role_group_shows_only_to_a_platform_admin(
+    monkeypatch: pytest.MonkeyPatch, platform_admin: bool | None
+) -> None:
+    pat = _MEMBERS["MEHO-Platform-Admins"]
+    own_value = {"id": "u-oz", "username": "oz", "attributes": {"platform_admin": ["true"]}}
+    page = _people(
+        monkeypatch,
+        platform_admin=platform_admin,
+        more_members={
+            "MEHO-Admins": pat,
+            "MEHO-Operators": [own_value],
+            "MEHO-Approvers": pat,
+        },
+    )
+    assert page.status_code == 200, page.text
+    sections = [("Admin", "u-pat"), ("Operator", "u-oz"), ("no-access", "u-pat")]
+    shown = [f'data-person="{person}"' in _section(page.text, role) for role, person in sections]
+    assert shown == [bool(platform_admin)] * len(sections)
+    if not platform_admin:
+        assert "u-pat" not in page.text and "pat-platform" not in page.text
+        assert "u-oz" not in page.text
+    assert "adam" in _section(page.text, "Admin")
+
+
+@pytest.mark.parametrize("platform_admin", [True, None])
+def test_with_a_platform_admin_realm_role_only_a_platform_admin_sees_the_list(
+    monkeypatch: pytest.MonkeyPatch, platform_admin: bool | None
+) -> None:
+    monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", "made-up-role")
+    get_settings_cache_clear()
+    page = _people(monkeypatch, platform_admin=platform_admin)
+    if platform_admin:
+        assert page.status_code == 200, page.text
+        assert "adam" in _section(page.text, "Admin")
+    else:
+        assert page.status_code == 403
+        assert "Only a Platform Admin can open this list" in page.text
+        assert "data-role-section" not in page.text and "adam" not in page.text
+
+
+@pytest.mark.parametrize(
+    "attributes", ["text", {"meho_tenant": f"{_TENANT_A}:main:Admins"}, {"meho_tenant": [None]}]
+)
+def test_odd_group_attributes_show_no_part_of_the_list(
+    monkeypatch: pytest.MonkeyPatch, attributes: Any
+) -> None:
+    odd = {**_GROUPS[1], "attributes": attributes}
+    page = _people(monkeypatch, groups=[_GROUPS[0], odd])
+    assert page.status_code == 503
+    assert "data-people-not-read" in page.text
+    assert "data-role-section" not in page.text and "olga" not in page.text
+
+
 def test_a_failed_read_shows_no_part_of_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
     page = _people(monkeypatch, failing_group="MEHO-Admins")
     assert page.status_code == 503
@@ -222,3 +282,14 @@ def test_only_an_admin_opens_the_people_page(
     page = _get(monkeypatch, "/ui/roles/people", role)
     assert page.status_code == 403
     assert page.json()["detail"] == "tenant_admin_required"
+
+
+@pytest.mark.parametrize("kind", ["agent", "service"])
+@pytest.mark.parametrize("platform_admin", [True, None])
+def test_a_machine_login_does_not_open_the_people_page(
+    monkeypatch: pytest.MonkeyPatch, kind: str, platform_admin: bool | None
+) -> None:
+    page = _people(monkeypatch, principal_kind=kind, platform_admin=platform_admin)
+    assert page.status_code == 403
+    assert page.json()["detail"] == "human_principal_required"
+    assert "adam" not in page.text

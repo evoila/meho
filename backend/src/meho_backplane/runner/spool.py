@@ -398,9 +398,10 @@ class ExecutedCommandStore:
       record-before-execute step.
     * :meth:`store_result` atomically overwrites the marker with the result
       JSON (tmp + :func:`os.replace`), after the handler ran.
-    * :meth:`load_result` returns the stored result, or ``None`` when the id
-      is unknown **or** the marker is still empty (recorded but the execution
-      never produced a stored result — e.g. a crash mid-dispatch).
+    * :meth:`load_result` returns the stored result, or ``None`` when the
+      marker is still empty (recorded but the execution never produced a
+      stored result — e.g. a crash mid-dispatch). A result it cannot read is
+      an error, never ``None``.
     * :meth:`mark_reported` puts a ``<command_id>.reported`` file next to it
       once MEHO has the result, and empties the result. :meth:`unreported`
       lists the ids without one, so a restarted runner still reports them.
@@ -445,26 +446,21 @@ class ExecutedCommandStore:
         os.replace(tmp, final)
 
     def load_result(self, command_id: str) -> RunnerResult | None:
-        """Return the stored result for *command_id*, or ``None``.
+        """Return the stored result for *command_id*, or ``None`` for an empty marker.
 
-        ``None`` covers both an unknown id and a recorded-but-empty marker
-        (recorded before execute, no result stored yet). A corrupt file is
-        logged and treated as absent rather than raising into the tick loop.
+        ``None`` says one thing only: the command was recorded, and no result
+        was stored. Raises :class:`CommandStoreStateError` when the file is
+        missing, cannot be read, or holds anything else than a result: the
+        command may have run, so nobody may report it as interrupted.
         """
-        path = self._path(command_id)
         try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
-        if not raw:
-            return None
-        try:
-            return RunnerResult.model_validate_json(raw)
-        except ValueError as exc:
-            _log().warning(
-                "runner_executed_store_unreadable", path=str(path), error=type(exc).__name__
-            )
-            return None
+            raw = self._path(command_id).read_text(encoding="utf-8")
+            return RunnerResult.model_validate_json(raw) if raw else None
+        except (OSError, ValueError) as exc:
+            # ``from None``: the text of a ValidationError holds the stored answer.
+            raise CommandStoreStateError(
+                f"unreadable result of a command: {type(exc).__name__}"
+            ) from None
 
     def unreported(self) -> list[str]:
         """The recorded command ids whose result MEHO does not have yet, oldest first.

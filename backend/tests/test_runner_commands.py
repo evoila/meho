@@ -129,7 +129,9 @@ def _chain(folder: Path) -> EffectAuditChain:
     return EffectAuditChain(folder / "effect-chain", runner_id=_RUNNER)
 
 
-async def _serve(worker: CommandWorker, seconds: float = 1.05) -> None:
+async def _serve(worker: CommandWorker, seconds: float = 1.5) -> None:
+    # The runner asks for a command only while a full second is left. So it has
+    # half a second to send what waits, also on a busy machine.
     await worker.serve_until(asyncio.get_running_loop().time() + seconds)
 
 
@@ -767,6 +769,78 @@ async def test_no_report_and_no_new_command_while_the_command_files_cannot_be_re
     assert [entry["event"] for entry in logs] == ["runner_command_store_unreadable"]
     assert central.reports == [] and central.effects == [] and central.polls == 0
     assert len(_chain(tmp_path).unforwarded()) == 2
+
+
+_SECRET_TEXT = "made-up-secret-value-1"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        b'{"result_uid": "u1", "status": "ok", "result": {"password": "made-up-secret-value-1',
+        b'{"error": "made-up-secret-value-1"}',
+        b'"made-up-secret-value-1"',
+        b"{}",
+        b"[]",
+        b"null",
+        b" \n",
+        b"\x00\x00\x00\x00",
+        b"\xff\xfe made-up-secret-value-1",
+    ],
+)
+async def test_a_stored_result_that_cannot_be_read_is_not_reported_as_interrupted(
+    tmp_path: Path, broken: bytes
+) -> None:
+    command_id = _finished(tmp_path, answer={"done": "yes"})
+    _effects(tmp_path, command_id)
+    path = tmp_path / "commands" / f"{command_id}.json"
+    good = path.read_bytes()
+    path.write_bytes(broken)
+    central = _Central()
+    central.queue.append({"id": str(uuid.uuid4()), "op_id": "demo.op", "params": {}})
+
+    with capture_logs() as logs:
+        await _serve(_worker(central, tmp_path))
+        assert not await _worker(central, tmp_path).report_waiting()  # also after a restart
+
+    assert [(e["event"], e["command_id"]) for e in logs] == [
+        ("runner_command_store_unreadable", command_id)
+    ] * 2
+    assert _SECRET_TEXT not in repr(logs)
+    assert central.reports == [] and central.effects == [] and central.polls == 0
+    assert path.read_bytes() == broken
+    assert _store(tmp_path).unreported() == [command_id]
+    assert len(_chain(tmp_path).unforwarded()) == 2
+
+    # Readable again: the real result and its records go out.
+    path.write_bytes(good)
+    assert await _worker(central, tmp_path).report_waiting()
+    (report,) = central.reports
+    assert (report["outcome"], report["result"]) == ("succeeded", {"done": "yes"})
+    assert [r["seq"] for r in report["effect_records"]] == [0, 1]
+
+
+async def test_a_stored_result_without_access_is_not_reported_as_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command_id = _finished(tmp_path)
+    path = tmp_path / "commands" / f"{command_id}.json"
+    real = Path.read_text
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == path:
+            raise PermissionError(13, "no access")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    central = _Central()
+
+    with capture_logs() as logs:
+        await _serve(_worker(central, tmp_path))
+
+    assert [entry["event"] for entry in logs] == ["runner_command_store_unreadable"]
+    assert central.reports == [] and central.polls == 0
+    assert _store(tmp_path).unreported() == [command_id]
 
 
 async def test_a_command_delivered_again_after_its_report_is_reported_as_a_duplicate(

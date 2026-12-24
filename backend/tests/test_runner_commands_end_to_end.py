@@ -32,7 +32,6 @@ from sqlalchemy import select, update
 
 import meho_backplane.api.v1.gateway as gateway_route
 import meho_backplane.operations.gateway_commands as gc
-import meho_backplane.runner.commands as commands_module
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -92,7 +91,7 @@ class _Site:
     token: str
     app: FastAPI
 
-    async def serve(self, *, clock_seconds: float = 1.2) -> None:
+    async def serve(self, *, clock_seconds: float = 1.5) -> None:
         """Start the runner (again) on its folder and let it take commands for a moment."""
         async with RunnerClient(
             central_url="https://meho.test",
@@ -151,7 +150,7 @@ async def site(
     get_settings.cache_clear()
     clear_jwks_cache()
     monkeypatch.setattr(gateway_route, "_CLAIM_POLL_INTERVAL_SECONDS", 0.05)
-    monkeypatch.setattr(commands_module, "_EMPTY_POLL_PAUSE_SECONDS", 0.1)
+    monkeypatch.setattr("meho_backplane.runner.commands._EMPTY_POLL_PAUSE_SECONDS", 0.1)
     _use_level(monkeypatch, "caution")
     runner_ids = await _seed()
     app = FastAPI()

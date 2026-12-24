@@ -257,7 +257,7 @@ class CommandWorker:
             _log().error("runner_effect_chain_unreadable", error=str(exc))
             return False
         except CommandStoreStateError as exc:
-            _log().error("runner_command_store_unreadable", error=str(exc))
+            _log().error("runner_command_store_unreadable", command_id=command_id, error=str(exc))
             return False
         except RunnerClientError as exc:
             self._stopped = exc.code == EFFECT_CHAIN_TAMPER

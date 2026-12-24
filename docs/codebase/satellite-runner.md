@@ -671,8 +671,15 @@ could only refuse them (`open_command_worker`, log line
 - **Unreadable effect records.** When the runner cannot read the folder, the
   head or any record of its effect chain, it sends no result and takes no
   command (log line `runner_effect_chain_unreadable`), and tries again after
-  the next tick. The same holds for the folder of the commands (log line
-  `runner_command_store_unreadable`).
+  the next tick. The same holds for the folder of the commands and for a
+  stored result (log line `runner_command_store_unreadable`, with the command
+  id when one file is the cause).
+- **A stored result that cannot be read.** The runner sends nothing for the
+  command and deletes nothing, because the command may have run. A person
+  restores `<spool folder>/commands/<id>.json` from a copy. Without a copy,
+  they save the broken file elsewhere and empty the original. The runner then
+  reports the command as `interrupted`. Do not delete the original: it stops a
+  second run.
 - **Runner name.** The name is part of the address of both calls. The runner
   sends nothing when the name holds anything but letters, digits, `-`, `_` and
   `.`, or is `.` or `..`.

@@ -5086,6 +5086,33 @@ opens the established human-only elevation modal, including its required
 time-bounded expiry. Service principals have no registry or stored display
 name, so their stored JWT subject intentionally remains the fail-open label.
 
+## Roles (`/ui/roles`) and People and roles (`/ui/roles/people`)
+
+`meho_backplane.ui.routes.roles` ships two pages. Both only read.
+
+- `GET /ui/roles` (menu entry "Roles", an Operator and higher) -- the four
+  default roles and what each may do. The login groups come from
+  `group_grant` (`auth/operator.py`), who approves each risk level from
+  `may_approve` (`policy/approve_rule.py`) with the stored policy of the
+  install and the tenant. So a stricter level in the policy file shows on
+  the page. An approvals part that cannot be read shows an alert, and only
+  the Platform Admin approves.
+- `GET /ui/roles/people` (a person who is an Admin) -- each role group of
+  the current tenant with its direct members, read from MEHO's own sign-in
+  realm at each view (`auth/tenant_people.py`). The role of a group comes
+  from the functions of the sign-in, so a group such as `MEHO-SA-Operators`
+  is in "Groups that give no access". A note marks a login in more than one
+  role group, a login with a role value of its own, a login that is turned
+  off, and a service login. Only a Platform Admin sees the names of the
+  platform admins, because they act in every tenant.
+
+  The page never shows a part of the list. When MEHO has no Keycloak admin
+  client, or one read fails, is refused, is too slow (15 seconds) or is over
+  the limit of the group reader (1,000 groups, 2,000 members in one group),
+  it answers 503 with the reason. The log line is `tenant_people_not_read`.
+
+To move a person to another role group, change their groups in Keycloak.
+
 ## Blocked people (`/ui/blocked-people`)
 
 `meho_backplane.ui.routes.principal_blocks` ships the console page of the

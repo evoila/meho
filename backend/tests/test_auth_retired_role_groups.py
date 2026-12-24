@@ -161,6 +161,17 @@ def test_a_retired_group_next_to_a_role_group_of_the_same_tenant_is_refused() ->
     assert _SA_ENTRY in detail
 
 
+def test_old_kinds_stored_on_a_waiting_request_change_nothing() -> None:
+    """A request from before the upgrade still names the kinds; the approve rule decides."""
+    row = _row("caution")
+    row.approver_roles = ["SA-Operators", "Approvers"]
+    operator = _login({"sub": _OTHER, "meho_tenants": [f"{_TENANT}:lab-a:Operators"]})
+    reader = _login({"sub": _OTHER, "meho_tenants": [f"{_TENANT}:lab-a:Readers"]})
+
+    assert approve_right(operator, row, policy=ApprovePolicy()).may_approve is True
+    assert approve_right(reader, row, policy=ApprovePolicy()).may_approve is False
+
+
 #: Token forms that carry the ``approver`` claim. None of them gives a right.
 _APPROVER_CLAIM_FORMS: dict[str, dict[str, Any]] = {
     "flat, no groups claim": {"tenant_id": str(_TENANT), "tenant_role": "read_only"},

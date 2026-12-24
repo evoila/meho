@@ -36,8 +36,8 @@ It lives at `backend/src/meho_backplane/connectors/rabbitmq/`:
   `auth_model`).
 - **`RabbitMqMethodNotAllowedError(ValueError)`** — raised by the method
   gate; the dispatcher records it as `connector_error`.
-- **`RabbitMqOp`** — frozen dataclass mirroring the
-  `register_typed_operation` kwargs (same shape as `ArgoCdOp`).
+- **`RabbitMqOp`** — the shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`)
+  under a local name.
 
 ## What a target needs
 

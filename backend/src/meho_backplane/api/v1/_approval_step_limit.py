@@ -16,6 +16,9 @@ so it counts as a started passkey touch
 :func:`limit_touch_link`). Over the limit it answers 429 the same way and
 makes no row. When MEHO cannot count, it answers 503 and makes no row.
 
+``POST /api/v1/approvals/chatops-channels/{id}/test`` counts each test
+message (:func:`limit_channel_test`) and answers in the same way.
+
 FastAPI reads the body of a request before it runs the checks of the
 route. A body that is not JSON would so get its 422 before the call is
 counted. :class:`CountedFirstRoute` turns the order around: it runs the
@@ -38,15 +41,15 @@ from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations.approval_rate_limit import (
     AUDIT_WRITE_FAILED,
     RATE_LIMITED_PATH,
-    TOO_MANY_APPROVAL_STEPS,
     ApprovalRateLimitAuditError,
     ApprovalRateLimitError,
     ApprovalRateLimitUnavailableError,
+    count_channel_test,
     count_decision,
     count_touch_start,
 )
 
-__all__ = ["CountedFirstRoute", "limit_decision_calls", "limit_touch_link"]
+__all__ = ["CountedFirstRoute", "limit_channel_test", "limit_decision_calls", "limit_touch_link"]
 
 _Handler = Callable[[Request], Coroutine[Any, Any, Response]]
 
@@ -72,8 +75,23 @@ async def limit_touch_link(operator: Operator) -> None:
     the refusal cannot be written, 503 when MEHO cannot count (Valkey is
     away). The caller makes no challenge row then.
     """
+    await _limit_or_503(count_touch_start, operator)
+
+
+async def limit_channel_test(operator: Operator) -> None:
+    """Count a test message to a chat channel; refuse it over the limit.
+
+    The answers are those of :func:`limit_touch_link`. The caller sends nothing then.
+    """
+    await _limit_or_503(count_channel_test, operator)
+
+
+async def _limit_or_503(
+    count: Callable[[Operator], Coroutine[Any, Any, None]], operator: Operator
+) -> None:
+    """Run *count*; a step that could not be counted is refused with 503."""
     try:
-        await count_touch_start(operator)
+        await count(operator)
     except ApprovalRateLimitUnavailableError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -98,7 +116,7 @@ def _refusal(exc: ApprovalRateLimitError | ApprovalRateLimitAuditError) -> HTTPE
         )
     return HTTPException(
         status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
-        detail=TOO_MANY_APPROVAL_STEPS,
+        detail=str(exc),
         headers={"Retry-After": str(exc.retry_after_seconds)},
     )
 

@@ -26,6 +26,15 @@ ingress:
     # The self-signed certificate the install makes for the host name. Name
     # your own Secret here for a certificate your users already trust.
     secretName: meho-core-tls
+coreVault:
+  image:
+    # The UBI version of the chart's OpenBao image: the plain one does not
+    # start with the user ids OpenShift picks. It needs a CPU with
+    # x86-64-v3. Keep the tag equal to the chart's own OpenBao tag (a test
+    # checks it).
+    repository: quay.io/openbao/openbao-ubi
+    tag: "2.7.1"
+    digest: "sha256:33c4c3a7aeb8b812d570939bd7275f829901031e0a6b3e655207d8f0945bd248"
 networkPolicy:
   # Every network rule is on: MEHO's here, and the ones of the built-in
   # Keycloak and OpenBao by default. `global.openshift: true` lets the

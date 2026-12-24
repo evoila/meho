@@ -26,7 +26,7 @@ from uuid import UUID
 
 import jsonschema
 import pytest
-from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from sqlalchemy import select
@@ -641,24 +641,9 @@ def _ctx() -> RunContext[Operator]:
     return RunContext(deps=_operator(), model=TestModel(), usage=RunUsage())
 
 
-async def test_hosted_hand_written_tool_keeps_the_old_listing(
-    monkeypatch: pytest.MonkeyPatch, mixed_connector: None
-) -> None:
-    """The hand-written copy has no ``cursor`` input, so it gets no operation lines."""
-    _switch_on(monkeypatch)
-    tools = {t.name: t for t in resolve_agent_tools({}, _operator())}
-    answer = await tools["list_operation_groups"].function(_ctx(), connector_id=_CONNECTOR)
-    assert all("operations" not in g for g in answer["groups"])
-    with pytest.raises(ModelRetry, match="invalid arguments"):
-        await tools["list_operation_groups"].function(
-            _ctx(), connector_id=_CONNECTOR, group="library"
-        )
-
-
 async def test_hosted_tool_from_mcp_always_supports_group_filter(
     monkeypatch: pytest.MonkeyPatch, mixed_connector: None
 ) -> None:
-    monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", "true")
     monkeypatch.setenv("GROUP_LISTING_OPERATIONS", "false")
     get_settings.cache_clear()
     tools = {t.name: t for t in resolve_agent_tools({}, _operator())}

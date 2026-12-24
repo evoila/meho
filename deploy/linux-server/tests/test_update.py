@@ -222,6 +222,24 @@ class UpdateFlowTests(UpdateTestCase):
         # certificate wrote, so an update keeps that trust (#6698).
         self.assertIn(f"-f {self.machine.download}/chart/values-single-node.yaml -f ", helm)
         self.assertIn(f"-f {self.machine.root}{PLACE_VALUES}", helm)
+        self.assertNotIn("values-company-login", helm)
+
+    def test_the_update_keeps_the_company_login(self) -> None:
+        # meho-host company-login on writes this file (#8512).
+        path = "/etc/meho/values-company-login.json"
+        text = '{"coreKeycloak": {"companyLogin": {"enabled": true}}}\n'
+        self.machine.host_file(path, text)
+
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        calls = self.machine.calls().splitlines()
+        (helm,) = [line for line in calls if line.startswith(HELM_UPGRADE)]
+        # After the place values, so it wins.
+        self.assertTrue(
+            helm.endswith(f"-f {self.machine.root}{PLACE_VALUES} -f {self.machine.root}{path}"),
+            helm,
+        )
+        self.assertEqual(text, self.host_text(path))
 
     def test_the_checks_an_installed_machine_fails_are_skipped(self) -> None:
         self.machine.answer("processes", "rke2\ncontainerd\nkubelet\n")

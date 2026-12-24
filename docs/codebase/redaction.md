@@ -874,6 +874,8 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     `null` (`true` and `false` are not whole numbers here).
   - `vmware.composite.vm.guest.env.read` keeps each variable name and hides
     the value (`NAME=[REDACTED:secret_value]`).
+  - `proxmox.api.get_secret` keeps the keys and list sizes and hides every
+    value: a file read inside a guest has no secret-shaped name.
   - Every other operation, a secret read (a `credential_read` op, a class
     the connector declares in its own `op_classes.py`) or a plain read or write,
     built in or from a connector package: values under secret-shaped key
@@ -2186,6 +2188,7 @@ Which values count is a closed table:
 | `true`, `false`, `null` | never |
 | A value of 1 to 3 characters | never (known limit) |
 | Secret store (`load_basic_credentials`, `load_vault_secret_data`, `load_param_secret_data`): a field under a secret name | yes, both as stored and with outer whitespace stripped |
+| Secret store: the Basic login text of `username` + `password` or `client_id` + `client_secret`, plain (`user:password`) and in base64 | yes |
 | Secret store: `username`, non-secret fields, `true`/`false` | never |
 
 A mapping keyed by arbitrary names under a secret name (for example
@@ -2197,14 +2200,58 @@ pass (longest form first, overlapping matches merged into `(start, end)` spans):
 
 - the plain value;
 - JSON-escaped (both `ensure_ascii=True` and `ensure_ascii=False`);
+- HTML-escaped (`&#x27;` or `&#39;` for a single quote);
 - percent-encoded (`quote` and `quote_plus`), both upper-case and lower-case hex
   (mixed-case hex, double encoding, and substrings are not searched);
 - standard and URL-safe base64, with and without `=` padding.
 
 A call with no qualifying secret values builds no forms and compiles no regex.
 Values are never written to logs, audit rows, exception text, `repr`/`str`, or
-Python's global `re._cache` (the scanner uses an uncached compile). Error-text
-scrubbing uses this registry in the follow-up step.
+Python's global `re._cache` (the scanner uses an uncached compile).
+
+### The target's own login secret never comes back
+
+A system can repeat the login MEHO sent: in a debug field, a login URL, or an
+error that quotes the `Authorization: Basic ...` header. The dispatcher
+replaces each such place with `[REDACTED:target_secret]`
+(`redaction/target_secrets.py`). It looks for the values read from the secret
+store, not for secrets in the call's parameters.
+
+Where it runs:
+
+- on every answer of a handler, before the redaction, the audit row and the
+  caller see it (`_run_source_kind_branch`). This includes an
+  `OperationResult` the handler builds itself: `result`, `error` and `extras`;
+- on every error result, and on a vendor's error body that is stored behind a
+  result handle (`redact_error_payload`);
+- on each error text before it is shortened (`_sanitize_free_text`), so the
+  cut cannot leave half a secret.
+
+Rules:
+
+- The loaders keep the last 4 different reads per tenant, target and secret
+  reference in memory (at most 4096 entries, the one used longest ago goes
+  first). Targets with calls in flight stay pinned while those calls run,
+  concurrent calls pick up newly loaded login secrets before scrubbing, and
+  warm connector caches (`SecretReaders` and pooled SSH connections) carry
+  their login secrets so LRU eviction never leaves a cached login uncovered.
+  A call never uses a value of another tenant's target.
+- A match of 8 or more characters is replaced anywhere. A shorter one is
+  replaced only where no letter, digit or `_` stands next to it: the password
+  `admin` is removed from `user admin`, and `administrator` stays.
+- Text keys are scrubbed too. When two keys become the same, the later one
+  gets ` (2)`. When a secret-named key changes, its value is hidden as well,
+  because the later passes can no longer see the name.
+- When the secrets of a call could not all be read, the answer is refused
+  (including empty or non-text answers and handler-built results). The broken
+  read stays on that call only so a later call recovers once the stored secret
+  is fixed.
+
+Known limits: a secret of 1 to 3 characters, a secret that comes back as a
+number or in another encoding (hex, for example), previews made before a
+call runs, flight-recorder traces and satellite runner results are not covered
+by this pass; their own redaction still runs. An operation that shows a secret
+on purpose shows the mark when that secret is the target's own login.
 
 ## References
 

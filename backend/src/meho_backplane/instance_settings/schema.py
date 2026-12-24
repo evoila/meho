@@ -171,6 +171,8 @@ class SettingsTarget(_Strict):
     #: ``{connector_field: source_field}`` (#3711): field names, never values.
     #: The file holds the whole map: an import removes stored entries it leaves out.
     secret_field_map: dict[str, str] = Field(default_factory=dict)
+    #: Path of the read-only login of the hourly topology refresh (#7447).
+    background_secret_ref: str | None = None
     verify_tls: StrictBool = True
     tls_ca_pin: str | None = None
     tls_server_name: str | None = Field(default=None, max_length=512)

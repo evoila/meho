@@ -38,8 +38,6 @@ from tests.mcp_test_fixtures import (
 #: Settings that change what an AI agent sees. ``GET /version`` lists them.
 AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     {
-        "agent_operation_tools_from_mcp",
-        "agent_reads_custom_description",
         "agent_target_high_risk",
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",

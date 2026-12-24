@@ -1,6 +1,6 @@
 # Spec ingestion (G0.7)
 
-> Read [CLAUDE.md](../../CLAUDE.md) first for the postulates that scope this pipeline. Sister doc to [operations-substrate.md](operations-substrate.md) (G0.6) — that doc owns the destination tables and dispatcher; this one owns the pipeline that *populates* them from vendor specs. Covers the implementation that landed under [Initiative #389 G0.7](https://github.com/evoila/meho/issues/389).
+> Read [CLAUDE.md](../../CLAUDE.md) first for the postulates that scope this pipeline. Sister doc to [operations-substrate.md](operations-substrate.md) (G0.6) — that doc owns the destination tables and dispatcher; this one owns the pipeline that *populates* them from vendor specs. The steps a person takes, the states of an imported operation, and what an agent may do are in [import-wizard.md](import-wizard.md). Covers the implementation that landed under [Initiative #389 G0.7](https://github.com/evoila/meho/issues/389).
 
 How MEHO turns a vendor OpenAPI document into rows in `endpoint_descriptor` + `operation_group` that the agent's [`search_operations`](operations-substrate.md#search_operationsconnector_id-query-groupnone-limit10) and [`call_operation`](operations-substrate.md#call_operationconnector_id-op_id-targetnone-params) meta-tools can resolve — without ever exposing a per-op MCP tool ([CLAUDE.md](../../CLAUDE.md) postulate 5).
 

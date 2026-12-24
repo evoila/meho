@@ -73,6 +73,7 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.caller_record import is_system_name
 from meho_backplane.broadcast.events import has_snmp_word
 from meho_backplane.db.models import (
     AuditLog,
@@ -88,6 +89,10 @@ from meho_backplane.kb.secret_check import find_secret
 from meho_backplane.operations.attribute_rules import OperationFacts
 from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.group_attributes import stored_answers
+from meho_backplane.operations.ingest.setup_file_format import (
+    SETUP_FILE_FORMAT,
+    SETUP_FILE_VERSION,
+)
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 from meho_backplane.policy.classification import (
     RISK_LEVELS,
@@ -103,20 +108,16 @@ __all__ = [
     "KIND_CREDENTIAL",
     "KIND_SECRET_FIELD",
     "LEFT_OUT_AGENT_INSTRUCTIONS",
-    "SETUP_FILE_FORMAT",
-    "SETUP_FILE_VERSION",
     "InstallValueInTextError",
     "NoImportedOperationsError",
     "begin_one_snapshot",
     "build_setup_file",
+    "parameter_schema_sha256",
+    "refuse_credentials",
     "render_setup_file",
+    "scope_clauses",
     "setup_file_name",
 ]
-
-#: The name of the format, the first key a reader checks.
-SETUP_FILE_FORMAT: Final[str] = "meho-connector-setup"
-#: The version of the format. A change that a reader of version 1 cannot read raises it.
-SETUP_FILE_VERSION: Final[int] = 1
 
 #: The note for an override that turned approval off. It has no reason text.
 NOTE_APPROVAL_OFF: Final[str] = "approval_turned_off_at_source"
@@ -131,9 +132,9 @@ _KIND_TARGET_NAME: Final[str] = "the name of a target"
 #: What the check calls a key named as a secret field of the connector.
 KIND_SECRET_FIELD: Final[str] = "a field named as a secret field of the connector"
 
-#: The tables that hold the login id of a person, with the column of the login id.
+#: Non-audit tables that hold the login id of a person, with the column of the login id.
+#: ``audit_log`` is queried separately in :func:`_login_ids` with ``caller_kind`` and ``method``.
 _LOGIN_ID_COLUMNS: Final[tuple[tuple[Any, Any], ...]] = (
-    (AuditLog, AuditLog.operator_sub),
     (SpecProvenance, SpecProvenance.operator_sub),
     (IngestedAuthProfile, IngestedAuthProfile.operator_sub),
     (OperationGroup, OperationGroup.attributes_confirmed_by),
@@ -149,6 +150,18 @@ _CONNECTOR_TABLES: Final[tuple[Any, ...]] = (
 )
 #: The start of the confirming id of a connector package; it is no person.
 _PACKAGE_ID_PREFIX: Final[str] = "pack:"
+#: ``audit_log.method`` values written by MEHO's internal ``system`` / ``system:<job>``
+#: jobs (never HTTP verbs, ``MCP``, or ``DISPATCH``).
+_SYSTEM_AUDIT_METHODS: Final[frozenset[str]] = frozenset(
+    {"CUTOVER", "INTERNAL", "REFRESH", "SERVICE"}
+)
+#: Built-in non-``system`` audit sentinels mapped to the exact ``audit_log.method``
+#: values MEHO's internal writers emit for them.
+_INTERNAL_AUDIT_SENTINEL_METHODS: Final[dict[str, frozenset[str]]] = {
+    "__checks_investigator__": frozenset({"INTERNAL"}),
+    "__ingest__": frozenset({"INGEST"}),
+    "__sensor__": frozenset({"DISPATCH"}),
+}
 
 #: The ``left_out`` text when the reader may not read the agent instructions.
 LEFT_OUT_AGENT_INSTRUCTIONS: Final[str] = "llm_instructions: needs the Admin role"
@@ -230,7 +243,7 @@ def render_setup_file(content: Mapping[str, Any]) -> bytes:
     return (json.dumps(content, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
 
 
-def _schema_sha256(schema: Mapping[str, object] | None) -> str:
+def parameter_schema_sha256(schema: Mapping[str, object] | None) -> str:
     text = json.dumps(schema or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -264,7 +277,7 @@ def _confirmed(group: OperationGroup) -> dict[str, str] | None:
     return {"at": _utc_text(group.attributes_confirmed_at), "by": kind}
 
 
-def _scope_clauses(model: Any, scope: ConnectorScope) -> list[Any]:
+def scope_clauses(model: Any, scope: ConnectorScope) -> list[Any]:
     """The rows of exactly *scope*: its product, version, impl id and tenant."""
     tenant = (
         model.tenant_id.is_(None) if scope.tenant_id is None else model.tenant_id == scope.tenant_id
@@ -367,7 +380,7 @@ def _operation(
     return {
         "method": row.method,
         "path": row.path,
-        "parameter_schema_sha256": _schema_sha256(row.parameter_schema),
+        "parameter_schema_sha256": parameter_schema_sha256(row.parameter_schema),
         "group": group_key,
         "is_enabled": row.is_enabled,
         "custom_description": row.custom_description,
@@ -383,7 +396,7 @@ def _operation(
 
 async def _imported_rows(session: AsyncSession, scope: ConnectorScope) -> list[EndpointDescriptor]:
     stmt = select(EndpointDescriptor).where(
-        *_scope_clauses(EndpointDescriptor, scope),
+        *scope_clauses(EndpointDescriptor, scope),
         EndpointDescriptor.source_kind == "ingested",
     )
     return list((await session.execute(stmt)).scalars().all())
@@ -404,14 +417,52 @@ async def _overrides(
     return found
 
 
+def _is_internal_audit_row(operator_sub: str, caller_kind: str | None, method: str) -> bool:
+    """True when an ``audit_log`` row is a built-in MEHO internal sentinel row.
+
+    Never excludes a row whose ``caller_kind`` names a real caller (``person``,
+    ``personal_agent``, ``service_agent``, ``runner``). Allows ``caller_kind``
+    to be ``"system"`` or ``None`` (pre-0.50 rows written before ``caller_kind``
+    existed), gated on the exact ``method`` values MEHO's internal writers emit:
+
+    * ``system`` / ``system:<job>``: only internal methods (``INTERNAL``,
+      ``REFRESH``, ``SERVICE``, ``CUTOVER``) — never HTTP verbs, ``MCP``, or
+      ``DISPATCH``, so a real caller whose subject is ``system`` stays protected
+      even on historical mislabelled rows.
+    * Built-in dunder sentinels (``__sensor__``, ``__ingest__``,
+      ``__checks_investigator__``): only the exact ``method`` each internal
+      writer emits.
+    """
+    if caller_kind not in (None, "system"):
+        return False
+    if is_system_name(operator_sub):
+        return method in _SYSTEM_AUDIT_METHODS
+    allowed_methods = _INTERNAL_AUDIT_SENTINEL_METHODS.get(operator_sub)
+    return allowed_methods is not None and method in allowed_methods
+
+
 async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: ConnectorScope) -> set[str]:
     """The login ids MEHO holds for the people of *tenants* and on the install rows of *scope*.
 
     An install row (no tenant) of the connector of *scope*, for example the
     import record of a built-in import, holds the login id of the person
-    who made it.
+    who made it. On ``audit_log``, a row is excluded only when
+    :func:`_is_internal_audit_row` matches its ``(operator_sub, caller_kind, method)``.
+    On ``operation_group``, ``pack:`` package confirmers are excluded. Every
+    other row — including any real user, service, agent, or runner row whose
+    subject matches a sentinel, and any sentinel-named subject on an HTTP, MCP,
+    or user-dispatch audit row — stays included.
     """
     found: set[str] = set()
+    if tenants:
+        audit_stmt = (
+            select(AuditLog.operator_sub, AuditLog.caller_kind, AuditLog.method)
+            .where(AuditLog.tenant_id.in_(tenants), AuditLog.operator_sub.is_not(None))
+            .distinct()
+        )
+        for operator_sub, caller_kind, method in (await session.execute(audit_stmt)).all():
+            if not _is_internal_audit_row(operator_sub, caller_kind, method):
+                found.add(operator_sub)
     for model, column in _LOGIN_ID_COLUMNS:
         rows = model.tenant_id.in_(tenants)
         if model in _CONNECTOR_TABLES:
@@ -423,8 +474,12 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
             )
             rows = or_(rows, install_rows)
         stmt = select(column).where(rows, column.is_not(None)).distinct()
-        found.update((await session.execute(stmt)).scalars())
-    return {value for value in found if not value.startswith(_PACKAGE_ID_PREFIX)}
+        values = (await session.execute(stmt)).scalars()
+        if model is OperationGroup:
+            found.update(v for v in values if not v.startswith(_PACKAGE_ID_PREFIX))
+        else:
+            found.update(values)
+    return found
 
 
 def _nfkc(text: str) -> str:
@@ -540,13 +595,24 @@ async def _install_values(
     logins = {reading_sub} if reading_sub else set()
     logins |= await _login_ids(session, tenants, scope)
     if tenants:
-        stmt = select(Target.id, Target.name, Target.aliases, Target.secret_ref).where(
-            Target.tenant_id.in_(tenants)
-        )
-        for target_id, name, aliases, secret_ref in (await session.execute(stmt)).all():
+        stmt = select(
+            Target.id,
+            Target.name,
+            Target.aliases,
+            Target.secret_ref,
+            Target.background_secret_ref,
+        ).where(Target.tenant_id.in_(tenants))
+        for (
+            target_id,
+            name,
+            aliases,
+            secret_ref,
+            background_secret_ref,
+        ) in (await session.execute(stmt)).all():
             values.append((str(target_id), "the id of a target"))
             values += [(n, _KIND_TARGET_NAME) for n in [name, *(aliases or [])]]
             values.append((secret_ref, "the secret path of a target"))
+            values.append((background_secret_ref, "the secret path of a target"))
     values += [(login, "the login id of a person") for login in sorted(logins)]
     return [(value, kind) for value, kind in values if isinstance(value, str) and value.strip()]
 
@@ -972,10 +1038,17 @@ def _check_no_install_values(
                 raise InstallValueInTextError(where=where, field=field, kind=kind)
 
 
+def refuse_credentials(content: Mapping[str, Any]) -> None:
+    """Raise :class:`InstallValueInTextError` when a text of the file looks like a credential.
+
+    The import runs the export's own check, so a file somebody edited by hand
+    brings no credential into the database. *content* is a checked file.
+    """
+    _check_no_install_values(content, [], set())
+
+
 async def _auth_scheme(session: AsyncSession, scope: ConnectorScope) -> str | None:
-    stmt = select(IngestedAuthProfile.auth_scheme).where(
-        *_scope_clauses(IngestedAuthProfile, scope)
-    )
+    stmt = select(IngestedAuthProfile.auth_scheme).where(*scope_clauses(IngestedAuthProfile, scope))
     return (await session.execute(stmt)).scalars().first()
 
 
@@ -1012,7 +1085,7 @@ async def build_setup_file(
         (
             await session.execute(
                 select(OperationGroup).where(
-                    OperationGroup.id.in_(group_ids), *_scope_clauses(OperationGroup, scope)
+                    OperationGroup.id.in_(group_ids), *scope_clauses(OperationGroup, scope)
                 )
             )
         )

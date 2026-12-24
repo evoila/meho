@@ -222,8 +222,11 @@ Without it, the browser warns at the sign-in in step 4.
 
     The command must be exactly the same as in step 2: the same address,
     the same `--header` parts and the same `mcp-remote` version. The shim
-    files the login under the address and the headers (and keeps it in a
-    folder named for the version). With any difference, it finds no
+    files the login under the address and the headers, in a folder under
+    `~/.mcp-auth`. The folder name has a version number, and that number
+    can differ from the version in your command: in one test,
+    `mcp-remote` 0.1.38 made the folder `mcp-remote-0.1.37`. That is how
+    the shim names it. With any difference in the command, it finds no
     login and starts a new sign-in, which a headless client cannot finish.
     With several tenants, the tenant header must be in both places.
 

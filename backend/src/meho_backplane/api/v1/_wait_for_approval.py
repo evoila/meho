@@ -51,7 +51,8 @@ class WriteAwaitingApproval(BaseModel):
     approval_request_id: uuid.UUID = Field(
         description=(
             "Id of the approval request. A person approves it in the console, "
-            "with `meho approvals approve <id>`, or on REST."
+            "with `meho approvals approve <id>`, or on REST. A change of rights "
+            "is approved by an Admin in the web console only."
         )
     )
     message: str = Field(description="What happens next, in plain words.")
@@ -98,6 +99,7 @@ async def dispatch_rest_write(
       names the error code and the message.
     """
     from meho_backplane.operations.dispatcher import dispatch
+    from meho_backplane.operations.grant_approval import is_rights_change_op
 
     result = await dispatch(
         operator=operator,
@@ -108,14 +110,19 @@ async def dispatch_rest_write(
     )
     if result.status == "awaiting_approval":
         request_id = uuid.UUID(str(result.extras["approval_request_id"]))
+        how = (
+            "an Admin approves it in the web console."
+            if is_rights_change_op(op_id)
+            else "a person approves it in the console, with "
+            f"`meho approvals approve {request_id}`, or on REST."
+        )
         body = WriteAwaitingApproval(
             status="awaiting_approval",
             op_id=op_id,
             approval_request_id=request_id,
             message=(
                 f"{op_id} waits for approval (request {request_id}). It runs with "
-                "these values once a person approves it in the console, with "
-                f"`meho approvals approve {request_id}`, or on REST."
+                f"these values once {how}"
             ),
         )
         return JSONResponse(

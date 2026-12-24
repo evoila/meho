@@ -66,7 +66,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 import structlog
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -809,7 +809,7 @@ class SensorAdminService:
         any history is read, so a probe for another tenant's sensor id returns
         ``None`` (the 404 the boundary renders) and never that tenant's
         history -- the same 404-vs-existence-leak collapse
-        :meth:`get` / :meth:`delete` use. A sensor that exists but has no rows
+        :meth:`get` uses. A sensor that exists but has no rows
         (or none in the window) returns an empty ``{items: [], next_cursor:
         None}`` page (200), distinct from the ``None`` absence signal.
 
@@ -872,26 +872,3 @@ class SensorAdminService:
             if row is None:
                 return None
             return _row_to_read(row)
-
-    async def delete(
-        self,
-        tenant_id: uuid.UUID,
-        sensor_id: uuid.UUID,
-    ) -> bool:
-        """Hard-delete a sensor by id; return ``True`` when a row was removed.
-
-        Unlike trigger cancel-and-retain, a sensor row carries no
-        fire-history the audit trail needs post-delete (create / delete are
-        audited via the ``audit_op_id`` contextvar), so the delete is a
-        hard ``DELETE``. Tenant-scoped: a cross-tenant / absent id removes
-        nothing and returns ``False`` (the 404 the boundary renders).
-        """
-        sessionmaker = get_sessionmaker()
-        async with sessionmaker() as session:
-            stmt = delete(Sensor).where(
-                Sensor.tenant_id == tenant_id,
-                Sensor.id == sensor_id,
-            )
-            result = await session.execute(stmt)
-            await session.commit()
-            return int(result.rowcount) > 0  # type: ignore[attr-defined]

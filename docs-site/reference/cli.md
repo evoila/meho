@@ -34,7 +34,7 @@ One login can be in several tenants. MEHO then works in one current tenant, and 
 
 ## `meho addon`
 
-Manage add-on pairings (pair / list / show / unpair)
+Manage add-on pairings (pair / list / show / set-operations / unpair)
 
 ```
 meho addon
@@ -65,6 +65,19 @@ meho addon pair <name> [flags]
 - `--min-backplane-version` — oldest MEHO contract version the add-on accepts (required)
 - `--operations` — let the add-on use operations (its login gets the operator role)
 - `--owner-sub` — OIDC sub of the pairing's owner (defaults to the caller)
+
+### `meho addon set-operations`
+
+Ask to turn a paired add-on's access to operations on or off (waits for an Admin)
+
+```
+meho addon set-operations <name> (--on | --off) [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the answer as JSON, with the approval request id, instead of the human summary
+- `--off` — take the add-on's access to operations away
+- `--on` — let the add-on use operations
 
 ### `meho addon show`
 
@@ -1596,6 +1609,7 @@ meho connector ingest [flags]
 - `--product` — product name (e.g. vmware, kubernetes); manual mode (required with --version/--impl/--spec)
 - `--replaces` — manual mode, one --spec: the address of an earlier source of this connector that the spec replaces (the refusal of a clash names it); the import then updates that source's operations and stores the new address
 - `--save-converted` — manual mode: when a --spec is a Swagger 2.0 file the CLI converts to OpenAPI 3, also write the converted file here so you can check it and keep it next to the original
+- `--setup-file` — path of a setup file from `meho connector export` on another MEHO, for a new connector made from the same API files (SHA-256); its answers arrive as proposals and every operation stays off
 - `--spec` — spec URI; repeat for multi-spec merge under one connector_id; manual mode
 - `--spec-info-versions-compatible` — manual mode: declare that the spec's info.version is compatible with --version even when they differ (e.g. a vendor /api/v2 surface self-versioning as info.version=v2 ingested under --version 9.0). Each entry is a glob (2.x, 9.0.x) or a PEP 440 specifier set (>=2,<3); repeatable or comma-separated. Without it, a spec/label major mismatch is rejected; mutually exclusive with --catalog (the catalog row carries its own band)
 - `--tenant-id` — write scope for the ingested rows (works with both modes): omit for the built-in / global scope (tenant_id left unset — visible to every tenant; needs a person who is a platform_admin); pass your own tenant UUID for a tenant-curated ingest (another tenant's UUID is rejected with HTTP 403 unless you are a person who holds platform_admin)

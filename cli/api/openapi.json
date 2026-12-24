@@ -12767,7 +12767,7 @@
           "sensors"
         ],
         "summary": "Delete Sensor",
-        "description": "Hard-delete one sensor by id.\n\n``tenant_admin`` only. A cross-tenant / absent id returns 404\n``sensor_not_found`` -- never 403 -- so the existence of a sensor is\nnot leaked across the tenant boundary. The delete is a hard ``DELETE``:\nno tombstone row is retained.",
+        "description": "Hard-delete one sensor by id.\n\n``tenant_admin`` only. A cross-tenant / absent id returns 404\n``sensor_not_found`` -- never 403 -- so the existence of a sensor is\nnot leaked across the tenant boundary. The delete runs at once and\nremoves the row and its result history. The audit log keeps the\nsensor's settings.",
         "operationId": "delete_sensor_api_v1_sensors__sensor_id__delete",
         "parameters": [
           {
@@ -13867,7 +13867,7 @@
           "approvals"
         ],
         "summary": "Send Chatops Channel Test",
-        "description": "Send a fixed test message to a saved chat channel, also when it is off.\n\nThe request takes no address and no text. MEHO checks the saved address\nagain before it sends. 422 ``webhook_refused`` when it does not pass, 502\n``webhook_not_delivered`` when the chat service did not accept the\nmessage, 503 when the saved address cannot be read or the install has\nno ``BACKPLANE_URL``.",
+        "description": "Send a fixed test message to a saved chat channel, also when it is off.\n\nThe request takes no address and no text. MEHO checks the saved address\nagain before it sends. 422 ``webhook_refused`` when it does not pass, 502\n``webhook_not_delivered`` when the chat service did not accept the\nmessage, 503 when the saved address cannot be read or the install has\nno ``BACKPLANE_URL``. A person may send 5 tests in a minute: 429 with\n``Retry-After`` over that, 503 when MEHO cannot count the test.",
         "operationId": "send_chatops_channel_test_api_v1_approvals_chatops_channels__channel_id__test_post",
         "parameters": [
           {
@@ -15724,6 +15724,71 @@
         }
       }
     },
+    "/api/v1/addons/pairings/{name}/operations-access": {
+      "put": {
+        "tags": [
+          "addon-pairing"
+        ],
+        "summary": "Set Operations Access",
+        "description": "Ask to turn the operations access of a paired add-on on or off.\n\nThe add-on keeps its login, its secret, its read limits, its standing\ngrants and its open requests. Nothing changes until an Admin approves the\nrequest in the web console (202 with the approval request id). An add-on\nthat is not paired in the caller's tenant answers 404, and no request is\nmade.",
+        "operationId": "set_operations_access_api_v1_addons_pairings__name__operations_access_put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOperationsAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The call came with a token, so it waits for approval. Nothing is written until a person approves the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteAwaitingApproval"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/addons/pairings/{name}/heartbeat": {
       "post": {
         "tags": [
@@ -17337,27 +17402,112 @@
         }
       }
     },
+    "/ui/topology/api/expand": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Expand",
+        "description": "One page of the nodes inside a group or a node, with their edges.",
+        "operationId": "ui_topology_expand_ui_topology_api_expand_get",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "const": "unassigned",
+                  "type": "string"
+                }
+              ],
+              "nullable": true,
+              "title": "Group"
+            }
+          },
+          {
+            "name": "parent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "title": "Parent"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 250,
+              "minimum": 1,
+              "default": 150,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "nullable": true,
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyExpansion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor was changed, or is for another group or node."
+          },
+          "404": {
+            "description": "The group or node is not in this tenant's live graph."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/focus": {
       "get": {
         "tags": [
           "ui-topology"
         ],
         "summary": "Ui Topology Focus",
-        "description": "What a node depends on, what depends on it, and why.",
+        "description": "The part of the graph around a node, between two nodes, or where something fails.",
         "operationId": "ui_topology_focus_ui_topology_api_focus_get",
         "parameters": [
-          {
-            "name": "node",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "description": "Id of the node to start at.",
-              "title": "Node"
-            },
-            "description": "Id of the node to start at."
-          },
           {
             "name": "mode",
             "in": "query",
@@ -17365,13 +17515,41 @@
             "schema": {
               "enum": [
                 "blast_radius",
-                "dependencies"
+                "dependencies",
+                "path",
+                "unhealthy"
               ],
               "type": "string",
-              "description": "`blast_radius` looks downstream, `dependencies` upstream.",
+              "description": "`blast_radius` looks downstream of `node`, `dependencies` upstream. `path` connects `node` and `to`. `unhealthy` takes no other parameter.",
               "title": "Mode"
             },
-            "description": "`blast_radius` looks downstream, `dependencies` upstream."
+            "description": "`blast_radius` looks downstream of `node`, `dependencies` upstream. `path` connects `node` and `to`. `unhealthy` takes no other parameter."
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "Id of the node to start at. Every mode but `unhealthy` needs it.",
+              "title": "Node"
+            },
+            "description": "Id of the node to start at. Every mode but `unhealthy` needs it."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "Id of the node at the other end. Only for `path`, which needs it.",
+              "title": "To"
+            },
+            "description": "Id of the node at the other end. Only for `path`, which needs it."
           },
           {
             "name": "direction",
@@ -17385,10 +17563,10 @@
               ],
               "type": "string",
               "nullable": true,
-              "description": "Names the side itself, whatever the mode.",
+              "description": "Names the side itself, whatever the mode. Not for `path`.",
               "title": "Direction"
             },
-            "description": "Names the side itself, whatever the mode."
+            "description": "Names the side itself, whatever the mode. Not for `path`."
           },
           {
             "name": "hops",
@@ -17398,9 +17576,25 @@
               "type": "integer",
               "maximum": 3,
               "minimum": 1,
+              "description": "Not for `path`.",
               "default": 2,
               "title": "Hops"
-            }
+            },
+            "description": "Not for `path`."
+          },
+          {
+            "name": "max_hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 16,
+              "minimum": 1,
+              "description": "The longest path. Only for `path`.",
+              "default": 8,
+              "title": "Max Hops"
+            },
+            "description": "The longest path. Only for `path`."
           },
           {
             "name": "relation",
@@ -17429,13 +17623,33 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TopologyFocus"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TopologyFocus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FocusPath"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FocusUnhealthy"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "mode",
+                    "mapping": {
+                      "blast_radius": "#/components/schemas/TopologyFocus",
+                      "dependencies": "#/components/schemas/TopologyFocus",
+                      "path": "#/components/schemas/FocusPath",
+                      "unhealthy": "#/components/schemas/FocusUnhealthy"
+                    }
+                  },
+                  "title": "Response Ui Topology Focus Ui Topology Api Focus Get"
                 }
               }
             }
           },
           "404": {
-            "description": "The node is not in this tenant's live graph."
+            "description": "A node is not in this tenant's live graph."
           },
           "503": {
             "description": "The database cannot answer. Nothing is known."
@@ -17502,6 +17716,209 @@
           },
           "503": {
             "description": "The database cannot answer. No total is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/api/search": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Search",
+        "description": "The nodes of the whole estate that match a text, and where each one is.",
+        "operationId": "ui_topology_search_ui_topology_api_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "A name, IP, MAC, FQDN, UUID or node id, or a part of one.",
+              "title": "Q"
+            },
+            "description": "A name, IP, MAC, FQDN, UUID or node id, or a part of one."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "`next_cursor` of the page before.",
+              "title": "Cursor"
+            },
+            "description": "`next_cursor` of the page before."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologySearchPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor is not a match of this search. Start again."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/api/branch": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Branch",
+        "description": "The branch from the top of a group down to one node.",
+        "operationId": "ui_topology_branch_ui_topology_api_branch_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The id of the node to open the tree to.",
+              "title": "Node"
+            },
+            "description": "The id of the node to open the tree to."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyBranch"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The node is not in the live graph this caller may see."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/api/status": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Status",
+        "description": "Health, discovery freshness and sensor gaps of the tenant and the named nodes.",
+        "operationId": "ui_topology_status_ui_topology_api_status_get",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 100,
+              "title": "Node"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  {
+                    "const": "unassigned",
+                    "type": "string"
+                  }
+                ]
+              },
+              "maxItems": 50,
+              "title": "Group"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyStatus"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. No status is known."
           },
           "422": {
             "description": "Validation Error",
@@ -34979,6 +35396,45 @@
         "title": "BoolCompare",
         "description": "Boolean comparator: the value must be strictly ``bool``.\n\nA non-boolean observed value is ``unknown`` (no truthiness coercion);\na boolean that does not match :attr:`expect` is ``critical``."
       },
+      "BranchStep": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "parent_state": {
+            "type": "string",
+            "enum": [
+              "one",
+              "none",
+              "many",
+              "loop",
+              "missing"
+            ],
+            "title": "Parent State",
+            "description": "Why the node is where it is in the tree."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "parent_state"
+        ],
+        "title": "BranchStep",
+        "description": "One node on the way down to the wanted one."
+      },
       "BroadcastAnnounceRequest": {
         "properties": {
           "activity": {
@@ -36682,6 +37138,10 @@
             },
             "type": "object",
             "title": "Labels"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/ConnectorReviewProposal",
+            "nullable": true
           }
         },
         "type": "object",
@@ -36801,6 +37261,80 @@
         ],
         "title": "ConnectorReviewPayload",
         "description": "Top-level review payload returned by :meth:`ReviewService.get_review_payload`.\n\n``connector_id`` is the operator-facing string the request\ntargeted (echoed back verbatim for round-trip clarity).\n``product`` / ``version`` / ``impl_id`` are the parsed triple\nderived via\n:func:`~meho_backplane.operations.ingest.parser.parse_connector_id`;\nthe CLI / API layers surface them in operator output so the\nconvention is self-documenting. ``tenant_id`` is the scope the\npayload was queried under (``None`` for built-in).\n\n``kind`` (G0.28-T6 / #1979) is the authoring-mode discriminator \u2014\ntyped / ingested-shim / profiled / profiled-but-unreviewed \u2014\nprojected from the v2 resolver's\n:data:`~meho_backplane.connectors.base.ShimKind` tier for this\nconnector's ``(product, version)`` crossed with the review-gate\nstate, and ``dispatchable`` is its boolean roll-up (``True`` for\ntyped / profiled). They mirror the same-named fields on\n:class:`~meho_backplane.operations.ingest.api_schemas.ConnectorListItem`\nso the list and review surfaces agree on how a connector reads.\nBoth default to the bare-shim reading\n(``kind=\"ingested-shim\"``, ``dispatchable=False``) so existing\nconstruction call sites keep working; the service always sets them\nexplicitly. The per-scheme auth detail is deliberately **not**\nsurfaced here yet \u2014 deferred until #1969 freezes the\n:class:`~meho_backplane.connectors.schemas.ExecutionProfile` schema\n(the Goal flags secret-handling sensitivity). See\n:data:`~meho_backplane.operations.ingest.api_schemas.ConnectorAuthoringKind`."
+      },
+      "ConnectorReviewProposal": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "enabled_at_source": {
+            "type": "boolean",
+            "title": "Enabled At Source"
+          },
+          "attributes": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ],
+              "nullable": true
+            },
+            "type": "object",
+            "title": "Attributes"
+          },
+          "custom_description": {
+            "type": "string",
+            "nullable": true,
+            "title": "Custom Description"
+          },
+          "llm_instructions": {
+            "additionalProperties": true,
+            "type": "object",
+            "nullable": true,
+            "title": "Llm Instructions"
+          },
+          "category": {
+            "type": "string",
+            "nullable": true,
+            "title": "Category"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Labels"
+          },
+          "confirmed_at_source": {
+            "type": "string",
+            "nullable": true,
+            "title": "Confirmed At Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "created_at",
+          "enabled_at_source",
+          "attributes",
+          "custom_description",
+          "llm_instructions",
+          "category",
+          "labels",
+          "confirmed_at_source"
+        ],
+        "title": "ConnectorReviewProposal",
+        "description": "Answers of another install for one operation. Nobody here has confirmed them.\n\nAn import with a setup file stores them. They change nothing: the\noperation keeps its own values and stays off. ``source`` is\n``file:<sha256 of the setup file>``. An attribute is ``None`` when nobody\nat the source had confirmed it. ``llm_instructions`` is shown only to a\ntenant Admin. ``confirmed_at_source`` is when the group was confirmed on\nthe other install; it is a note, not a mark."
       },
       "ConnectorReviewProvenance": {
         "properties": {
@@ -38562,6 +39096,82 @@
         "title": "DiscardTemplateResponse",
         "description": "Response for ``meho_runbook_discard_template`` -- the discarded draft's coordinates.\n\n``status`` is the synthetic terminal marker ``\"discarded\"`` -- unlike\nthe other lifecycle verbs it is **not** a stored\n:class:`~meho_backplane.db.models.RunbookTemplate` status (the row is\ndeleted, not transitioned), it signals to the caller that the draft\nwas removed. Only unpublished drafts are discardable; published /\ndeprecated versions are retired via ``deprecate`` (preserving history),\nnever discarded."
       },
+      "DiscoveryCounts": {
+        "properties": {
+          "targets": {
+            "type": "integer",
+            "title": "Targets"
+          },
+          "fresh": {
+            "type": "integer",
+            "title": "Fresh"
+          },
+          "stale": {
+            "type": "integer",
+            "title": "Stale"
+          },
+          "never": {
+            "type": "integer",
+            "title": "Never"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          },
+          "oldest_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Oldest Success At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "targets",
+          "fresh",
+          "stale",
+          "never",
+          "skipped",
+          "oldest_success_at"
+        ],
+        "title": "DiscoveryCounts",
+        "description": "The tenant's targets (without deleted ones) by discovery state."
+      },
+      "DiscoveryStatus": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "never",
+              "skipped",
+              "removed",
+              "not_applicable"
+            ],
+            "title": "State"
+          },
+          "last_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Success At",
+            "description": "Not set for ``never`` and ``skipped``."
+          },
+          "last_run_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Run At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "DiscoveryStatus",
+        "description": "When MEHO last read one target."
+      },
       "DocCollection": {
         "properties": {
           "id": {
@@ -39484,6 +40094,27 @@
         "title": "EqualsCompare",
         "description": "Strict-equality comparator: ``ok`` on match, ``critical`` otherwise.\n\nEquality is type-strict for booleans -- ``True`` never equals ``1`` -- so\nthe ``value`` operand keeps whatever JSON scalar type it was given (Pydantic\nsmart-union preserves it) and the evaluator compares with matching strictness."
       },
+      "EstateStatus": {
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "sensors": {
+            "$ref": "#/components/schemas/SensorCounts"
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/DiscoveryCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "health",
+          "sensors",
+          "discovery"
+        ],
+        "title": "EstateStatus",
+        "description": "The whole tenant."
+      },
       "EventIngestResponse": {
         "properties": {
           "event_id": {
@@ -39788,6 +40419,101 @@
         "type": "object",
         "title": "EventSourceUpdate",
         "description": "PATCH body. Every field optional; ``name`` / ``slug`` are absent.\n\n``name`` and ``slug`` are immutable (rename or re-slug = delete +\nre-create) because ``slug`` is a live routing key external senders are\nalready pointed at. Sending ``secret`` rotates the Vault secret in\nplace at the source's existing ``secret_ref`` -- a new KV-v2 version at\nthe same path, so the ingest path reads the new value on its next\nlookup with no downtime (#2880 acceptance criterion 2). Omitting\n``secret`` leaves the stored secret untouched."
+      },
+      "ExpandedEdge": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          },
+          "crosses_boundary": {
+            "type": "boolean",
+            "title": "Crosses Boundary",
+            "description": "One end is not inside the opened group or node, at any depth."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "from_node_id",
+          "to_node_id",
+          "kind",
+          "relation_class",
+          "crosses_boundary"
+        ],
+        "title": "ExpandedEdge",
+        "description": "One live edge with at least one end on this page."
+      },
+      "ExpandedNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "parent_state": {
+            "type": "string",
+            "enum": [
+              "one",
+              "none",
+              "many",
+              "loop",
+              "missing"
+            ],
+            "title": "Parent State",
+            "description": "Why the node is where it is. `many`, `loop` and `missing` mean that MEHO knows of a parent but cannot nest the node in it."
+          },
+          "child_count": {
+            "type": "integer",
+            "title": "Child Count",
+            "description": "Nodes directly inside this one. Open it to list them."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "parent_state",
+          "child_count"
+        ],
+        "title": "ExpandedNode",
+        "description": "One node directly inside the opened place."
       },
       "ExplainApprovers": {
         "properties": {
@@ -40364,6 +41090,137 @@
         "title": "FocusNode",
         "description": "The root, or one node on one side or on both."
       },
+      "FocusPath": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "path",
+            "title": "Mode"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "max_hops": {
+            "type": "integer",
+            "title": "Max Hops"
+          },
+          "relations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Relations",
+            "description": "Only edges of these kinds were followed. Null is every kind."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "found",
+              "no_path",
+              "limit_reached"
+            ],
+            "title": "Status",
+            "description": "`no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "hop_limit",
+              "frontier_limit",
+              "time_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Which limit stopped the search. Set only with `limit_reached`."
+          },
+          "total_hops": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Total Hops",
+            "description": "Edges on the path. Set only with `found`."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/FocusPathNode"
+            },
+            "type": "array",
+            "title": "Nodes",
+            "description": "From the first node to the second one. Empty when no path was found."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/FocusEdge"
+            },
+            "type": "array",
+            "title": "Edges",
+            "description": "In the order of the path. `from` depends on `to`, so an edge can point against the direction of the path."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "from_node_id",
+          "to_node_id",
+          "max_hops",
+          "relations",
+          "status",
+          "limit_reason",
+          "total_hops",
+          "nodes",
+          "edges"
+        ],
+        "title": "FocusPath",
+        "description": "The shortest connection between two nodes, or why there is none to show."
+      },
+      "FocusPathNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id",
+            "description": "Null when the node is on no target."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "target_id",
+          "target_name"
+        ],
+        "title": "FocusPathNode",
+        "description": "One node on the path."
+      },
       "FocusReach": {
         "properties": {
           "hops": {
@@ -40433,6 +41290,73 @@
         ],
         "title": "FocusSide",
         "description": "Whether one side is all there is."
+      },
+      "FocusUnhealthy": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "unhealthy",
+            "title": "Mode"
+          },
+          "sensor_health": {
+            "type": "string",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Sensor Health",
+            "description": "Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well."
+          },
+          "counts": {
+            "$ref": "#/components/schemas/UnhealthyCounts"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True when nothing is left out of the lists."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "node_limit",
+              "edge_limit",
+              "time_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/UnhealthyNode"
+            },
+            "type": "array",
+            "title": "Nodes",
+            "description": "Own failures first, then the worst, then by name. Context nodes last."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/FocusEdge"
+            },
+            "type": "array",
+            "title": "Edges",
+            "description": "What each listed node is in, runs on or depends on. `from` depends on `to`."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "sensor_health",
+          "counts",
+          "complete",
+          "limit_reason",
+          "nodes",
+          "edges"
+        ],
+        "title": "FocusUnhealthy",
+        "description": "The part of the graph where something fails."
       },
       "ForkInfo": {
         "properties": {
@@ -40592,6 +41516,7 @@
               "$ref": "#/components/schemas/EffectAuditRecord"
             },
             "type": "array",
+            "maxItems": 1000,
             "title": "Effect Records",
             "description": "Tamper-evident store-and-forward effect audit records to ingest."
           }
@@ -40709,6 +41634,37 @@
         "title": "GroupSafetyDistribution",
         "description": "Risk levels of the enabled ops in one group (#3671).\n\nCounts only ops with ``is_enabled=True``. One count per value of the\nclosed ``safety_level`` set, plus how many of those ops need approval\nand how many ops are enabled in total. Disabled ops are not counted."
       },
+      "GroupStatus": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Id"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthCounts"
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/DiscoveryStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "health",
+          "discovery"
+        ],
+        "title": "GroupStatus",
+        "description": "One group the caller asked for."
+      },
       "GroupSummaryModel": {
         "properties": {
           "group_key": {
@@ -40813,6 +41769,63 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthCounts": {
+        "properties": {
+          "nodes": {
+            "type": "integer",
+            "title": "Nodes"
+          },
+          "critical": {
+            "type": "integer",
+            "title": "Critical"
+          },
+          "warning": {
+            "type": "integer",
+            "title": "Warning"
+          },
+          "unknown": {
+            "type": "integer",
+            "title": "Unknown"
+          },
+          "healthy": {
+            "type": "integer",
+            "title": "Healthy"
+          },
+          "unmonitored": {
+            "type": "integer",
+            "title": "Unmonitored"
+          },
+          "impacted_critical": {
+            "type": "integer",
+            "title": "Impacted Critical",
+            "description": "Nodes with no failure of their own that depend on a critical node."
+          },
+          "impacted_warning": {
+            "type": "integer",
+            "title": "Impacted Warning",
+            "description": "Nodes with no failure of their own that depend on a node with a warning."
+          },
+          "old_observations": {
+            "type": "integer",
+            "title": "Old Observations",
+            "description": "Discovered nodes MEHO last saw more than two refresh cycles ago."
+          }
+        },
+        "type": "object",
+        "required": [
+          "nodes",
+          "critical",
+          "warning",
+          "unknown",
+          "healthy",
+          "unmonitored",
+          "impacted_critical",
+          "impacted_warning",
+          "old_observations"
+        ],
+        "title": "HealthCounts",
+        "description": "Live nodes by what their own sensors say; the five states add up to ``nodes``."
       },
       "HealthResponse": {
         "properties": {
@@ -41378,6 +42391,15 @@
             "title": "Auth Secret Fields",
             "description": "Optional override of the secret-field NAMES the auth_scheme reads at dispatch (never the values \u2014 those stay in the target's secret_ref). Omit for the per-scheme defaults. Requires auth_scheme."
           },
+          "setup_file": {
+            "type": "string",
+            "maxLength": 20971520,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Setup File",
+            "description": "The text of a setup file exported from another MEHO (GET /api/v1/connectors/{connector_id}/setup-file), for a new connector. MEHO refuses it unless it was made from exactly the API files of this import (SHA-256) and for the same product and version. Its groups are used, so no language model runs. Its answers are stored as proposals that nobody has confirmed, and every operation stays off.",
+            "x-omitempty": true
+          },
           "dry_run": {
             "type": "boolean",
             "title": "Dry Run",
@@ -41477,6 +42499,11 @@
             "type": "array",
             "title": "Refused Ops",
             "description": "Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case."
+          },
+          "setup_file": {
+            "$ref": "#/components/schemas/SetupFileOutcome",
+            "nullable": true,
+            "description": "What the import did with the setup file. Null for an import without one."
           }
         },
         "type": "object",
@@ -42900,6 +43927,79 @@
         "title": "NextStepRequest",
         "description": "Request body for ``meho_runbook_next`` -- advance the run.\n\n:attr:`last_verified` is the caller's *claim* that the previous\nstep's verify gate was satisfied. It is **informational only**:\nthe substrate (engine, G12.3-T2) is the verify oracle, and a\nrequest from a caller whose previous-step state is not\n``verified`` returns 400 *regardless* of what\n:attr:`last_verified` says. The field exists so the wire log\ncaptures the caller's belief alongside the substrate's decision\n-- useful for diagnosing a client that thinks it advanced when\nthe substrate did not.\n\n:attr:`verify_response` carries the operator's answer for a\n``confirm`` step or the engine's captured result for an\n``operation_call`` step. ``None`` is valid only on the very first\n``meho_runbook_next`` call (when no prior step exists to verify).\n\n:attr:`retry` ``= True`` asks MEHO to run the check of a ``failed``\ncurrent step again. Without it, a ``failed`` step refuses to\nadvance, as before. On a step that is not ``failed`` the flag has\nno effect."
       },
+      "NodeStatus": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "unknown",
+              "healthy",
+              "unmonitored"
+            ],
+            "title": "Status"
+          },
+          "impact": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning"
+            ],
+            "nullable": true,
+            "title": "Impact",
+            "description": "The worst failure that reaches the node from what it depends on."
+          },
+          "impact_from": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Impact From"
+          },
+          "sensor_count": {
+            "type": "integer",
+            "title": "Sensor Count"
+          },
+          "failing_count": {
+            "type": "integer",
+            "title": "Failing Count"
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "old_observation",
+              "stale",
+              "asserted"
+            ],
+            "title": "Freshness"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Seen"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "impact",
+          "impact_from",
+          "sensor_count",
+          "failing_count",
+          "freshness",
+          "last_seen"
+        ],
+        "title": "NodeStatus",
+        "description": "One node the caller asked for."
+      },
       "OpAllowlistEntry": {
         "properties": {
           "method": {
@@ -43760,6 +44860,54 @@
         "title": "OrderBy",
         "description": "One ``ORDER BY`` term: a known column plus a direction."
       },
+      "OtherNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Parent Id",
+            "description": "The node it is inside; null is the group."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "group",
+          "parent_id"
+        ],
+        "title": "OtherNode",
+        "description": "The end of a listed edge that is not on this page."
+      },
       "OutcomeCheckRequestBody": {
         "properties": {
           "verdict": {
@@ -44281,6 +45429,12 @@
             "type": "string",
             "title": "Keycloak Client Id"
           },
+          "service_account_sub": {
+            "type": "string",
+            "nullable": true,
+            "title": "Service Account Sub",
+            "description": "The sub of the add-on's login. Read limits and standing grants are set for it. null for a pairing from before MEHO kept it."
+          },
           "owner_sub": {
             "type": "string",
             "title": "Owner Sub"
@@ -44328,6 +45482,7 @@
           "tenant_id",
           "name",
           "keycloak_client_id",
+          "service_account_sub",
           "owner_sub",
           "contract_version",
           "addon_contract_version",
@@ -47277,6 +48432,7 @@
               "$ref": "#/components/schemas/RunnerResult"
             },
             "type": "array",
+            "maxItems": 1000,
             "title": "Results"
           },
           "set_aside": {
@@ -47803,6 +48959,32 @@
         "title": "ScheduledTriggerStatus",
         "description": "Closed lifecycle status of a :class:`ScheduledTrigger`.\n\nInitiative #804 (G11.3 Scheduler), Task #822 (T1). The admin\nsurface (T5 #826) walks triggers through this state machine; the\ndispatcher (T2/T3) only fires rows with :attr:`ACTIVE`.\n\nMembers:\n\n* :attr:`ACTIVE` -- the trigger is eligible for dispatch.\n* :attr:`PAUSED` -- the trigger is temporarily disabled by an\n  operator. ``next_fire_at`` is preserved so resuming reactivates\n  without recomputing.\n* :attr:`CANCELLED` -- terminal. The trigger row is retained for\n  audit purposes but never fires again.\n* :attr:`FIRED` -- terminal one-off state. Migration ``0025`` (T2\n  #823) widened the enum so a one-off trigger transitions\n  ``ACTIVE -> FIRED`` after its single dispatch instead of going\n  to ``CANCELLED`` (which carries operator-intent semantics).\n  :class:`ScheduledTrigger` rows in this state are retained for\n  audit (last-fired-at + identity_sub) but never re-dispatched."
       },
+      "SearchAncestor": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name"
+        ],
+        "title": "SearchAncestor",
+        "description": "A node that a match is inside of."
+      },
       "SearchDocsRequest": {
         "properties": {
           "query": {
@@ -47881,6 +49063,90 @@
         ],
         "title": "SearchDocsResponse",
         "description": "Successful response shape for ``/api/v1/search_docs``.\n\n``chunks`` is the corpus's ranked cited-chunk list (best first),\nprojected into MEHO's :class:`~meho_backplane.docs_search.DocsChunk`\nsurface so the wire contract is decoupled from the corpus's. Frozen\nso an accidental post-construction mutation surfaces as a pydantic\nerror rather than a silently-altered response.\n\n``grounded`` is the **out-of-corpus discipline signal** (#133): ``True``\nwhen retrieval returned at least one chunk to ground on, ``False`` when it\nreturned none. A consumer must treat ``grounded=False`` as *\"the corpus\nhas no answer\"* and **not** fall back to ungrounded generation \u2014 the\nfeature's contract (*empty/low-score = not in the corpus; do not silently\nfall back to training data*). The verdict is computed server-side by the\nshared :func:`~meho_backplane.docs_search.retrieval_is_grounded` seam \u2014\nthe **same** determination ``ask_docs`` uses to short-circuit to its \"no\ngrounded answer\" reply, so the two surfaces never diverge.\n\n**Score scale + limits of this signal.** Each chunk's ``score`` is the\ncorpus's raw relevance score \u2014 an **opaque, backend-defined scale** MEHO\ndoes not normalise or threshold; do not compare it across collections or\nagainst a fixed cutoff. ``grounded`` is therefore **presence-based**, not\nrelevance-judged: a query that retrieves topically-irrelevant chunks at\nhigh scores still reports ``grounded=True``. Distinguishing that case\nneeds a calibrated per-collection score floor, deferred as the Option-A\nfollow-on; it will refine\n``retrieval_is_grounded`` in one place for both surfaces."
+      },
+      "SearchMatch": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "matched_on": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "name",
+              "identity"
+            ],
+            "title": "Matched On",
+            "description": "`exact` is the whole name, identity or id. `name` and `identity` contain the text."
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "parent_state": {
+            "type": "string",
+            "enum": [
+              "one",
+              "none",
+              "many",
+              "loop",
+              "missing"
+            ],
+            "title": "Parent State",
+            "description": "Why the node is where it is in the tree."
+          },
+          "ancestors": {
+            "items": {
+              "$ref": "#/components/schemas/SearchAncestor"
+            },
+            "type": "array",
+            "title": "Ancestors",
+            "description": "The nodes it is inside of, outermost first. Empty at the top of the group."
+          },
+          "ancestors_complete": {
+            "type": "boolean",
+            "title": "Ancestors Complete",
+            "description": "False when it is nested so deep that the outermost ones were left out."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "matched_on",
+          "group",
+          "group_label",
+          "parent_state",
+          "ancestors",
+          "ancestors_complete"
+        ],
+        "title": "SearchMatch",
+        "description": "One node that matches, and where it is in the tree."
       },
       "SelectSpec": {
         "properties": {
@@ -48066,6 +49332,49 @@
         ],
         "title": "SensorConnectorFit",
         "description": "How a Sensor's connector fits its target, checked each time it is read.\n\nMEHO reads the target's detected product and version (the last probe,\nelse the version an operator set) and checks it against the version\nrange the connector declares, with the same match the dispatcher uses\nto pick a connector for a target. ``warning`` is ``None`` when the\nconnector fits, or when MEHO cannot tell (no known product or version,\nor a connector MEHO does not know). Otherwise it says in plain words\nwhat does not match, and ``matching_connector_id`` names the connector\nthat fits the target, when there is one."
+      },
+      "SensorCounts": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "no_answer": {
+            "type": "integer",
+            "title": "No Answer",
+            "description": "The last result is unknown, and the sensor is not late."
+          },
+          "late": {
+            "type": "integer",
+            "title": "Late",
+            "description": "The next run is overdue."
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "description": "The last run was skipped."
+          },
+          "paused": {
+            "type": "integer",
+            "title": "Paused"
+          },
+          "not_on_map": {
+            "type": "integer",
+            "title": "Not On Map",
+            "description": "On no live node, so no node shows their state."
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "no_answer",
+          "late",
+          "skipped",
+          "paused",
+          "not_on_map"
+        ],
+        "title": "SensorCounts",
+        "description": "Every sensor of the tenant, and how many give no usable answer."
       },
       "SensorCreate": {
         "properties": {
@@ -49367,6 +50676,22 @@
         "title": "SetAsideNotice",
         "description": "A result of a batch that MEHO refused every time, so the runner set it aside.\n\nThe runner keeps the batch in its set-aside folder and sends only this\nnotice: which check, which result, the status and the code MEHO answered\nwith (never the free text of the answer), and the runner time of the result."
       },
+      "SetOperationsAccessRequest": {
+        "properties": {
+          "operations_access": {
+            "type": "boolean",
+            "title": "Operations Access",
+            "description": "True: the add-on may use operations (its login gets the Operator role). False: no operations (its login gets the Reader role)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operations_access"
+        ],
+        "title": "SetOperationsAccessRequest",
+        "description": "Body of the request to turn the operations access of a paired add-on on or off."
+      },
       "SettingsImportResponse": {
         "properties": {
           "preview": {
@@ -49488,6 +50813,105 @@
         ],
         "title": "SettingsRevision",
         "description": "One ``instance_settings_revision`` row, with its diff worked out on read."
+      },
+      "SetupFileOutcome": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "title": "Sha256",
+            "description": "SHA-256 of the setup file."
+          },
+          "auth_scheme_at_source": {
+            "type": "string",
+            "nullable": true,
+            "title": "Auth Scheme At Source",
+            "description": "The sign-in type of the connector at the source. The import does not apply it: choose it with auth_scheme."
+          },
+          "groups_created": {
+            "type": "integer",
+            "title": "Groups Created"
+          },
+          "proposals_stored": {
+            "type": "integer",
+            "title": "Proposals Stored",
+            "description": "Operations that got a proposal. Nobody has confirmed a proposal yet."
+          },
+          "without_proposal": {
+            "items": {
+              "$ref": "#/components/schemas/SetupFileSkippedOp"
+            },
+            "type": "array",
+            "title": "Without Proposal",
+            "description": "Operations of the import or of the setup file that got no proposal."
+          },
+          "raised_ops": {
+            "items": {
+              "$ref": "#/components/schemas/SetupFileRaisedOp"
+            },
+            "type": "array",
+            "title": "Raised Ops",
+            "description": "Operations with a stricter risk level from the setup file. It holds at once."
+          },
+          "approval_off_not_applied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Approval Off Not Applied",
+            "description": "Operations whose approval was turned off at the source. MEHO never applies this."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sha256",
+          "auth_scheme_at_source",
+          "groups_created",
+          "proposals_stored",
+          "without_proposal",
+          "raised_ops",
+          "approval_off_not_applied"
+        ],
+        "title": "SetupFileOutcome",
+        "description": "What an import did with the setup file next to its API files."
+      },
+      "SetupFileRaisedOp": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "safety_level": {
+            "type": "string",
+            "title": "Safety Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "op_id",
+          "safety_level"
+        ],
+        "title": "SetupFileRaisedOp",
+        "description": "One operation the setup file made stricter in the importing scope."
+      },
+      "SetupFileSkippedOp": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "title": "Operation",
+            "description": "Method and path of the operation."
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "operation",
+          "reason"
+        ],
+        "title": "SetupFileSkippedOp",
+        "description": "One operation that got no proposal, and why."
       },
       "ShowTemplateResponse": {
         "properties": {
@@ -50148,6 +51572,12 @@
             "type": "object",
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
+          },
           "extras": {
             "additionalProperties": true,
             "type": "object",
@@ -50351,6 +51781,11 @@
             "type": "object",
             "maxProperties": 50,
             "title": "Secret Field Map"
+          },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref"
           },
           "extras": {
             "additionalProperties": true,
@@ -50637,6 +52072,12 @@
             "type": "object",
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
+          },
           "fingerprint": {
             "additionalProperties": true,
             "type": "object",
@@ -50788,6 +52229,11 @@
             "nullable": true,
             "title": "Secret Field Map"
           },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref"
+          },
           "extras": {
             "additionalProperties": true,
             "type": "object",
@@ -50907,6 +52353,12 @@
             },
             "type": "object",
             "title": "Secret Field Map"
+          },
+          "background_secret_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Background Secret Ref",
+            "description": "Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
           },
           "extras": {
             "additionalProperties": true,
@@ -51429,6 +52881,56 @@
         "title": "ThresholdCompare",
         "description": "Numeric-bound comparator: ``ok`` / ``degraded`` / ``critical``.\n\nThe observed value is tested ``value <op> bound``. ``critical`` is checked\nbefore ``degraded``, so the more-severe band wins. At least one bound is\nrequired; when both are set they must be ordered by severity for the\noperator direction (``gt``/``gte``: ``degraded <= critical``; ``lt``/``lte``:\n``degraded >= critical``). Non-numeric (or boolean) input is ``unknown``."
       },
+      "TopologyBranch": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Node Id"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "branch": {
+            "items": {
+              "$ref": "#/components/schemas/BranchStep"
+            },
+            "type": "array",
+            "title": "Branch",
+            "description": "Outermost first; the last one is the node itself. Each is directly inside the one before it. Open a step to list the other nodes in it."
+          },
+          "branch_complete": {
+            "type": "boolean",
+            "title": "Branch Complete",
+            "description": "False when it is nested so deep that the outermost ones were left out."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_id",
+          "group",
+          "group_label",
+          "branch",
+          "branch_complete"
+        ],
+        "title": "TopologyBranch",
+        "description": "The way from the top of a group down to one node."
+      },
       "TopologyDiffEntry": {
         "properties": {
           "change_kind": {
@@ -51595,6 +53097,121 @@
         ],
         "title": "TopologyEdgeEndpoint",
         "description": "One endpoint of a :class:`TopologyEdge` \u2014 the ``from`` or ``to`` node.\n\nCompact node identity for the flat edge-listing helper. Carries the\nthree fields a human-readable edge summary needs: the node ``id``\n(caller may follow it back to the full :class:`TopologyNode`), the\n``kind`` (the closed enum from migration ``0007``), and the\n``name`` (unique within ``(tenant_id, kind)``). The full node\n``properties`` bag is intentionally **not** included \u2014 an edge\nlisting is a survey of relationships, not a node dump; callers that\nneed the bag look the node up separately via\n:func:`meho_backplane.topology.resolvers.resolve_node`.\n\n``source_scope`` (#3760) is the node's stored source scope, so an\nedge answer says which source each end came from."
+      },
+      "TopologyExpansion": {
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Parent Id",
+            "description": "The opened node; null for a whole group."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ExpandedNode"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count",
+            "description": "Nodes on this page."
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Nodes directly inside the opened place now."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True only when this page and the ones before it hold every node and edge."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "page_limit",
+              "changed",
+              "edge_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Gets the next page. Null on the last page."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/ExpandedEdge"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "edges_returned_count": {
+            "type": "integer",
+            "title": "Edges Returned Count"
+          },
+          "edges_total_count": {
+            "type": "integer",
+            "title": "Edges Total Count",
+            "description": "Edges of this page's nodes, also those left out."
+          },
+          "edges_complete": {
+            "type": "boolean",
+            "title": "Edges Complete",
+            "description": "False when edges of this page were left out."
+          },
+          "other_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/OtherNode"
+            },
+            "type": "array",
+            "title": "Other Nodes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group",
+          "group_label",
+          "parent_id",
+          "nodes",
+          "returned_count",
+          "total_count",
+          "complete",
+          "limit_reason",
+          "next_cursor",
+          "edges",
+          "edges_returned_count",
+          "edges_total_count",
+          "edges_complete",
+          "other_nodes"
+        ],
+        "title": "TopologyExpansion",
+        "description": "One page of what is directly inside a group or a node."
       },
       "TopologyFocus": {
         "properties": {
@@ -51929,6 +53546,120 @@
         "title": "TopologyPath",
         "description": "An ordered shortest path between two nodes.\n\n``nodes`` runs from the ``from`` node (``depth == 0``) to the\n``to`` node (``depth == total_hops``) inclusive. ``total_hops`` is\nthe number of edges traversed, i.e. ``len(nodes) - 1``. v0.2 is\nunweighted: every edge costs one hop. ``direction`` (#3760) is the\nedge direction the search applied."
       },
+      "TopologySearchPage": {
+        "properties": {
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/SearchMatch"
+            },
+            "type": "array",
+            "title": "Matches"
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count"
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Matches on all pages together. Exact."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "False when more matches follow this page."
+          },
+          "limit_reason": {
+            "type": "string",
+            "const": "page_limit",
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          },
+          "next_cursor": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Gets the next page of the same search. Null when complete."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "matches",
+          "returned_count",
+          "total_count",
+          "complete",
+          "limit_reason",
+          "next_cursor"
+        ],
+        "title": "TopologySearchPage",
+        "description": "One page of the nodes that match, best match first."
+      },
+      "TopologyStatus": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "estate": {
+            "$ref": "#/components/schemas/EstateStatus"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GroupStatus"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeStatus"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "missing_groups": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "string",
+                  "const": "unassigned"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Missing Groups",
+            "description": "Asked for, but not a group of this tenant."
+          },
+          "missing_nodes": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Missing Nodes",
+            "description": "Asked for, but not a live node of this tenant."
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "estate",
+          "groups",
+          "nodes",
+          "missing_groups",
+          "missing_nodes"
+        ],
+        "title": "TopologyStatus",
+        "description": "The answer of ``GET /ui/topology/api/status``."
+      },
       "TopologyTimelineEntry": {
         "properties": {
           "valid_from": {
@@ -52229,6 +53960,122 @@
         "title": "UnblockResponse",
         "description": "Response of ``DELETE /api/v1/principals/blocked/{sub}``."
       },
+      "UnhealthyCounts": {
+        "properties": {
+          "critical": {
+            "type": "integer",
+            "title": "Critical",
+            "description": "Nodes whose own sensors say critical."
+          },
+          "warning": {
+            "type": "integer",
+            "title": "Warning",
+            "description": "Nodes whose own sensors say warning."
+          },
+          "impacted_critical": {
+            "type": "integer",
+            "title": "Impacted Critical",
+            "description": "Nodes with no failure of their own that depend on a critical node."
+          },
+          "impacted_warning": {
+            "type": "integer",
+            "title": "Impacted Warning",
+            "description": "Nodes with no failure of their own that depend on a node with a warning."
+          },
+          "monitored": {
+            "type": "integer",
+            "title": "Monitored",
+            "description": "Nodes with a sensor, healthy or not."
+          },
+          "no_answer": {
+            "type": "integer",
+            "title": "No Answer",
+            "description": "Nodes with a sensor that gives no answer."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "critical",
+          "warning",
+          "impacted_critical",
+          "impacted_warning",
+          "monitored",
+          "no_answer"
+        ],
+        "title": "UnhealthyCounts",
+        "description": "All nodes with a failure, also those that are not listed. Each counts once."
+      },
+      "UnhealthyNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Target Id",
+            "description": "Null when the node is on no target."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "unknown",
+              "healthy",
+              "unmonitored"
+            ],
+            "title": "Status",
+            "description": "What the node's own sensors say."
+          },
+          "impact": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning"
+            ],
+            "nullable": true,
+            "title": "Impact",
+            "description": "The worst failure that reaches the node from what it depends on."
+          },
+          "context": {
+            "type": "boolean",
+            "title": "Context",
+            "description": "True when the node is here only because a listed node is on it. Its `status` can still be a failure when `limit_reason` is `node_limit`."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "target_id",
+          "target_name",
+          "status",
+          "impact",
+          "context"
+        ],
+        "title": "UnhealthyNode",
+        "description": "A node with a failure, or one that such a node is on."
+      },
       "UsageReport": {
         "properties": {
           "since": {
@@ -52493,7 +54340,7 @@
             "type": "string",
             "format": "uuid",
             "title": "Approval Request Id",
-            "description": "Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST."
+            "description": "Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST. A change of rights is approved by an Admin in the web console only."
           },
           "message": {
             "type": "string",

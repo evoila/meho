@@ -44,18 +44,11 @@ Built-in PostgreSQL (corePostgres):
 
 Built-in OpenBao (coreVault), the password safe:
   - StatefulSet / {{ include "coreVault.fullname" . }}; pods reach it at http://{{ include "coreVault.fullname" . }}:{{ .Values.coreVault.service.port }}.
-  - It unseals itself after every restart while the Secret {{ $unseal }} exists.
-    Copy the unseal key to the clipboard (use the line for your desktop), then paste it into your key store now:
-      macOS:           kubectl -n {{ .Release.Namespace }} get secret {{ $unseal }} -o jsonpath='{.data.key}' | base64 -d | pbcopy
-      Linux (X11):     kubectl -n {{ .Release.Namespace }} get secret {{ $unseal }} -o jsonpath='{.data.key}' | base64 -d | xclip -selection clipboard
-      Linux (Wayland): kubectl -n {{ .Release.Namespace }} get secret {{ $unseal }} -o jsonpath='{.data.key}' | base64 -d | wl-copy
-    Do not run it without the last pipe: the key would show on screen. Clear the clipboard after you save it.
-    For a keyholder at every restart, delete the Secret and restart OpenBao:
-      kubectl -n {{ .Release.Namespace }} delete secret {{ $unseal }}
-      kubectl -n {{ .Release.Namespace }} rollout restart statefulset {{ include "coreVault.fullname" . }}
-    In keyholder mode, unseal by hand with:
-      kubectl -n {{ .Release.Namespace }} exec -it {{ include "coreVault.fullname" . }}-0 -c {{ .Values.coreVault.binary }} -- {{ .Values.coreVault.binary }} operator unseal
-    Never create the Secret again just to unseal once: that switches back to self-unseal.
+  - It keeps its unseal key in the Secret {{ $unseal }} and unseals itself after every restart.
+    Do not copy the key and do not delete the Secret.
+    Back up the Secret {{ $unseal }} and the OpenBao disk together in an encrypted backup store.
+    Restore the Secret first, then the disk; if either one is missing, every password stored in MEHO is lost and must be typed in again.
+    Backup, restore and keyholder at boot: https://evoila.github.io/meho/latest/install/openbao-unseal-key/
   - MEHO logs in at {{ $vault.addr }} with the role {{ $vault.role }} on {{ $vault.mountPath }}/.
     Each tenant reads and writes only secret/tenants/<its tenant id>/.
 {{- end }}
@@ -66,12 +59,9 @@ Built-in core: what this install made
   Passwords and keys: Secrets named {{ .Release.Name }}-core-*. They are made once and kept on
   every upgrade. List them with:
        kubectl -n {{ .Release.Namespace }} get secrets -l meho.evoila.com/managed-by=core-bootstrap
-  Read once, then keep in your own key store:
 {{- if .Values.coreKeycloak.enabled }}
+  Read once, then keep in your own key store:
     - {{ .Release.Name }}-core-first-login: the Admin login's temporary password (below)
-{{- end }}
-{{- if .Values.coreVault.enabled }}
-    - {{ .Release.Name }}-core-vault-unseal: OpenBao's unseal key (above)
 {{- end }}
 {{- if $madeTls }}
   Certificate: the install made one for {{ .Values.ingress.host }}. Its CA is not secret. Get it from

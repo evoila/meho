@@ -484,3 +484,19 @@ def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> 
     finally:
         get_settings.cache_clear()
     assert row.caller_kind is None
+
+
+@pytest.mark.parametrize("sub", ["system", "system:external-user"])
+def test_a_real_token_whose_sub_looks_like_system_keeps_its_caller_kind(
+    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens, sub: str
+) -> None:
+    """An authenticated caller with sub='system' must not be mislabelled as caller_kind='system'."""
+    _settings(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+
+    token = tokens.token(sub, azp="meho-cli")
+    response = tokens.send("GET", "/api/v1/targets", token)
+    assert response.status_code == 200, response.text
+
+    row = _one_row("/api/v1/targets")
+    assert (row.operator_sub, row.caller_kind) == (sub, "personal_agent")

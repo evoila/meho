@@ -13,8 +13,10 @@ token of an old login after the same name is paired anew.
 
 * Every paired add-on reaches :data:`ADDON_ROUTES`: its own pairing routes
   and ``GET /api/v1/health/live``.
-* An add-on paired with operations access also reaches
-  :data:`ADDON_OPERATIONS_ROUTES`.
+* An add-on with operations access also reaches
+  :data:`ADDON_OPERATIONS_ROUTES`. The choice is made at pairing and can be
+  changed later; the stored choice is read on every call, so a change to "no
+  operations" closes these routes at once.
 * Every other route answers 403. The list is default-deny: a route added
   later is closed to an add-on until someone puts it on the list.
 
@@ -32,13 +34,14 @@ REST one, so it runs :func:`reject_addon_on_mcp`: a paired add-on gets
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Final
 
 import structlog
 from fastapi import Request
 from sqlalchemy import and_, or_, select
 
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.role_refusal import RoleRefusedError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AddonPairing
@@ -51,6 +54,7 @@ __all__ = [
     "CLOSED_MESSAGE",
     "NO_OPERATIONS_CODE",
     "NO_OPERATIONS_MESSAGE",
+    "STALE_TOKEN_MESSAGE",
     "UNPAIRED_CODE",
     "UNPAIRED_MESSAGE",
     "is_paired_addon",
@@ -71,7 +75,7 @@ ADDON_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
     }
 )
 
-#: Routes only an add-on paired with operations access reaches.
+#: Routes only an add-on with operations access reaches.
 ADDON_OPERATIONS_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
     {
         # Health with the secret store check; the role check of the route stays.
@@ -112,8 +116,44 @@ ADDON_OPERATIONS_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
 
 NO_OPERATIONS_CODE: Final[str] = "insufficient_role"
 NO_OPERATIONS_MESSAGE: Final[str] = (
-    "This login has no access to operations. Pair the add-on again with operations access."
+    "This login has no access to operations. A person can ask for it with "
+    "`meho addon set-operations <name> --on`; an Admin approves the request."
 )
+STALE_TOKEN_MESSAGE: Final[str] = (
+    "This token carries the Reader role or was issued before the latest change to "
+    "this add-on's operations access. Fetch a new token with the Operator role to "
+    "use operations routes."
+)
+_OPERATIONS_TOKEN_ROLES: Final[frozenset[TenantRole]] = frozenset(
+    {TenantRole.OPERATOR, TenantRole.TENANT_ADMIN}
+)
+
+
+def _utc_epoch_seconds(value: datetime) -> int:
+    """Return *value* as whole UTC epoch seconds (treating naive SQLite stamps as UTC)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return int(value.timestamp())
+
+
+def _token_allowed_for_operations(operator: Operator, pairing: AddonPairing) -> bool:
+    """Return True when *operator*'s token may call operations routes for *pairing*.
+
+    Requires the pairing's stored ``operations_access`` flag, an Operator (or
+    higher) role in the token itself, and a token ``iat`` at or after the
+    pairing's last rights/config update (``updated_at``) so neither a
+    pre-approval Reader token nor a pre-off Operator token can be reused after
+    an off/on cycle.
+    """
+    if not pairing.operations_access:
+        return False
+    if operator.effective_tenant_role not in _OPERATIONS_TOKEN_ROLES:
+        return False
+    if operator.token_iat is None:
+        return False
+    return operator.token_iat >= _utc_epoch_seconds(pairing.updated_at)
+
+
 UNPAIRED_CODE: Final[str] = "addon_login_not_paired"
 UNPAIRED_MESSAGE: Final[str] = (
     "This add-on login has no pairing. Pair the add-on to get a new login."
@@ -216,9 +256,10 @@ async def reject_paired_addon_off_its_routes(operator: Operator, request: Reques
     if route in ADDON_ROUTES:
         return
     if route in ADDON_OPERATIONS_ROUTES:
-        if pairing.operations_access:
+        if _token_allowed_for_operations(operator, pairing):
             return
-        code, message = NO_OPERATIONS_CODE, NO_OPERATIONS_MESSAGE
+        code = NO_OPERATIONS_CODE
+        message = STALE_TOKEN_MESSAGE if pairing.operations_access else NO_OPERATIONS_MESSAGE
     else:
         code, message = CLOSED_CODE, CLOSED_MESSAGE
     structlog.get_logger(__name__).warning(

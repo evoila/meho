@@ -163,8 +163,8 @@ shape. It lives in `connectors/inventory/source_hosts.py`; see
   Per-connector wire variation rides three class-level seams:
   `POWERSHELL_EXECUTABLE` (`powershell` here), `POWERSHELL_SCRIPT_PREFIX` (the
   `$ProgressPreference` guard), `POWERSHELL_LOG_EVENT` (`winsrv_pwsh_executed`).
-- **Op metadata** (`ops.py`) — `WinsrvOp` frozen dataclass (mirrors `WindowsDnsOp`
-  / `Rke2Op`), `WINSRV_OPS` (`about` + the eight per-domain tuples: system, hardware,
+- **Op metadata** (`ops.py`) — `WinsrvOp` (the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name), `WINSRV_OPS` (`about` + the eight per-domain tuples: system, hardware,
   services, features, power, localusers, storage, time),
   `WINSRV_WHEN_TO_USE_BY_GROUP` (curated per-group blurbs, imported into the
   connector — the rke2 `RKE2_WHEN_TO_USE_WRITE_BY_GROUP` precedent), and

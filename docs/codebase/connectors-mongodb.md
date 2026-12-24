@@ -40,8 +40,8 @@ supported client directly and pulls **no separate `motor` dependency**.
   `GenericRestConnector` auto-shim). Owns the connect/close lifecycle
   (`_client` async context manager), `fingerprint`, `probe`, the nine op
   handlers, `register_operations`, and the `execute` dispatcher shim.
-- **`MongoOp`** (`ops.py`) — frozen dataclass carrying one op's registration
-  metadata. `MONGO_OPS` is the tuple the registrar walks;
+- **`MongoOp`** (`ops.py`) — the shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`)
+  under a local name. `MONGO_OPS` is the tuple the registrar walks;
   `MONGO_WHEN_TO_USE_BY_GROUP` supplies the per-group `when_to_use` blurb.
 - **`connect_client` / `MONGO_READ_COMMANDS` / `assert_read_command` /
   `MongoReadOnlyError`** (`session.py`) — the client factory (with the

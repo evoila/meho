@@ -3235,6 +3235,12 @@
             ],
             "type": "string"
           },
+          "background_secret_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "extras": {
             "type": "object"
           },
@@ -3433,6 +3439,12 @@
               "per_user"
             ],
             "type": "string"
+          },
+          "background_secret_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "extras": {
             "type": "object"

@@ -3222,7 +3222,7 @@ docstring for the resolution rules.
 | Module | Responsibility |
 | --- | --- |
 | `meho_backplane.ui.routes.topology.queries` | `fetch_dependents_subgraph` / `fetch_dependencies_subgraph` -- bounded BFS over the closed neighbour set, returns `SubgraphResult(nodes, edges, truncated)`. Public `resolve_anchor` resolves `(tenant_id, name [, kind])` into a `GraphNode` row (raises `NodeNotFoundError` / `AmbiguousNodeError`). |
-| `meho_backplane.ui.routes.topology.path_queries` | `fetch_path_subgraph` -- bidirectional BFS shortest-path. Returns `PathSubgraphResult(path_node_ids, nodes, edges, highlighted_edge_ids, total_hops)`. |
+| `meho_backplane.ui.routes.topology.path_queries` | `fetch_path_subgraph` -- finds two nodes by name and runs the search of `topology/focus_path.py`. Returns `PathSubgraphResult(path_node_ids, nodes, edges, highlighted_edge_ids, total_hops, limit_reason)`. |
 | `meho_backplane.ui.routes.topology.graph` | `render_graph` dispatcher: dispatches to `_render_full_inventory`, `_render_dependents_or_dependencies_overlay`, or `_render_path_overlay` based on `?from=` + `?to=` presence; serves either the full page or the HTMX data-island fragment (on `HX-Request`). |
 
 The UI-facing helpers are intentionally separate from the substrate

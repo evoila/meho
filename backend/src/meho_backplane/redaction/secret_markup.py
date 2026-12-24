@@ -152,11 +152,10 @@ _XML_ATTR: Final[re.Pattern[str]] = re.compile(
 #: The attributes that name the ``value`` attribute of a pair element.
 _PAIR_NAME_ATTRS: Final[tuple[str, ...]] = ("name", "key")
 
-#: A CDATA section, a character reference or a predefined entity in XML text.
-_XML_TEXT_PART: Final[re.Pattern[str]] = re.compile(
-    r"<!\[CDATA\[(?P<cdata>.*?)\]\]>|&#(?:(?P<decimal>[0-9]{1,7})|x(?P<hex>[0-9A-Fa-f]{1,6}));"
-    r"|&(?P<entity>lt|gt|amp|quot|apos);",
-    re.DOTALL,
+#: A character reference or a predefined entity in XML text (bounded lengths).
+_XML_ENTITY_REF: Final[re.Pattern[str]] = re.compile(
+    r"&#(?:(?P<decimal>[0-9]{1,7})|x(?P<hex>[0-9A-Fa-f]{1,6}));"
+    r"|&(?P<entity>lt|gt|amp|quot|apos);"
 )
 
 _XML_ENTITIES: Final[dict[str, str]] = {
@@ -382,20 +381,45 @@ def _local_name(name: str) -> str:
     return name.rpartition(":")[2]
 
 
-def _xml_text_part(part: re.Match[str]) -> str:
-    if part["cdata"] is not None:
-        return part["cdata"]
+def _xml_entity_ref(part: re.Match[str]) -> str:
     if part["entity"] is not None:
         return _XML_ENTITIES[part["entity"]]
     code = int(part["decimal"]) if part["decimal"] is not None else int(part["hex"], 16)
     return chr(code) if code <= sys.maxunicode else part[0]
 
 
+def _decode_xml_entities(chunk: str) -> str:
+    if "&" not in chunk:
+        return chunk
+    return _XML_ENTITY_REF.sub(_xml_entity_ref, chunk)
+
+
 def _xml_text(raw: str) -> str:
-    """*raw* XML text as the text it means: CDATA and references read."""
-    if "&" not in raw and "<" not in raw:
+    """*raw* XML text as the text it means: CDATA and references read.
+
+    Scans ``<![CDATA[...]]>`` sections in linear time with ``str.find`` so
+    repeated unclosed ``<![CDATA[`` markers never trigger regex backtracking.
+    """
+    if "&" not in raw and _CDATA_START not in raw:
         return raw
-    return _XML_TEXT_PART.sub(_xml_text_part, raw)
+    if _CDATA_START not in raw:
+        return _decode_xml_entities(raw)
+    parts: list[str] = []
+    pos = 0
+    while True:
+        start = raw.find(_CDATA_START, pos)
+        if start < 0:
+            parts.append(_decode_xml_entities(raw[pos:]))
+            break
+        end = raw.find(_CDATA_END, start + len(_CDATA_START))
+        if end < 0:
+            parts.append(_decode_xml_entities(raw[pos:]))
+            break
+        if start > pos:
+            parts.append(_decode_xml_entities(raw[pos:start]))
+        parts.append(raw[start + len(_CDATA_START) : end])
+        pos = end + len(_CDATA_END)
+    return "".join(parts)
 
 
 def _attribute_spans(attrs: str, offset: int) -> tuple[list[tuple[int, int]], bool]:

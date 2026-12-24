@@ -57,6 +57,9 @@ Exports:
   and ``vendor_path`` check each value a connector puts into a vendor URL
   path and refuse ``..``, ``/``, ``%2f`` and other unsafe values with a
   fixed error that never holds the value.
+* :mod:`meho_backplane.connectors._shared.typed_ops` — ``TypedOpSpec``, the
+  row type of a connector's typed operations, and
+  ``register_typed_op_specs``, which stores the rows at start-up.
 
 New cross-connector shared modules land alongside these — keep each
 module focused on a single concern (auth, retries, pagination, etc.)

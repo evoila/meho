@@ -30,6 +30,12 @@ readonly REQUIRED_UDP_PORTS=(8472)
 # another machine, so the port list of the firewall leaves them out.
 readonly REQUIRED_LOCAL_TCP_PORTS=(2382 10010 10248 10249 10256 10257 10258 10259)
 readonly IPV4_IN_TEXT_RE='([0-9]{1,3}\.){3}[0-9]{1,3}'
+# The DNS servers that systemd-resolved asks. It writes the real servers to
+# this file, never its own address, where it answers from /etc/hosts too.
+readonly DNS_SERVERS_FILE=/run/systemd/resolve/resolv.conf
+readonly DNS_REPLY_SECONDS=3
+# An IPv6 address, with an interface after it for a link-local one: fe80::1%2.
+readonly IPV6_RE='^[0-9A-Fa-f]*:[0-9A-Fa-f:.]*(%[0-9A-Za-z_.-]+)?$'
 readonly HOSTNAME_FIX="pass the full DNS name with --hostname, for example --hostname meho.example.com."
 
 check_root() {
@@ -189,16 +195,178 @@ check_hostname() {
     ok "$name is a fully qualified name"
 }
 
+# is_own_host_name <name>: true when the name is the host name of this
+# machine, as "hostname" or "hostname -f" gives it. Upper and lower case and
+# a final dot make no difference.
+is_own_host_name() {
+    local name=${1%.} own
+    for own in "$(hostname 2>/dev/null || true)" "$(hostname -f 2>/dev/null || true)"; do
+        own=${own%.}
+        if [[ ${own,,} == "${name,,}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# dns_servers: the addresses of the DNS servers that systemd-resolved asks,
+# IPv4 and IPv6, one per line, in the order of its file. The address becomes
+# a part of a /dev/udp path, and bash looks up a name there. So a line that
+# holds no plain address is left out.
+dns_servers() {
+    local file="${HOST_ROOT}${DNS_SERVERS_FILE}" keyword server
+    [[ -r $file ]] || return 0
+    while read -r keyword server _; do
+        if [[ $keyword == nameserver ]] && { is_ipv4 "$server" || [[ $server =~ $IPV6_RE ]]; }; then
+            printf '%s\n' "$server"
+        fi
+    done <"$file"
+}
+
+# dns_port: 53. Only a test can name another port: MEHO_TEST_DNS_PORT counts
+# only together with MEHO_TEST_ROOT, which is not set on a real machine.
+dns_port() {
+    if [[ -n $HOST_ROOT ]]; then
+        printf '%s' "${MEHO_TEST_DNS_PORT:-53}"
+    else
+        printf 53
+    fi
+}
+
+# dns_query <name>: a DNS query for the type A records of the name, as decimal
+# byte values, because a bash string cannot hold a zero byte (RFC 1035,
+# section 4.1). It holds a random id, the flag "recursion desired", the count
+# of one question, and the question: the name, type A (1), class IN (1).
+dns_query() {
+    local bytes labels label position value
+    read -r -a bytes <<<"$(od -An -N2 -tu1 /dev/urandom)"
+    bytes+=(1 0 0 1 0 0 0 0 0 0)
+    IFS=. read -r -a labels <<<"${1,,}"
+    for label in "${labels[@]}"; do
+        bytes+=("${#label}")
+        for ((position = 0; position < ${#label}; position++)); do
+            printf -v value '%d' "'${label:position:1}"
+            bytes+=("$value")
+        done
+    done
+    bytes+=(0 0 1 0 1)
+    printf '%s\n' "${bytes[*]}"
+}
+
+# ask_dns_server <address> <query>: send the query to the server over UDP and
+# print the bytes of one reply as decimal values. It prints nothing when no
+# reply comes in time or the server cannot be reached.
+ask_dns_server() {
+    local bytes packet port
+    port=$(dns_port)
+    read -r -a bytes <<<"$2"
+    printf -v packet '\\x%02x' "${bytes[@]}"
+    {
+        # The query must leave in one write, because each write to the socket
+        # is a packet of its own. bash's printf starts a new write after every
+        # byte 10, and a label with 10 letters has that byte. So dd collects
+        # the whole query first. A reply has at most 512 bytes, because the
+        # query does not allow more (RFC 1035, section 4.2.1).
+        printf '%b' "$packet" | dd bs=512 iflag=fullblock status=none >&3
+        timeout "$DNS_REPLY_SECONDS" dd bs=512 count=1 status=none <&3 | od -An -v -tu1
+    } 2>/dev/null 3<>"/dev/udp/$1/$port" || true
+}
+
+# dns_reply_addresses <query>: read the bytes of a DNS reply, and print every
+# address of a type A record in its answer section, one per line. Exit code 0
+# means that the server answered the query, also when it says that the name or
+# the record does not exist. Exit code 1 means that this is no answer: no
+# reply, another id or question, a broken or cut reply, or an error of the
+# server such as SERVFAIL or REFUSED.
+#
+# The reply comes from the network, so no count or length in it is trusted.
+# The names of the records are only stepped over: every type A record counts,
+# also after a CNAME. A compression pointer is the end of a name in its place.
+# It must point back, and the code never goes to where it points, so pointers
+# cannot make a loop.
+dns_reply_addresses() {
+    awk -v query="$1" '
+        function number(at) { return byte[at] * 256 + byte[at + 1] }
+        # The place after the name that starts at this place, or -1.
+        function after_name(at) {
+            while (at < size) {
+                if (byte[at] == 0) return at + 1
+                if (byte[at] >= 192)
+                    return (at + 1 < size && number(at) - 49152 < at) ? at + 2 : -1
+                if (byte[at] > 63) return -1
+                at += byte[at] + 1
+            }
+            return -1
+        }
+        { for (i = 1; i <= NF; i++) byte[size++] = $i }
+        END {
+            asked = split(query, sent, " ")
+            if (size < asked || byte[0] != sent[1] || byte[1] != sent[2]) exit 1
+            # A reply (128) to a standard query (0 in the next four bits)
+            # that is not cut (2).
+            if (byte[2] < 128 || byte[2] >= 136 || int(byte[2] / 2) % 2) exit 1
+            if (number(4) != 1) exit 1
+            for (at = 12; at < asked; at++) {
+                same = byte[at]
+                if (same >= 65 && same <= 90) same += 32
+                if (same != sent[at + 1]) exit 1
+            }
+            code = byte[3] % 16
+            if (code == 3) exit 0
+            if (code != 0) exit 1
+            for (left = number(6); left > 0; left--) {
+                at = after_name(at)
+                if (at < 0 || at + 10 > size) exit 1
+                type = number(at)
+                class = number(at + 2)
+                bytes = number(at + 8)
+                at += 10
+                if (at + bytes > size) exit 1
+                if (type == 1 && class == 1) {
+                    if (bytes != 4) exit 1
+                    found = found byte[at] "." byte[at + 1] "." byte[at + 2] "." byte[at + 3] "\n"
+                }
+                at += bytes
+            }
+            printf "%s", found
+        }'
+}
+
+# ask_dns_servers <name>: ask the DNS servers of the machine directly, one
+# after the other. The first server that answers decides, also when its answer
+# is that there is no record. A server that gives no answer is passed over.
+ask_dns_servers() {
+    local servers server query addresses
+    servers=$(dns_servers)
+    [[ -n $servers ]] || return 0
+    while IFS= read -r server; do
+        query=$(dns_query "$1")
+        if addresses=$(ask_dns_server "$server" "$query" | dns_reply_addresses "$query"); then
+            printf '%s\n' "$addresses"
+            return 0
+        fi
+    done <<<"$servers"
+}
+
 # dns_addresses <name>: the IPv4 addresses that DNS gives for the name, one
 # per line. An entry in /etc/hosts must not count. systemd-resolved answers
 # from /etc/hosts too, so resolvectl asks with --synthesize=no. Without
 # systemd-resolved, getent asks only the "dns" source of the name service.
+# From systemd 256 on, systemd-resolved never sends a query for the host name
+# of the machine itself to a DNS server, so resolvectl finds nothing for it.
+# The DNS servers are then asked directly.
 dns_addresses() {
-    local name=$1
+    local name=$1 addresses
     if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
-        resolvectl query --legend=no --synthesize=no --cache=no -4 "$name" 2>/dev/null |
+        addresses=$(resolvectl query --legend=no --synthesize=no --cache=no -4 "$name" 2>/dev/null |
             sed -e 's/^[^ ]*: //' -e 's/([^)]*)//g' |
-            grep -oE "$IPV4_IN_TEXT_RE" | sort -u || true
+            grep -oE "$IPV4_IN_TEXT_RE" || true)
+        if [[ -z $addresses ]] && is_own_host_name "$name"; then
+            addresses=$(ask_dns_servers "$name")
+        fi
+        if [[ -n $addresses ]]; then
+            sort -u <<<"$addresses"
+        fi
     else
         getent -s dns ahostsv4 "$name" 2>/dev/null | awk '{ print $1 }' | sort -u || true
     fi

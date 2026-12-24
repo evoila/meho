@@ -29,7 +29,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from meho_backplane.db.models._base import _PORTABLE_JSON, _PORTABLE_VECTOR_384, Base
 
-__all__ = ["EndpointDescriptor", "IngestedAuthProfile", "OperationGroup", "SpecProvenance"]
+__all__ = [
+    "EndpointDescriptor",
+    "IngestedAuthProfile",
+    "OperationGroup",
+    "OperationSetupProposal",
+    "SpecProvenance",
+]
 
 
 class OperationGroup(Base):
@@ -253,8 +259,7 @@ class EndpointDescriptor(Base):
       ``search_operations``'s hybrid retrieval. Its twin
       ``endpoint_descriptor_bm25_custom_idx`` (migration ``0148``) is
       GIN over the same text with ``nullif(custom_description, '')``
-      in place of ``description``; the keyword query uses it while the
-      ``AGENT_READS_CUSTOM_DESCRIPTION`` switch is on. Declared in
+      in place of ``description``; the keyword query always uses it. Declared in
       migration ``0005`` via raw SQL because Alembic has no clean
       API for expression-based GIN; intentionally **not** in
       :attr:`__table_args__` because declaring it would force
@@ -683,3 +688,30 @@ class IngestedAuthProfile(Base):
             sqlite_where=sa.text("tenant_id IS NOT NULL"),
         ),
     )
+
+
+class OperationSetupProposal(Base):
+    """Answers for one imported operation that nobody on this install has confirmed.
+
+    An import with a setup file writes one row per matching operation. No
+    decision reads the table: the operation itself stays as imported. The
+    scope is the operation's, so a row carries no tenant of its own, and it
+    goes with its operation. An import that changes the operation deletes it.
+
+    ``source`` says where the answers come from (``file:<sha256 of the setup
+    file>``). ``enabled_at_source`` says whether the operation was on there.
+    ``answers`` holds the nine attributes, the texts, the category and labels,
+    and when the group was confirmed at the source.
+    """
+
+    __tablename__ = "operation_setup_proposal"
+
+    descriptor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(),
+        ForeignKey("endpoint_descriptor.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled_at_source: Mapped[bool] = mapped_column(sa.Boolean(), nullable=False)
+    answers: Mapped[dict[str, object]] = mapped_column(_PORTABLE_JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

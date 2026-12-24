@@ -10,6 +10,8 @@ denies a pending :class:`~meho_backplane.db.models.ApprovalRequest`.
 
 * ``GET /ui/approvals/badge`` -- the live pending-count bell badge.
 * ``GET /ui/approvals`` -- the pending-requests panel (modal body).
+* ``GET /ui/approvals/notifications`` / ``POST .../notifications/{id}/test``
+  -- the chat channels of the tenant and their test message.
 * ``GET /ui/approvals/{id}`` -- the request-detail + approve/deny modal.
 * ``GET`` / ``POST /ui/approvals/in-order`` -- approve the requests of one
   change ticket oldest first, stopping at the first failure (#3597).

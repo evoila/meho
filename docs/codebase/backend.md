@@ -1342,7 +1342,7 @@ operator also wants to see that MEHO read a new value after a roll.
 agent-facing switch by env name, sorted, with its current value:
 
 ```json
-"agent_switches": {"AGENT_OPERATION_TOOLS_FROM_MCP": false, "...": false, "TEAM_KNOWLEDGE_RECALL": false}
+"agent_switches": {"AGENT_TARGET_HIGH_RISK": false, "...": false, "TEAM_KNOWLEDGE_RECALL": false}
 ```
 
 - A setting is on the list when its field in `Settings`

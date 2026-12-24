@@ -45,8 +45,9 @@ MEHO checks every target address twice:
 - The network rule `networkPolicy.extraEgress` decides what the MEHO pod
   may reach.
 - The list `config.targetSsrfAllowlist` decides which private addresses
-  MEHO accepts as a target. It is empty after the install, so MEHO
-  refuses every private address.
+  MEHO accepts as a target. It is empty unless you set it in
+  [Step 3.2](../install/form-3-vks.md#32-valuesyaml-your-own) of the
+  install. While it is empty, MEHO refuses every private address.
 
 The vCenter needs both. Put both in your own `values.yaml` of
 [Step 3.2](../install/form-3-vks.md#32-valuesyaml-your-own). List only

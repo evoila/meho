@@ -1,6 +1,6 @@
 # The setup file of an imported connector
 
-> Durable map of the export of a setup file. Update in lock-step with the
+> Durable map of the export and the import of a setup file. Update in lock-step with the
 > code; a stale entry is a bug.
 
 ## Overview
@@ -13,7 +13,7 @@ The setup file holds this work, so it can go to another MEHO.
 - One read writes the file. It changes nothing.
 - The file holds the SHA-256 checksum of each API file, not the API file. On
   the other MEHO, a person uploads the vendor's API file next to the setup
-  file. (The import with a setup file is a separate task.)
+  file (see "Import a setup file").
 - The file holds nothing that belongs to one install (see "What is never in
   the file").
 - The same stored state gives the same file, byte for byte. Keys are sorted,
@@ -38,7 +38,7 @@ The export is on REST and on the command line. Both need the role Operator
 | REST | `GET /api/v1/connectors/{connector_id}/setup-file[?prefer=tenant\|builtin\|legacy]` (`api/v1/connectors_ingest.py`, `get_setup_file_endpoint`) |
 | CLI | `meho connector export <connector_id> [-o file] [--prefer ...]` (`cli/internal/cmd/connector/export.go`). Without `-o` the file goes to stdout. The CLI first checks that the answer is a JSON object with the format name `meho-connector-setup` and version 1. Any other answer (for example a sign-in page with status 200) is an error, and nothing is written. With `-o` it writes through `privatefile.Write`: a private file (mode 600) in the same folder first, which then replaces the earlier file in one step. The CLI writes the bytes as the backplane sent them. When the backplane refuses the export (`422`), the CLI prints the sentence of the answer, which names the operation or group and the field to correct, and writes nothing. |
 
-There is no MCP tool, no setting and no migration.
+The export has no MCP tool and no setting.
 
 ## Key types
 
@@ -66,6 +66,88 @@ There is no MCP tool, no setting and no migration.
 - `ReviewService.get_setup_file` (`operations/ingest/service.py`) finds the
   connector the same way as the review read, with the same `409` (the id
   matches a tenant connector and a built-in one) and `404` answers.
+
+- `operations/ingest/setup_file_format.py`: the format itself, for both
+  directions. The constants, one strict model per part of the file
+  (`parse_setup_file`), the refusal `SetupFileRefusedError`, and what the
+  import answers (`SetupFileOutcome`).
+- `operations/ingest/setup_file_import.py`: the import.
+  `refuse_wrong_setup_file` runs before the first row is written,
+  `apply_setup_file` after the last one, both in the transaction of the
+  import.
+- `operations/ingest/setup_proposals.py`: `load_proposals` for the review
+  read, `drop_proposal` when an import changes the operation.
+- `OperationSetupProposal` (`db/models/operations.py`, migration `0219`): one
+  proposal per imported operation, in the table `operation_setup_proposal`.
+
+## Import a setup file
+
+A setup file goes next to the API file, never alone:
+
+| Way | What |
+|---|---|
+| REST | `POST /api/v1/connectors/ingest` with the text of the file in `setup_file` (at most 20 MiB) |
+| CLI | `meho connector ingest ... --setup-file <path>` |
+
+Only a person may import, as without a setup file. The MCP tool
+`meho_connector_ingest` takes no setup file. The console cannot upload one
+yet.
+
+**What is checked first.** Any of these refuses the whole import with `422`,
+`{"detail": "<code>", "message": "<sentence>"}`, and nothing is stored. The
+sentence names the place in the file, never a value from it.
+
+| Code | When |
+|---|---|
+| `setup_file_invalid` | Not JSON, an unknown or missing field, a wrong type, the same operation or group twice, an operation in a group the file does not list, or a text that looks like a credential. |
+| `setup_file_version_unsupported` | Another format version. |
+| `setup_file_other_connector` | Another product or version than the import. The implementation may differ. |
+| `setup_file_other_api_file` | The SHA-256 checksums of the API files are not exactly the ones in the setup file. One more or one fewer file counts too. |
+| `setup_file_connector_exists` | The connector already has an operation or a group in the scope of the import. A setup file sets up a new connector only, so it never touches the work of a person, and every operation is off. |
+
+In async mode the checks that need no API file run before the job starts. The
+other ones end the job as failed, with the same text. A dry run does all
+checks and answers what the import would do.
+
+**What is stored.**
+
+- The groups of the file, with their names and "when to use" texts. They are
+  not switched on and not confirmed. No language model runs, so `grouping` in
+  the answer is `null`.
+- One proposal per operation that is the same as at the other MEHO: the nine
+  attributes, the description, the text for agents, the category and the
+  labels, where they come from (`file:<sha256 of the setup file>`), and
+  whether the operation was on there. **A proposal decides nothing.** No
+  policy decision and no search reads the table.
+- A stricter risk level or "always needs approval" holds at once, as an
+  override in the scope of the import.
+- One audit row `meho_connector_import_setup_file`, class `config_change`.
+
+**What is not taken over.**
+
+- Every operation comes in off, also one that was on there.
+- Approval that was turned off there stays on. The answer lists the
+  operation in `approval_off_not_applied`.
+- The confirm marks of the groups. A person confirms again.
+- The category and the labels do not go into the policy document. A policy
+  rule can read them, so an unconfirmed file could loosen the policy.
+- The sign-in type. The answer names it in `auth_scheme_at_source`, and the
+  person chooses it with `auth_scheme` as before.
+
+**An operation that differs gets no proposal and no group.** The answer lists
+it in `without_proposal` with the reason. It differs when it is only in one
+of the two, when its parameters, its delete decision, its credential class or
+its caller-address mark are not the same.
+
+**When a proposal goes.** When a later import changes the method, the path,
+the parameters or the delete decision of the operation, and when the
+operation or its connector is deleted.
+
+**Where a person sees it.** `GET /api/v1/connectors/{id}/review` has
+`proposal` on each operation. The text for agents is in it only for a tenant
+Admin. A person confirms the group with explicit answers, or as MEHO
+suggests; the button that confirms a proposal does not exist yet. The design
+is in `docs/architecture/import-wizard.md`.
 
 ## The format (version 1)
 
@@ -193,8 +275,17 @@ of value:
    - the id and the secret path (`secret_ref`) of each target of the tenant;
    - the login id of each person of the tenant MEHO holds: the caller, and
      the ids in the audit rows of the tenant, in the API file and sign-in
-     records of its imports, in the group confirmations (not a connector
-     package), in the overrides and in the policy document;
+     records of its imports, in the group confirmations (not a `pack:`
+     connector package confirmer), in the overrides and in the policy
+     document. On `audit_log`, a row is left out only when its `caller_kind`
+     is `"system"` or empty (pre-0.50 rows written before `caller_kind`
+     existed) and both `operator_sub` and `method` match a built-in MEHO
+     internal writer: `system` / `system:<job>` with `INTERNAL`, `REFRESH`,
+     `SERVICE`, or `CUTOVER` (never HTTP verbs, `MCP`, or `DISPATCH`),
+     `__sensor__` with `DISPATCH`, `__ingest__` with `INGEST`, or
+     `__checks_investigator__` with `INTERNAL`. Any real user, service,
+     agent, or runner row — and any HTTP, MCP, or mislabelled row whose
+     subject matches `system` — still counts;
    - the login id on each install row (no tenant) of the same connector
      (product, version and implementation): its API file and sign-in
      records, group confirmations and overrides. So a built-in import does
@@ -284,12 +375,15 @@ file. A new name does not change this.
 - `redaction/secret_fields.py` (`scrub_secret_fields`, the rule for
   secret-named fields).
 - `api/v1/_errors.py` (`register_error`, `http_for`, the one `422` shape).
+- `auth/caller_record.py` (`is_system_name`, MEHO's own `system` / `system:<job>` names).
 - `auth/rbac.py` (`require_role(TenantRole.TENANT_ADMIN)`, the role check of
   the operation detail read).
 - The tables `endpoint_descriptor`, `operation_group`,
   `operation_policy_override`, `tenant_policy`, `spec_provenance`,
   `ingested_auth_profile`, `target`, `audit_log` (only its login ids).
-- Tests: `tests/test_api_v1_connectors_setup_file.py` (the REST read),
+- Tests: `tests/test_operations_ingest_setup_file.py` (the import),
+  `cli/internal/cmd/connector/ingest_setup_file_test.go` (its CLI flag),
+  `tests/test_api_v1_connectors_setup_file.py` (the REST read),
   `tests/integration/test_setup_file_one_snapshot_pg.py` (one read moment,
   on PostgreSQL), `cli/internal/cmd/connector/export_test.go` (the CLI).
 

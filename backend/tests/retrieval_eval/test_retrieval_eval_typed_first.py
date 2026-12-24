@@ -284,9 +284,7 @@ async def test_report_holds_the_search_switches_of_the_run(
 
     report = await run_search_only(_tasks(("a", ["op.a"])), tenant_id=_TENANT, search_fn=found)
 
-    assert report.search_switches == {
-        "AGENT_READS_CUSTOM_DESCRIPTION": True,
-    }
+    assert report.search_switches == {}
 
 
 @pytest.mark.asyncio

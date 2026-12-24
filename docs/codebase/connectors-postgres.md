@@ -31,8 +31,8 @@ Source: `backend/src/meho_backplane/connectors/postgres/`.
   `GenericRestConnector` auto-shim). Owns the connect/close lifecycle
   (`_connection` async context manager), `fingerprint`, `probe`, the eight op
   handlers, `register_operations`, and the `execute` dispatcher shim.
-- **`PostgresOp`** (`ops.py`) — frozen dataclass carrying one op's registration
-  metadata. `PG_OPS` is the tuple the registrar walks;
+- **`PostgresOp`** (`ops.py`) — the shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`)
+  under a local name. `PG_OPS` is the tuple the registrar walks;
   `PG_WHEN_TO_USE_BY_GROUP` supplies the per-group `when_to_use` blurb.
 - **`connect_read_only` / `assert_read_only_sql` / `PostgresReadOnlyError`**
   (`session.py`) — the wire-session factory (server-enforced read-only +

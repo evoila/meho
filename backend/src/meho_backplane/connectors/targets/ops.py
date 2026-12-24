@@ -98,6 +98,10 @@ from meho_backplane.api.v1.targets import (
     soft_delete_target,
 )
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors.targets.card_view import (
+    reads_whole_target_preview,
+    strip_restricted_secret_ref_keys,
+)
 from meho_backplane.connectors.targets.register_secret_ref import machine_secret_ref_refusal
 from meho_backplane.connectors.targets.schemas import (
     TARGETS_REGISTER_PARAMETER_SCHEMA,
@@ -388,15 +392,16 @@ async def build_targets_register_preview(ctx: PreviewContext) -> dict[str, Any]:
     target of the caller's tenant has the name already, the preview says the
     call would fail. Reads only.
     """
+    restricted = ctx.agent_preview and not reads_whole_target_preview(ctx.operator)
     shown = _redact_echoed_params(
-        dict(ctx.params),
+        strip_restricted_secret_ref_keys(ctx.params) if restricted else dict(ctx.params),
         connector_id=ctx.connector_id,
         tenant=str(ctx.operator.tenant_id),
         op_id=TARGETS_REGISTER_OP_ID,
     )
     name = ctx.params.get("name")
     derived = "secret_ref" not in ctx.params and isinstance(name, str)
-    if derived:
+    if derived and not restricted:
         shown["secret_ref"] = tenant_secret_ref(ctx.operator.tenant_id, str(name))
     preview: dict[str, Any] = {
         "action": TARGETS_REGISTER_OP_ID,

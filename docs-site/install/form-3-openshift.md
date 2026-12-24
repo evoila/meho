@@ -14,7 +14,7 @@ and in bash. In a new terminal, run Step 0 again.
   v0.50.0 plus the OpenShift router rule (#8179), which is in no release
   up to v0.52.0. An admin of one project installed MEHO, every pod ran
   under OpenShift's default security rule `restricted-v2` with no extra
-  rights, and `install-verify.sh` and `check-openbao-unseal.sh` passed.
+  rights, and `install-verify.sh` and the self-unseal check passed.
   A pod that is not part of MEHO could not reach MEHO's PostgreSQL,
   OpenBao, Keycloak or Valkey. A `helm upgrade` of that install to the
   development build of 22 December 2026 passed too. Not run on OpenShift
@@ -48,8 +48,8 @@ Two people take part. They can be the same person.
 - `oc`, the OpenShift command line, to log in. The web console has it
   under **?** → **Command line tools**.
 - `kubectl`, at most one minor version away from the cluster. The check
-  scripts of Steps 5 and 7 call `kubectl` and stop without it, so `oc`
-  alone is not enough.
+  script of Step 5 calls `kubectl` and stops without it, so `oc` alone
+  is not enough.
 - [Helm](https://helm.sh/) 3.8 or newer.
 - `curl`, `jq` and `uuidgen`.
 - `skopeo`, for Step 2 (no internet) and Step 3.3 (v0.46.0 or newer).
@@ -853,8 +853,11 @@ login. Its user name and temporary password are in the Secret
 Keep the new password in your key store, then delete the file:
 
 ```bash
-rm -P $W/first-login.txt 2>/dev/null || shred -u $W/first-login.txt
+shred -u $W/first-login.txt 2>/dev/null || rm $W/first-login.txt
 ```
+
+macOS has no `shred`. There, the line deletes the file and does not
+overwrite it.
 
 ## Step 7: The OpenBao unseal key
 
@@ -862,19 +865,15 @@ OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret
 `$REL-core-vault-unseal`, so OpenBao unseals itself.
 
-### 7.1 Save the key
+### 7.1 Keep a safe copy
 
-Copy the key to your own key store now, for the day the Secret is lost:
-
-```bash
-umask 077
-kubectl -n $NS get secret $REL-core-vault-unseal -o jsonpath='{.data.key}' | base64 -d > $W/unseal-key.txt
-```
-
-Copy the key from `$W/unseal-key.txt` into your key store, then delete
-the file the same way as `first-login.txt`. Keep the Secret in the
-cluster. To copy the key without a file, and to choose who unseals
-OpenBao, see [OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
+Do not copy the key and do not delete the Secret `$REL-core-vault-unseal`.
+Include this Secret and the OpenBao disk (its PVC) together in your
+encrypted cluster backup. To restore, put the Secret back first, then
+the disk. If either one is missing, every password stored in MEHO is lost
+and must be typed in again. See
+[OpenBao unseal key](openbao-unseal-key.md#keep-a-safe-copy) for backup
+details and how to switch to keyholder at boot.
 
 ### 7.2 Check that OpenBao unseals itself
 
@@ -896,22 +895,7 @@ kubectl -n $NS wait --for=condition=Ready pod/$REL-vault-0 --timeout=120s
 
 You should see some lines with `503`, then `/ready=200`, within 2
 minutes. The last line says `condition met`: the OpenBao pod itself gets
-ready a few seconds after MEHO does, and Step 7.3 needs it ready.
-
-### 7.3 The full unseal check
-
-The check script restarts OpenBao several times and takes a few minutes.
-MEHO's `/ready` is red now and then while it runs.
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/evoila/meho/v$VER/scripts/ci/check-openbao-unseal.sh
-bash check-openbao-unseal.sh $NS $REL
-```
-
-It checks that OpenBao unseals itself while the Secret exists, stays
-sealed while it is gone, keeps no copy of the key, and that the key
-shows in no pod log and in no Helm output. It always puts the Secret
-back. Every line starts with `ok:`, and the last line is `PASS`.
+ready a few seconds after MEHO does.
 
 **MEHO now runs.** Go on with
 [the setup page and the settings file](setup-page.md). Then

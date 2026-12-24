@@ -57,7 +57,8 @@ The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until
 `chart.yml` and `image.yml` have published and signed the chart and the
 image of the tag (at most 60 minutes). Then it builds the download, checks
-it, and attaches it to the same Release
+it, attaches it to the same Release and adds its download links to the
+release notes
 ([`docs/codebase/linux-server-download.md`](codebase/linux-server-download.md)).
 
 The operation catalog is the seventh artefact. After its `release` job,
@@ -69,10 +70,11 @@ tag, signs both and attaches them to the same Release
 Last, `cli-release.yml` calls `security-sheet.yml`. It checks the
 signature of the image, the chart and each checksum file, scans every
 image of the release (the MEHO image and the images the install brings),
-and attaches three files to the Release: the security sheet
+and attaches four files to the Release: the security sheet
 `meho-security-sheet-vX.Y.Z.md` (one short file for the customer's
-security team), the SBOM `meho-sbom-vX.Y.Z.spdx.json` and the full scan
-reports `meho-vulnerability-scan-vX.Y.Z.json`
+security team), the SBOM `meho-sbom-vX.Y.Z.spdx.json`, the full scan
+reports `meho-vulnerability-scan-vX.Y.Z.json` and the list of every image
+by digest for an install with no internet, `meho-images-vX.Y.Z.txt`
 ([`docs/codebase/release-security-sheet.md`](codebase/release-security-sheet.md)).
 
 ## Supply-chain and CI baseline
@@ -183,6 +185,16 @@ The workflow has four jobs:
    - Then run the `upload` job again.
    - Never delete the marker on the GitHub release: without it, the next
      release would skip its update test.
+
+**After the upload.** Add the download links of the four files to the
+release notes. A second run finds them and changes nothing:
+
+```bash
+GITHUB_REPOSITORY=evoila/meho deploy/appliance/release-notes-download.sh v<version> form-1 <bucket>
+```
+
+When this is the newest appliance, also change the version in the form-1
+row of "Download" in `README.md`, and in the download part of meho.ai.
 
 Only `sign` and `upload` may get a GitHub sign-in token.
 
@@ -561,8 +573,10 @@ owner's own secret store; see "Set up the signing key once") and its
 fingerprint variable, the environments `release` and `release-upload`,
 the bucket and its
 public read access, and the workload identity provider and service
-account. No secret key, no bucket name and no account name is in the
-repository; only the public key is (`deploy/appliance/os-packages-key.asc`).
+account. No secret key and no account name is in the repository; only
+the public key is (`deploy/appliance/os-packages-key.asc`). The bucket
+name is public: the download links in `README.md`, the form-1 guide and
+the release notes name it. The workflows still take it from the variable.
 
 ## Versioning
 
@@ -972,8 +986,9 @@ form-2 download and `operation-catalog.yml` for the operation catalog.
   done
   ```
 - [ ] The security sheet `meho-security-sheet-vX.Y.Z.md`, the SBOM
-  `meho-sbom-vX.Y.Z.spdx.json` and the scan report
-  `meho-vulnerability-scan-vX.Y.Z.json` are attached (job `security-sheet`
+  `meho-sbom-vX.Y.Z.spdx.json`, the scan report
+  `meho-vulnerability-scan-vX.Y.Z.json` and the image list
+  `meho-images-vX.Y.Z.txt` are attached (job `security-sheet`
   of `cli-release.yml` green). Read the sheet. If the job failed, fix the
   cause and run the workflow `security-sheet` by hand with the tag:
   `gh workflow run security-sheet.yml --repo evoila/meho -f tag=vX.Y.Z`.

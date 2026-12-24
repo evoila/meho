@@ -99,8 +99,13 @@ ignored, and the install notes say so when it is set. The install
 notes show the `kubectl get secret … -o jsonpath | base64 -d` command with
 a pipe into the clipboard (`pbcopy`, `xclip -selection clipboard` or
 `wl-copy`) for each password, and warn that the command without the pipe
-shows the password on screen. They never print a value. The OpenBao unseal
-key line works the same way. The Secret is the source on later runs: if a person is missing but
+shows the password on screen. They never print a value. For OpenBao's
+unseal key (`<release>-core-vault-unseal`), the install notes show no
+read or delete command and do not list it under "Read once": OpenBao
+unseals itself while the Secret exists, the cluster backup holds the
+Secret and the OpenBao disk together in an encrypted backup store
+(restore the Secret first, then the disk), and the notes link to
+`docs-site/install/openbao-unseal-key.md`. The Secret is the source on later runs: if a person is missing but
 the Secret exists, the Job makes the person again with the stored password.
 Changing a user name in values after the first install has no effect.
 
@@ -289,7 +294,10 @@ stage (`core/company_login.py`, `ensure_company_login`) does this, in order:
 What is not done:
 
 - Turning `companyLogin.enabled` off does not remove the provider. The
-  stage then does not touch the company login at all.
+  stage then does not touch the company login at all. On install forms 1
+  and 2, `meho-host company-login off` disables the provider
+  (`turn_off_company_login`, see
+  [linux-server-meho-host.md](linux-server-meho-host.md#company-login)).
 - A removal from a company group takes effect at the person's next company
   login. A running login, and an offline login, keep working until they
   end or an admin signs the person out in Keycloak.
@@ -311,7 +319,9 @@ redirect step needs `manage-realm`. The realm file gives `meho-admin`
 `manage-realm` (#6280). With the company login on, the realm ConfigMap of
 the Keycloak subchart adds `manage-identity-providers` to `meho-admin`'s
 service account; with it off, the rendered realm is the realm file and
-nothing else. Keycloak applies the realm at the first start only, and it
+nothing else, except with `companyLogin.allowLater: true`, which adds the
+role too. Only `values-single-node.yaml` of install forms 1 and 2 sets it,
+because `meho-host company-login` turns the login on after the first start. Keycloak applies the realm at the first start only, and it
 does not let an account give itself a role it does not have. So an install
 whose first start had the company login off lacks
 `manage-identity-providers` (and, before #6280, `manage-realm`); when the
@@ -344,11 +354,17 @@ and groups with `manage-users`.
   Keycloak Admin REST calls over `httpx` against the Service
   `http://<release>-keycloak:8080/auth`; `Admin`, the narrow interface the
   stage uses (tests run it against a fake); `RealmStageError`.
+  `WithoutErrorText` leaves Keycloak's own error message out, for the
+  company login; `json_object` and `json_objects` stop on a reply in
+  another form.
   - `KubernetesSecretStore.read_data` (in `core/secrets.py`) — reads the
     values of a `<release>-core-*` Secret.
 - `backend/src/meho_backplane/core/company_login.py` — the company login:
   `CompanyLoginPlan` (the `company_login` part of the plan, only rendered
   when on) and `ensure_company_login`.
+- `backend/src/meho_backplane/core/company_login_host.py` — the same steps
+  for `meho-host company-login`, run in the core pod.
+  `core/company_login_audit.py` writes its audit rows.
 - `deploy/charts/meho/templates/core-bootstrap-job.yaml` — the Job.
 - `backend/src/meho_backplane/core/keycloak_role_check.py` and
   `deploy/charts/meho/templates/core-keycloak-role-check.yaml` — the

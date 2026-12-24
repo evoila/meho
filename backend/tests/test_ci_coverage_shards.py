@@ -310,7 +310,7 @@ def test_only_a_run_on_main_makes_a_map(
     )
     assert run.returncode == 0, run.stderr
     # With no junit files, a run on main gets as far as counting them.
-    assert ("found 0 of 10 junit files" in run.stdout) is made, run.stdout
+    assert ("found 0 of 15 junit files" in run.stdout) is made, run.stdout
     assert ("not a run on main" in run.stdout) is not made, run.stdout
 
 

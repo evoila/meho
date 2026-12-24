@@ -253,7 +253,16 @@ image of the chart except MEHO's own, one per line, as `<image@digest>
 <path in your registry>:<tag>`. Every image must be pinned by digest. The
 same test fails when the list and a render with every part on differ, and
 prints the lines the chart now wants. A new image, or a new digest, means
-a new line in `images.txt`.
+a new line in `images.txt`. The test renders `values-openshift.yaml` too,
+which sets the UBI version of the OpenBao image: a new OpenBao version
+changes both pins.
+
+MEHO's own image cannot be in that file, because the chart is packaged
+before the image has a digest. At a release, `security-sheet.yml` adds it
+(`scripts/release/image_list.py`) and attaches the full list to the GitHub
+Release as `meho-images-<tag>.txt`. The chart does not get a default
+`image.digest`: the digest wins over the tag, so a default would silently
+replace the `image.tag` or the own image of an install.
 
 ### Probes
 
@@ -1338,10 +1347,15 @@ without the `tr`, a key with a line break never unseals.
   running pod).
 - The log has fixed lines only, printed when the state changes
   (`unseal: unsealed`, `unseal: sealed, no unseal key in /unseal ...`).
-- No RBAC, no CronJob. NOTES print the `kubectl get secret` command for the
-  key, never the key.
-- Switching modes, the trade-off and recovery mode: the operator page
-  `docs-site/install/openbao-unseal-key.md`.
+- No RBAC, no CronJob. NOTES show no read or delete command for
+  `<release>-core-vault-unseal`, do not list it under "Read once", and
+  never print the key: they state that OpenBao unseals itself while the
+  Secret exists, that the cluster backup must hold the Secret and the
+  OpenBao disk together in an encrypted backup store (restore the Secret
+  first, then the disk; if either one is missing, every password stored
+  in MEHO is lost), and link to `openbao-unseal-key.md`.
+- Keeping a safe copy, switching modes, the trade-off and recovery mode:
+  the operator page `docs-site/install/openbao-unseal-key.md`.
 - Cluster check: `scripts/ci/check-openbao-unseal.sh <namespace> <release>`
   (pod restart, keyholder mode, server process restart without the Secret,
   and a search for the key in pod logs and `helm get`). Checked on RKE2
@@ -2251,7 +2265,7 @@ read the private vendor spec shelf.
 **The nightly run uses at most 6 heavy runners at a time (#7304).** The
 nightly run starts at 02:17 UTC and shares `meho-runners-ci-heavy` with
 pull request runs. It has two heavy matrices: the 6 `python-unit-shard`
-legs and the 10 `python-coverage` shards. On 28 Nov 2026 it took every
+legs and the 15 `python-coverage` shards. On 28 Nov 2026 it took every
 heavy runner, and between 02:00 and 04:00 UTC a pull request job waited a
 median of about 40 minutes for one. So:
 
@@ -2884,7 +2898,7 @@ run, not a broken `main`.
   makes it. `backend/.coveragerc.ci` sets `dynamic_context = test_function`,
   so the coverage data records which test function ran each line. That
   needs the C tracer (`COVERAGE_CORE=ctrace`), which is slower, so the
-  coverage pytest step may take 45 minutes. The sweep runs in 10 shards
+  coverage pytest step may take 45 minutes. The sweep runs in 15 shards
   with three test workers each (`-n 3`). `.coveragerc.ci` leaves out files
   in pytest temp folders: some tests import a package from their temp
   folder, and that folder is gone when the combine job writes
@@ -2893,7 +2907,7 @@ run, not a broken `main`.
   `tests/_unit_test_map.py build` and uploads the artifact `unit-test-map`
   (kept 8 days). It does this only on the nightly run (`schedule`, or
   `workflow_dispatch` when started by hand), and only when all
-  ten shards delivered their data. A crashed worker leaves a junit file
+  15 shards delivered their data. A crashed worker leaves a junit file
   but no coverage data (the worker writes its data only at the end of its
   session), and the download of that shard still works. In the coverage
   job, each test in the junit file names its xdist worker (property
@@ -4094,7 +4108,7 @@ Every night the workflow sends made-up input to the parsers and the API of
 
 Coverage runs **once a night**, not after every merge (#4910). `ci.yml`
 has a `schedule` trigger (`cron: '17 2 * * *'`, 02:17 UTC). That run is a full
-CI run on `main`. The 10 `python-coverage` shards and the
+CI run on `main`. The 15 `python-coverage` shards and the
 `python-coverage-combine` job run only in that run, or on a PR that
 carries the `ci-coverage-validate` label; their `if:` conditions allow
 `schedule` and the label, never `push` or `merge_group`. The combine job
@@ -4194,7 +4208,7 @@ in the correct subdir on its own.
 (cd backend && uv run ruff format --check src/ tests/)
 (cd backend && uv run mypy src/)
 (cd backend && uv run pytest -x --cov=meho_backplane --cov-report=term tests/)
-# The CI coverage run is nightly, in 10 shards, with COVERAGE_CORE=ctrace;
+# The CI coverage run is nightly, in 15 shards, with COVERAGE_CORE=ctrace;
 # see "Coverage handoff to SonarCloud" above and sonarcloud.md.
 
 # Go

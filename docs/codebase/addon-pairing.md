@@ -39,8 +39,8 @@ re-pair.
 
 ## The operations choice
 
-The person who pairs an add-on chooses whether it may use operations. The
-choice is stored in `addon_pairing.operations_access` and shown by
+The person who pairs an add-on chooses whether it may use operations, and the
+choice can change later on the same login. It is stored in `addon_pairing.operations_access` and shown by
 `meho addon show` and `meho addon list` (and the `operations_access` field of
 the REST answers).
 
@@ -53,14 +53,65 @@ The answer of pairing has the field `access`: one plain line that says what
 the choice means. An add-on with operations access can never approve, reject
 or make a grant: those routes are for people only.
 
-To change the choice, unpair the add-on and pair it with the other choice.
-There is no change in place. The new login has a new sub, so its read limits
-and standing grants are set for it. The steps, in order, are in the add-ons
-guide (`docs-site/guides/add-ons.md`, "Operations access"); the pair command
-takes `--owner-sub` so the owner stays the same. To go back to an older
-release, first unpair every add-on that has operations access: an older
-release does not know the short list and gives an add-on login with the
-Operator role every route of that role.
+The REST answers, `meho addon show` and `meho addon list` also show
+`service_account_sub`, the sub of the add-on's login. Read limits and standing
+grants are set for that sub. It is `null` for a pairing from before MEHO kept
+it.
+
+### Changing the choice in place
+
+`meho addon set-operations <name> --on` or `--off`
+(`PUT /api/v1/addons/pairings/{name}/operations-access`, body
+`{"operations_access": true}` or `false`) changes the role of the add-on's
+login and the stored choice. The add-on keeps its login, its client secret,
+its read limits, its standing grants and its open requests.
+
+The route changes nothing itself. It sends the call to the typed operation
+`addon.set_operations` of MEHO's own connector `addon-registry-1.x`
+(`connectors/addon/ops.py`), and answers 202 with the approval request id.
+
+- **Who asks:** a person with the Admin role (`tenant_admin`). A Reader or an
+  Operator gets 403 `insufficient_role` on the route and `denied` through
+  `call_operation` (`register_role_floor`). A service, agent or runner login
+  gets 403 `human_principal_required` on the route and `denied` through
+  `call_operation`, so no add-on asks for more rights. An add-on that is not
+  paired in the caller's tenant answers 404, and no request is made.
+- **Who approves:** it is a change of rights (`register_rights_change_op`), so
+  only an Admin approves it, with a click in the web console. No standing
+  grant and no run approval covers it. The Admin may be the person who asked.
+- **The card** holds the pairing (`pairing_now`: its id, name, client id,
+  login sub and choice now) and says what the add-on reaches after the change
+  (`reaches_after`). The approved run goes ahead only while the pairing still
+  has these values. MEHO checks this before the run and once more on the
+  locked row, so a pairing made anew under the same name is not changed.
+- **The order of the two writes** (`AddonPairingService.set_operations_access`)
+  never widens access when a step fails:
+
+| Change | First | Then | When Keycloak fails |
+|---|---|---|---|
+| Off | store "no operations" and commit: the operations routes are closed at once, also for a token that still has the Operator role | give the login the Reader role | The routes stay closed; the error says that the login may still have the Operator role. A new request finishes the change. |
+| On | give the login the Operator role | store "operations" and commit | Nothing is changed: an add-on without operations stays closed, and one that already had them keeps them (the error reports which). |
+
+- **In Keycloak** only the value of one protocol mapper changes: the
+  hardcoded-claim mapper for `tenant_role` that pairing made
+  (`KeycloakAdminClient.set_client_tenant_role`). When the client does not have
+  exactly one mapper for that claim, or `access.token.claim` is not enabled on
+  it, MEHO writes nothing and the call fails.
+- **Turned on**, the operations routes open with the next token the add-on
+  gets. `addon_routes.py` refuses both Reader-role tokens and stale Operator
+  tokens issued before the pairing's latest `updated_at` (including pre-off
+  Operator tokens across an off/on cycle) with 403 `insufficient_role` until
+  the add-on fetches a new Operator token. Heartbeats stamp `last_seen_at`
+  without bumping `updated_at`.
+
+To go back to v0.49.0 or an older release, first confirm every paired add-on's
+Keycloak login holds the `read_only` role — including any pairing MEHO already
+lists as off whose `--off` failed in Keycloak (re-run and approve
+`meho addon set-operations <name> --off` until Keycloak succeeds, or check the
+client's `tenant_role` mapper directly) — and wait for all previously issued
+Operator tokens to expire before downgrading: an older release does not know
+the short list and gives an add-on login with the Operator role every route of
+that role.
 
 ### The short list of routes
 
@@ -101,7 +152,7 @@ The answers:
 
 | Caller | Route | Answer |
 |---|---|---|
-| Add-on without operations | on the operations list | 403 `{"detail": "insufficient_role", "message": "This login has no access to operations. Pair the add-on again with operations access."}` |
+| Add-on without operations | on the operations list | 403 `{"detail": "insufficient_role", "message": "This login has no access to operations. A person can ask for it with `meho addon set-operations <name> --on`; an Admin approves the request."}` |
 | Any paired add-on | on no list | 403 `{"detail": "addon_route_closed", "message": "This route is not open to an add-on. ..."}` |
 | Add-on login with no pairing record | every route | 403 `{"detail": "addon_login_not_paired", "message": "This add-on login has no pairing. ..."}` |
 | Add-on with operations | the state of another login's run, another login's run approval | 404 |
@@ -248,10 +299,11 @@ unit with pairing health. Key types:
   `code` + the diagnostic versions).
 - `meho_backplane.operations.addon_pairing.AddonPairingService` — the single
   lifecycle path (`pair` / `unpair` / `list_` / `get` / `get_by_client_id` /
-  `heartbeat`).
+  `set_operations_access` / `heartbeat`).
   Stateless, method-scoped sessions; Keycloak-first on both mutating paths
   (mirrors `AgentPrincipalService` / `runner_principals`). Errors:
-  `AddonAlreadyPairedError`, `AddonNotPairedError`.
+  `AddonAlreadyPairedError`, `AddonNotPairedError`,
+  `AddonPairingChangedError`.
 - `meho_backplane.operations.addon_pairing_schemas` — `PairAddonRequest`
   (intake, `extra="forbid"`), `PairedAddonRead`, `PairAddonResult`
   (one-time, repr-hidden `client_secret`), `PairedAddonListResponse`
@@ -299,6 +351,10 @@ the row, `delete_client` in Keycloak first (a non-404 failure aborts before
 the row is touched, so the backplane never reports unpaired while the client
 can still mint tokens), then hard-delete the row. Audited
 (`op_id=addon.unpair`).
+
+**Set operations** (`PUT /api/v1/addons/pairings/{name}/operations-access`,
+`tenant_admin`, a person only): see **Changing the choice in place**. Audited
+(`op_id=addon.set_operations`).
 
 **Heartbeat** (`POST /api/v1/addons/pairings/{name}/heartbeat`): the paired
 add-on, authenticating as its own **service** principal (a human principal is
@@ -356,8 +412,8 @@ keep their separate role gates.
   --contract-version <n> --min-backplane-version <n>` pairs an add-on and
   prints the client id and the one-time client secret (stdout only; `--json`
   prints the whole `PairAddonResult`). `meho addon list`, `meho addon show
-  <name>` and `meho addon unpair <name>` wrap the other three operator
-  routes. The commands live in `cli/internal/cmd/addon/` and follow the
+  <name>`, `meho addon set-operations <name>` and `meho addon unpair <name>`
+  wrap the other operator routes. The commands live in `cli/internal/cmd/addon/` and follow the
   `meho runner-principal` shape (typed generated client, one retry after a
   401, `--json` and `--backplane` on every verb). Each server error code
   (`addon_contract_below_backplane_minimum`, `backplane_contract_below_addon_minimum`,

@@ -85,12 +85,14 @@ func mustUUID(t *testing.T, s string) uuid.UUID {
 
 func newPairingRead(t *testing.T, name string, lastSeen *time.Time) api.PairedAddonRead {
 	t.Helper()
+	loginSub := "sa-" + name
 	pairedAt := time.Date(2026, 10, 24, 9, 30, 0, 0, time.UTC)
 	return api.PairedAddonRead{
 		Id:                       mustUUID(t, stubID),
 		TenantId:                 mustUUID(t, stubTenantID),
 		Name:                     name,
 		KeycloakClientId:         "addon:" + name,
+		ServiceAccountSub:        &loginSub,
 		OwnerSub:                 "owner-sub",
 		ContractVersion:          1,
 		AddonContractVersion:     2,
@@ -243,13 +245,13 @@ func TestDecodeDetailStringPullsDetailField(t *testing.T) {
 	}
 }
 
-func TestRootCmdHasFourVerbs(t *testing.T) {
+func TestRootCmdHasFiveVerbs(t *testing.T) {
 	root := NewRootCmd()
 	got := map[string]bool{}
 	for _, c := range root.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"pair", "list", "show", "unpair"} {
+	for _, want := range []string{"pair", "list", "show", "set-operations", "unpair"} {
 		if !got[want] {
 			t.Errorf("meho addon is missing the %q verb; got %v", want, got)
 		}
@@ -297,6 +299,7 @@ func TestPairSendsTypedBodyAndPrintsSecretOnce(t *testing.T) {
 	for _, want := range []string{
 		`paired add-on "automation"`,
 		"client_id:                    addon:automation",
+		"service_account_sub:          sa-automation",
 		"negotiated_contract_version:  1",
 		"client_secret:                " + stubSecret,
 		secretNote,
@@ -742,7 +745,7 @@ func TestListRendersTable(t *testing.T) {
 	}
 	out := stdout.String()
 	for _, want := range []string{
-		"NAME", "CLIENT ID", "CONTRACT", "OPERATIONS", "PAIRED AT", "LAST SEEN",
+		"NAME", "CLIENT ID", "CONTRACT", "OPERATIONS", "PAIRED AT", "LAST SEEN", "LOGIN SUB", "sa-",
 		"automation", "addon:automation", "2026-10-24T09:30:00Z", "2026-10-25T08:00:00Z",
 		"ssp", "addon:ssp", "never",
 	} {

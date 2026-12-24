@@ -670,10 +670,10 @@ The report gives the summary twice: over all tasks (`summary`), and over
 only the tasks with at least one raw hit in the `raw_visible` search
 (`summary_tasks_with_raw_hits`).
 
-The report records the states of the search switches it ran with
-(`search_switches`: `AGENT_READS_CUSTOM_DESCRIPTION`). The run uses the
-settings of its own process, not of an install, so set them for the test
-process.
+The report records any remaining operation search switches in
+`search_switches` (empty now that `SEARCH_PLAIN_SENTENCES` and
+`AGENT_READS_CUSTOM_DESCRIPTION` are retired). The run uses the settings of
+its own process, not of an install.
 
 Run it on an install, from `backend/` with the install's database
 settings:

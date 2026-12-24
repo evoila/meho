@@ -508,17 +508,19 @@ mark of the call's target (`is_high_risk`).
    changes rights, or whose `credential` is `write` or `mint`, is
    `destructive`. A `changes_rights` that is not declared counts as yes.
    Every other operation keeps its level, and the raise never lowers. The
-   reason is added only when the raise changes the level. Today eight
-   built-in operations of MEHO itself move: `policy.apply`,
-   `policy.classify`, `secret.handoff.export`, `secret.handoff.import`,
-   `secret.move`, `targets.remove`, `targets.update` and `tools.sign_out`.
+   reason is added only when the raise changes the level. Today eleven
+   built-in operations of MEHO itself move: `addon.set_operations`,
+   `policy.apply`, `policy.classify`, `policy.op_edit`,
+   `policy.op_remove_override`, `secret.handoff.export`,
+   `secret.handoff.import`, `secret.move`, `targets.remove`, `targets.update`
+   and `tools.sign_out`.
    A change and a removal of a target count as a change of rights: a
    target's address and sign-in settings decide where MEHO sends its
    logins. So only an Admin or a Platform Admin approves them, also for a
    target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
-   connector whose handlers live in one of eight packages under
-   `meho_backplane.connectors` is missing from the list: `audit`,
+   connector whose handlers live in one of nine packages under
+   `meho_backplane.connectors` is missing from the list: `addon`, `audit`,
    `inventory` (without its inventory sources of vendor systems), `policy`,
    `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
    MEHO itself must be added to the package list of that test too.
@@ -550,11 +552,13 @@ so daily reads never wait for a person without a security gain:
    the caller keeps application names, charts, repos, paths, sync/health
    status and diff structure while free-form Helm/plugin/Kustomize/Jsonnet
    values are replaced by `<left out by MEHO: can hold a secret>`.
-2. **Decide per call** (for multi-path read operations where only specific
-   vendor paths return credentials): `proxmox.api.get` uses
-   `declare_credential_check` (`connectors/proxmox/op_classes.py`) so only
-   secret-returning paths wait for a person while plain node and VM reads
-   stay `safe`.
+2. **Split secret paths and decide per call** (for multi-path read operations):
+   `proxmox.api.get` refuses secret and guest-reading paths (directing callers
+   to `proxmox.api.get_secret`, which declares `credential="read"` and waits
+   for a person on every call) and keeps `declare_credential_check`
+   (`connectors/proxmox/op_classes.py::path_waits_for_a_person`) so paths where
+   the node fetches a caller-chosen address still wait for a person while plain
+   node and VM reads stay `safe`.
 3. **Declare the `credential` fact** (for operations that can write or mint
    arbitrary credentials and already wait for a person on every call):
    `argocd.app.set` and `k8s.exec` declare `credential="write"`. Plain

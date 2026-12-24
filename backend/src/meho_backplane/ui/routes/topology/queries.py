@@ -86,6 +86,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from meho_backplane.db.models import GraphEdge, GraphNode
+from meho_backplane.topology.focus_path import DEFAULT_PATH_HOPS, MAX_PATH_HOPS, PathLimit
 from meho_backplane.topology.identity_mode import NOT_LEGACY_SCOPE, not_legacy_scope
 
 __all__ = [
@@ -115,10 +116,10 @@ MAX_OVERLAY_DEPTH: Final[int] = 16
 
 #: Default hop ceiling for the path query. ``8`` matches the substrate
 #: :data:`~meho_backplane.topology.query._DEFAULT_MAX_HOPS`.
-DEFAULT_PATH_MAX_HOPS: Final[int] = 8
+DEFAULT_PATH_MAX_HOPS: Final[int] = DEFAULT_PATH_HOPS
 
 #: Hard ceiling on the path search.
-MAX_PATH_MAX_HOPS: Final[int] = 16
+MAX_PATH_MAX_HOPS: Final[int] = MAX_PATH_HOPS
 
 
 class AmbiguousNodeError(ValueError):
@@ -201,7 +202,8 @@ class PathSubgraphResult:
     ``highlighted_edge_ids`` is the subset of ``edges`` Cytoscape
     applies the ``highlight`` class to (the path's own edges).
     ``path_node_ids`` carries the path sequence in order so the UI
-    can also highlight the path's nodes.
+    can also highlight the path's nodes. ``limit_reason`` is set when
+    the search stopped before it could tell whether there is a path.
     """
 
     path_node_ids: tuple[uuid.UUID, ...]
@@ -210,6 +212,7 @@ class PathSubgraphResult:
     highlighted_edge_ids: frozenset[uuid.UUID]
     total_hops: int | None
     truncated: bool
+    limit_reason: PathLimit | None = None
 
 
 async def resolve_anchor(

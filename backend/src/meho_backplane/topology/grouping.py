@@ -33,6 +33,12 @@ systems report. Each node stays in its own group, but they share one
 report counts in both groups, so the group counts can add up to more than
 the total.
 
+**Tree.** :func:`load_tree_part` gives each live node one place, so a view
+can open the graph step by step without reading all of it. A node is under
+its ``parent_id`` when that parent is in the same group. Every other node is
+at the top of its group. So each node is in the tree exactly once, and never
+outside its group.
+
 Rows that are not part of a live answer are left out: rows of another
 tenant, ``legacy:`` nodes, nodes and edges the latest refresh no longer
 reported, edges an operator replaced (``superseded_by``), and, with
@@ -43,7 +49,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Set
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -53,11 +59,16 @@ from sqlalchemy.orm.util import AliasedClass
 
 from meho_backplane.db.models import GraphEdge, GraphNode, Target
 from meho_backplane.settings import get_settings
-from meho_backplane.topology.evidence import RelationClass, relation_class_for
+from meho_backplane.topology.evidence import (
+    RelationClass,
+    relation_class_for,
+    relation_class_kind_filter,
+)
 from meho_backplane.topology.identity_mode import not_legacy_scope
 from meho_backplane.topology.stitch import STITCH_DISCOVERED_BY
 
 __all__ = [
+    "CONTAINMENT_KINDS",
     "SAME_AS",
     "UNASSIGNED_LABEL",
     "GroupedEdge",
@@ -65,17 +76,27 @@ __all__ = [
     "ParentState",
     "TopologyGroup",
     "TopologyGrouping",
+    "TreeNode",
+    "TreePart",
+    "TreePlace",
     "assets_by_node",
     "is_replaced",
     "live_edge_conditions",
     "live_node_conditions",
     "load_target_labels",
     "load_topology_grouping",
+    "load_tree_part",
+    "nodes_in_group",
 ]
 
 #: Label of the group for nodes without a target. Tell the group by
 #: ``target_id is None``: a target may have this name too.
 UNASSIGNED_LABEL: Final[str] = "Unassigned"
+
+#: The edge kinds that put one node inside another.
+CONTAINMENT_KINDS: Final[tuple[str, ...]] = tuple(
+    relation_class_kind_filter("containment")[0] or ()
+)
 
 #: Kind of the edge between two nodes that are one real thing.
 SAME_AS: Final[str] = "same-as"
@@ -143,11 +164,58 @@ class TopologyGrouping:
 
 
 @dataclass(frozen=True, slots=True)
+class TreePlace:
+    """Something that can be opened: a group, or a node with nodes inside it."""
+
+    target_id: uuid.UUID | None  #: The group; ``None`` is Unassigned.
+    node_id: uuid.UUID | None = None  #: ``None`` is the top of the group.
+
+
+@dataclass(frozen=True, slots=True)
+class TreeNode:
+    """One live node and its one place in the tree."""
+
+    id: uuid.UUID
+    kind: str
+    name: str
+    place: TreePlace
+    parent_state: ParentState
+
+
+@dataclass(frozen=True, slots=True)
+class TreePart:
+    """Some live nodes of one tenant, and all that they are inside of.
+
+    The place of each node is right. ``children`` holds only nodes of this
+    part, so a place may have more of them.
+    """
+
+    nodes: Mapping[uuid.UUID, TreeNode]
+    children: Mapping[TreePlace, tuple[uuid.UUID, ...]]  #: Sorted by node id.
+    #: Live containment edges that the tree does not show: more than one
+    #: parent, a loop, or a parent in another group.
+    other_containment: tuple[GroupedEdge, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _NodeRow:
     id: uuid.UUID
     kind: str
     name: str
     target_id: uuid.UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Parents:
+    state: ParentState
+    ids: tuple[uuid.UUID, ...]
+
+    @property
+    def one(self) -> uuid.UUID | None:
+        return self.ids[0] if self.state == "one" else None
+
+
+_NO_PARENTS: Final = _Parents("none", ())
 
 
 def live_node_conditions(
@@ -162,8 +230,16 @@ def live_node_conditions(
 
 
 def live_edge_conditions(tenant_id: uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
-    """Which edges are part of a live answer, apart from :func:`is_replaced`."""
-    live = (GraphEdge.tenant_id == tenant_id, GraphEdge.last_seen.is_not(None))
+    """What makes a ``graph_edge`` row part of a live answer.
+
+    It does not look at the two nodes: they must be live too.
+    """
+    superseded_by = GraphEdge.properties["superseded_by"].as_string()
+    live = (
+        GraphEdge.tenant_id == tenant_id,
+        GraphEdge.last_seen.is_not(None),
+        sa.func.coalesce(superseded_by, "") == "",
+    )
     if get_settings().topology_estate_graph:
         return live
     return (
@@ -201,6 +277,66 @@ async def load_topology_grouping(session: AsyncSession, tenant_id: uuid.UUID) ->
     return _group(nodes, await _load_edges(session, tenant_id), labels)
 
 
+async def load_tree_part(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    labels: Mapping[uuid.UUID, str],
+    *starts: sa.Select[tuple[uuid.UUID]],
+) -> TreePart:
+    """Read where some nodes are in the tree. A failed read raises.
+
+    Each of *starts* selects node ids. *labels* is what
+    :func:`load_target_labels` gives. The place of a node depends on
+    everything above it, because the parents may form a loop. So this reads
+    the start nodes and all their parents, however many steps up.
+    """
+    contained = sa.and_(*live_edge_conditions(tenant_id), GraphEdge.kind.in_(CONTAINMENT_KINDS))
+    first = sa.union(*starts).subquery()
+    above = sa.select(first.c[0].label("id")).cte("above", recursive=True)
+    # UNION drops ids it has already, so a loop comes to an end.
+    above = above.union(
+        sa.select(GraphEdge.to_node_id)
+        .join(above, GraphEdge.from_node_id == above.c.id)
+        .where(contained)
+    )
+    rows = await session.execute(
+        sa.select(
+            GraphNode.id,
+            GraphNode.kind,
+            GraphNode.name,
+            GraphNode.target_id,
+            GraphEdge.id.label("edge_id"),
+            GraphEdge.to_node_id,
+            GraphEdge.kind.label("edge_kind"),
+        )
+        .join(above, GraphNode.id == above.c.id)
+        .outerjoin(GraphEdge, sa.and_(GraphEdge.from_node_id == GraphNode.id, contained))
+        .where(*live_node_conditions(tenant_id))
+        .order_by(GraphNode.id, GraphEdge.id)
+    )
+    nodes: dict[uuid.UUID, _NodeRow] = {}
+    containment: list[GroupedEdge] = []
+    for row in rows:
+        nodes[row.id] = _NodeRow(row.id, row.kind, row.name, row.target_id)
+        if row.edge_id is not None:
+            containment.append(
+                GroupedEdge(row.edge_id, row.id, row.to_node_id, row.edge_kind, "containment")
+            )
+    return _tree(nodes.values(), containment, labels)
+
+
+def nodes_in_group(
+    tenant_id: uuid.UUID, target_id: uuid.UUID | None
+) -> sa.Select[tuple[uuid.UUID]]:
+    """Select the ids of one group's nodes; ``None`` is Unassigned."""
+    if target_id is not None:
+        in_group: sa.ColumnElement[bool] = GraphNode.target_id == target_id
+    else:
+        of_tenant = sa.select(Target.id).where(Target.tenant_id == tenant_id)
+        in_group = sa.or_(GraphNode.target_id.is_(None), GraphNode.target_id.not_in(of_tenant))
+    return sa.select(GraphNode.id).where(*live_node_conditions(tenant_id), in_group)
+
+
 async def _load_edges(session: AsyncSession, tenant_id: uuid.UUID) -> list[GroupedEdge]:
     """The tenant's live edges, also those with an end that is not a live node."""
     stmt = sa.select(
@@ -208,7 +344,6 @@ async def _load_edges(session: AsyncSession, tenant_id: uuid.UUID) -> list[Group
         GraphEdge.from_node_id,
         GraphEdge.to_node_id,
         GraphEdge.kind,
-        GraphEdge.properties,
     ).where(*live_edge_conditions(tenant_id))
     return [
         GroupedEdge(
@@ -219,7 +354,6 @@ async def _load_edges(session: AsyncSession, tenant_id: uuid.UUID) -> list[Group
             relation_class_for(row.kind) or "unknown",
         )
         for row in await session.execute(stmt.order_by(GraphEdge.id))
-        if not is_replaced(row.properties)
     ]
 
 
@@ -227,46 +361,26 @@ def _group(
     rows: list[_NodeRow], all_edges: list[GroupedEdge], labels: Mapping[uuid.UUID, str]
 ) -> TopologyGrouping:
     live = {row.id for row in rows}
-    parents: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
+    edges = [e for e in all_edges if e.from_node_id in live and e.to_node_id in live]
     hosts: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
-    lost_parent: set[uuid.UUID] = set()
-    edges: list[GroupedEdge] = []
-    for edge in all_edges:
-        if edge.from_node_id not in live or edge.to_node_id not in live:
-            if edge.relation_class == "containment":
-                lost_parent.add(edge.from_node_id)
-            continue
-        edges.append(edge)
-        if edge.relation_class == "containment":
-            parents[edge.from_node_id].add(edge.to_node_id)
-        elif edge.relation_class == "placement":
+    for edge in edges:
+        if edge.relation_class == "placement":
             hosts[edge.from_node_id].add(edge.to_node_id)
-
-    only_parent = {nid: next(iter(found)) for nid, found in parents.items() if len(found) == 1}
-    in_loop = _nodes_in_a_loop(only_parent)
+    parents = _find_parents(live, all_edges)
     asset_of = assets_by_node(live, edges)
-
-    def parent_state(node_id: uuid.UUID) -> ParentState:
-        if node_id in in_loop:
-            return "loop"
-        if node_id in only_parent:
-            return "one"
-        if node_id in parents:
-            return "many"
-        return "missing" if node_id in lost_parent else "none"
 
     nodes: dict[uuid.UUID, GroupedNode] = {}
     for row in rows:
-        state = parent_state(row.id)
+        found = parents.get(row.id, _NO_PARENTS)
         nodes[row.id] = GroupedNode(
             id=row.id,
             kind=row.kind,
             name=row.name,
             target_id=row.target_id if row.target_id in labels else None,
             asset_id=asset_of[row.id],
-            parent_id=only_parent[row.id] if state == "one" else None,
-            parent_state=state,
-            parent_ids=tuple(sorted(parents.get(row.id, ()))),
+            parent_id=found.one,
+            parent_state=found.state,
+            parent_ids=found.ids,
             host_ids=tuple(sorted(hosts.get(row.id, ()))),
         )
     return TopologyGrouping(
@@ -275,6 +389,53 @@ def _group(
         edges=tuple(edges),
         asset_count=len(set(asset_of.values())),
     )
+
+
+def _tree(
+    rows: Collection[_NodeRow], containment: list[GroupedEdge], labels: Mapping[uuid.UUID, str]
+) -> TreePart:
+    """Give each of *rows* its place. The rows are in the order of their id."""
+    group_of = {row.id: row.target_id if row.target_id in labels else None for row in rows}
+    parents = _find_parents(group_of.keys(), containment)
+
+    nodes: dict[uuid.UUID, TreeNode] = {}
+    children: dict[TreePlace, list[uuid.UUID]] = defaultdict(list)
+    for row in rows:
+        found = parents.get(row.id, _NO_PARENTS)
+        group = group_of[row.id]
+        inside = found.one if found.one and group_of[found.one] == group else None
+        place = TreePlace(group, inside)
+        nodes[row.id] = TreeNode(row.id, row.kind, row.name, place, found.state)
+        children[place].append(row.id)
+    return TreePart(
+        nodes=nodes,
+        children={place: tuple(ids) for place, ids in children.items()},
+        other_containment=tuple(
+            edge
+            for edge in containment
+            if edge.from_node_id in nodes
+            and edge.to_node_id in nodes
+            and nodes[edge.from_node_id].place.node_id != edge.to_node_id
+        ),
+    )
+
+
+def _find_parents(live: Set[uuid.UUID], edges: Iterable[GroupedEdge]) -> dict[uuid.UUID, _Parents]:
+    """The parents of each node that has a containment edge; the others have none."""
+    stated: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
+    for edge in edges:
+        if edge.relation_class == "containment" and edge.from_node_id in live:
+            found = stated[edge.from_node_id]  # Stays empty when no parent is live.
+            if edge.to_node_id in live:
+                found.add(edge.to_node_id)
+    in_loop = _nodes_in_a_loop({n: next(iter(p)) for n, p in stated.items() if len(p) == 1})
+
+    def state(node_id: uuid.UUID, found: set[uuid.UUID]) -> ParentState:
+        if node_id in in_loop:
+            return "loop"
+        return "missing" if not found else "one" if len(found) == 1 else "many"
+
+    return {n: _Parents(state(n, found), tuple(sorted(found))) for n, found in stated.items()}
 
 
 def _groups(

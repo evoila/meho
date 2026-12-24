@@ -204,6 +204,7 @@ POST /api/v1/settings/import
 POST /api/v1/targets
 POST /api/v1/topology/edges
 POST /api/v1/topology/edges/bulk
+PUT /api/v1/addons/pairings/{name}/operations-access
 PUT /api/v1/agent-budgets
 PUT /api/v1/checks/assignment/{runner}
 PUT /api/v1/connectors/{connector_id}/tenant-settings/groups/{group_key}

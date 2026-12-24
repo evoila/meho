@@ -2342,8 +2342,10 @@ are: a `client.update` of a sign-in client, or one that sets the
 `clientId` of one on another client; a `client.create` with the
 `clientId` of a sign-in client; a `client.delete` of a sign-in client; a
 `protocol_mapper.create` on a sign-in client or of a sign-in claim; a
-scope mapper update of a sign-in claim; and a `realm.update` of other keys
-than names, mail, events and languages. The sign-in clients are the CLI
+scope mapper update of a sign-in claim; a `realm.update` of other keys
+than names, mail, events and languages; and every
+`authflow.ensure_approval_flow` and `authflow.ensure_approval_touch`, at
+the first set-up and later. The sign-in clients are the CLI
 and web approval clients, the console login client and the client of the
 Keycloak admin API (`KEYCLOAK_ADMIN_CLIENT_ID`), compared without letter
 case. The key
@@ -5592,6 +5594,8 @@ Tests: `tests/test_api_v1_approvals_touch_link.py` (the route),
 ## Limits on approval steps per person (#6218)
 
 MEHO counts two kinds of approval steps for each person in each tenant.
+It counts test messages to chat channels in the same way (kind
+`channel_test`; see [chatops.md](chatops.md#saved-channels)).
 A step over its limit changes nothing and gets one plain sentence:
 "Too many approval steps in a short time. Wait a minute."
 
@@ -5712,7 +5716,7 @@ console page loads the script (`_head_assets.html`).
 **The audit row.** Every refused call writes one audit row:
 `method='APPROVAL'`, `path='approval.rate_limited'`, status `429`, class
 `policy_decision`, in the person's name. Its payload holds `kind`
-(`touch_start` or `decision`), `limit`, `window_seconds`,
+(`touch_start`, `decision` or `channel_test`), `limit`, `window_seconds`,
 `retry_after_seconds` and `result_status: rate_limited`. The row carries
 the session id of the request (`resolve_audit_session_id`, the resolver
 the other audit writers use). So a refused call of the command line, which
@@ -7285,6 +7289,10 @@ a second message with the result replaces the first. A person switches the
 messages on per browser on the account page
 ([ui.md, "Approval notifications"](ui.md#approval-notifications)). The
 whole feature is off until an admin sets `WEB_PUSH_ENABLED`.
+
+A tenant can also tell a shared Slack channel that an approval waits
+([chatops.md](chatops.md#the-notice)). The rest of this section is about
+the push messages.
 
 **When.** `record_approval_step_event` calls
 `web_push.send.notify_approval_step`. Every caller runs that function only

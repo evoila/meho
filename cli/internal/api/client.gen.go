@@ -128,6 +128,15 @@ const (
 	BodyUploadAgentSessionApiV1SessionsPostStateUnfinished BodyUploadAgentSessionApiV1SessionsPostState = "unfinished"
 )
 
+// Defines values for BranchStepParentState.
+const (
+	BranchStepParentStateLoop    BranchStepParentState = "loop"
+	BranchStepParentStateMany    BranchStepParentState = "many"
+	BranchStepParentStateMissing BranchStepParentState = "missing"
+	BranchStepParentStateNone    BranchStepParentState = "none"
+	BranchStepParentStateOne     BranchStepParentState = "one"
+)
+
 // Defines values for BroadcastAnnounceRequestPhase.
 const (
 	BroadcastAnnounceRequestPhaseCompletion BroadcastAnnounceRequestPhase = "completion"
@@ -390,6 +399,16 @@ const (
 	DashboardUpdateNotifyMinStateDegraded DashboardUpdateNotifyMinState = "degraded"
 )
 
+// Defines values for DiscoveryStatusState.
+const (
+	DiscoveryStatusStateFresh         DiscoveryStatusState = "fresh"
+	DiscoveryStatusStateNever         DiscoveryStatusState = "never"
+	DiscoveryStatusStateNotApplicable DiscoveryStatusState = "not_applicable"
+	DiscoveryStatusStateRemoved       DiscoveryStatusState = "removed"
+	DiscoveryStatusStateSkipped       DiscoveryStatusState = "skipped"
+	DiscoveryStatusStateStale         DiscoveryStatusState = "stale"
+)
+
 // Defines values for DocsChunkScoreKind.
 const (
 	DocsChunkScoreKindDistance   DocsChunkScoreKind = "distance"
@@ -465,6 +484,23 @@ const (
 	EventSourceStatusPaused EventSourceStatus = "paused"
 )
 
+// Defines values for ExpandedEdgeRelationClass.
+const (
+	ExpandedEdgeRelationClassContainment ExpandedEdgeRelationClass = "containment"
+	ExpandedEdgeRelationClassDependency  ExpandedEdgeRelationClass = "dependency"
+	ExpandedEdgeRelationClassPlacement   ExpandedEdgeRelationClass = "placement"
+	ExpandedEdgeRelationClassUnknown     ExpandedEdgeRelationClass = "unknown"
+)
+
+// Defines values for ExpandedNodeParentState.
+const (
+	ExpandedNodeParentStateLoop    ExpandedNodeParentState = "loop"
+	ExpandedNodeParentStateMany    ExpandedNodeParentState = "many"
+	ExpandedNodeParentStateMissing ExpandedNodeParentState = "missing"
+	ExpandedNodeParentStateNone    ExpandedNodeParentState = "none"
+	ExpandedNodeParentStateOne     ExpandedNodeParentState = "one"
+)
+
 // Defines values for ExplainAskerVia.
 const (
 	ExplainAskerViaToken ExplainAskerVia = "token"
@@ -517,12 +553,40 @@ const (
 	FocusEdgeRelationClassUnknown     FocusEdgeRelationClass = "unknown"
 )
 
+// Defines values for FocusPathLimitReason.
+const (
+	FocusPathLimitReasonFrontierLimit FocusPathLimitReason = "frontier_limit"
+	FocusPathLimitReasonHopLimit      FocusPathLimitReason = "hop_limit"
+	FocusPathLimitReasonTimeLimit     FocusPathLimitReason = "time_limit"
+)
+
+// Defines values for FocusPathStatus.
+const (
+	FocusPathStatusFound        FocusPathStatus = "found"
+	FocusPathStatusLimitReached FocusPathStatus = "limit_reached"
+	FocusPathStatusNoPath       FocusPathStatus = "no_path"
+)
+
 // Defines values for FocusSideLimitReason.
 const (
 	FocusSideLimitReasonEdgeLimit FocusSideLimitReason = "edge_limit"
 	FocusSideLimitReasonHopLimit  FocusSideLimitReason = "hop_limit"
 	FocusSideLimitReasonNodeLimit FocusSideLimitReason = "node_limit"
 	FocusSideLimitReasonTimeLimit FocusSideLimitReason = "time_limit"
+)
+
+// Defines values for FocusUnhealthyLimitReason.
+const (
+	FocusUnhealthyLimitReasonEdgeLimit FocusUnhealthyLimitReason = "edge_limit"
+	FocusUnhealthyLimitReasonNodeLimit FocusUnhealthyLimitReason = "node_limit"
+	FocusUnhealthyLimitReasonTimeLimit FocusUnhealthyLimitReason = "time_limit"
+)
+
+// Defines values for FocusUnhealthySensorHealth.
+const (
+	FocusUnhealthySensorHealthAvailable   FocusUnhealthySensorHealth = "available"
+	FocusUnhealthySensorHealthPartial     FocusUnhealthySensorHealth = "partial"
+	FocusUnhealthySensorHealthUnavailable FocusUnhealthySensorHealth = "unavailable"
 )
 
 // Defines values for GatewayResultBodyOutcome.
@@ -675,6 +739,29 @@ const (
 	MemoryScopeUser       MemoryScope = "user"
 	MemoryScopeUserTarget MemoryScope = "user-target"
 	MemoryScopeUserTenant MemoryScope = "user-tenant"
+)
+
+// Defines values for NodeStatusFreshness.
+const (
+	NodeStatusFreshnessAsserted       NodeStatusFreshness = "asserted"
+	NodeStatusFreshnessObserved       NodeStatusFreshness = "observed"
+	NodeStatusFreshnessOldObservation NodeStatusFreshness = "old_observation"
+	NodeStatusFreshnessStale          NodeStatusFreshness = "stale"
+)
+
+// Defines values for NodeStatusImpact.
+const (
+	NodeStatusImpactCritical NodeStatusImpact = "critical"
+	NodeStatusImpactWarning  NodeStatusImpact = "warning"
+)
+
+// Defines values for NodeStatusStatus.
+const (
+	NodeStatusStatusCritical    NodeStatusStatus = "critical"
+	NodeStatusStatusHealthy     NodeStatusStatus = "healthy"
+	NodeStatusStatusUnknown     NodeStatusStatus = "unknown"
+	NodeStatusStatusUnmonitored NodeStatusStatus = "unmonitored"
+	NodeStatusStatusWarning     NodeStatusStatus = "warning"
 )
 
 // Defines values for OperationAttributesAnswerCredential.
@@ -854,6 +941,22 @@ const (
 	ScheduledTriggerStatusCancelled ScheduledTriggerStatus = "cancelled"
 	ScheduledTriggerStatusFired     ScheduledTriggerStatus = "fired"
 	ScheduledTriggerStatusPaused    ScheduledTriggerStatus = "paused"
+)
+
+// Defines values for SearchMatchMatchedOn.
+const (
+	SearchMatchMatchedOnExact    SearchMatchMatchedOn = "exact"
+	SearchMatchMatchedOnIdentity SearchMatchMatchedOn = "identity"
+	SearchMatchMatchedOnName     SearchMatchMatchedOn = "name"
+)
+
+// Defines values for SearchMatchParentState.
+const (
+	SearchMatchParentStateLoop    SearchMatchParentState = "loop"
+	SearchMatchParentStateMany    SearchMatchParentState = "many"
+	SearchMatchParentStateMissing SearchMatchParentState = "missing"
+	SearchMatchParentStateNone    SearchMatchParentState = "none"
+	SearchMatchParentStateOne     SearchMatchParentState = "one"
 )
 
 // Defines values for SelectSpecAggregate.
@@ -1129,6 +1232,13 @@ const (
 	TopologyEdgeRelationClassUnknown     TopologyEdgeRelationClass = "unknown"
 )
 
+// Defines values for TopologyExpansionLimitReason.
+const (
+	TopologyExpansionLimitReasonChanged   TopologyExpansionLimitReason = "changed"
+	TopologyExpansionLimitReasonEdgeLimit TopologyExpansionLimitReason = "edge_limit"
+	TopologyExpansionLimitReasonPageLimit TopologyExpansionLimitReason = "page_limit"
+)
+
 // Defines values for TopologyFocusDirection.
 const (
 	TopologyFocusDirectionBoth       TopologyFocusDirection = "both"
@@ -1163,6 +1273,21 @@ const (
 	TopologyPathDirectionForward    TopologyPathDirection = "forward"
 	TopologyPathDirectionReverse    TopologyPathDirection = "reverse"
 	TopologyPathDirectionUndirected TopologyPathDirection = "undirected"
+)
+
+// Defines values for UnhealthyNodeImpact.
+const (
+	UnhealthyNodeImpactCritical UnhealthyNodeImpact = "critical"
+	UnhealthyNodeImpactWarning  UnhealthyNodeImpact = "warning"
+)
+
+// Defines values for UnhealthyNodeStatus.
+const (
+	UnhealthyNodeStatusCritical    UnhealthyNodeStatus = "critical"
+	UnhealthyNodeStatusHealthy     UnhealthyNodeStatus = "healthy"
+	UnhealthyNodeStatusUnknown     UnhealthyNodeStatus = "unknown"
+	UnhealthyNodeStatusUnmonitored UnhealthyNodeStatus = "unmonitored"
+	UnhealthyNodeStatusWarning     UnhealthyNodeStatus = "warning"
 )
 
 // Defines values for WebhookProvider.
@@ -1443,6 +1568,8 @@ const (
 const (
 	UiTopologyFocusUiTopologyApiFocusGetParamsModeBlastRadius  UiTopologyFocusUiTopologyApiFocusGetParamsMode = "blast_radius"
 	UiTopologyFocusUiTopologyApiFocusGetParamsModeDependencies UiTopologyFocusUiTopologyApiFocusGetParamsMode = "dependencies"
+	UiTopologyFocusUiTopologyApiFocusGetParamsModePath         UiTopologyFocusUiTopologyApiFocusGetParamsMode = "path"
+	UiTopologyFocusUiTopologyApiFocusGetParamsModeUnhealthy    UiTopologyFocusUiTopologyApiFocusGetParamsMode = "unhealthy"
 )
 
 // Defines values for UiTopologyFocusUiTopologyApiFocusGetParamsDirection.
@@ -4441,6 +4568,19 @@ type BoolCompare struct {
 	Type   string `json:"type"`
 }
 
+// BranchStep One node on the way down to the wanted one.
+type BranchStep struct {
+	Id   openapi_types.UUID `json:"id"`
+	Kind string             `json:"kind"`
+	Name string             `json:"name"`
+
+	// ParentState Why the node is where it is in the tree.
+	ParentState BranchStepParentState `json:"parent_state"`
+}
+
+// BranchStepParentState Why the node is where it is in the tree.
+type BranchStepParentState string
+
 // BroadcastAnnounceRequest The REST representation of a governed agent announcement.
 type BroadcastAnnounceRequest struct {
 	Activity       string                                  `json:"activity"`
@@ -5362,12 +5502,22 @@ type ConnectorReviewOp struct {
 	Labels                     *map[string]string `json:"labels,omitempty"`
 	NeedsReingest              *bool              `json:"needs_reingest,omitempty"`
 	OpId                       string             `json:"op_id"`
-	RequiresApproval           bool               `json:"requires_approval"`
-	SafetyLevel                string             `json:"safety_level"`
-	Summary                    *string            `json:"summary"`
-	Tags                       []string           `json:"tags"`
-	TenantEnabled              *bool              `json:"tenant_enabled"`
-	TokenCallWaits             *bool              `json:"token_call_waits"`
+
+	// Proposal Answers of another install for one operation. Nobody here has confirmed them.
+	//
+	// An import with a setup file stores them. They change nothing: the
+	// operation keeps its own values and stays off. ``source`` is
+	// ``file:<sha256 of the setup file>``. An attribute is ``None`` when nobody
+	// at the source had confirmed it. ``llm_instructions`` is shown only to a
+	// tenant Admin. ``confirmed_at_source`` is when the group was confirmed on
+	// the other install; it is a note, not a mark.
+	Proposal         *ConnectorReviewProposal `json:"proposal,omitempty"`
+	RequiresApproval bool                     `json:"requires_approval"`
+	SafetyLevel      string                   `json:"safety_level"`
+	Summary          *string                  `json:"summary"`
+	Tags             []string                 `json:"tags"`
+	TenantEnabled    *bool                    `json:"tenant_enabled"`
+	TokenCallWaits   *bool                    `json:"token_call_waits"`
 }
 
 // ConnectorReviewPayload Top-level review payload returned by :meth:`ReviewService.get_review_payload`.
@@ -5418,6 +5568,37 @@ type ConnectorReviewPayload struct {
 
 // ConnectorReviewPayloadKind defines model for ConnectorReviewPayload.Kind.
 type ConnectorReviewPayloadKind string
+
+// ConnectorReviewProposal Answers of another install for one operation. Nobody here has confirmed them.
+//
+// An import with a setup file stores them. They change nothing: the
+// operation keeps its own values and stays off. “source“ is
+// “file:<sha256 of the setup file>“. An attribute is “None“ when nobody
+// at the source had confirmed it. “llm_instructions“ is shown only to a
+// tenant Admin. “confirmed_at_source“ is when the group was confirmed on
+// the other install; it is a note, not a mark.
+type ConnectorReviewProposal struct {
+	Attributes        map[string]*ConnectorReviewProposal_Attributes_AdditionalProperties `json:"attributes"`
+	Category          *string                                                             `json:"category"`
+	ConfirmedAtSource *string                                                             `json:"confirmed_at_source"`
+	CreatedAt         time.Time                                                           `json:"created_at"`
+	CustomDescription *string                                                             `json:"custom_description"`
+	EnabledAtSource   bool                                                                `json:"enabled_at_source"`
+	Labels            map[string]string                                                   `json:"labels"`
+	LlmInstructions   *map[string]interface{}                                             `json:"llm_instructions"`
+	Source            string                                                              `json:"source"`
+}
+
+// ConnectorReviewProposalAttributes0 defines model for .
+type ConnectorReviewProposalAttributes0 = string
+
+// ConnectorReviewProposalAttributes1 defines model for .
+type ConnectorReviewProposalAttributes1 = bool
+
+// ConnectorReviewProposal_Attributes_AdditionalProperties defines model for ConnectorReviewProposal.attributes.AdditionalProperties.
+type ConnectorReviewProposal_Attributes_AdditionalProperties struct {
+	union json.RawMessage
+}
 
 // ConnectorReviewProvenance Provenance for one spec ingested under this connector (#2291).
 //
@@ -6389,6 +6570,28 @@ type DiscardTemplateResponse struct {
 	Version int    `json:"version"`
 }
 
+// DiscoveryCounts The tenant's targets (without deleted ones) by discovery state.
+type DiscoveryCounts struct {
+	Fresh           int        `json:"fresh"`
+	Never           int        `json:"never"`
+	OldestSuccessAt *time.Time `json:"oldest_success_at"`
+	Skipped         int        `json:"skipped"`
+	Stale           int        `json:"stale"`
+	Targets         int        `json:"targets"`
+}
+
+// DiscoveryStatus When MEHO last read one target.
+type DiscoveryStatus struct {
+	LastRunAt *time.Time `json:"last_run_at"`
+
+	// LastSuccessAt Not set for ``never`` and ``skipped``.
+	LastSuccessAt *time.Time           `json:"last_success_at"`
+	State         DiscoveryStatusState `json:"state"`
+}
+
+// DiscoveryStatusState defines model for DiscoveryStatus.State.
+type DiscoveryStatusState string
+
 // DocCollection Full read shape — maps 1:1 to the “doc_collections“ table.
 //
 // Frozen so callers can stash instances in request state or structured
@@ -6978,6 +7181,18 @@ type EqualsCompare_Value struct {
 	union json.RawMessage
 }
 
+// EstateStatus The whole tenant.
+type EstateStatus struct {
+	// Discovery The tenant's targets (without deleted ones) by discovery state.
+	Discovery DiscoveryCounts `json:"discovery"`
+
+	// Health Live nodes by what their own sensors say; the five states add up to ``nodes``.
+	Health HealthCounts `json:"health"`
+
+	// Sensors Every sensor of the tenant, and how many give no usable answer.
+	Sensors SensorCounts `json:"sensors"`
+}
+
 // EventIngestResponse Accepted (“202“) or deduplicated (“200“) acknowledgement.
 //
 // “event_id“ is the “event_outbox“ row id the delivery landed on (the
@@ -7182,6 +7397,35 @@ type EventSourceUpdate struct {
 	// path's very next lookup (#2880 acceptance criterion 1).
 	Status *EventSourceStatus `json:"status,omitempty"`
 }
+
+// ExpandedEdge One live edge with at least one end on this page.
+type ExpandedEdge struct {
+	// CrossesBoundary One end is not inside the opened group or node, at any depth.
+	CrossesBoundary bool                      `json:"crosses_boundary"`
+	FromNodeId      openapi_types.UUID        `json:"from_node_id"`
+	Id              openapi_types.UUID        `json:"id"`
+	Kind            string                    `json:"kind"`
+	RelationClass   ExpandedEdgeRelationClass `json:"relation_class"`
+	ToNodeId        openapi_types.UUID        `json:"to_node_id"`
+}
+
+// ExpandedEdgeRelationClass defines model for ExpandedEdge.RelationClass.
+type ExpandedEdgeRelationClass string
+
+// ExpandedNode One node directly inside the opened place.
+type ExpandedNode struct {
+	// ChildCount Nodes directly inside this one. Open it to list them.
+	ChildCount int                `json:"child_count"`
+	Id         openapi_types.UUID `json:"id"`
+	Kind       string             `json:"kind"`
+	Name       string             `json:"name"`
+
+	// ParentState Why the node is where it is. `many`, `loop` and `missing` mean that MEHO knows of a parent but cannot nest the node in it.
+	ParentState ExpandedNodeParentState `json:"parent_state"`
+}
+
+// ExpandedNodeParentState Why the node is where it is. `many`, `loop` and `missing` mean that MEHO knows of a parent but cannot nest the node in it.
+type ExpandedNodeParentState string
 
 // ExplainApprovers The roles that may approve the request of the call, and the rule that says so.
 //
@@ -7400,6 +7644,48 @@ type FocusNode struct {
 	Upstream FocusReach `json:"upstream"`
 }
 
+// FocusPath The shortest connection between two nodes, or why there is none to show.
+type FocusPath struct {
+	// Edges In the order of the path. `from` depends on `to`, so an edge can point against the direction of the path.
+	Edges      []FocusEdge        `json:"edges"`
+	FromNodeId openapi_types.UUID `json:"from_node_id"`
+
+	// LimitReason Which limit stopped the search. Set only with `limit_reached`.
+	LimitReason *FocusPathLimitReason `json:"limit_reason"`
+	MaxHops     int                   `json:"max_hops"`
+	Mode        string                `json:"mode"`
+
+	// Nodes From the first node to the second one. Empty when no path was found.
+	Nodes []FocusPathNode `json:"nodes"`
+
+	// Relations Only edges of these kinds were followed. Null is every kind.
+	Relations *[]string `json:"relations"`
+
+	// Status `no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell.
+	Status   FocusPathStatus    `json:"status"`
+	ToNodeId openapi_types.UUID `json:"to_node_id"`
+
+	// TotalHops Edges on the path. Set only with `found`.
+	TotalHops *int `json:"total_hops"`
+}
+
+// FocusPathLimitReason Which limit stopped the search. Set only with `limit_reached`.
+type FocusPathLimitReason string
+
+// FocusPathStatus `no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell.
+type FocusPathStatus string
+
+// FocusPathNode One node on the path.
+type FocusPathNode struct {
+	Id   openapi_types.UUID `json:"id"`
+	Kind string             `json:"kind"`
+	Name string             `json:"name"`
+
+	// TargetId Null when the node is on no target.
+	TargetId   *openapi_types.UUID `json:"target_id"`
+	TargetName *string             `json:"target_name"`
+}
+
 // FocusReach How the walk of one side came to a node.
 type FocusReach struct {
 	// Explanation The chain of edges between the root and this node, as a sentence. It says what the graph holds, not that a failure happened.
@@ -7427,6 +7713,34 @@ type FocusSide struct {
 
 // FocusSideLimitReason Why `complete` is false.
 type FocusSideLimitReason string
+
+// FocusUnhealthy The part of the graph where something fails.
+type FocusUnhealthy struct {
+	// Complete True when nothing is left out of the lists.
+	Complete bool `json:"complete"`
+
+	// Counts All nodes with a failure, also those that are not listed. Each counts once.
+	Counts UnhealthyCounts `json:"counts"`
+
+	// Edges What each listed node is in, runs on or depends on. `from` depends on `to`.
+	Edges []FocusEdge `json:"edges"`
+
+	// LimitReason Why `complete` is false.
+	LimitReason *FocusUnhealthyLimitReason `json:"limit_reason"`
+	Mode        string                     `json:"mode"`
+
+	// Nodes Own failures first, then the worst, then by name. Context nodes last.
+	Nodes []UnhealthyNode `json:"nodes"`
+
+	// SensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well.
+	SensorHealth FocusUnhealthySensorHealth `json:"sensor_health"`
+}
+
+// FocusUnhealthyLimitReason Why `complete` is false.
+type FocusUnhealthyLimitReason string
+
+// FocusUnhealthySensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well.
+type FocusUnhealthySensorHealth string
 
 // ForkInfo Surfaced by “meho_runbook_edit_template“ when editing a published template forks.
 //
@@ -7554,6 +7868,27 @@ type GroupSafetyDistribution struct {
 	Safe                  *int `json:"safe,omitempty"`
 }
 
+// GroupStatus One group the caller asked for.
+type GroupStatus struct {
+	// Discovery When MEHO last read one target.
+	Discovery DiscoveryStatus `json:"discovery"`
+
+	// Health Live nodes by what their own sensors say; the five states add up to ``nodes``.
+	Health HealthCounts   `json:"health"`
+	Id     GroupStatus_Id `json:"id"`
+}
+
+// GroupStatusId0 defines model for .
+type GroupStatusId0 = openapi_types.UUID
+
+// GroupStatusId1 defines model for .
+type GroupStatusId1 = string
+
+// GroupStatus_Id defines model for GroupStatus.Id.
+type GroupStatus_Id struct {
+	union json.RawMessage
+}
+
 // GroupSummaryModel Pydantic projection of
 // :class:`~meho_backplane.operations.ingest.llm_groups.GroupSummary`.
 //
@@ -7592,6 +7927,25 @@ type GroupingResultModel struct {
 // HTTPValidationError defines model for HTTPValidationError.
 type HTTPValidationError struct {
 	Detail *[]ValidationError `json:"detail,omitempty"`
+}
+
+// HealthCounts Live nodes by what their own sensors say; the five states add up to “nodes“.
+type HealthCounts struct {
+	Critical int `json:"critical"`
+	Healthy  int `json:"healthy"`
+
+	// ImpactedCritical Nodes with no failure of their own that depend on a critical node.
+	ImpactedCritical int `json:"impacted_critical"`
+
+	// ImpactedWarning Nodes with no failure of their own that depend on a node with a warning.
+	ImpactedWarning int `json:"impacted_warning"`
+	Nodes           int `json:"nodes"`
+
+	// OldObservations Discovered nodes MEHO last saw more than two refresh cycles ago.
+	OldObservations int `json:"old_observations"`
+	Unknown         int `json:"unknown"`
+	Unmonitored     int `json:"unmonitored"`
+	Warning         int `json:"warning"`
 }
 
 // HealthResponse “GET /api/v1/health“ response body.
@@ -8148,12 +8502,15 @@ type IngestRequest struct {
 	AuthScheme *IngestRequestAuthScheme `json:"auth_scheme"`
 
 	// AuthSecretFields Optional override of the secret-field NAMES the auth_scheme reads at dispatch (never the values — those stay in the target's secret_ref). Omit for the per-scheme defaults. Requires auth_scheme.
-	AuthSecretFields           *[]string     `json:"auth_secret_fields"`
-	BaseUrl                    *string       `json:"base_url"`
-	CatalogEntry               *string       `json:"catalog_entry"`
-	DryRun                     *bool         `json:"dry_run,omitempty"`
-	ImplId                     *string       `json:"impl_id"`
-	Product                    *string       `json:"product"`
+	AuthSecretFields *[]string `json:"auth_secret_fields"`
+	BaseUrl          *string   `json:"base_url"`
+	CatalogEntry     *string   `json:"catalog_entry"`
+	DryRun           *bool     `json:"dry_run,omitempty"`
+	ImplId           *string   `json:"impl_id"`
+	Product          *string   `json:"product"`
+
+	// SetupFile The text of a setup file exported from another MEHO (GET /api/v1/connectors/{connector_id}/setup-file), for a new connector. MEHO refuses it unless it was made from exactly the API files of this import (SHA-256) and for the same product and version. Its groups are used, so no language model runs. Its answers are stored as proposals that nobody has confirmed, and every operation stays off.
+	SetupFile                  *string       `json:"setup_file,omitempty"`
 	SpecInfoVersionsCompatible *[]string     `json:"spec_info_versions_compatible"`
 	Specs                      *[]SpecSource `json:"specs,omitempty"`
 
@@ -8228,8 +8585,11 @@ type IngestionResultModel struct {
 	// RefusedOps Operations of the spec that were not written, because a typed operation of this connector already has the same id. The typed operation is left as it is. Empty in the common case.
 	RefusedOps    *[]RefusedOpModel    `json:"refused_ops,omitempty"`
 	SafetyChanges *[]SafetyChangeModel `json:"safety_changes,omitempty"`
-	SkippedCount  int                  `json:"skipped_count"`
-	UpdatedCount  int                  `json:"updated_count"`
+
+	// SetupFile What an import did with the setup file next to its API files.
+	SetupFile    *SetupFileOutcome `json:"setup_file,omitempty"`
+	SkippedCount int               `json:"skipped_count"`
+	UpdatedCount int               `json:"updated_count"`
 }
 
 // IngestionResultModelLoginSetup What happened to the login setup of an ingest with a login type. registered: the scope's calls use it now. replaced: it replaced a different login setup of the same scope (audited with the old and the new login type). unchanged: the same login setup was already in place. served_by_connector_code / served_by_builtin_login_setup: hand-written connector code or a shipped or built-in login setup serves this connector for every tenant, so this login setup is saved but not used. A tenant's login setup applies only to that tenant's calls. Null for an ingest without a login type.
@@ -9037,6 +9397,29 @@ type NextStepRequest_VerifyResponse struct {
 	union json.RawMessage
 }
 
+// NodeStatus One node the caller asked for.
+type NodeStatus struct {
+	FailingCount int                 `json:"failing_count"`
+	Freshness    NodeStatusFreshness `json:"freshness"`
+	Id           openapi_types.UUID  `json:"id"`
+
+	// Impact The worst failure that reaches the node from what it depends on.
+	Impact      *NodeStatusImpact `json:"impact"`
+	ImpactFrom  []string          `json:"impact_from"`
+	LastSeen    time.Time         `json:"last_seen"`
+	SensorCount int               `json:"sensor_count"`
+	Status      NodeStatusStatus  `json:"status"`
+}
+
+// NodeStatusFreshness defines model for NodeStatus.Freshness.
+type NodeStatusFreshness string
+
+// NodeStatusImpact The worst failure that reaches the node from what it depends on.
+type NodeStatusImpact string
+
+// NodeStatusStatus defines model for NodeStatus.Status.
+type NodeStatusStatus string
+
 // OpAllowlistEntry One “(method, path)“ an ingested connector's op set is closed to.
 //
 // Declarative half of the per-product ingest op allowlist (security
@@ -9506,6 +9889,28 @@ type OrderBy struct {
 // OrderByDirection Sort direction.
 type OrderByDirection string
 
+// OtherNode The end of a listed edge that is not on this page.
+type OtherNode struct {
+	Group OtherNode_Group    `json:"group"`
+	Id    openapi_types.UUID `json:"id"`
+	Kind  string             `json:"kind"`
+	Name  string             `json:"name"`
+
+	// ParentId The node it is inside; null is the group.
+	ParentId *openapi_types.UUID `json:"parent_id"`
+}
+
+// OtherNodeGroup0 defines model for .
+type OtherNodeGroup0 = openapi_types.UUID
+
+// OtherNodeGroup1 defines model for .
+type OtherNodeGroup1 = string
+
+// OtherNode_Group defines model for OtherNode.Group.
+type OtherNode_Group struct {
+	union json.RawMessage
+}
+
 // OutcomeCheckRequestBody POST body for “…/outcome-check“ (#5026).
 type OutcomeCheckRequestBody struct {
 	// Note What you checked, in your own words. Stored on the request and the audit row.
@@ -9718,8 +10123,11 @@ type PairedAddonRead struct {
 	OperationsAccess         bool               `json:"operations_access"`
 	OwnerSub                 string             `json:"owner_sub"`
 	PairedAt                 time.Time          `json:"paired_at"`
-	TenantId                 openapi_types.UUID `json:"tenant_id"`
-	UpdatedAt                time.Time          `json:"updated_at"`
+
+	// ServiceAccountSub The sub of the add-on's login. Read limits and standing grants are set for it. null for a pairing from before MEHO kept it.
+	ServiceAccountSub *string            `json:"service_account_sub"`
+	TenantId          openapi_types.UUID `json:"tenant_id"`
+	UpdatedAt         time.Time          `json:"updated_at"`
 }
 
 // PairingHealth Health of one active add-on pairing (#3025).
@@ -11724,6 +12132,13 @@ type ScheduledTriggerRead struct {
 //     audit (last-fired-at + identity_sub) but never re-dispatched.
 type ScheduledTriggerStatus string
 
+// SearchAncestor A node that a match is inside of.
+type SearchAncestor struct {
+	Id   openapi_types.UUID `json:"id"`
+	Kind string             `json:"kind"`
+	Name string             `json:"name"`
+}
+
 // SearchDocsRequest POST body for “/api/v1/search_docs“.
 //
 // “collection“ is the **mandatory binary scope** (G4.6-T3 #1552) -- it
@@ -11788,6 +12203,43 @@ type SearchDocsResponse struct {
 	Chunks   []DocsChunk `json:"chunks"`
 	Grounded bool        `json:"grounded"`
 }
+
+// SearchMatch One node that matches, and where it is in the tree.
+type SearchMatch struct {
+	// Ancestors The nodes it is inside of, outermost first. Empty at the top of the group.
+	Ancestors []SearchAncestor `json:"ancestors"`
+
+	// AncestorsComplete False when it is nested so deep that the outermost ones were left out.
+	AncestorsComplete bool               `json:"ancestors_complete"`
+	Group             SearchMatch_Group  `json:"group"`
+	GroupLabel        string             `json:"group_label"`
+	Id                openapi_types.UUID `json:"id"`
+	Kind              string             `json:"kind"`
+
+	// MatchedOn `exact` is the whole name, identity or id. `name` and `identity` contain the text.
+	MatchedOn SearchMatchMatchedOn `json:"matched_on"`
+	Name      string               `json:"name"`
+
+	// ParentState Why the node is where it is in the tree.
+	ParentState SearchMatchParentState `json:"parent_state"`
+}
+
+// SearchMatchGroup0 defines model for .
+type SearchMatchGroup0 = openapi_types.UUID
+
+// SearchMatchGroup1 defines model for .
+type SearchMatchGroup1 = string
+
+// SearchMatch_Group defines model for SearchMatch.Group.
+type SearchMatch_Group struct {
+	union json.RawMessage
+}
+
+// SearchMatchMatchedOn `exact` is the whole name, identity or id. `name` and `identity` contain the text.
+type SearchMatchMatchedOn string
+
+// SearchMatchParentState Why the node is where it is in the tree.
+type SearchMatchParentState string
 
 // SelectSpec The select stage: a dotted path and at most one bounded aggregate.
 //
@@ -11884,6 +12336,23 @@ type SensorConnectorFit struct {
 	TargetProduct       *string `json:"target_product"`
 	TargetVersion       *string `json:"target_version"`
 	Warning             *string `json:"warning"`
+}
+
+// SensorCounts Every sensor of the tenant, and how many give no usable answer.
+type SensorCounts struct {
+	// Late The next run is overdue.
+	Late int `json:"late"`
+
+	// NoAnswer The last result is unknown, and the sensor is not late.
+	NoAnswer int `json:"no_answer"`
+
+	// NotOnMap On no live node, so no node shows their state.
+	NotOnMap int `json:"not_on_map"`
+	Paused   int `json:"paused"`
+
+	// Skipped The last run was skipped.
+	Skipped int `json:"skipped"`
+	Total   int `json:"total"`
 }
 
 // SensorCreate Request body for “POST /api/v1/sensors“.
@@ -12451,6 +12920,12 @@ type SetAsideNotice struct {
 	Status     int        `json:"status"`
 }
 
+// SetOperationsAccessRequest Body of the request to turn the operations access of a paired add-on on or off.
+type SetOperationsAccessRequest struct {
+	// OperationsAccess True: the add-on may use operations (its login gets the Operator role). False: no operations (its login gets the Reader role).
+	OperationsAccess bool `json:"operations_access"`
+}
+
 // SettingsImportResponse The preview and the apply answer: plain JSON, the mistakes and the diff.
 //
 // “diff“ has one entry per section (“tenants“, “policies“,
@@ -12481,6 +12956,41 @@ type SettingsRevision struct {
 	Id           openapi_types.UUID      `json:"id"`
 	Summary      map[string]interface{}  `json:"summary"`
 	Ts           time.Time               `json:"ts"`
+}
+
+// SetupFileOutcome What an import did with the setup file next to its API files.
+type SetupFileOutcome struct {
+	// ApprovalOffNotApplied Operations whose approval was turned off at the source. MEHO never applies this.
+	ApprovalOffNotApplied []string `json:"approval_off_not_applied"`
+
+	// AuthSchemeAtSource The sign-in type of the connector at the source. The import does not apply it: choose it with auth_scheme.
+	AuthSchemeAtSource *string `json:"auth_scheme_at_source"`
+	GroupsCreated      int     `json:"groups_created"`
+
+	// ProposalsStored Operations that got a proposal. Nobody has confirmed a proposal yet.
+	ProposalsStored int `json:"proposals_stored"`
+
+	// RaisedOps Operations with a stricter risk level from the setup file. It holds at once.
+	RaisedOps []SetupFileRaisedOp `json:"raised_ops"`
+
+	// Sha256 SHA-256 of the setup file.
+	Sha256 string `json:"sha256"`
+
+	// WithoutProposal Operations of the import or of the setup file that got no proposal.
+	WithoutProposal []SetupFileSkippedOp `json:"without_proposal"`
+}
+
+// SetupFileRaisedOp One operation the setup file made stricter in the importing scope.
+type SetupFileRaisedOp struct {
+	OpId        string `json:"op_id"`
+	SafetyLevel string `json:"safety_level"`
+}
+
+// SetupFileSkippedOp One operation that got no proposal, and why.
+type SetupFileSkippedOp struct {
+	// Operation Method and path of the operation.
+	Operation string `json:"operation"`
+	Reason    string `json:"reason"`
 }
 
 // ShowTemplateResponse Full template surface returned by “meho_runbook_show_template“.
@@ -12832,10 +13342,13 @@ type Target struct {
 	Aliases []string `json:"aliases"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel AuthModel              `json:"auth_model"`
-	CreatedAt time.Time              `json:"created_at"`
-	DeletedAt *time.Time             `json:"deleted_at"`
-	Extras    map[string]interface{} `json:"extras"`
+	AuthModel AuthModel `json:"auth_model"`
+
+	// BackgroundSecretRef Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	BackgroundSecretRef *string                `json:"background_secret_ref"`
+	CreatedAt           time.Time              `json:"created_at"`
+	DeletedAt           *time.Time             `json:"deleted_at"`
+	Extras              map[string]interface{} `json:"extras"`
 
 	// Fingerprint Product and version from the last successful probe. null means the target is not probed yet (a new target is never probed): run POST /api/v1/targets/{name}/probe, or `meho targets probe <name>` in the CLI.
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
@@ -12899,6 +13412,7 @@ type TargetCreate struct {
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
 	AuthModel             *AuthModel              `json:"auth_model,omitempty"`
+	BackgroundSecretRef   *string                 `json:"background_secret_ref"`
 	Extras                *map[string]interface{} `json:"extras,omitempty"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
@@ -13023,7 +13537,10 @@ type TargetSummary struct {
 	Aliases []string `json:"aliases"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel             AuthModel               `json:"auth_model"`
+	AuthModel AuthModel `json:"auth_model"`
+
+	// BackgroundSecretRef Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	BackgroundSecretRef   *string                 `json:"background_secret_ref"`
 	CreatedAt             time.Time               `json:"created_at"`
 	DeletedAt             *time.Time              `json:"deleted_at"`
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
@@ -13102,7 +13619,8 @@ type TargetUpdate struct {
 	Aliases *[]string `json:"aliases,omitempty"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel *AuthModel `json:"auth_model,omitempty"`
+	AuthModel           *AuthModel `json:"auth_model,omitempty"`
+	BackgroundSecretRef *string    `json:"background_secret_ref"`
 
 	// Extras Replaces the whole map of extra keys. Leave it out to keep the map. null is refused: send {} to remove every key, or extras_changes with a null value to remove one key.
 	Extras                *map[string]interface{} `json:"extras,omitempty"`
@@ -13134,10 +13652,13 @@ type TargetWriteResult struct {
 	Aliases []string `json:"aliases"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel AuthModel              `json:"auth_model"`
-	CreatedAt time.Time              `json:"created_at"`
-	DeletedAt *time.Time             `json:"deleted_at"`
-	Extras    map[string]interface{} `json:"extras"`
+	AuthModel AuthModel `json:"auth_model"`
+
+	// BackgroundSecretRef Credential store path of a second, read-only login that only the hourly topology refresh uses. null means no background login. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	BackgroundSecretRef *string                `json:"background_secret_ref"`
+	CreatedAt           time.Time              `json:"created_at"`
+	DeletedAt           *time.Time             `json:"deleted_at"`
+	Extras              map[string]interface{} `json:"extras"`
 
 	// Fingerprint Product and version from the last successful probe. null means the target is not probed yet (a new target is never probed): run POST /api/v1/targets/{name}/probe, or `meho targets probe <name>` in the CLI.
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
@@ -13419,6 +13940,29 @@ type ThresholdCompare struct {
 // ThresholdCompareOp defines model for ThresholdCompare.Op.
 type ThresholdCompareOp string
 
+// TopologyBranch The way from the top of a group down to one node.
+type TopologyBranch struct {
+	// Branch Outermost first; the last one is the node itself. Each is directly inside the one before it. Open a step to list the other nodes in it.
+	Branch []BranchStep `json:"branch"`
+
+	// BranchComplete False when it is nested so deep that the outermost ones were left out.
+	BranchComplete bool                 `json:"branch_complete"`
+	Group          TopologyBranch_Group `json:"group"`
+	GroupLabel     string               `json:"group_label"`
+	NodeId         openapi_types.UUID   `json:"node_id"`
+}
+
+// TopologyBranchGroup0 defines model for .
+type TopologyBranchGroup0 = openapi_types.UUID
+
+// TopologyBranchGroup1 defines model for .
+type TopologyBranchGroup1 = string
+
+// TopologyBranch_Group defines model for TopologyBranch.Group.
+type TopologyBranch_Group struct {
+	union json.RawMessage
+}
+
 // TopologyDiffEntry One resource's net delta between “ts1“ and “ts2“ (G9.3-T4 #860).
 //
 // Task #860 ships the graph-level *diff* between two timestamps. Each
@@ -13586,6 +14130,53 @@ type TopologyEdgeEndpoint struct {
 	Name        string             `json:"name"`
 	SourceScope *string            `json:"source_scope"`
 }
+
+// TopologyExpansion One page of what is directly inside a group or a node.
+type TopologyExpansion struct {
+	// Complete True only when this page and the ones before it hold every node and edge.
+	Complete bool           `json:"complete"`
+	Edges    []ExpandedEdge `json:"edges"`
+
+	// EdgesComplete False when edges of this page were left out.
+	EdgesComplete      bool `json:"edges_complete"`
+	EdgesReturnedCount int  `json:"edges_returned_count"`
+
+	// EdgesTotalCount Edges of this page's nodes, also those left out.
+	EdgesTotalCount int                     `json:"edges_total_count"`
+	Group           TopologyExpansion_Group `json:"group"`
+	GroupLabel      string                  `json:"group_label"`
+
+	// LimitReason Why `complete` is false.
+	LimitReason *TopologyExpansionLimitReason `json:"limit_reason"`
+
+	// NextCursor Gets the next page. Null on the last page.
+	NextCursor *string        `json:"next_cursor"`
+	Nodes      []ExpandedNode `json:"nodes"`
+	OtherNodes []OtherNode    `json:"other_nodes"`
+
+	// ParentId The opened node; null for a whole group.
+	ParentId *openapi_types.UUID `json:"parent_id"`
+
+	// ReturnedCount Nodes on this page.
+	ReturnedCount int `json:"returned_count"`
+
+	// TotalCount Nodes directly inside the opened place now.
+	TotalCount int `json:"total_count"`
+}
+
+// TopologyExpansionGroup0 defines model for .
+type TopologyExpansionGroup0 = openapi_types.UUID
+
+// TopologyExpansionGroup1 defines model for .
+type TopologyExpansionGroup1 = string
+
+// TopologyExpansion_Group defines model for TopologyExpansion.Group.
+type TopologyExpansion_Group struct {
+	union json.RawMessage
+}
+
+// TopologyExpansionLimitReason Why `complete` is false.
+type TopologyExpansionLimitReason string
 
 // TopologyFocus The graph around one node, up to a number of hops.
 type TopologyFocus struct {
@@ -13767,6 +14358,50 @@ type TopologyPath struct {
 // TopologyPathDirection defines model for TopologyPath.Direction.
 type TopologyPathDirection string
 
+// TopologySearchPage One page of the nodes that match, best match first.
+type TopologySearchPage struct {
+	// Complete False when more matches follow this page.
+	Complete bool `json:"complete"`
+
+	// LimitReason Why `complete` is false.
+	LimitReason *string       `json:"limit_reason"`
+	Matches     []SearchMatch `json:"matches"`
+
+	// NextCursor Gets the next page of the same search. Null when complete.
+	NextCursor    *openapi_types.UUID `json:"next_cursor"`
+	ReturnedCount int                 `json:"returned_count"`
+
+	// TotalCount Matches on all pages together. Exact.
+	TotalCount int `json:"total_count"`
+}
+
+// TopologyStatus The answer of “GET /ui/topology/api/status“.
+type TopologyStatus struct {
+	AsOf time.Time `json:"as_of"`
+
+	// Estate The whole tenant.
+	Estate EstateStatus  `json:"estate"`
+	Groups []GroupStatus `json:"groups"`
+
+	// MissingGroups Asked for, but not a group of this tenant.
+	MissingGroups []TopologyStatus_MissingGroups_Item `json:"missing_groups"`
+
+	// MissingNodes Asked for, but not a live node of this tenant.
+	MissingNodes []openapi_types.UUID `json:"missing_nodes"`
+	Nodes        []NodeStatus         `json:"nodes"`
+}
+
+// TopologyStatusMissingGroups0 defines model for .
+type TopologyStatusMissingGroups0 = openapi_types.UUID
+
+// TopologyStatusMissingGroups1 defines model for .
+type TopologyStatusMissingGroups1 = string
+
+// TopologyStatus_MissingGroups_Item defines model for TopologyStatus.missing_groups.Item.
+type TopologyStatus_MissingGroups_Item struct {
+	union json.RawMessage
+}
+
 // TopologyTimelineEntry One row of the topology timeline (G9.3-T5).
 //
 // Task #861 ships the tenant-wide chronological feed of graph
@@ -13935,6 +14570,52 @@ type UnblockResponse struct {
 	Sub     string `json:"sub"`
 }
 
+// UnhealthyCounts All nodes with a failure, also those that are not listed. Each counts once.
+type UnhealthyCounts struct {
+	// Critical Nodes whose own sensors say critical.
+	Critical int `json:"critical"`
+
+	// ImpactedCritical Nodes with no failure of their own that depend on a critical node.
+	ImpactedCritical int `json:"impacted_critical"`
+
+	// ImpactedWarning Nodes with no failure of their own that depend on a node with a warning.
+	ImpactedWarning int `json:"impacted_warning"`
+
+	// Monitored Nodes with a sensor, healthy or not.
+	Monitored int `json:"monitored"`
+
+	// NoAnswer Nodes with a sensor that gives no answer.
+	NoAnswer int `json:"no_answer"`
+
+	// Warning Nodes whose own sensors say warning.
+	Warning int `json:"warning"`
+}
+
+// UnhealthyNode A node with a failure, or one that such a node is on.
+type UnhealthyNode struct {
+	// Context True when the node is here only because a listed node is on it. Its `status` can still be a failure when `limit_reason` is `node_limit`.
+	Context bool               `json:"context"`
+	Id      openapi_types.UUID `json:"id"`
+
+	// Impact The worst failure that reaches the node from what it depends on.
+	Impact *UnhealthyNodeImpact `json:"impact"`
+	Kind   string               `json:"kind"`
+	Name   string               `json:"name"`
+
+	// Status What the node's own sensors say.
+	Status UnhealthyNodeStatus `json:"status"`
+
+	// TargetId Null when the node is on no target.
+	TargetId   *openapi_types.UUID `json:"target_id"`
+	TargetName *string             `json:"target_name"`
+}
+
+// UnhealthyNodeImpact The worst failure that reaches the node from what it depends on.
+type UnhealthyNodeImpact string
+
+// UnhealthyNodeStatus What the node's own sensors say.
+type UnhealthyNodeStatus string
+
 // UsageReport Top-level shape returned by :func:`compute_usage` + the API route.
 //
 // “buckets“ is sorted by “(date, surface)“ ascending — the text
@@ -14076,7 +14757,7 @@ type WithdrawRequestBody struct {
 
 // WriteAwaitingApproval The 202 answer of a REST write that waits for approval.
 type WriteAwaitingApproval struct {
-	// ApprovalRequestId Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST.
+	// ApprovalRequestId Id of the approval request. A person approves it in the console, with `meho approvals approve <id>`, or on REST. A change of rights is approved by an Admin in the web console only.
 	ApprovalRequestId openapi_types.UUID `json:"approval_request_id"`
 
 	// Message What happens next, in plain words.
@@ -14341,6 +15022,11 @@ type ListStepEventsApiV1AddonsPairingsNameEventsGetParams struct {
 
 // HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams defines parameters for HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost.
 type HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams defines parameters for SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut.
+type SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -16410,17 +17096,47 @@ type UiTopologyTableUiTopologyGetParams struct {
 	Drift     *string             `form:"drift,omitempty" json:"drift,omitempty"`
 }
 
+// UiTopologyBranchUiTopologyApiBranchGetParams defines parameters for UiTopologyBranchUiTopologyApiBranchGet.
+type UiTopologyBranchUiTopologyApiBranchGetParams struct {
+	// Node The id of the node to open the tree to.
+	Node openapi_types.UUID `form:"node" json:"node"`
+}
+
+// UiTopologyExpandUiTopologyApiExpandGetParams defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
+type UiTopologyExpandUiTopologyApiExpandGetParams struct {
+	Group *struct {
+		union json.RawMessage
+	} `form:"group,omitempty" json:"group,omitempty"`
+	Parent *openapi_types.UUID `form:"parent,omitempty" json:"parent,omitempty"`
+	Limit  *int                `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor *string             `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// UiTopologyExpandUiTopologyApiExpandGetParamsGroup0 defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
+type UiTopologyExpandUiTopologyApiExpandGetParamsGroup0 = openapi_types.UUID
+
+// UiTopologyExpandUiTopologyApiExpandGetParamsGroup1 defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
+type UiTopologyExpandUiTopologyApiExpandGetParamsGroup1 = string
+
 // UiTopologyFocusUiTopologyApiFocusGetParams defines parameters for UiTopologyFocusUiTopologyApiFocusGet.
 type UiTopologyFocusUiTopologyApiFocusGetParams struct {
-	// Node Id of the node to start at.
-	Node openapi_types.UUID `form:"node" json:"node"`
-
-	// Mode `blast_radius` looks downstream, `dependencies` upstream.
+	// Mode `blast_radius` looks downstream of `node`, `dependencies` upstream. `path` connects `node` and `to`. `unhealthy` takes no other parameter.
 	Mode UiTopologyFocusUiTopologyApiFocusGetParamsMode `form:"mode" json:"mode"`
 
-	// Direction Names the side itself, whatever the mode.
+	// Node Id of the node to start at. Every mode but `unhealthy` needs it.
+	Node *openapi_types.UUID `form:"node,omitempty" json:"node,omitempty"`
+
+	// To Id of the node at the other end. Only for `path`, which needs it.
+	To *openapi_types.UUID `form:"to,omitempty" json:"to,omitempty"`
+
+	// Direction Names the side itself, whatever the mode. Not for `path`.
 	Direction *UiTopologyFocusUiTopologyApiFocusGetParamsDirection `form:"direction,omitempty" json:"direction,omitempty"`
-	Hops      *int                                                 `form:"hops,omitempty" json:"hops,omitempty"`
+
+	// Hops Not for `path`.
+	Hops *int `form:"hops,omitempty" json:"hops,omitempty"`
+
+	// MaxHops The longest path. Only for `path`.
+	MaxHops *int `form:"max_hops,omitempty" json:"max_hops,omitempty"`
 
 	// Relation Follow only edges of this kind. Repeat it for more kinds.
 	Relation *[]string `form:"relation,omitempty" json:"relation,omitempty"`
@@ -16439,6 +17155,33 @@ type UiTopologyOverviewUiTopologyApiOverviewGetParams struct {
 
 	// LinksCursor `links.next_cursor` of the answer before.
 	LinksCursor *string `form:"links_cursor,omitempty" json:"links_cursor,omitempty"`
+}
+
+// UiTopologySearchUiTopologyApiSearchGetParams defines parameters for UiTopologySearchUiTopologyApiSearchGet.
+type UiTopologySearchUiTopologyApiSearchGetParams struct {
+	// Q A name, IP, MAC, FQDN, UUID or node id, or a part of one.
+	Q     string `form:"q" json:"q"`
+	Limit *int   `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor `next_cursor` of the page before.
+	Cursor *openapi_types.UUID `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetParams defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParams struct {
+	Node  *[]openapi_types.UUID                                      `form:"node,omitempty" json:"node,omitempty"`
+	Group *[]UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item `form:"group,omitempty" json:"group,omitempty"`
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetParamsGroup0 defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParamsGroup0 = openapi_types.UUID
+
+// UiTopologyStatusUiTopologyApiStatusGetParamsGroup1 defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParamsGroup1 = string
+
+// UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
+type UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item struct {
+	union json.RawMessage
 }
 
 // DiffUiTopologyDiffGetParams defines parameters for DiffUiTopologyDiffGet.
@@ -16504,6 +17247,9 @@ type PairAddonApiV1AddonsPairingsPostJSONRequestBody = PairAddonRequest
 
 // DeclareCapabilitiesApiV1AddonsPairingsNameCapabilitiesPutJSONRequestBody defines body for DeclareCapabilitiesApiV1AddonsPairingsNameCapabilitiesPut for application/json ContentType.
 type DeclareCapabilitiesApiV1AddonsPairingsNameCapabilitiesPutJSONRequestBody = DeclareCapabilitiesRequest
+
+// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody defines body for SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut for application/json ContentType.
+type SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody = SetOperationsAccessRequest
 
 // SetBudgetApiV1AgentBudgetsPutJSONRequestBody defines body for SetBudgetApiV1AgentBudgetsPut for application/json ContentType.
 type SetBudgetApiV1AgentBudgetsPutJSONRequestBody = AgentBudgetSet
@@ -17895,6 +18641,68 @@ func (t *CallOperationBody_Target) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsConnectorReviewProposalAttributes0 returns the union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as a ConnectorReviewProposalAttributes0
+func (t ConnectorReviewProposal_Attributes_AdditionalProperties) AsConnectorReviewProposalAttributes0() (ConnectorReviewProposalAttributes0, error) {
+	var body ConnectorReviewProposalAttributes0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromConnectorReviewProposalAttributes0 overwrites any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as the provided ConnectorReviewProposalAttributes0
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) FromConnectorReviewProposalAttributes0(v ConnectorReviewProposalAttributes0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeConnectorReviewProposalAttributes0 performs a merge with any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties, using the provided ConnectorReviewProposalAttributes0
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) MergeConnectorReviewProposalAttributes0(v ConnectorReviewProposalAttributes0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsConnectorReviewProposalAttributes1 returns the union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as a ConnectorReviewProposalAttributes1
+func (t ConnectorReviewProposal_Attributes_AdditionalProperties) AsConnectorReviewProposalAttributes1() (ConnectorReviewProposalAttributes1, error) {
+	var body ConnectorReviewProposalAttributes1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromConnectorReviewProposalAttributes1 overwrites any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties as the provided ConnectorReviewProposalAttributes1
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) FromConnectorReviewProposalAttributes1(v ConnectorReviewProposalAttributes1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeConnectorReviewProposalAttributes1 performs a merge with any union data inside the ConnectorReviewProposal_Attributes_AdditionalProperties, using the provided ConnectorReviewProposalAttributes1
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) MergeConnectorReviewProposalAttributes1(v ConnectorReviewProposalAttributes1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t ConnectorReviewProposal_Attributes_AdditionalProperties) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *ConnectorReviewProposal_Attributes_AdditionalProperties) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsDecideResponseBodyDispatchResult0 returns the union data inside the DecideResponseBody_DispatchResult as a DecideResponseBodyDispatchResult0
 func (t DecideResponseBody_DispatchResult) AsDecideResponseBodyDispatchResult0() (DecideResponseBodyDispatchResult0, error) {
 	var body DecideResponseBodyDispatchResult0
@@ -18067,6 +18875,68 @@ func (t EqualsCompare_Value) MarshalJSON() ([]byte, error) {
 }
 
 func (t *EqualsCompare_Value) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsGroupStatusId0 returns the union data inside the GroupStatus_Id as a GroupStatusId0
+func (t GroupStatus_Id) AsGroupStatusId0() (GroupStatusId0, error) {
+	var body GroupStatusId0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupStatusId0 overwrites any union data inside the GroupStatus_Id as the provided GroupStatusId0
+func (t *GroupStatus_Id) FromGroupStatusId0(v GroupStatusId0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupStatusId0 performs a merge with any union data inside the GroupStatus_Id, using the provided GroupStatusId0
+func (t *GroupStatus_Id) MergeGroupStatusId0(v GroupStatusId0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsGroupStatusId1 returns the union data inside the GroupStatus_Id as a GroupStatusId1
+func (t GroupStatus_Id) AsGroupStatusId1() (GroupStatusId1, error) {
+	var body GroupStatusId1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupStatusId1 overwrites any union data inside the GroupStatus_Id as the provided GroupStatusId1
+func (t *GroupStatus_Id) FromGroupStatusId1(v GroupStatusId1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupStatusId1 performs a merge with any union data inside the GroupStatus_Id, using the provided GroupStatusId1
+func (t *GroupStatus_Id) MergeGroupStatusId1(v GroupStatusId1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t GroupStatus_Id) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *GroupStatus_Id) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -18576,6 +19446,68 @@ func (t *OperationCallStep_Verify) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsOtherNodeGroup0 returns the union data inside the OtherNode_Group as a OtherNodeGroup0
+func (t OtherNode_Group) AsOtherNodeGroup0() (OtherNodeGroup0, error) {
+	var body OtherNodeGroup0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOtherNodeGroup0 overwrites any union data inside the OtherNode_Group as the provided OtherNodeGroup0
+func (t *OtherNode_Group) FromOtherNodeGroup0(v OtherNodeGroup0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOtherNodeGroup0 performs a merge with any union data inside the OtherNode_Group, using the provided OtherNodeGroup0
+func (t *OtherNode_Group) MergeOtherNodeGroup0(v OtherNodeGroup0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsOtherNodeGroup1 returns the union data inside the OtherNode_Group as a OtherNodeGroup1
+func (t OtherNode_Group) AsOtherNodeGroup1() (OtherNodeGroup1, error) {
+	var body OtherNodeGroup1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOtherNodeGroup1 overwrites any union data inside the OtherNode_Group as the provided OtherNodeGroup1
+func (t *OtherNode_Group) FromOtherNodeGroup1(v OtherNodeGroup1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOtherNodeGroup1 performs a merge with any union data inside the OtherNode_Group, using the provided OtherNodeGroup1
+func (t *OtherNode_Group) MergeOtherNodeGroup1(v OtherNodeGroup1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t OtherNode_Group) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *OtherNode_Group) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsOverviewGroupId0 returns the union data inside the OverviewGroup_Id as a OverviewGroupId0
 func (t OverviewGroup_Id) AsOverviewGroupId0() (OverviewGroupId0, error) {
 	var body OverviewGroupId0
@@ -19037,6 +19969,68 @@ func (t *RunnerResult_Result) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsSearchMatchGroup0 returns the union data inside the SearchMatch_Group as a SearchMatchGroup0
+func (t SearchMatch_Group) AsSearchMatchGroup0() (SearchMatchGroup0, error) {
+	var body SearchMatchGroup0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSearchMatchGroup0 overwrites any union data inside the SearchMatch_Group as the provided SearchMatchGroup0
+func (t *SearchMatch_Group) FromSearchMatchGroup0(v SearchMatchGroup0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeSearchMatchGroup0 performs a merge with any union data inside the SearchMatch_Group, using the provided SearchMatchGroup0
+func (t *SearchMatch_Group) MergeSearchMatchGroup0(v SearchMatchGroup0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsSearchMatchGroup1 returns the union data inside the SearchMatch_Group as a SearchMatchGroup1
+func (t SearchMatch_Group) AsSearchMatchGroup1() (SearchMatchGroup1, error) {
+	var body SearchMatchGroup1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSearchMatchGroup1 overwrites any union data inside the SearchMatch_Group as the provided SearchMatchGroup1
+func (t *SearchMatch_Group) FromSearchMatchGroup1(v SearchMatchGroup1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeSearchMatchGroup1 performs a merge with any union data inside the SearchMatch_Group, using the provided SearchMatchGroup1
+func (t *SearchMatch_Group) MergeSearchMatchGroup1(v SearchMatchGroup1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t SearchMatch_Group) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *SearchMatch_Group) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsOperationCallStep returns the union data inside the ShowTemplateResponse_Steps_Item as a OperationCallStep
 func (t ShowTemplateResponse_Steps_Item) AsOperationCallStep() (OperationCallStep, error) {
 	var body OperationCallStep
@@ -19210,6 +20204,192 @@ func (t TargetFieldModel_Default) MarshalJSON() ([]byte, error) {
 }
 
 func (t *TargetFieldModel_Default) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsTopologyBranchGroup0 returns the union data inside the TopologyBranch_Group as a TopologyBranchGroup0
+func (t TopologyBranch_Group) AsTopologyBranchGroup0() (TopologyBranchGroup0, error) {
+	var body TopologyBranchGroup0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyBranchGroup0 overwrites any union data inside the TopologyBranch_Group as the provided TopologyBranchGroup0
+func (t *TopologyBranch_Group) FromTopologyBranchGroup0(v TopologyBranchGroup0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyBranchGroup0 performs a merge with any union data inside the TopologyBranch_Group, using the provided TopologyBranchGroup0
+func (t *TopologyBranch_Group) MergeTopologyBranchGroup0(v TopologyBranchGroup0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTopologyBranchGroup1 returns the union data inside the TopologyBranch_Group as a TopologyBranchGroup1
+func (t TopologyBranch_Group) AsTopologyBranchGroup1() (TopologyBranchGroup1, error) {
+	var body TopologyBranchGroup1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyBranchGroup1 overwrites any union data inside the TopologyBranch_Group as the provided TopologyBranchGroup1
+func (t *TopologyBranch_Group) FromTopologyBranchGroup1(v TopologyBranchGroup1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyBranchGroup1 performs a merge with any union data inside the TopologyBranch_Group, using the provided TopologyBranchGroup1
+func (t *TopologyBranch_Group) MergeTopologyBranchGroup1(v TopologyBranchGroup1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t TopologyBranch_Group) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *TopologyBranch_Group) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsTopologyExpansionGroup0 returns the union data inside the TopologyExpansion_Group as a TopologyExpansionGroup0
+func (t TopologyExpansion_Group) AsTopologyExpansionGroup0() (TopologyExpansionGroup0, error) {
+	var body TopologyExpansionGroup0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyExpansionGroup0 overwrites any union data inside the TopologyExpansion_Group as the provided TopologyExpansionGroup0
+func (t *TopologyExpansion_Group) FromTopologyExpansionGroup0(v TopologyExpansionGroup0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyExpansionGroup0 performs a merge with any union data inside the TopologyExpansion_Group, using the provided TopologyExpansionGroup0
+func (t *TopologyExpansion_Group) MergeTopologyExpansionGroup0(v TopologyExpansionGroup0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTopologyExpansionGroup1 returns the union data inside the TopologyExpansion_Group as a TopologyExpansionGroup1
+func (t TopologyExpansion_Group) AsTopologyExpansionGroup1() (TopologyExpansionGroup1, error) {
+	var body TopologyExpansionGroup1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyExpansionGroup1 overwrites any union data inside the TopologyExpansion_Group as the provided TopologyExpansionGroup1
+func (t *TopologyExpansion_Group) FromTopologyExpansionGroup1(v TopologyExpansionGroup1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyExpansionGroup1 performs a merge with any union data inside the TopologyExpansion_Group, using the provided TopologyExpansionGroup1
+func (t *TopologyExpansion_Group) MergeTopologyExpansionGroup1(v TopologyExpansionGroup1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t TopologyExpansion_Group) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *TopologyExpansion_Group) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsTopologyStatusMissingGroups0 returns the union data inside the TopologyStatus_MissingGroups_Item as a TopologyStatusMissingGroups0
+func (t TopologyStatus_MissingGroups_Item) AsTopologyStatusMissingGroups0() (TopologyStatusMissingGroups0, error) {
+	var body TopologyStatusMissingGroups0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyStatusMissingGroups0 overwrites any union data inside the TopologyStatus_MissingGroups_Item as the provided TopologyStatusMissingGroups0
+func (t *TopologyStatus_MissingGroups_Item) FromTopologyStatusMissingGroups0(v TopologyStatusMissingGroups0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyStatusMissingGroups0 performs a merge with any union data inside the TopologyStatus_MissingGroups_Item, using the provided TopologyStatusMissingGroups0
+func (t *TopologyStatus_MissingGroups_Item) MergeTopologyStatusMissingGroups0(v TopologyStatusMissingGroups0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsTopologyStatusMissingGroups1 returns the union data inside the TopologyStatus_MissingGroups_Item as a TopologyStatusMissingGroups1
+func (t TopologyStatus_MissingGroups_Item) AsTopologyStatusMissingGroups1() (TopologyStatusMissingGroups1, error) {
+	var body TopologyStatusMissingGroups1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromTopologyStatusMissingGroups1 overwrites any union data inside the TopologyStatus_MissingGroups_Item as the provided TopologyStatusMissingGroups1
+func (t *TopologyStatus_MissingGroups_Item) FromTopologyStatusMissingGroups1(v TopologyStatusMissingGroups1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeTopologyStatusMissingGroups1 performs a merge with any union data inside the TopologyStatus_MissingGroups_Item, using the provided TopologyStatusMissingGroups1
+func (t *TopologyStatus_MissingGroups_Item) MergeTopologyStatusMissingGroups1(v TopologyStatusMissingGroups1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t TopologyStatus_MissingGroups_Item) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *TopologyStatus_MissingGroups_Item) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -19558,6 +20738,11 @@ type ClientInterface interface {
 
 	// HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost request
 	HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost(ctx context.Context, name string, params *HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody request with any body
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ClearBudgetApiV1AgentBudgetsDelete request
 	ClearBudgetApiV1AgentBudgetsDelete(ctx context.Context, params *ClearBudgetApiV1AgentBudgetsDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -21441,11 +22626,23 @@ type ClientInterface interface {
 	// UiTopologyTableUiTopologyGet request
 	UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UiTopologyBranchUiTopologyApiBranchGet request
+	UiTopologyBranchUiTopologyApiBranchGet(ctx context.Context, params *UiTopologyBranchUiTopologyApiBranchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyExpandUiTopologyApiExpandGet request
+	UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiTopologyFocusUiTopologyApiFocusGet request
 	UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiTopologyOverviewUiTopologyApiOverviewGet request
 	UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologySearchUiTopologyApiSearchGet request
+	UiTopologySearchUiTopologyApiSearchGet(ctx context.Context, params *UiTopologySearchUiTopologyApiSearchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyStatusUiTopologyApiStatusGet request
+	UiTopologyStatusUiTopologyApiStatusGet(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DiffUiTopologyDiffGet request
 	DiffUiTopologyDiffGet(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -21661,6 +22858,30 @@ func (c *Client) ListStepEventsApiV1AddonsPairingsNameEventsGet(ctx context.Cont
 
 func (c *Client) HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPost(ctx context.Context, name string, params *HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostRequest(c.Server, name, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody(c.Server, name, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequest(c.Server, name, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -30071,6 +31292,30 @@ func (c *Client) UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTop
 	return c.Client.Do(req)
 }
 
+func (c *Client) UiTopologyBranchUiTopologyApiBranchGet(ctx context.Context, params *UiTopologyBranchUiTopologyApiBranchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyBranchUiTopologyApiBranchGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyExpandUiTopologyApiExpandGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyFocusUiTopologyApiFocusGetRequest(c.Server, params)
 	if err != nil {
@@ -30085,6 +31330,30 @@ func (c *Client) UiTopologyFocusUiTopologyApiFocusGet(ctx context.Context, param
 
 func (c *Client) UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologySearchUiTopologyApiSearchGet(ctx context.Context, params *UiTopologySearchUiTopologyApiSearchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologySearchUiTopologyApiSearchGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyStatusUiTopologyApiStatusGet(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyStatusUiTopologyApiStatusGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -30908,6 +32177,68 @@ func NewHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostRequest(server strin
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequest calls the generic SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut builder with application/json body
+func NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequest(server string, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody(server, name, params, "application/json", bodyReader)
+}
+
+// NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody generates requests for SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut with any type of body
+func NewSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutRequestWithBody(server string, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/addons/pairings/%s/operations-access", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -59193,8 +60524,8 @@ func NewUiTopologyTableUiTopologyGetRequest(server string, params *UiTopologyTab
 	return req, nil
 }
 
-// NewUiTopologyFocusUiTopologyApiFocusGetRequest generates requests for UiTopologyFocusUiTopologyApiFocusGet
-func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTopologyFocusUiTopologyApiFocusGetParams) (*http.Request, error) {
+// NewUiTopologyBranchUiTopologyApiBranchGetRequest generates requests for UiTopologyBranchUiTopologyApiBranchGet
+func NewUiTopologyBranchUiTopologyApiBranchGetRequest(server string, params *UiTopologyBranchUiTopologyApiBranchGetParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -59202,7 +60533,7 @@ func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTop
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/topology/api/focus")
+	operationPath := fmt.Sprintf("/ui/topology/api/branch")
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -59227,6 +60558,136 @@ func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTop
 			}
 		}
 
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiTopologyExpandUiTopologyApiExpandGetRequest generates requests for UiTopologyExpandUiTopologyApiExpandGet
+func NewUiTopologyExpandUiTopologyApiExpandGetRequest(server string, params *UiTopologyExpandUiTopologyApiExpandGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/expand")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "group", runtime.ParamLocationQuery, *params.Group); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Parent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "parent", runtime.ParamLocationQuery, *params.Parent); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiTopologyFocusUiTopologyApiFocusGetRequest generates requests for UiTopologyFocusUiTopologyApiFocusGet
+func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTopologyFocusUiTopologyApiFocusGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/focus")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
 		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "mode", runtime.ParamLocationQuery, params.Mode); err != nil {
 			return nil, err
 		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -59237,6 +60698,38 @@ func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTop
 					queryValues.Add(k, v2)
 				}
 			}
+		}
+
+		if params.Node != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, *params.Node); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.To != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "to", runtime.ParamLocationQuery, *params.To); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
 		}
 
 		if params.Direction != nil {
@@ -59258,6 +60751,22 @@ func NewUiTopologyFocusUiTopologyApiFocusGetRequest(server string, params *UiTop
 		if params.Hops != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "hops", runtime.ParamLocationQuery, *params.Hops); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.MaxHops != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "max_hops", runtime.ParamLocationQuery, *params.MaxHops); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -59339,6 +60848,148 @@ func NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(server string, params 
 		if params.LinksCursor != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "links_cursor", runtime.ParamLocationQuery, *params.LinksCursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiTopologySearchUiTopologyApiSearchGetRequest generates requests for UiTopologySearchUiTopologyApiSearchGet
+func NewUiTopologySearchUiTopologyApiSearchGetRequest(server string, params *UiTopologySearchUiTopologyApiSearchGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/search")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "q", runtime.ParamLocationQuery, params.Q); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiTopologyStatusUiTopologyApiStatusGetRequest generates requests for UiTopologyStatusUiTopologyApiStatusGet
+func NewUiTopologyStatusUiTopologyApiStatusGetRequest(server string, params *UiTopologyStatusUiTopologyApiStatusGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/status")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Node != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node", runtime.ParamLocationQuery, *params.Node); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "group", runtime.ParamLocationQuery, *params.Group); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -60563,6 +62214,11 @@ type ClientWithResponsesInterface interface {
 
 	// HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostWithResponse request
 	HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostWithResponse(ctx context.Context, name string, params *HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostParams, reqEditors ...RequestEditorFn) (*HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse, error)
+
+	// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse request with any body
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error)
+
+	SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error)
 
 	// ClearBudgetApiV1AgentBudgetsDeleteWithResponse request
 	ClearBudgetApiV1AgentBudgetsDeleteWithResponse(ctx context.Context, params *ClearBudgetApiV1AgentBudgetsDeleteParams, reqEditors ...RequestEditorFn) (*ClearBudgetApiV1AgentBudgetsDeleteResponse, error)
@@ -62446,11 +64102,23 @@ type ClientWithResponsesInterface interface {
 	// UiTopologyTableUiTopologyGetWithResponse request
 	UiTopologyTableUiTopologyGetWithResponse(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*UiTopologyTableUiTopologyGetResponse, error)
 
+	// UiTopologyBranchUiTopologyApiBranchGetWithResponse request
+	UiTopologyBranchUiTopologyApiBranchGetWithResponse(ctx context.Context, params *UiTopologyBranchUiTopologyApiBranchGetParams, reqEditors ...RequestEditorFn) (*UiTopologyBranchUiTopologyApiBranchGetResponse, error)
+
+	// UiTopologyExpandUiTopologyApiExpandGetWithResponse request
+	UiTopologyExpandUiTopologyApiExpandGetWithResponse(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error)
+
 	// UiTopologyFocusUiTopologyApiFocusGetWithResponse request
 	UiTopologyFocusUiTopologyApiFocusGetWithResponse(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error)
 
 	// UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request
 	UiTopologyOverviewUiTopologyApiOverviewGetWithResponse(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error)
+
+	// UiTopologySearchUiTopologyApiSearchGetWithResponse request
+	UiTopologySearchUiTopologyApiSearchGetWithResponse(ctx context.Context, params *UiTopologySearchUiTopologyApiSearchGetParams, reqEditors ...RequestEditorFn) (*UiTopologySearchUiTopologyApiSearchGetResponse, error)
+
+	// UiTopologyStatusUiTopologyApiStatusGetWithResponse request
+	UiTopologyStatusUiTopologyApiStatusGetWithResponse(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error)
 
 	// DiffUiTopologyDiffGetWithResponse request
 	DiffUiTopologyDiffGetWithResponse(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*DiffUiTopologyDiffGetResponse, error)
@@ -62753,6 +64421,29 @@ func (r HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse) Status() s
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON202      *WriteAwaitingApproval
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -73693,11 +75384,59 @@ func (r UiTopologyTableUiTopologyGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyBranchUiTopologyApiBranchGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyBranch
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyBranchUiTopologyApiBranchGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyBranchUiTopologyApiBranchGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiTopologyExpandUiTopologyApiExpandGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyExpansion
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyExpandUiTopologyApiExpandGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyExpandUiTopologyApiExpandGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiTopologyFocusUiTopologyApiFocusGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *TopologyFocus
-	JSON422      *HTTPValidationError
+	JSON200      *struct {
+		union json.RawMessage
+	}
+	JSON422 *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -73733,6 +75472,52 @@ func (r UiTopologyOverviewUiTopologyApiOverviewGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UiTopologyOverviewUiTopologyApiOverviewGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiTopologySearchUiTopologyApiSearchGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologySearchPage
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologySearchUiTopologyApiSearchGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologySearchUiTopologyApiSearchGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiTopologyStatusUiTopologyApiStatusGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyStatus
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyStatusUiTopologyApiStatusGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyStatusUiTopologyApiStatusGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -74343,6 +76128,23 @@ func (c *ClientWithResponses) HeartbeatPairingApiV1AddonsPairingsNameHeartbeatPo
 		return nil, err
 	}
 	return ParseHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse(rsp)
+}
+
+// SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse request with arbitrary body returning *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse
+func (c *ClientWithResponses) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBodyWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error) {
+	rsp, err := c.SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithBody(ctx, name, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse(rsp)
+}
+
+func (c *ClientWithResponses) SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithResponse(ctx context.Context, name string, params *SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutParams, body SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutJSONRequestBody, reqEditors ...RequestEditorFn) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error) {
+	rsp, err := c.SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPut(ctx, name, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse(rsp)
 }
 
 // ClearBudgetApiV1AgentBudgetsDeleteWithResponse request returning *ClearBudgetApiV1AgentBudgetsDeleteResponse
@@ -80427,6 +82229,24 @@ func (c *ClientWithResponses) UiTopologyTableUiTopologyGetWithResponse(ctx conte
 	return ParseUiTopologyTableUiTopologyGetResponse(rsp)
 }
 
+// UiTopologyBranchUiTopologyApiBranchGetWithResponse request returning *UiTopologyBranchUiTopologyApiBranchGetResponse
+func (c *ClientWithResponses) UiTopologyBranchUiTopologyApiBranchGetWithResponse(ctx context.Context, params *UiTopologyBranchUiTopologyApiBranchGetParams, reqEditors ...RequestEditorFn) (*UiTopologyBranchUiTopologyApiBranchGetResponse, error) {
+	rsp, err := c.UiTopologyBranchUiTopologyApiBranchGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyBranchUiTopologyApiBranchGetResponse(rsp)
+}
+
+// UiTopologyExpandUiTopologyApiExpandGetWithResponse request returning *UiTopologyExpandUiTopologyApiExpandGetResponse
+func (c *ClientWithResponses) UiTopologyExpandUiTopologyApiExpandGetWithResponse(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error) {
+	rsp, err := c.UiTopologyExpandUiTopologyApiExpandGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyExpandUiTopologyApiExpandGetResponse(rsp)
+}
+
 // UiTopologyFocusUiTopologyApiFocusGetWithResponse request returning *UiTopologyFocusUiTopologyApiFocusGetResponse
 func (c *ClientWithResponses) UiTopologyFocusUiTopologyApiFocusGetWithResponse(ctx context.Context, params *UiTopologyFocusUiTopologyApiFocusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error) {
 	rsp, err := c.UiTopologyFocusUiTopologyApiFocusGet(ctx, params, reqEditors...)
@@ -80443,6 +82263,24 @@ func (c *ClientWithResponses) UiTopologyOverviewUiTopologyApiOverviewGetWithResp
 		return nil, err
 	}
 	return ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp)
+}
+
+// UiTopologySearchUiTopologyApiSearchGetWithResponse request returning *UiTopologySearchUiTopologyApiSearchGetResponse
+func (c *ClientWithResponses) UiTopologySearchUiTopologyApiSearchGetWithResponse(ctx context.Context, params *UiTopologySearchUiTopologyApiSearchGetParams, reqEditors ...RequestEditorFn) (*UiTopologySearchUiTopologyApiSearchGetResponse, error) {
+	rsp, err := c.UiTopologySearchUiTopologyApiSearchGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologySearchUiTopologyApiSearchGetResponse(rsp)
+}
+
+// UiTopologyStatusUiTopologyApiStatusGetWithResponse request returning *UiTopologyStatusUiTopologyApiStatusGetResponse
+func (c *ClientWithResponses) UiTopologyStatusUiTopologyApiStatusGetWithResponse(ctx context.Context, params *UiTopologyStatusUiTopologyApiStatusGetParams, reqEditors ...RequestEditorFn) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error) {
+	rsp, err := c.UiTopologyStatusUiTopologyApiStatusGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyStatusUiTopologyApiStatusGetResponse(rsp)
 }
 
 // DiffUiTopologyDiffGetWithResponse request returning *DiffUiTopologyDiffGetResponse
@@ -80988,6 +82826,39 @@ func ParseHeartbeatPairingApiV1AddonsPairingsNameHeartbeatPostResponse(rsp *http
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse parses an HTTP response from a SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutWithResponse call
+func ParseSetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse(rsp *http.Response) (*SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetOperationsAccessApiV1AddonsPairingsNameOperationsAccessPutResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest WriteAwaitingApproval
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
@@ -95048,6 +96919,72 @@ func ParseUiTopologyTableUiTopologyGetResponse(rsp *http.Response) (*UiTopologyT
 	return response, nil
 }
 
+// ParseUiTopologyBranchUiTopologyApiBranchGetResponse parses an HTTP response from a UiTopologyBranchUiTopologyApiBranchGetWithResponse call
+func ParseUiTopologyBranchUiTopologyApiBranchGetResponse(rsp *http.Response) (*UiTopologyBranchUiTopologyApiBranchGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyBranchUiTopologyApiBranchGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyBranch
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyExpandUiTopologyApiExpandGetResponse parses an HTTP response from a UiTopologyExpandUiTopologyApiExpandGetWithResponse call
+func ParseUiTopologyExpandUiTopologyApiExpandGetResponse(rsp *http.Response) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyExpandUiTopologyApiExpandGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyExpansion
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseUiTopologyFocusUiTopologyApiFocusGetResponse parses an HTTP response from a UiTopologyFocusUiTopologyApiFocusGetWithResponse call
 func ParseUiTopologyFocusUiTopologyApiFocusGetResponse(rsp *http.Response) (*UiTopologyFocusUiTopologyApiFocusGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -95063,7 +97000,9 @@ func ParseUiTopologyFocusUiTopologyApiFocusGetResponse(rsp *http.Response) (*UiT
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest TopologyFocus
+		var dest struct {
+			union json.RawMessage
+		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -95097,6 +97036,72 @@ func ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp *http.Response)
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest TopologyOverview
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologySearchUiTopologyApiSearchGetResponse parses an HTTP response from a UiTopologySearchUiTopologyApiSearchGetWithResponse call
+func ParseUiTopologySearchUiTopologyApiSearchGetResponse(rsp *http.Response) (*UiTopologySearchUiTopologyApiSearchGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologySearchUiTopologyApiSearchGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologySearchPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyStatusUiTopologyApiStatusGetResponse parses an HTTP response from a UiTopologyStatusUiTopologyApiStatusGetWithResponse call
+func ParseUiTopologyStatusUiTopologyApiStatusGetResponse(rsp *http.Response) (*UiTopologyStatusUiTopologyApiStatusGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyStatusUiTopologyApiStatusGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

@@ -1833,6 +1833,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#the-meho-sign-in-look" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The MEHO sign-in look
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#wire-it-into-helm" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4183,6 +4194,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#the-meho-sign-in-look" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The MEHO sign-in look
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#wire-it-into-helm" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6051,6 +6073,11 @@ set them once (see <a href="#a-realm-that-already-runs">A realm that already run
 <td>Discoverable credential</td>
 <td>Required</td>
 </tr>
+<tr>
+<td>Realm settings → <strong>Themes</strong></td>
+<td>Login theme</td>
+<td><code>meho</code>. The bootstrap Job sets it when it is empty. See <a href="#the-meho-sign-in-look">The MEHO sign-in look</a>.</td>
+</tr>
 </tbody>
 </table>
 <p>Keycloak 26.7 replaced the old setting <strong>Require discoverable credential</strong>
@@ -6218,6 +6245,63 @@ a passkey login.</p>
 </ol>
 <p>By hand, the way back is the same: bind <code>browser</code> as the <strong>Browser Flow</strong>
 again.</p>
+<h2 id="the-meho-sign-in-look">The MEHO sign-in look<a class="headerlink" href="#the-meho-sign-in-look" title="Permanent link">&para;</a></h2>
+<p>MEHO has a login theme for Keycloak: the sign-in pages then look like the
+MEHO web console, in light and dark. It changes only the look. No text,
+field or step changes. The theme is optional: MEHO works the same without
+it.</p>
+<p><strong>With the built-in Keycloak you do nothing.</strong> A new install has the look.
+An install that already runs gets it at the next upgrade, when the realm has
+no login theme yet. If you picked a login theme yourself, MEHO keeps it, and
+the log of the bootstrap Job says so. To switch, do step 3 below.</p>
+<p><strong>With your own Keycloak,</strong> add it by hand:</p>
+<ol>
+<li>
+<p><strong>Get the theme folder.</strong> Take it from the MEHO version you run. It is
+   the folder <code>deploy/charts/meho/charts/keycloak/files/theme/meho</code> at the
+   release tag:</p>
+<div class="highlight"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>--depth<span class="w"> </span><span class="m">1</span><span class="w"> </span>--branch<span class="w"> </span>&lt;your<span class="w"> </span>MEHO<span class="w"> </span>version,<span class="w"> </span>like<span class="w"> </span>v0.53.0&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>https://github.com/evoila/meho.git
+<span class="nb">cd</span><span class="w"> </span>meho
+</code></pre></div>
+</li>
+<li>
+<p><strong>Put it into Keycloak's <code>themes</code> folder and restart Keycloak.</strong> Keycloak
+   keeps themes in memory, so it shows a new one only after a restart.</p>
+<p>A plain Keycloak server:</p>
+<div class="highlight"><pre><span></span><code>cp<span class="w"> </span>-r<span class="w"> </span>deploy/charts/meho/charts/keycloak/files/theme/meho<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>/opt/keycloak/themes/
+</code></pre></div>
+<p>Then restart Keycloak the way you always do.</p>
+<p>Keycloak in a container: put the folder into your image, and run the new
+image. <code>&lt;your Keycloak image&gt;</code> is the one you run now:</p>
+<div class="highlight"><pre><span></span><code><span class="k">FROM</span><span class="w"> </span><span class="s">&lt;your</span><span class="w"> </span>Keycloak<span class="w"> </span>image&gt;
+<span class="k">COPY</span><span class="w"> </span>deploy/charts/meho/charts/keycloak/files/theme/meho<span class="w"> </span>/opt/keycloak/themes/meho
+</code></pre></div>
+<p>A read-only volume at <code>/opt/keycloak/themes/meho</code> works too. With the
+Keycloak Operator, use the image.</p>
+</li>
+<li>
+<p><strong>Pick the theme.</strong> In the Keycloak admin console, open the realm of
+   MEHO, then <strong>Realm settings → Themes → Login theme</strong>, pick <code>meho</code>, and
+   <strong>Save</strong>. Do this in the admin console: MEHO refuses this change of its
+   own login realm through <code>keycloak.realm.update</code>.</p>
+</li>
+<li>
+<p><strong>Check.</strong> Open the MEHO web console in a private window. The sign-in
+   page shows the MEHO look.</p>
+</li>
+</ol>
+<p><strong>The way back:</strong> pick the login theme you had before. Do this before you
+remove the folder.</p>
+<p><strong>Which Keycloak versions.</strong> The theme is tested only with the Keycloak
+version of MEHO's built-in Keycloak: 26.8.1. It builds on Keycloak's own
+theme <code>keycloak.v2</code>. On another version, look at the sign-in form, the
+one-time code page and an error page, in light and dark.</p>
+<p><strong>After each upgrade</strong> of MEHO, copy the folder again and restart Keycloak.
+After each upgrade of MEHO or of Keycloak, look at the pages again. A
+browser can keep the old look for up to 30 days; a private window shows the
+new one.</p>
 <h2 id="wire-it-into-helm">Wire it into Helm<a class="headerlink" href="#wire-it-into-helm" title="Permanent link">&para;</a></h2>
 <p>Tell the chart which client the CLI should use (already shown in
 <a href="../#values-file-for-your-own-parts">the install trail, Values file for your own parts</a>):</p>

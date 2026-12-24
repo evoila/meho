@@ -627,7 +627,7 @@ async def _hydrate_hits(
     the category and labels of the classification, and the call hints
     (``required_params``, ``target_required``, #4331).
     """
-    from meho_backplane.operations.dispatcher import descriptor_requires_target
+    from meho_backplane.operations._dispatch.find_operation import descriptor_requires_target
     from meho_backplane.operations.meta_tools import OperationSearchHit
 
     descriptor_ids = [e.descriptor_id for e in fused]

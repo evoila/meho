@@ -32,7 +32,8 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
-from meho_backplane.operations import dispatcher, role_floors
+from meho_backplane.operations import role_floors
+from meho_backplane.operations._dispatch import policy_step
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_queue import resume_dispatch_after_approval
 from tests import _composite_wait_audit_helpers as h
@@ -68,7 +69,7 @@ def stub_embedding_service() -> AsyncMock:
 def judged_as(monkeypatch: pytest.MonkeyPatch) -> list[Operator]:
     """Every login a child call of the run is judged as."""
     seen: list[Operator] = []
-    rebuild = dispatcher.run_step_caller
+    rebuild = policy_step.run_step_caller
 
     def _recording(operator: Operator) -> Any:
         caller = rebuild(operator)
@@ -76,7 +77,7 @@ def judged_as(monkeypatch: pytest.MonkeyPatch) -> list[Operator]:
             seen.append(caller[0])
         return caller
 
-    monkeypatch.setattr(dispatcher, "run_step_caller", _recording)
+    monkeypatch.setattr(policy_step, "run_step_caller", _recording)
     return seen
 
 

@@ -32,7 +32,7 @@ shows it unprompted today — see
 ## Control flow
 
 ```text
-dispatcher._reduce_and_audit_success(...)   # after audit + broadcast
+_dispatch.reduce_answer._reduce_and_audit_success(...)   # after audit + broadcast
   → build_target_activity_advisory(...)     # 2550 fragment (write-gated)
   → build_checks_alert_advisory(operator)   # this fragment (all classes)
       [gate — returns {} without any I/O when:]

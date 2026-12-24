@@ -25,6 +25,8 @@ running realm up to date through the Admin REST API:
   authenticator code and shows recovery codes;
 * it turns on recovery codes in the realm
   (:mod:`meho_backplane.core.keycloak_recovery`);
+* it sets the login theme ``meho`` when the realm has none
+  (:mod:`meho_backplane.core.keycloak_theme`);
 * it makes the three role groups of every extra tenant in
   ``coreKeycloak.tenants`` (``MEHO-<tenant>-<Role>``); these carry only the
   ``meho_tenant`` attribute;
@@ -96,6 +98,7 @@ from meho_backplane.core.keycloak_flows import (
     stage_levels,
 )
 from meho_backplane.core.keycloak_recovery import ensure_recovery_codes
+from meho_backplane.core.keycloak_theme import ensure_login_theme
 from meho_backplane.core.secrets import (
     CoreSecretsError,
     KubernetesSecretStore,
@@ -930,6 +933,7 @@ async def finish_realm(
     levels = stage_levels(realm_file.get("attributes") or {}, flows, settings)
     await ensure_levels(admin, levels, bound_clients(clients))
     await ensure_recovery_codes(admin)
+    await ensure_login_theme(admin)
     for want in clients:
         await realm.ensure_client(want, scope_ids, flow_ids)
     if plan.ci.enabled:

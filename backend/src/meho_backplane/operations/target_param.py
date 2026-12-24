@@ -33,7 +33,7 @@ counts. The MCP profile check of the gate covers the target's connector.
 
 The handler of such an operation runs in MEHO's own registry: the
 dispatcher builds no connector for the target
-(:func:`~meho_backplane.operations.dispatcher._resolve_connector_instance`).
+(:func:`~meho_backplane.operations._dispatch.connector_step._resolve_connector_instance`).
 When the target goes away, or out of the caller's view, while the handler
 runs, the handler raises :class:`DeclaredTargetGoneError`: the answer is
 then the one of a new call with the same params, and the audit row of the

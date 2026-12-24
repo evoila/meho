@@ -72,7 +72,7 @@ implementation without re-probing the live target.
 The route routes connector lookup through
 :func:`~meho_backplane.connectors.resolver.resolve_connector_or_label`
 — the same helper the dispatcher's connector-resolution step
-(:func:`~meho_backplane.operations.dispatcher._resolve_connector_instance`)
+(:func:`~meho_backplane.operations._dispatch.connector_step._resolve_connector_instance`)
 uses. This closes the pre-G0.14 asymmetry where ``/probe`` consulted
 the v1 :func:`~meho_backplane.connectors.registry.get_connector` lookup
 while dispatch consulted v2's

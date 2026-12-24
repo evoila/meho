@@ -787,7 +787,9 @@ async def test_dispatch_pinned_target_reads_the_presented_certificate(
         seen.append((host, port, server_name))
         return _PRESENTED
 
-    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _fake_probe)
+    monkeypatch.setattr(
+        "meho_backplane.operations._dispatch.http_errors.probe_presented_leaf", _fake_probe
+    )
     register_connector_v2(
         product="vcfops", version="9", impl_id="vcfops-rest", cls=_TlsVerifyFailConnector
     )
@@ -822,7 +824,9 @@ async def test_dispatch_unpinned_target_does_not_probe(
     async def _boom(*_a: Any, **_k: Any) -> None:
         raise AssertionError("an unpinned target must not be probed")
 
-    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _boom)
+    monkeypatch.setattr(
+        "meho_backplane.operations._dispatch.http_errors.probe_presented_leaf", _boom
+    )
     register_connector_v2(
         product="vcfops", version="9", impl_id="vcfops-rest", cls=_TlsVerifyFailConnector
     )
@@ -954,7 +958,9 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
         probed.append(host)
         return _PRESENTED
 
-    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _fake_probe)
+    monkeypatch.setattr(
+        "meho_backplane.operations._dispatch.http_errors.probe_presented_leaf", _fake_probe
+    )
     register_connector_v2(
         product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
     )
@@ -1048,7 +1054,9 @@ async def test_dispatch_failure_on_another_port_of_the_target_host_names_that_po
         probed.append(host)
         return _PRESENTED
 
-    monkeypatch.setattr("meho_backplane.operations.dispatcher.probe_presented_leaf", _fake_probe)
+    monkeypatch.setattr(
+        "meho_backplane.operations._dispatch.http_errors.probe_presented_leaf", _fake_probe
+    )
     register_connector_v2(
         product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
     )

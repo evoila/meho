@@ -1205,6 +1205,14 @@ async def _gate_subop(
     from meho_backplane.db.models import PermissionVerdict
     from meho_backplane.op_classes import hidden_stored_param_refusal
     from meho_backplane.operations._audit import policy_decision_var, policy_rule_var
+    from meho_backplane.operations._dispatch.approval_card import (
+        _build_park_effect,
+        _destructive_binding_refusal,
+        _preflight_denied_refusal,
+        stamp_card_levels,
+    )
+    from meho_backplane.operations._dispatch.audit_rows import _audit_denied_and_return
+    from meho_backplane.operations._dispatch.park_call import HANDOFF_KEY_MISSING_REASON
     from meho_backplane.operations._errors import (
         result_awaiting_approval,
         result_composite_resume_repeats_write,
@@ -1231,14 +1239,6 @@ async def _gate_subop(
         approved_step_refusal_now,
     )
     from meho_backplane.operations.decide_call import machine_call
-    from meho_backplane.operations.dispatcher import (
-        HANDOFF_KEY_MISSING_REASON,
-        _audit_denied_and_return,
-        _build_park_effect,
-        _destructive_binding_refusal,
-        _preflight_denied_refusal,
-        stamp_card_levels,
-    )
     from meho_backplane.operations.run_step_rules import highest_level, run_step_wait_reason
     from meho_backplane.operations.secondary_target_policy import (
         act_binding,

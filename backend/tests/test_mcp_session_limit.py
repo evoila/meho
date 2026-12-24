@@ -138,3 +138,42 @@ async def test_per_tenant_isolation(fake_valkey: _FakeValkey) -> None:
 async def test_disabled_no_round_trip(fake_valkey: _FakeValkey) -> None:
     assert await check_mcp_session_cap(_TENANT, 0) is None
     assert fake_valkey.pipeline_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_default_cap_enforces_60_and_fails_closed_when_valkey_down(
+    fake_valkey: _FakeValkey, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7366: with no env set, 60th session passes, 61st is rejected, Valkey error propagates."""
+    from meho_backplane.mcp.session_limit import (
+        MCP_SESSION_LIMIT_WINDOW_SECONDS,
+        _session_window_key,
+    )
+    from meho_backplane.settings import get_settings
+
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://kc.example.test/realms/demo")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.example.test")
+    monkeypatch.delenv("MCP_SESSION_START_LIMIT_PER_MINUTE", raising=False)
+    monkeypatch.delenv("MCP_SESSION_START_LIMIT_PER_MINUTE_OVERRIDES", raising=False)
+    get_settings.cache_clear()
+    try:
+        cap = resolve_mcp_session_cap(get_settings(), _TENANT)
+        assert cap == 60
+        bucket = int(_FIXED_NOW) // MCP_SESSION_LIMIT_WINDOW_SECONDS
+        fake_valkey.store[_session_window_key(_TENANT, bucket)] = 59
+        assert await check_mcp_session_cap(_TENANT, cap) is None
+        assert await check_mcp_session_cap(_TENANT, cap) == 10
+
+        class _DownValkey:
+            def pipeline(self, transaction: bool = True) -> Any:
+                raise ConnectionError("valkey unreachable")
+
+        monkeypatch.setattr(
+            "meho_backplane.mcp.session_limit.get_broadcast_client",
+            lambda: _DownValkey(),
+        )
+        with pytest.raises(ConnectionError, match="valkey unreachable"):
+            await check_mcp_session_cap(_TENANT, cap)
+    finally:
+        get_settings.cache_clear()

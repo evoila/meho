@@ -10,7 +10,7 @@ Each ranked hit carries two small facts:
   no schemas: the full schema stays in exact-op mode.
 * ``target_required`` -- whether a call needs a ``target``. It uses the
   dispatcher's own rule
-  (:func:`~meho_backplane.operations.dispatcher.descriptor_requires_target`),
+  (:func:`~meho_backplane.operations._dispatch.find_operation.descriptor_requires_target`),
   so a hit never says "no target" for an operation that then asks for one.
 """
 

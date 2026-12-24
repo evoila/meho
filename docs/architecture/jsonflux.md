@@ -440,10 +440,10 @@ Reading from `llm_instructions` (rather than adding a new
 `endpoint_descriptor` column) keeps the contract additive — no DB
 migration, no `EndpointDescriptor` schema change.
 
-`dispatcher._pagination_hint_from_descriptor(descriptor)` extracts
+`_dispatch.descriptor_hints._pagination_hint_from_descriptor(descriptor)` extracts
 the raw dict from `descriptor.llm_instructions["pagination_hint"]`
 and threads it through `reducer_context["pagination_hint"]` (see
-`dispatcher._reduce_or_error`). The reducer's
+`_dispatch.reduce_answer._reduce_or_error`). The reducer's
 `_resolve_pagination_hint` coerces the context value to a
 `PaginationHint` instance (accepting both already-validated
 `PaginationHint` instances and plain dicts the dispatcher reads
@@ -640,7 +640,7 @@ register_typed_operation(
 )
 ```
 
-`dispatcher._result_ordering_from_descriptor(descriptor)` lifts the raw
+`_dispatch.descriptor_hints._result_ordering_from_descriptor(descriptor)` lifts the raw
 dict from `descriptor.llm_instructions["result_ordering"]` and threads it
 through `reducer_context["result_ordering"]` — the exact sibling of the
 `pagination_hint` path. The module function `_sample_from_tail` in
@@ -683,7 +683,7 @@ register_typed_operation(
 )
 ```
 
-`dispatcher._result_scalars_from_descriptor(descriptor)` lifts the raw
+`_dispatch.descriptor_hints._result_scalars_from_descriptor(descriptor)` lifts the raw
 dict from `descriptor.llm_instructions["result_scalars"]` and threads it
 through `reducer_context["result_scalars"]` — the exact sibling of the
 `pagination_hint` / `result_ordering` paths. The reducer's

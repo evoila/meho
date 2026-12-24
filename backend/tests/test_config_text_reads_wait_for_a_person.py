@@ -39,12 +39,12 @@ from meho_backplane.connectors.rke2.ops_read import (
     redact_config_content,
 )
 from meho_backplane.op_classes import returns_no_secret_value
-from meho_backplane.operations.attribute_rules import OperationFacts, lowest_level
-from meho_backplane.operations.credential_read import has_credential_read_floor
-from meho_backplane.operations.dispatcher import (
+from meho_backplane.operations._dispatch.descriptor_hints import (
     _result_objects_from_descriptor,
     _result_scalars_from_descriptor,
 )
+from meho_backplane.operations.attribute_rules import OperationFacts, lowest_level
+from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.settings import get_settings
 

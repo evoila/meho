@@ -174,7 +174,7 @@ groups out of Keycloak.
     MEHO finds the role groups by name in the token's `groups` claim,
     and with way B that claim holds your names (for example
     `SG-MEHO-Ops`), not the MEHO names. Set the backplane setting
-    `JWT_ROLE_GROUPS` to the five MEHO names **and** your five names.
+    `JWT_ROLE_GROUPS` to the three MEHO names **and** your own names.
     Upper and lower case do not count.
     Without it, a person in two of your groups gets one of the two
     roles, and you cannot tell which.
@@ -185,10 +185,10 @@ groups out of Keycloak.
     ```yaml
     extraEnv:
       - name: JWT_ROLE_GROUPS
-        value: "MEHO-Readers,MEHO-Operators,MEHO-SA-Operators,MEHO-Admins,MEHO-Approvers,SG-MEHO-Read,SG-MEHO-Ops,SG-MEHO-SAOps,SG-MEHO-Admin,SG-MEHO-Approve"
+        value: "MEHO-Readers,MEHO-Operators,MEHO-Admins,SG-MEHO-Read,SG-MEHO-Ops,SG-MEHO-Admin"
     ```
 
-    Way A needs nothing here: the default is the five MEHO names.
+    Way A needs nothing here: the default is the three MEHO names.
 
 ## 4. Never map role attributes
 

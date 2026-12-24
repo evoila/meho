@@ -18,7 +18,7 @@ there as well:
   below the floor is refused, the request stays pending, and nothing is
   written. So every resume of an approved call, by the person from an
   approvals surface or by the agent itself, runs a call that a person
-  with the role approved. The approve-and-run path (``dispatcher.py``)
+  with the role approved. The approve-and-run path (``_dispatch/policy_step.py``)
   checks the reviewer who runs it from an approvals surface once more.
   A re-run of a failed call by the requester checks the caller's role
   from the caller's token now

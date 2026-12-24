@@ -43,6 +43,7 @@ from meho_backplane.redaction.webhook_secret import webhook_spans
 from meho_backplane.settings import get_settings
 
 __all__ = [
+    "LINK_TITLE",
     "TEST_MESSAGE",
     "ChatopsChannelCreate",
     "ChatopsChannelList",
@@ -53,12 +54,14 @@ __all__ = [
     "open_webhook_url",
     "payload_for_test",
     "seal_webhook_url",
+    "teams_card_message",
     "webhook_rules",
 ]
 
 #: The whole text of a test message. It names no request, tenant or person.
 TEST_MESSAGE: Final = "Test message from MEHO: this channel can get approval notices."
-_LINK_TITLE: Final = "Open the approvals page"
+#: The text of the link in a test message and in a notice.
+LINK_TITLE: Final = "Open the approvals page"
 _SLACK_HOST: Final = ("hooks.slack.com", 443)
 
 
@@ -207,19 +210,29 @@ def webhook_rules(tenant_id: uuid.UUID) -> WebhookRules:
     )
 
 
-def payload_for_test(provider: str, page: str) -> dict[str, Any]:
-    """The fixed test message with the link *page*, in the form of *provider*."""
-    if provider != WebhookProvider.TEAMS_WORKFLOWS:
-        return {"text": f"{TEST_MESSAGE}\n{page}"}
+def teams_card_message(text: str, page: str) -> dict[str, Any]:
+    """The Teams Workflows form of *text* with one link to *page*.
+
+    This is the body of the Teams trigger "When a Teams webhook request is
+    received": one Adaptive Card, with ``contentUrl`` always null. The button
+    only opens the link; it sends nothing back.
+    """
     card = {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "type": "AdaptiveCard",
         "version": "1.2",
-        "body": [{"type": "TextBlock", "text": TEST_MESSAGE, "wrap": True}],
-        "actions": [{"type": "Action.OpenUrl", "title": _LINK_TITLE, "url": page}],
+        "body": [{"type": "TextBlock", "text": text, "wrap": True}],
+        "actions": [{"type": "Action.OpenUrl", "title": LINK_TITLE, "url": page}],
     }
     content_type = "application/vnd.microsoft.card.adaptive"
     return {
         "type": "message",
         "attachments": [{"contentType": content_type, "contentUrl": None, "content": card}],
     }
+
+
+def payload_for_test(provider: str, page: str) -> dict[str, Any]:
+    """The fixed test message with the link *page*, in the form of *provider*."""
+    if provider == WebhookProvider.TEAMS_WORKFLOWS:
+        return teams_card_message(TEST_MESSAGE, page)
+    return {"text": f"{TEST_MESSAGE}\n{page}"}

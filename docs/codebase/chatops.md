@@ -9,11 +9,10 @@ notice may say is decided in
 (`chatops/webhooks.py`), the text rule that hides the address
 (`redaction/webhook_secret.py`), the saved channels with REST, CLI and a
 test message (`chatops/channels.py`,
-`api/v1/approval_chatops_channels.py`), the notice itself for **Slack**
-(`chatops_notify/`), and the console page
-(`ui/routes/approvals/notifications.py`) that lists the channels and
-sends the test. A Teams Workflows or Mattermost channel can be saved and
-tested, but gets no notice yet.
+`api/v1/approval_chatops_channels.py`), the notice itself for Slack, Teams
+Workflows and Mattermost (`chatops_notify/`), and the console page
+(`ui/routes/approvals/notifications.py`) that lists the channels and sends the
+test.
 
 ## The notice
 
@@ -26,11 +25,10 @@ need web push or Broadcast.
 - **When.** Only for a new request. A decision or an expiry sends nothing.
   The level from `approval_risk_level()` must reach the channel's
   `min_risk_level`; a level MEHO cannot read counts as `destructive`.
-- **What.** `chatops_notify/slack.py` builds the message from the fixed
-  words and the link `<BACKPLANE_URL>/ui/approvals`. The background task
-  has only ids and the risk level, not the request, so nothing of the
-  request can reach the message or a log line. The link is text, not a
-  button: Slack sends a click on a button back to the app.
+- **What.** The fixed words and the link `<BACKPLANE_URL>/ui/approvals`, in
+  the form of the product (table below). The background task has only ids
+  and the risk level, not the request, so nothing of the request can reach
+  the message or a log line.
 - **Checked again before each send.** The channel is on and of this tenant,
   its level fits, the request still waits, and the address passes the full
   check of `send_webhook`.
@@ -50,6 +48,15 @@ need web push or Broadcast.
   `delivered`, `refused`, `failed` or `not_sent` with `delivery_reason`.
 - **Off without** `APPROVAL_HANDOFF_ENCRYPTION_KEY` (no address opens) or
   `BACKPLANE_URL` (no link).
+
+| Product | File in `chatops_notify/` | Form |
+|---|---|---|
+| Slack | `slack.py` | Block Kit. The link is text, not a button: Slack sends a click on a button back to the app |
+| Teams Workflows | `teams.py` | A `message` with one Adaptive Card 1.2, as the Teams trigger "When a Teams webhook request is received" [asks for it](https://learn.microsoft.com/en-us/connectors/teams/). The button is `Action.OpenUrl`: it opens the link and sends nothing back |
+| Mattermost | `mattermost.py` | Only `text`, with a [Markdown link](https://docs.mattermost.com/developers/integrate/webhooks/incoming). No channel, user name or mention |
+
+Teams answers before the flow has posted the card. So `delivered` means that
+the service accepted the message, not that the card is in the channel.
 
 ## Saved channels
 
@@ -207,6 +214,7 @@ never chained to MEHO's error.
 Tests: `tests/test_chatops_webhooks.py` (real TLS handshakes with a local
 server), `tests/test_redaction_webhook_secret.py`,
 `tests/test_api_v1_approval_chatops_channels.py` (the routes),
-`tests/test_chatops_notify.py` (the notice),
+`tests/test_chatops_notify.py` and
+`tests/test_chatops_notify_teams_mattermost.py` (the notice),
 `tests/test_ui_approvals_notifications.py` (the console page) and
 `cli/internal/cmd/approvals/notifications_test.go`.

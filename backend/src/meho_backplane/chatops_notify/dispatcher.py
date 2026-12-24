@@ -9,10 +9,10 @@ which every call site runs only **after** the transaction with the audit row
 has committed. It starts a background task and returns at once, so no chat
 service can slow or break an approval.
 
-* **What goes out.** Only the fixed notice of
-  :mod:`~meho_backplane.chatops_notify.slack`. The background task gets ids
-  and the risk level, never the request, so nothing of the request can reach
-  a message or a log line.
+* **What goes out.** Only the fixed notice, in the form of the channel's chat
+  product (:data:`_PAYLOADS`). The background task gets ids and the risk
+  level, never the request, so nothing of the request can reach a message or
+  a log line.
 * **When.** Only for a new request (``pending``). A decision or an expiry
   sends nothing. The risk level is only compared with the channel's
   ``min_risk_level``.
@@ -36,9 +36,10 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 import structlog
 from sqlalchemy import select, text
@@ -52,7 +53,9 @@ from meho_backplane.chatops.webhooks import (
     WebhookSendError,
     send_webhook,
 )
+from meho_backplane.chatops_notify.mattermost import mattermost_payload
 from meho_backplane.chatops_notify.slack import slack_payload
+from meho_backplane.chatops_notify.teams import teams_payload
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalChatopsChannel,
@@ -98,6 +101,13 @@ _OPERATOR_SUB: Final = "system:chatops-notify"
 #: The fixed namespace of :func:`_claim_id`. Never change it: two releases
 #: that run side by side in an upgrade must make the same ids.
 _CLAIM_NAMESPACE: Final = uuid.UUID("6f0a3c1e-5d0b-4c39-9f55-0b6a8c1d2e47")
+
+#: The notice of each chat product. A channel of any other product gets nothing.
+_PAYLOADS: Final[dict[str, Callable[[str], dict[str, Any]]]] = {
+    WebhookProvider.SLACK.value: slack_payload,
+    WebhookProvider.TEAMS_WORKFLOWS.value: teams_payload,
+    WebhookProvider.MATTERMOST.value: mattermost_payload,
+}
 
 _TASKS: set[asyncio.Task[None]] = set()
 _sends = asyncio.Semaphore(MAX_SENDS)
@@ -190,13 +200,13 @@ async def _set_pg_timeouts(session: AsyncSession, timeout_ms: int) -> None:
 async def _next_channel_batch(
     tenant_id: uuid.UUID, after_id: uuid.UUID | None, batch_size: int
 ) -> list[uuid.UUID]:
-    """Read one id-ordered page of enabled Slack channels for *tenant_id*."""
+    """Read one id-ordered page of enabled channels for *tenant_id*."""
     query = (
         select(ApprovalChatopsChannel.id)
         .where(
             ApprovalChatopsChannel.tenant_id == tenant_id,
             ApprovalChatopsChannel.enabled.is_(True),
-            ApprovalChatopsChannel.provider == WebhookProvider.SLACK.value,
+            ApprovalChatopsChannel.provider.in_(_PAYLOADS),
         )
         .order_by(ApprovalChatopsChannel.id)
         .limit(batch_size)
@@ -305,7 +315,7 @@ async def _claim(
                 ApprovalChatopsChannel.id == channel_id,
                 ApprovalChatopsChannel.tenant_id == step.tenant_id,
                 ApprovalChatopsChannel.enabled.is_(True),
-                ApprovalChatopsChannel.provider == WebhookProvider.SLACK.value,
+                ApprovalChatopsChannel.provider.in_(_PAYLOADS),
             )
             .with_for_update()
         )
@@ -353,7 +363,7 @@ async def _channel_unchanged_before_send(
                 ApprovalChatopsChannel.id == claimed.id,
                 ApprovalChatopsChannel.tenant_id == step.tenant_id,
                 ApprovalChatopsChannel.enabled.is_(True),
-                ApprovalChatopsChannel.provider == WebhookProvider.SLACK.value,
+                ApprovalChatopsChannel.provider.in_(_PAYLOADS),
             )
             .with_for_update(read=True)
         )
@@ -373,7 +383,7 @@ async def _post(
             return 409, "not_sent", "channel_changed_before_send"
         url = open_webhook_url(channel).get_secret_value()
         rules = webhook_rules(channel.tenant_id)
-        await send_webhook(channel.provider, url, rules, slack_payload(page))
+        await send_webhook(channel.provider, url, rules, _PAYLOADS[channel.provider](page))
     except (ApprovalHandoffKeyError, StoredAddressError):
         return 503, "not_sent", "stored_address_unreadable"
     except WebhookRefusedError as exc:

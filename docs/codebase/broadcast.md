@@ -476,7 +476,7 @@ agents** (#3736), from the `agent_announcement` archive. Automatic
 operation activity is not on Broadcast (#3758) and never appears in it.
 
 ```text
-dispatcher._reduce_and_audit_success(...)   # after the audit commit
+_dispatch.reduce_answer._reduce_and_audit_success(...)   # after the audit commit
   → build_target_activity_advisory(operator, op_class, target_name)
       [returns {} without any read when:]
         · settings.dispatch_activity_advisory_window_minutes == 0

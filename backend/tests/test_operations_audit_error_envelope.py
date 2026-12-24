@@ -42,7 +42,6 @@ import pytest
 from sqlalchemy import select
 
 import meho_backplane.operations._audit as audit_module
-import meho_backplane.operations.dispatcher as dispatcher_module
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.base import Connector
@@ -58,6 +57,7 @@ from meho_backplane.operations import (
     set_default_reducer,
 )
 from meho_backplane.operations._audit import _build_audit_payload
+from meho_backplane.operations._dispatch import redact_answer
 from meho_backplane.operations._errors import result_connector_error
 from meho_backplane.redaction import RedactionManifestEntry, RedactionMiddlewareResult
 from meho_backplane.settings import get_settings
@@ -407,7 +407,7 @@ def _install_preserved_redaction(
             policy_id=policy_id,
         )
 
-    monkeypatch.setattr(dispatcher_module, "apply_connector_boundary_redaction", _redact)
+    monkeypatch.setattr(redact_answer, "apply_connector_boundary_redaction", _redact)
     return raw_payload, [entry.model_dump(mode="json") for entry in manifest], policy_id
 
 

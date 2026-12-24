@@ -1556,7 +1556,7 @@ model, or resume endpoint):
      (`_require_ui_role`, so also the passkey step
      `/ui/approvals/{id}/touch`), the route check of the approvals pages,
      the Reader check and the role floor of an approve and a reject,
-     the role check of the run after the approval (`dispatcher.py`),
+     the role check of the run after the approval (`_dispatch/policy_step.py`),
      the check that refuses a Reader who asks for a change
      (`reader_change_denial` in `operations/role_floors.py`, for a new
      call and for a re-run of one's own approved request), the role
@@ -3578,7 +3578,7 @@ Now the parker owns it:
 - `_dispatch_resume_with_bound_context` binds
   `operations.reducer.handle_owner_sub_var` to `request.principal_sub` for
   the run (token reset in `finally`).
-- `dispatcher._reduce_or_error` uses that value as
+- `_dispatch.reduce_answer._reduce_or_error` uses that value as
   `reducer_context["operator_sub"]` when it is set. Otherwise it uses the
   dispatching operator's `sub`, as before.
 - The tenant does not change. The approver can only load rows from its own
@@ -3648,7 +3648,7 @@ usual `unknown_run` (`_unknown_run_for` in `mcp/tools/_call_operation_async.py`)
 operation that ends with its own refusal returns an answer with an `error`
 issue and a `guidance` text (#3809). The dispatcher copies that `guidance`
 into `extras.remediation` (`_composite_error_guidance` in
-`operations/dispatcher.py`), the key a raised error with its own next step
+`operations/_dispatch/terminal_error.py`), the key a raised error with its own next step
 sets. So the caller reads it also when the answer is behind a result handle,
 and the audit row of the run keeps it in `payload.error`. An operation that
 sends or handles a secret gets no copy: an older connector could put vendor
@@ -4485,7 +4485,7 @@ The per-op preview is opt-in via a builder registry in
   every preview the builder of `op_id` returns, whatever module
   registered the builder and when. A step that raises makes the preview
   unavailable, the same as a builder that raises.
-- At the park point, `dispatcher._handle_needs_approval` resolves the
+- At the park point, `_dispatch.park_call._handle_needs_approval` resolves the
   connector instance (same path the execute branch uses) and calls
   `build_proposed_effect`. A bespoke builder's result — wrapped as
   `{op_class, preview}` — becomes the base envelope; an op with no bespoke
@@ -5787,7 +5787,7 @@ registered builder carried only `{op_id, connector_id, target_id}` — a
 reviewer could not tell a `dangerous` op (e.g. `keycloak.realm.create`)
 from a `caution` op (e.g. `k8s.namespace.create`) on the row alone.
 
-`dispatcher._build_proposed_effect` now stamps the catalog
+`_dispatch.approval_card._build_proposed_effect` now stamps the catalog
 `descriptor.safety_level` onto **every** parked op's `proposed_effect`,
 alongside `op_class` / `preview` (and `permission_preflight` when that
 hook fired). The value (`safe` / `caution` / `dangerous` /
@@ -5860,7 +5860,7 @@ When such an op reaches `needs-approval`, `_handle_needs_approval` calls
 **Every refusal is recorded (#4647).** A `destructive` call that is
 refused before it can wait for approval, with `preview_binding_required`,
 `preview_hash_mismatch` or `blast_radius_required`, writes one `denied`
-audit row on the op's own path through `dispatcher._audit_denied_and_return`,
+audit row on the op's own path through `_dispatch.audit_rows._audit_denied_and_return`,
 the same writer a policy denial and the #3542 preflight refusal use:
 `event_class=policy_decision`, synthetic status 403,
 `payload.result_status=denied`, and the refusal code under
@@ -5876,7 +5876,7 @@ Two system faults in `_handle_needs_approval` leave different traces:
 - A missing or malformed approval encryption key
   (`ApprovalHandoffKeyError`) returns a `denied` result whose message names
   the key setting. It writes the same `denied` audit row as the refusals
-  above, through `dispatcher._audit_denied_and_return`, with the keyed
+  above, through `_dispatch.audit_rows._audit_denied_and_return`, with the keyed
   audit hash of the params and no param value. A step of a multi-step
   operation that is refused for the same reason
   (`composite.enforce_subop_policy`) writes its own `denied` row on the
@@ -5907,7 +5907,7 @@ must carry a top-level `blast_radius` block — `object` (object identity),
 `children` (the enumerated child objects, a list; empty is a valid
 explicit statement), and `irreversibility` (the irreversibility class).
 A destructive op's preview builder returns the block inside its `preview`
-dict; `dispatcher._build_proposed_effect` **promotes** it to the top level
+dict; `_dispatch.approval_card._build_proposed_effect` **promotes** it to the top level
 (mirroring the `safety_level` / `op_class` stamping) so the mandatory-block
 gate and the console modal read it without reaching into `preview`.
 `blast_radius_missing_reason` (`operations/_preview.py`) validates it; a
@@ -6049,7 +6049,7 @@ runtime state: an `argocd.app.delete` parked against a *nonexistent* app
 from the same op against a *live* app (builder succeeds → identifier fields
 absent). A consumer could not rely on one schema per connector.
 
-`dispatcher._build_proposed_effect` now stamps the op-identity fields
+`_dispatch.approval_card._build_proposed_effect` now stamps the op-identity fields
 (`op_id` / `connector_id` / `target_id`) **and** `op_class` onto **every**
 non-`None` envelope via `setdefault`, alongside `preview_populated` /
 `safety_level`. `setdefault` never overrides a value the preview hook
@@ -6149,7 +6149,7 @@ A permission preflight is distinct from a preview:
   for **every** registered op regardless of sensitivity class. The
   credential-class suppression that gates previews does **not** apply.
 
-At the park point, `dispatcher._build_proposed_effect` runs **both**
+At the park point, `_dispatch.approval_card._build_proposed_effect` runs **both**
 hooks and merges them: the preview (or the identifier-only default when
 there is no preview) is the base, the preflight result is attached
 under `proposed_effect["permission_preflight"]` when it fired, and the
@@ -6159,7 +6159,7 @@ the park proceeds.
 
 **A will-be-denied verdict refuses the park (#3542).** When the preflight
 returns `will_be_denied: true`, MEHO does not write an approval row.
-`dispatcher._preflight_denied_refusal` runs after `_build_proposed_effect`
+`_dispatch.approval_card._preflight_denied_refusal` runs after `_build_proposed_effect`
 and the destructive-tier checks, at both park points (`_handle_needs_approval`
 and the composite sub-op seam `composite.enforce_subop_policy`). It
 returns `status="denied"` with `error_code="write_capability_denied"` and
@@ -6172,7 +6172,7 @@ the write grant and calls again. Both park points still write one `denied`
 audit row for the attempt on the refused op's own path (the refusal details
 ride under `payload["error"]`) and publish one `denied` broadcast event, the
 same as an ordinary policy denial. They share one writer,
-`dispatcher._audit_denied_and_return`. For a refused step inside a
+`_dispatch.audit_rows._audit_denied_and_return`. For a refused step inside a
 multi-step operation the row is written by the sub-op gate and carries the
 parent operation's audit id in `parent_audit_id`. The parent returns the
 step's result as is and gets its own `denied` execution row from the
@@ -7264,10 +7264,10 @@ add-on, nothing is written. The add-on reads its events from `GET
 
 | Stage | Event kind | Call site |
 |---|---|---|
-| Create | `approval.pending` | `operations/dispatcher.py::_handle_needs_approval`; `operations/composite.py::enforce_subop_policy` (a step of a multi-step operation waits for approval) |
+| Create | `approval.pending` | `operations/_dispatch/park_call.py::_handle_needs_approval`; `operations/composite.py::enforce_subop_policy` (a step of a multi-step operation waits for approval) |
 | Approve | `approval.approved` | `api/v1/approvals.py` (`/approve`, and `/decide` through `_capture_operator_decision`); `ui/routes/approvals/routes.py` (console) |
 | Reject | `approval.rejected` | `api/v1/approvals.py` (`/reject`, `/decide`); `ui/routes/approvals/routes.py` (console) |
-| Expire | `approval.expired` | `operations/approval_expiry.py::_sweep_one_tenant` (the periodic sweeper) and `::expire_approvals_from_older_release`; `operations/dispatcher.py::_handle_needs_approval` (a late retry with the same idempotency key finds its request still `pending` past the deadline) |
+| Expire | `approval.expired` | `operations/approval_expiry.py::_sweep_one_tenant` (the periodic sweeper) and `::expire_approvals_from_older_release`; `operations/_dispatch/park_call.py::_handle_needs_approval` (a late retry with the same idempotency key finds its request still `pending` past the deadline) |
 | Withdraw | `approval.withdrawn` | `api/v1/approvals.py` (the sender takes the request back, #4987) |
 
 Payload: `approval_request_id`, `decision`, `connector_id`,
@@ -7313,8 +7313,7 @@ database. So each subscription keeps the person's login facts in its tenant:
 were read (`facts_read_at`). MEHO reads them from the login when the person
 switches the messages on, at each console sign-in (also when they pick a
 tenant), and each time they open the account page. No default group sets
-`approver` or `self_approver`: a login in MEHO-Approvers or
-MEHO-SA-Operators stores both as false. MEHO does not read the `approver`
+`approver` or `self_approver`. MEHO does not read the `approver`
 claim of the token. No role gives the flag today; roles that customers
 define come later. Migration `0177` set
 both flags to false on the rows that existed at the upgrade; the next
@@ -8069,7 +8068,7 @@ and `/preview`. Paths are under `backend/src/meho_backplane/`.
    values plus `preview_hash` (`operations/meta_tools.py`
    `CallOperationBody.preview_hash`, passed on to `dispatch`).
 3. **Park.** The policy gate returns `NEEDS_APPROVAL`, so the dispatcher
-   reaches `_handle_needs_approval` (`operations/dispatcher.py`). For a
+   reaches `_handle_needs_approval` (`operations/_dispatch/park_call.py`). For a
    destructive op it runs `_destructive_binding_refusal` before it writes
    any row. That check recomputes the preview hash
    on the server and needs a valid blast-radius block on `proposed_effect`.

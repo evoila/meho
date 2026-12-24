@@ -439,7 +439,7 @@ text from the error result, in one shared place.
   `key` in `license-key`). The flight recorder uses the same tag list,
   so both agree. A new connector gets the rule by tagging its operation.
   It needs no code of its own.
-- **Where.** `dispatcher._audit_error_and_return` runs every error
+- **Where.** `_dispatch.audit_rows._audit_error_and_return` runs every error
   result through `operations/_vendor_text.py::withhold_vendor_text`
   before it writes the audit row. So the caller's answer, the audit row
   (`payload["error"]`) and the stored result of an approved run
@@ -1047,7 +1047,7 @@ set).
   is wrong". This violates convention (a) (*name the specific value
   involved*) at the site the whole convention exists for. The fix
   swaps the dispatcher's `result_no_connector` call
-  (`operations/dispatcher.py`, connector-resolution step) to name
+  (`operations/_dispatch/connector_step.py`) to name
   `target.product` and the version `resolve_target_version(target)`
   read (which may be `None`), aligning `extras['product']` /
   `extras['version']` to the target; it falls back to the connector_id

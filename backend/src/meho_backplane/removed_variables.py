@@ -115,7 +115,7 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "DOCS_DEBUG_LOG_QUERY_TEXT": "KEEP_SEARCH_QUESTION_TEXT keeps the search words",
     "CORPUS_REQUIRE_FILTERS": "a docs search always needs a collection; nothing replaces it",
     "JWT_APPROVER_CLAIM_NAME": "MEHO never read this claim; nothing replaces it",
-    "JWT_SELF_APPROVER_GROUP": "the old group is always MEHO-SA-Operators",
+    "JWT_SELF_APPROVER_GROUP": "no login group gives self-approval; nothing replaces it",
     "JWT_TENANT_CLAIM_NAME": _fixed_claim("tenant_id"),
     "JWT_TENANTS_CLAIM_NAME": _fixed_claim("meho_tenants"),
     "JWT_TENANT_ROLE_CLAIM_NAME": _fixed_claim("tenant_role"),

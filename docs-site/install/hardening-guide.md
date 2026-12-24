@@ -285,5 +285,5 @@ file.
 | `config.targetSsrfProtectedRanges` | Chart | empty | The pod and service networks of the cluster |
 | `coreKeycloak.tenants` | Chart | empty | Empty: one tenant per install |
 | `config.kbSharedTenantIds` | Chart | empty | Empty |
-| `config.mcpSessionStartLimitPerMinute` | Chart | `60` | Above zero |
+| `config.mcpSessionStartLimitPerMinute` | Chart | empty (backend default `60`) | Above zero |
 | `AGENT_GRANT_REQUIRED` | Removed in 0.50 | none | Take it out of your settings |

@@ -622,7 +622,7 @@ async def dispatch_composite(
     * ``connector`` -- the direct-session substrate (#2251). The
       resolved connector instance the dispatcher already built for
       this composite's ``target`` (via
-      :func:`~meho_backplane.operations.dispatcher._resolve_connector_instance`).
+      :func:`~meho_backplane.operations._dispatch.connector_step._resolve_connector_instance`).
       A handler that opts in issues sub-calls through the connector's
       own session (``connector._get_json`` / ``connector._post_json`` /
       ``connector.mount_op_path``) with no ``endpoint_descriptor``

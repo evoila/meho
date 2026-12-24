@@ -208,7 +208,6 @@ def test_human_clients_read_claims_from_groups(realm: dict[str, Any], client_id:
         "meho-mcp-audience",
         "tenant-id",
         "tenant-role",
-        "approver",
         "platform-admin",
         "meho-tenants",
         "groups-claim",
@@ -216,7 +215,6 @@ def test_human_clients_read_claims_from_groups(realm: dict[str, Any], client_id:
     for name, attribute, json_type in (
         ("tenant-id", "tenant_id", "String"),
         ("tenant-role", "tenant_role", "String"),
-        ("approver", "approver", "boolean"),
         ("platform-admin", "platform_admin", "boolean"),
     ):
         mapper = mappers[name]

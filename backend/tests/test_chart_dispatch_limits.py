@@ -66,21 +66,40 @@ def _helm_template(*extra: str) -> subprocess.CompletedProcess[str]:
 
 
 def _config_map_data(rendered: str) -> dict[str, Any]:
+    # Locate the backplane env ConfigMap via an always-rendered key
+    # (APPROVAL_TOUCH_START_LIMIT), since the three request limits are omitted
+    # when left at their empty default.
     for doc in yaml.safe_load_all(rendered):
         if isinstance(doc, dict) and doc.get("kind") == "ConfigMap":
             data = doc.get("data") or {}
-            if "DISPATCH_RATE_LIMIT_PER_MINUTE" in data:
+            if "APPROVAL_TOUCH_START_LIMIT" in data:
                 return dict(data)
-    raise AssertionError("no ConfigMap with DISPATCH_RATE_LIMIT_PER_MINUTE rendered")
+    raise AssertionError("no ConfigMap with APPROVAL_TOUCH_START_LIMIT rendered")
 
 
-def test_limits_are_on_by_default() -> None:
+def test_limits_use_code_defaults_when_chart_values_empty() -> None:
     result = _helm_template()
     assert result.returncode == 0, result.stderr
     data = _config_map_data(result.stdout)
-    assert data["DISPATCH_RATE_LIMIT_PER_MINUTE"] == "600"
-    assert data["DISPATCH_MAX_CONCURRENT_OPS"] == "16"
-    assert data["MCP_SESSION_START_LIMIT_PER_MINUTE"] == "60"
+    assert "DISPATCH_RATE_LIMIT_PER_MINUTE" not in data
+    assert "DISPATCH_MAX_CONCURRENT_OPS" not in data
+    assert "MCP_SESSION_START_LIMIT_PER_MINUTE" not in data
+
+
+def test_limits_render_when_explicitly_set() -> None:
+    result = _helm_template(
+        "--set-string",
+        "config.dispatchRateLimitPerMinute=100",
+        "--set-string",
+        "config.dispatchMaxConcurrentOps=8",
+        "--set-string",
+        "config.mcpSessionStartLimitPerMinute=30",
+    )
+    assert result.returncode == 0, result.stderr
+    data = _config_map_data(result.stdout)
+    assert data["DISPATCH_RATE_LIMIT_PER_MINUTE"] == "100"
+    assert data["DISPATCH_MAX_CONCURRENT_OPS"] == "8"
+    assert data["MCP_SESSION_START_LIMIT_PER_MINUTE"] == "30"
 
 
 def test_limits_can_be_turned_off() -> None:
@@ -99,10 +118,35 @@ def test_limits_can_be_turned_off() -> None:
     assert data["MCP_SESSION_START_LIMIT_PER_MINUTE"] == "0"
 
 
-def test_non_numeric_limit_fails_at_install() -> None:
-    result = _helm_template("--set", "config.dispatchRateLimitPerMinute=many")
+def test_null_limits_are_omitted_not_rendered_empty() -> None:
+    result = _helm_template(
+        "--set",
+        "config.dispatchRateLimitPerMinute=null",
+        "--set",
+        "config.dispatchMaxConcurrentOps=null",
+        "--set",
+        "config.mcpSessionStartLimitPerMinute=null",
+    )
+    assert result.returncode == 0, result.stderr
+    data = _config_map_data(result.stdout)
+    assert "DISPATCH_RATE_LIMIT_PER_MINUTE" not in data
+    assert "DISPATCH_MAX_CONCURRENT_OPS" not in data
+    assert "MCP_SESSION_START_LIMIT_PER_MINUTE" not in data
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "dispatchRateLimitPerMinute",
+        "dispatchMaxConcurrentOps",
+        "mcpSessionStartLimitPerMinute",
+    ],
+)
+@pytest.mark.parametrize("value", ["many", "-1", "1.5", " "])
+def test_non_numeric_limit_fails_at_install(name: str, value: str) -> None:
+    result = _helm_template("--set-string", f"config.{name}={value}")
     assert result.returncode != 0
-    assert "dispatchRateLimitPerMinute" in result.stderr
+    assert name in result.stderr
 
 
 # The two per-person limits on approval steps. The defaults are the

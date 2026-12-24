@@ -111,28 +111,26 @@ session with no tenant skips the cap); over the cap it raises `McpRateLimitedErr
 
 ## Settings
 
-The code defaults are disabled (`0`), so a local run without Valkey still
-dispatches. The Helm chart turns the three limits on for every install
-(`config.dispatchRateLimitPerMinute: "600"`,
-`config.dispatchMaxConcurrentOps: "16"`,
-`config.mcpSessionStartLimitPerMinute: "60"`), because every chart install
-has the Valkey store the limits count in. Set a chart value to `"0"` to
-turn that limit off. Per-tenant override CSV is `<tenant-uuid>=<int>`
+The three request limits are on by default in the code (`600` dispatches/min,
+`16` concurrent ops, `60` new MCP sessions/min per tenant). The Helm chart
+renders each variable only when you set a non-empty value; leaving the chart
+key empty (`""`) keeps the code default. Set a value to `0` (or `"0"` in the
+chart) to turn that limit off. Per-tenant override CSV is `<tenant-uuid>=<int>`
 pairs (case-insensitive UUID, whitespace ignored); a tenant absent from the
 map uses the global default.
 
 | Setting / env | Default | Meaning |
 |---|---|---|
-| `dispatch_rate_limit_per_minute` / `DISPATCH_RATE_LIMIT_PER_MINUTE` | `0` | Global per-principal dispatch requests/min. |
+| `dispatch_rate_limit_per_minute` / `DISPATCH_RATE_LIMIT_PER_MINUTE` | `600` | Global per-principal dispatch requests/min (`0` disables). |
 | `dispatch_rate_limit_per_minute_overrides` / `..._OVERRIDES` | `""` | Per-tenant override map. |
-| `dispatch_max_concurrent_ops` / `DISPATCH_MAX_CONCURRENT_OPS` | `0` | Global per-principal in-flight-dispatch cap. |
+| `dispatch_max_concurrent_ops` / `DISPATCH_MAX_CONCURRENT_OPS` | `16` | Global per-principal in-flight-dispatch cap (`0` disables). |
 | `dispatch_max_concurrent_ops_overrides` / `..._OVERRIDES` | `""` | Per-tenant override map. |
 | `dispatch_concurrency_slot_ttl_seconds` / `DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS` | `3600` | Safety TTL so a slot leaked by a crashed worker self-heals. |
-| `mcp_session_start_limit_per_minute` / `MCP_SESSION_START_LIMIT_PER_MINUTE` | `0` | Global per-tenant new-MCP-sessions/min. |
+| `mcp_session_start_limit_per_minute` / `MCP_SESSION_START_LIMIT_PER_MINUTE` | `60` | Global per-tenant new-MCP-sessions/min (`0` disables). |
 | `mcp_session_start_limit_per_minute_overrides` / `..._OVERRIDES` | `""` | Per-tenant override map. |
 
 A shared instance can hold one tenant to a tighter cap through the
-override maps while the other tenants keep the chart default.
+override maps while the other tenants keep the code default.
 
 ## Dependencies
 
@@ -152,7 +150,11 @@ override maps while the other tenants keep the chart default.
   the safe posture for an abuse control; failing open would let a principal
   bypass the cap during a Valkey wobble.
 - The concurrency cap is a counter, not a lease: a slot leaked by a crashed
-  worker (release never runs) self-heals only when the safety `ttl` expires.
+  worker (release never runs) self-heals only when the safety `ttl`
+  (`DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS`, default `3600` seconds) expires.
+  Because the cap is now `16` by default in code even without the Helm chart,
+  repeated worker crashes on an install without the chart can hold slots for
+  up to an hour unless tuned down or disabled (`0`).
 - `result_query` (the JSONFlux handle drill-in) is deliberately not
   separately rate-limited: it is a bounded read over the caller's own
   already-spilled, tenant+principal-isolated handle (low abuse value), it

@@ -82,7 +82,7 @@ async def grant_cover_refusal(
     if params is None:
         return GRANT_COVER_REFUSAL
     # Imported lazily: the dispatcher imports the policy gate.
-    from meho_backplane.operations.dispatcher import _resolve_connector_instance
+    from meho_backplane.operations._dispatch.connector_step import _resolve_connector_instance
 
     try:
         connector_instance, resolution_error, _ = await _resolve_connector_instance(

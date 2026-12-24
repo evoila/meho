@@ -157,7 +157,9 @@ When no standing grant
 call, it calls `consult_and_record_run_approval`:
 
 - It reads the run reference from `work_ref_var` (bound from
-  `Meho-Work-Ref`). No run reference: no cover.
+  `Meho-Work-Ref`). No run reference: no cover. Over MCP a tool argument
+  cannot name another one, see
+  [One ticket id per MCP call](#one-ticket-id-per-mcp-call).
 - An operation that declares all nine facts is covered by its level: of
   the marks of the operation, only "a person approves each call" refuses
   it (`_never_covered` in `operations/run_approval_gate.py`). An operation
@@ -284,6 +286,37 @@ that is not on the list waits for approval as before.
 
 A multi-step operation is checked like with grants: the operation itself
 and each write step must be on the list.
+
+## One ticket id per MCP call
+
+The run reference decides which run approval covers a call. A gateway in
+front of MEHO sends it in the `Meho-Work-Ref` header. The `work_ref`
+argument of a tool is written by the model. So over MCP the argument
+cannot replace the header:
+
+- `handle_tools_call` (`mcp/handlers.py`) refuses a call whose `work_ref`
+  argument names another ticket id than the header, before the tool runs
+  (`mcp/work_ref_conflict.py`). The answer is `-32602` with
+  `data.reason: work_ref_conflict`. It names neither id. The refusal has an
+  audit row with status 403 under the ticket id of the header.
+- The check covers every tool that is not a read: `call_operation`,
+  `meho_agents_run`, `meho_runbook_start`, `meho_scheduler_create` and
+  `meho_broadcast_announce`. A read tool uses `work_ref` as a search
+  filter, so it may name another ticket.
+- The two ids are compared after cleaning (`work_ref.py`). The same id, or
+  no argument, passes. With no header the argument counts, as before.
+- Two `Meho-Work-Ref` headers with different ids are refused with HTTP 400
+  on every route (`_extract_work_ref` in `audit.py`). A proxy that adds its
+  header next to the client's would otherwise lose to the client.
+
+Not covered by this check:
+
+- **REST.** The `work_ref` of a REST body still wins over the header.
+- **A stored reference.** `meho_runbook_next` runs a step under the ticket
+  id the runbook run was started with, not under the header of the request.
+
+Tests: `tests/test_mcp_gateway_work_ref.py`,
+`tests/test_mcp_work_ref_header.py`.
 
 ## Never covered: a command as root on the host
 

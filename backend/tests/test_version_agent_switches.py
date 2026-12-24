@@ -212,6 +212,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "operation_run_reaper_enabled",
         "operation_run_reaper_max_per_tick",
         "operation_run_reaper_tick_interval_seconds",
+        "otel_exporter_otlp_endpoint",
         "params_hash_key",
         "per_action_sign_in_max_age_seconds",
         "raw_payload_prune_enabled",

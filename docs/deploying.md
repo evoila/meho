@@ -1095,6 +1095,11 @@ The variables an installer gives, and what each add-on needs, are in
   request in the console's approval window also runs a passkey touch and
   records it; the sign-in check decides. See
   `docs/codebase/approvals.md`, "Passkey touch in the console".
+- **`OTEL_EXPORTER_OTLP_ENDPOINT`** (via `extraEnv`) — the base address of
+  an OpenTelemetry collector (OTLP over HTTP). When set, MEHO sends it a
+  scrubbed copy of each saved audit row. Empty (the default) sends nothing.
+  A value MEHO cannot use stops the start. Copies are lost in a long outage
+  or a restart; the audit rows are not. See `docs/codebase/otel-export.md`.
 - **`API_DOCS_ENABLED`** (via `extraEnv`) — the API docs pages
   (`/openapi.json`, `/docs`, `/redoc`) are off unless this is `true`. They
   need no login, so turn them on only on an instance where that is fine.

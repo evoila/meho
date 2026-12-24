@@ -39,6 +39,7 @@ import pytest
 # calls (the import side-effect under test).
 import meho_backplane.connectors.vault  # noqa: F401
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.operations._dispatch import approval_card
 from meho_backplane.operations._preview import (
     PREVIEW_REASON_CREDENTIAL_REDACTED,
     PREVIEW_REASON_NOT_POPULATED,
@@ -255,7 +256,6 @@ class _FakeStampDescriptor:
 @pytest.mark.asyncio
 async def test_dispatcher_stamps_preview_populated_for_vault_put(monkeypatch) -> None:
     """A parked ``vault.kv.put`` envelope carries the populated preview + flag."""
-    from meho_backplane.operations import dispatcher
 
     async def _no_connector(descriptor: Any, target: Any) -> tuple[Any, Any, Any]:
         return None, None, None
@@ -263,10 +263,10 @@ async def test_dispatcher_stamps_preview_populated_for_vault_put(monkeypatch) ->
     async def _no_preflight(ctx: PreviewContext) -> dict[str, Any] | None:
         return None
 
-    monkeypatch.setattr(dispatcher, "_resolve_connector_instance", _no_connector)
-    monkeypatch.setattr(dispatcher, "build_permission_preflight", _no_preflight)
+    monkeypatch.setattr(approval_card, "_resolve_connector_instance", _no_connector)
+    monkeypatch.setattr(approval_card, "build_permission_preflight", _no_preflight)
 
-    effect = await dispatcher._build_proposed_effect(
+    effect = await approval_card._build_proposed_effect(
         op_id="vault.kv.put",
         connector_id="vault-1.x",
         descriptor=_FakeStampDescriptor(op_id="vault.kv.put", safety_level="caution"),  # type: ignore[arg-type]
@@ -291,7 +291,6 @@ async def test_dispatcher_stamps_redacted_reason_for_builderless_credential_op(
     monkeypatch,
 ) -> None:
     """A credential op with no builder collapses to identifier-only + redacted reason."""
-    from meho_backplane.operations import dispatcher
 
     async def _no_connector(descriptor: Any, target: Any) -> tuple[Any, Any, Any]:
         return None, None, None
@@ -299,13 +298,13 @@ async def test_dispatcher_stamps_redacted_reason_for_builderless_credential_op(
     async def _no_preflight(ctx: PreviewContext) -> dict[str, Any] | None:
         return None
 
-    monkeypatch.setattr(dispatcher, "_resolve_connector_instance", _no_connector)
-    monkeypatch.setattr(dispatcher, "build_permission_preflight", _no_preflight)
+    monkeypatch.setattr(approval_card, "_resolve_connector_instance", _no_connector)
+    monkeypatch.setattr(approval_card, "build_permission_preflight", _no_preflight)
 
     # k8s.secret.compare_to_ref is credential_read and has no builder (the
     # userpass writes got one in #4850).
     op_id = "k8s.secret.compare_to_ref"
-    effect = await dispatcher._build_proposed_effect(
+    effect = await approval_card._build_proposed_effect(
         op_id=op_id,
         connector_id="k8s-1.x",
         descriptor=_FakeStampDescriptor(op_id=op_id, safety_level="caution"),  # type: ignore[arg-type]

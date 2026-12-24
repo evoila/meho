@@ -115,7 +115,7 @@ async def _cover_refusal(
         return fake_keycloak.connector(), None, None
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher._resolve_connector_instance", _resolve
+        "meho_backplane.operations._dispatch.connector_step._resolve_connector_instance", _resolve
     )
     write = _PARAMS[op_id]
     fake_keycloak.realm = write.target_realm or realm

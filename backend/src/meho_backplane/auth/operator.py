@@ -129,8 +129,8 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   (#5239); the flat ``tenant_id`` / ``tenant_role`` / ``approver`` claims
   are not used.
 * ``self_approver`` — whether the login group of the current tenant gives
-  self-approval (:func:`group_grant`). No default group gives it:
-  ``MEHO-SA-Operators`` is read as Operators. It stays ``False`` for a
+  self-approval (:func:`group_grant`). No default group gives it.
+  It stays ``False`` for a
   token without a ``meho_tenants`` claim. Read by
   :func:`~meho_backplane.auth.jwt._extract_self_approver`.
   When the request names another tenant of the list,
@@ -139,8 +139,7 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   admin working in a tenant without a role group there never gets it.
   Defaults to ``False`` and fails closed: a missing or malformed claim
   gives ``False``, in every tenant (``tenants_claim_malformed``).
-  Separate from :class:`TenantRole` (an SA-Operator has the ``operator``
-  role) and from ``approver``. It gives no right to run operations.
+  Separate from :class:`TenantRole` and from ``approver``. It gives no right to run operations.
   Never read from a request field, header or command-line flag. The
   approval checks ask :attr:`Operator.may_self_approve`, which also
   says yes for a person with the ``tenant_admin`` role (MEHO-Admins,
@@ -176,7 +175,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "MACHINE_PRINCIPAL_KINDS",
-    "OLD_GROUPS",
     "RUN_STOP_RULE",
     "CallerKind",
     "GroupGrant",
@@ -188,7 +186,6 @@ __all__ = [
     "group_grant",
     "is_human_principal",
     "may_stop_run",
-    "old_group_of",
 ]
 
 
@@ -272,7 +269,7 @@ CallerKind = Literal["person", "personal_agent", "service_agent", "runner", "sys
 class RoleGroup(StrEnum):
     """The kind of login group a person is in, inside one tenant.
 
-    The five kinds of ``docs/decisions/login-role-groups.md``. The value is
+    The three kinds of ``docs/decisions/login-role-groups.md``. The value is
     the last part of a ``meho_tenants`` entry
     (``<tenant-uuid>:<tenant>:<RoleGroup>``) and the end of the Keycloak
     group name (``MEHO-<tenant>-<RoleGroup>``). The match is exact and
@@ -281,9 +278,7 @@ class RoleGroup(StrEnum):
 
     READERS = "Readers"
     OPERATORS = "Operators"
-    SA_OPERATORS = "SA-Operators"
     ADMINS = "Admins"
-    APPROVERS = "Approvers"
 
 
 class GroupGrant(NamedTuple):
@@ -305,27 +300,12 @@ class GroupGrant(NamedTuple):
 
 
 #: The one table from login group kind to role and flags. It must match
-#: the table in ``docs/decisions/login-role-groups.md``. The two old
-#: groups stay known: ``SA-Operators`` is read as Operators and
-#: ``Approvers`` is read as Readers.
+#: the table in ``docs/decisions/login-role-groups.md``.
 _GROUP_GRANTS: dict[RoleGroup, GroupGrant] = {
     RoleGroup.READERS: GroupGrant(TenantRole.READ_ONLY, approver=False, self_approval=False),
     RoleGroup.OPERATORS: GroupGrant(TenantRole.OPERATOR, approver=False, self_approval=False),
-    RoleGroup.SA_OPERATORS: GroupGrant(TenantRole.OPERATOR, approver=False, self_approval=False),
     RoleGroup.ADMINS: GroupGrant(TenantRole.TENANT_ADMIN, approver=False, self_approval=False),
-    RoleGroup.APPROVERS: GroupGrant(TenantRole.READ_ONLY, approver=False, self_approval=False),
 }
-
-
-#: The two old login group kinds. MEHO reads them as Operators and Readers.
-#: A routing entry that names one matches only the members of that group
-#: (:attr:`Operator.old_group`).
-OLD_GROUPS: frozenset[RoleGroup] = frozenset({RoleGroup.SA_OPERATORS, RoleGroup.APPROVERS})
-
-
-def old_group_of(group: RoleGroup) -> RoleGroup | None:
-    """*group* when it is one of the two old kinds, else ``None``."""
-    return group if group in OLD_GROUPS else None
 
 
 def group_grant(group: RoleGroup) -> GroupGrant:
@@ -432,9 +412,6 @@ class Operator(BaseModel):
     #: The ``meho_tenants`` claim had a part MEHO could not read. Then
     #: ``self_approver`` stays off in every tenant (#3327).
     tenants_claim_malformed: bool = False
-    #: The old login group (SA-Operators or Approvers) the token names for the
-    #: current tenant, or ``None``. It gives no right.
-    old_group: RoleGroup | None = None
     #: The group kind the bindings of the policy file give this login in the
     #: current tenant (:mod:`meho_backplane.policy.bindings`). ``None``: the
     #: login path does not ask the bindings.

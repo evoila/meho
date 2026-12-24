@@ -1383,8 +1383,9 @@ that header from one place, so every verb gets it without its own flag.
 - The header works the same way on MCP (`POST /mcp`, #4256). The audit
   middleware writes no row of its own for `/mcp`, but it still reads the
   header first. So the MCP row and the dispatch row of each tool call
-  carry it. A `work_ref` argument on `call_operation` still wins over the
-  header. `backend/tests/test_mcp_work_ref_header.py` proves this.
+  carry it. An MCP call whose `work_ref` argument names another ticket id
+  than the header is refused, see
+  [run-approvals.md](run-approvals.md#one-ticket-id-per-mcp-call).
 - Some commands have their own local `--work-ref`: `operation call`,
   `scheduler create`, `runbook start`, `agent run` and
   `broadcast announce`. There it has the same meaning as the global
@@ -3216,7 +3217,7 @@ have to trust to run `meho login` against their secrets.
 `cli/internal/cmd/admin/keycloak/` registers the install-time
 realm-provisioning verb that closes the v0.3.1 dogfood's deepest
 deployer friction: a working `meho-cli` device-code client + the
-public MCP browser-flow client + the **8 protocol mappers + 4 default
+public MCP browser-flow client + the **7 protocol mappers + 4 default
 client scopes + three MEHO role groups + `MEHO-Platform-Admins` + admin
 user** that together let
 `meho login` and the MCP onramp authenticate without 4 sequential
@@ -3265,14 +3266,14 @@ agent-facing operation, and is **not** mirrored on the MCP surface.
      loopback callbacks `http://localhost:*` + `http://127.0.0.1:*`
      that `mcp-remote` and Claude Code listen on — Keycloak matches
      redirect hosts literally, so both loopback forms are listed).
-  3. 8 protocol mappers, installed on **both** public clients:
+  3. 7 protocol mappers, installed on **both** public clients:
      `audience-meho-backplane`, `meho-mcp-audience`, `groups-claim`,
-     four stock User Attribute mappers
-     (`oidc-usermodel-attribute-mapper`) — `tenant-id`, `tenant-role`,
-     `approver` and `platform-admin` — that read the `tenant_id`,
-     `tenant_role`, `approver` and `platform_admin` attributes of the
-     person's group (`aggregate.attrs=false`, `multivalued=false`;
-     `approver` and `platform_admin` are `boolean` claims), and
+     three stock User Attribute mappers
+     (`oidc-usermodel-attribute-mapper`) — `tenant-id`, `tenant-role`
+     and `platform-admin` — that read the `tenant_id`, `tenant_role` and
+     `platform_admin` attributes of the person's group
+     (`aggregate.attrs=false`, `multivalued=false`; `platform_admin` is a
+     `boolean` claim), and
      `meho-tenants` (`tenantsMapper` in `tenants.go`), which lists the
      `meho_tenant` value of every group of the person in the
      `meho_tenants` claim (`aggregate.attrs=true`, `multivalued=true`). No mapper carries a fixed value
@@ -3496,7 +3497,7 @@ URL, so the 3xx is caught in the transport instead).
 in-memory state maps) through these scenarios, among others:
 
 - Fresh realm: every resource created, mapper + scope counts match
-  the recipe (8 mappers, 4 default scopes, 2 clients, 3 groups with
+  the recipe (7 mappers, 4 default scopes, 2 clients, 3 groups with
   their attributes plus `MEHO-Platform-Admins`, 1 user in `MEHO-Admins`
   and `MEHO-Platform-Admins`).
 - `tenants_test.go`: `--add-tenant` makes three groups with only

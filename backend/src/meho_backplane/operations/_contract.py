@@ -49,13 +49,13 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations._contract_guidance import bounded_guidance
+from meho_backplane.operations._dispatch.find_operation import descriptor_requires_target
 from meho_backplane.operations._lookup import (
     enabled_for_tenant_clause,
     installed_owner_clause,
     visible_scope_clause,
 )
 from meho_backplane.operations._search import agent_description
-from meho_backplane.operations.dispatcher import descriptor_requires_target
 from meho_backplane.operations.op_policy import (
     CLASSIFICATION_FIELDS,
     apply_effective_policy,

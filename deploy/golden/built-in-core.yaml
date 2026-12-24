@@ -423,6 +423,7 @@ data:
     {
       "realm": "meho",
       "displayName": "MEHO",
+      "loginTheme": "meho",
       "enabled": true,
       "sslRequired": "external",
       "registrationAllowed": false,
@@ -940,22 +941,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -1074,22 +1059,6 @@ data:
                 "user.attribute": "tenant_role",
                 "claim.name": "tenant_role",
                 "jsonType.label": "String",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
                 "aggregate.attrs": "false",
                 "multivalued": "false",
                 "id.token.claim": "false",
@@ -1243,22 +1212,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -1394,22 +1347,6 @@ data:
                 "user.attribute": "tenant_role",
                 "claim.name": "tenant_role",
                 "jsonType.label": "String",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
                 "aggregate.attrs": "false",
                 "multivalued": "false",
                 "id.token.claim": "false",
@@ -1563,22 +1500,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -1713,22 +1634,6 @@ data:
                 "user.attribute": "tenant_role",
                 "claim.name": "tenant_role",
                 "jsonType.label": "String",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
                 "aggregate.attrs": "false",
                 "multivalued": "false",
                 "id.token.claim": "false",
@@ -1878,22 +1783,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -2021,6 +1910,26 @@ data:
       "identityProviders": [],
       "identityProviderMappers": []
     }
+---
+# Source: meho-chart/charts/coreKeycloak/templates/configmap-theme.yaml
+# The MEHO look on the sign-in pages: the login theme `meho`, mounted read-only
+# into Keycloak's themes folder. A ConfigMap key cannot hold a `/`, so each
+# key is the file's path with `__` in its place; the StatefulSet maps it back.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: golden-keycloak-theme
+  labels:
+    helm.sh/chart: keycloak-0.1.0
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "26.8.1"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: login
+data:
+  login__resources__css__meho-brand.css: "/* Made by backend/scripts/generate_keycloak_theme.py from the meho-ui package.\n * Do not edit by hand. When meho-ui changes a value, run the script again:\n *   cd backend && uv run python scripts/generate_keycloak_theme.py\n */\n\n:root {\n  color-scheme: light;\n  --meho-color-base-100: #FFFFFF;\n  --meho-color-base-200: #F4F2F2;\n  --meho-color-base-300: #B7D5EE;\n  --meho-color-base-content: #545866;\n  --meho-color-primary: #1D39AA;\n  --meho-color-primary-content: #FFFFFF;\n  --meho-color-secondary: #1276D1;\n  --meho-color-secondary-content: #FFFFFF;\n  --meho-color-accent: #0FD8A2;\n  --meho-color-accent-content: #1B2C56;\n  --meho-color-neutral: #1B2C56;\n  --meho-color-neutral-content: #FFFFFF;\n  --meho-color-info: #1D39AA;\n  --meho-color-info-content: #FFFFFF;\n  --meho-color-success: #0FD8A2;\n  --meho-color-success-content: #1B2C56;\n  --meho-color-warning: #E8A317;\n  --meho-color-warning-content: #1B2C56;\n  --meho-color-error: #D62828;\n  --meho-color-error-content: #FFFFFF;\n  --meho-color-headline: #1B2C56;\n  --meho-radius-field: 0.5rem;\n  --meho-radius-box: 0.875rem;\n  --meho-font-display: \"Rubik\", ui-sans-serif, system-ui, sans-serif;\n  --meho-font-sans: \"Lato\", ui-sans-serif, system-ui, sans-serif;\n  --meho-font-mono: \"IBM Plex Mono\", ui-monospace, SFMono-Regular, Menlo, monospace;\n  --meho-focus-ring-width: 3px;\n  --meho-focus-ring-color: #1D39AA;\n  --meho-focus-ring-offset: 2px;\n}\n\n@media (prefers-color-scheme: dark) {\n  :root {\n    color-scheme: dark;\n    --meho-color-base-100: #162037;\n    --meho-color-base-200: #0E1424;\n    --meho-color-base-300: #1E2C50;\n    --meho-color-base-content: #C8CFDD;\n    --meho-color-primary: #7D95F5;\n    --meho-color-primary-content: #0E1424;\n    --meho-color-secondary: #4FA6F2;\n    --meho-color-secondary-content: #0E1424;\n    --meho-color-accent: #0FD8A2;\n    --meho-color-accent-content: #0E1424;\n    --meho-color-neutral: #2C3C68;\n    --meho-color-neutral-content: #F2F4F8;\n    --meho-color-info: #7D95F5;\n    --meho-color-info-content: #0E1424;\n    --meho-color-success: #0FD8A2;\n    --meho-color-success-content: #0E1424;\n    --meho-color-warning: #E8A317;\n    --meho-color-warning-content: #0E1424;\n    --meho-color-error: #F46E6E;\n    --meho-color-error-content: #0E1424;\n    --meho-color-headline: #E8ECF6;\n    --meho-focus-ring-color: #7D95F5;\n  }\n}\n"
+  login__resources__css__meho-login.css: "/* The MEHO look on Keycloak's sign-in pages.\n *\n * Written by hand. It has no colour of its own: every colour, corner and font\n * name is a --meho-* variable of meho-brand.css, which is made from the meho-ui\n * package. Light and dark differ only in the values of those variables.\n *\n * Most of the work is done by giving PatternFly's variables (--pf-v5-*), which\n * Keycloak's keycloak.v2 theme is built on, MEHO's values. Rules only change\n * how an element looks. No rule hides one.\n */\n\n:root {\n  /* Lines around the card and between rows, and the edge of a field. */\n  --meho-line: color-mix(in srgb, var(--meho-color-base-content) 25%, var(--meho-color-base-100));\n  --meho-field-line: color-mix(in srgb, var(--meho-color-base-content) 70%, var(--meho-color-base-100));\n  /* The primary colour under the pointer. */\n  --meho-primary-hover: color-mix(in srgb, var(--meho-color-primary) 82%, var(--meho-color-headline));\n\n  --pf-v5-global--FontFamily--text: var(--meho-font-sans);\n  --pf-v5-global--FontFamily--text--vf: var(--meho-font-sans);\n  --pf-v5-global--FontFamily--heading: var(--meho-font-display);\n  --pf-v5-global--FontFamily--heading--vf: var(--meho-font-display);\n  --pf-v5-global--FontFamily--monospace: var(--meho-font-mono);\n  --pf-v5-global--FontFamily--monospace--vf: var(--meho-font-mono);\n  --pf-v5-global--BorderRadius--sm: var(--meho-radius-field);\n\n  --pf-v5-global--BackgroundColor--100: var(--meho-color-base-100);\n  --pf-v5-global--BackgroundColor--150: var(--meho-color-base-200);\n  --pf-v5-global--BackgroundColor--200: var(--meho-color-base-200);\n  --pf-v5-global--BackgroundColor--light-100: var(--meho-color-base-100);\n  --pf-v5-global--BackgroundColor--light-200: var(--meho-color-base-200);\n  --pf-v5-global--BackgroundColor--light-300: var(--meho-color-base-200);\n\n  --pf-v5-global--Color--100: var(--meho-color-base-content);\n  --pf-v5-global--Color--200: var(--meho-color-base-content);\n  --pf-v5-global--Color--dark-100: var(--meho-color-base-content);\n  --pf-v5-global--Color--dark-200: var(--meho-color-base-content);\n  /* PatternFly uses this one for the text on a primary button. */\n  --pf-v5-global--Color--light-100: var(--meho-color-primary-content);\n  --pf-v5-global--icon--Color--light: var(--meho-color-base-content);\n  --pf-v5-global--icon--Color--dark: var(--meho-color-base-content);\n\n  --pf-v5-global--BorderColor--100: var(--meho-line);\n  --pf-v5-global--BorderColor--200: var(--meho-field-line);\n  --pf-v5-global--BorderColor--300: var(--meho-field-line);\n\n  --pf-v5-global--primary-color--100: var(--meho-color-primary);\n  --pf-v5-global--primary-color--200: var(--meho-primary-hover);\n  --pf-v5-global--active-color--100: var(--meho-color-primary);\n  --pf-v5-global--active-color--400: var(--meho-color-primary);\n  --pf-v5-global--link--Color: var(--meho-color-primary);\n  --pf-v5-global--link--Color--hover: var(--meho-primary-hover);\n  --pf-v5-global--link--Color--visited: var(--meho-color-primary);\n\n  --pf-v5-global--disabled-color--100: var(--meho-color-base-content);\n  --pf-v5-global--disabled-color--200: var(--meho-color-base-300);\n  --pf-v5-global--disabled-color--300: var(--meho-color-base-200);\n\n  --pf-v5-global--danger-color--100: var(--meho-color-error);\n  --pf-v5-global--warning-color--100: var(--meho-color-warning);\n  --pf-v5-global--success-color--100: var(--meho-color-success);\n  --pf-v5-global--info-color--100: var(--meho-color-info);\n  /* PatternFly uses the 200 shades for text. Amber and green are too light for\n   * text on a light page, so those texts take the headline colour. */\n  --pf-v5-global--danger-color--200: var(--meho-color-error);\n  --pf-v5-global--warning-color--200: var(--meho-color-headline);\n  --pf-v5-global--success-color--200: var(--meho-color-headline);\n  --pf-v5-global--info-color--200: var(--meho-color-headline);\n}\n\n/* The page: one plain colour in place of Keycloak's picture. */\n.login-pf body {\n  background: var(--meho-color-base-200);\n  color: var(--meho-color-base-content);\n}\n\n/* The realm's display name, as it is written, with the caret of the\n * console's top bar after it. */\n#kc-header-wrapper {\n  color: var(--meho-color-headline) !important;\n  font-family: var(--meho-font-display);\n  text-transform: none;\n}\n\n#kc-header-wrapper::after {\n  content: \"\";\n  display: inline-block;\n  width: 0.09em;\n  height: 0.84em;\n  margin-inline-start: 0.18ch;\n  border-radius: 1px;\n  vertical-align: -0.04em;\n  background: var(--meho-color-primary);\n  transform: skewX(-12deg);\n}\n\n/* The card. */\n.pf-v5-c-login__main {\n  border: 1px solid var(--meho-line);\n  border-radius: var(--meho-radius-box);\n  box-shadow: none;\n}\n\n.pf-v5-c-login__main-header {\n  border-top: 0;\n}\n\n.pf-v5-c-title,\n#kc-recovery-codes-list,\n.select-auth-box-headline {\n  color: var(--meho-color-headline);\n}\n\n.pf-v5-c-title {\n  font-weight: 500;\n}\n\n/* Fields: an even line on all four sides, with round corners. */\n.pf-v5-c-form-control {\n  --pf-v5-c-form-control--before--BorderBottomWidth: 1px;\n  --pf-v5-c-form-control--before--BorderBottomColor: var(--meho-field-line);\n  --pf-v5-c-form-control--after--BorderBottomWidth: 0;\n  --pf-v5-c-form-control--focus--after--BorderBottomWidth: 0;\n  border-radius: var(--meho-radius-field);\n}\n\n.pf-v5-c-form-control::before,\n.pf-v5-c-form-control::after,\n.pf-v5-c-form-control > :is(input, select, textarea) {\n  border-radius: inherit;\n}\n\n/* A field with a button beside it (show the password, start again). */\n.pf-v5-c-input-group__item:not(:last-child) > .pf-v5-c-form-control {\n  border-start-end-radius: 0;\n  border-end-end-radius: 0;\n}\n\n.pf-v5-c-input-group__item:not(:first-child) > .pf-v5-c-button.pf-m-control {\n  --pf-v5-c-button--m-control--after--BorderBottomColor: var(--meho-field-line);\n}\n\n.pf-v5-c-input-group__item:not(:first-child) > .pf-v5-c-button.pf-m-control,\n.pf-v5-c-input-group__item:not(:first-child) > .pf-v5-c-button.pf-m-control::after {\n  border-radius: 0;\n  border-start-end-radius: var(--meho-radius-field);\n  border-end-end-radius: var(--meho-radius-field);\n}\n\ninput:is([type=\"checkbox\"], [type=\"radio\"]) {\n  accent-color: var(--meho-color-primary);\n}\n\n.pf-v5-c-button {\n  --pf-v5-c-button--FontWeight: 700;\n}\n\n/* One focus ring for everything a keyboard reaches, as in the console. */\n:is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {\n  outline: var(--meho-focus-ring-width) solid var(--meho-focus-ring-color);\n  outline-offset: var(--meho-focus-ring-offset);\n}\n\n/* Messages: the colour of the kind is on the line and the icon. */\n.pf-v5-c-alert.pf-m-inline {\n  --pf-v5-c-alert--BackgroundColor: var(--meho-color-base-200);\n  --pf-v5-c-alert__title--Color: var(--meho-color-headline);\n  border-radius: var(--meho-radius-field);\n}\n\n/* The small text shown when the pointer is on \"start again\". */\n.kc-login-tooltip .kc-tooltip-text {\n  background-color: var(--meho-color-neutral);\n  color: var(--meho-color-neutral-content);\n  border-radius: var(--meho-radius-field);\n  box-shadow: none;\n}\n\n.kc-login-tooltip:hover .kc-tooltip-text {\n  opacity: 1;\n}\n\n.kc-login-tooltip .kc-tooltip-text::after {\n  border-color: transparent var(--meho-color-neutral) transparent transparent;\n}\n\n/* Keycloak's one-colour login icons are black. Its own dark mode swaps the\n * file with a script; here the same file is drawn light. */\n@media (prefers-color-scheme: dark) {\n  #kc-social-providers img:is([src$=\"/default.svg\"], [src$=\"/github.svg\"], [src$=\"/instagram.svg\"], [src$=\"/twitter.svg\"]) {\n    filter: brightness(0) invert(1);\n  }\n}\n"
+  login__theme.properties: "# The MEHO look on Keycloak's sign-in pages. It changes only the look: no page\n# template, no text and no script. How it is made, and what to check at a\n# Keycloak upgrade: docs/codebase/core-bootstrap.md, \"The sign-in look\".\nparent=keycloak.v2\nimport=common/keycloak\n\n# This list replaces the parent's list, so it names the parent's file first.\nstyles=css/styles.css css/meho-brand.css css/meho-login.css\n\n# Off: Keycloak's own dark mode is a script. The CSS follows the computer's\n# light or dark setting instead.\ndarkMode=false\n"
 ---
 # Source: meho-chart/charts/corePostgres/templates/configmap.yaml
 apiVersion: v1
@@ -2342,11 +2251,9 @@ data:
   # an approval row records as a one-time code step.
   PER_ACTION_SIGN_IN_MAX_AGE_SECONDS: "300"
   # Per-person request limits on the operation path, and the per-tenant
-  # cap on new MCP sessions. On by default; "0" turns a limit off. See
+  # cap on new MCP sessions. Defaults live in code (600, 16, 60); rendered
+  # here only when set explicitly. "0" turns a limit off. See
   # `docs/codebase/rate-limiting.md`.
-  DISPATCH_RATE_LIMIT_PER_MINUTE: "600"
-  DISPATCH_MAX_CONCURRENT_OPS: "16"
-  MCP_SESSION_START_LIMIT_PER_MINUTE: "60"
   APPROVAL_ONE_TIME_CODE_ACR_VALUES: ""
   # Limits on approval steps for each person, counted on every install.
   # "0" turns a limit off.
@@ -3002,7 +2909,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 6c58b85493744df33f7ed15a28c530064401d2299dffae2489828ebf938ebf48
+        checksum/config: 225c8dbbdd53a937b666f22b4bcced1697399665d7f93f15d4d6f3a52feb9116
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -3319,6 +3226,9 @@ spec:
       labels:
         app.kubernetes.io/name: keycloak
         app.kubernetes.io/instance: golden
+      annotations:
+        # Keycloak keeps a theme in memory, so a changed theme needs a restart.
+        checksum/theme: c7d7e2d1097c9a7f05557aa65024de761a3058010761221ce1251e718149753c
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -3501,10 +3411,23 @@ spec:
             - name: realm
               mountPath: /opt/keycloak/data/import
               readOnly: true
+            - name: theme
+              mountPath: /opt/keycloak/themes/meho
+              readOnly: true
       volumes:
         - name: realm
           configMap:
             name: golden-keycloak-realm
+        - name: theme
+          configMap:
+            name: golden-keycloak-theme
+            items:
+              - key: login__resources__css__meho-brand.css
+                path: login/resources/css/meho-brand.css
+              - key: login__resources__css__meho-login.css
+                path: login/resources/css/meho-login.css
+              - key: login__theme.properties
+                path: login/theme.properties
 ---
 # Source: meho-chart/charts/corePostgres/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -4265,11 +4188,9 @@ data:
   # an approval row records as a one-time code step.
   PER_ACTION_SIGN_IN_MAX_AGE_SECONDS: "300"
   # Per-person request limits on the operation path, and the per-tenant
-  # cap on new MCP sessions. On by default; "0" turns a limit off. See
+  # cap on new MCP sessions. Defaults live in code (600, 16, 60); rendered
+  # here only when set explicitly. "0" turns a limit off. See
   # `docs/codebase/rate-limiting.md`.
-  DISPATCH_RATE_LIMIT_PER_MINUTE: "600"
-  DISPATCH_MAX_CONCURRENT_OPS: "16"
-  MCP_SESSION_START_LIMIT_PER_MINUTE: "60"
   APPROVAL_ONE_TIME_CODE_ACR_VALUES: ""
   # Limits on approval steps for each person, counted on every install.
   # "0" turns a limit off.

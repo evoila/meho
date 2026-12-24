@@ -39,7 +39,7 @@ FOUND_ON_2026_11_28: tuple[str, ...] = (
     "tests/test_api_v1_operations_preview_response.py",
     "tests/test_api_v1_settings.py",
     "tests/test_approval_table_judge.py",
-    "tests/test_auth_old_groups_read_as_new_roles.py",
+    "tests/test_auth_retired_role_groups.py",
     "tests/test_broadcast_person_guidance.py",
     "tests/test_chart_approval_handoff.py",
     "tests/test_chart_bring_your_own_render.py",

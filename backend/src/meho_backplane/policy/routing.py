@@ -19,9 +19,7 @@ request: the one approve rule and the stricter entries under
 import does not check who an entry asks.
 
 The import only checks the shape of each entry (:func:`routing_mistakes`):
-an unknown category or risk level is a mistake. A file may still name the
-old kinds ``SA-Operators`` and ``Approvers``; they are read as
-``Operators`` and ``Readers``.
+an unknown category or risk level is a mistake.
 """
 
 from __future__ import annotations

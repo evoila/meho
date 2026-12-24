@@ -461,7 +461,8 @@ async def test_handler_of_a_call_blocked_while_it_waited_is_not_started(
         await original()
 
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.raise_if_send_refused", _block_before_the_handler
+        "meho_backplane.operations._dispatch.run_handler.raise_if_send_refused",
+        _block_before_the_handler,
     )
 
     result = await h.run(_TWO_REQUESTS_OP_ID)

@@ -33,8 +33,9 @@ from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PermissionVerdict, ServicePrincipalGrant
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
-from meho_backplane.operations import dispatcher, reset_dispatcher_caches
+from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._catalog_guard import CatalogSelection
+from meho_backplane.operations._dispatch import find_operation
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.approved_reveal import is_write_reveal
 from meho_backplane.operations.composite_steps import (
@@ -220,7 +221,7 @@ async def test_dispatcher_notes_the_class_of_the_row_it_picked(
     async def select_other_row(**kwargs: Any) -> CatalogSelection:
         return CatalogSelection(picked, kwargs["connector_id"], None)
 
-    monkeypatch.setattr(dispatcher, "select_catalog_for_target", select_other_row)
+    monkeypatch.setattr(find_operation, "select_catalog_for_target", select_other_row)
     holder = RanOpClass()
     token = ran_op_class_var.set(holder)
     try:

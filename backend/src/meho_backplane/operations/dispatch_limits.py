@@ -38,10 +38,10 @@ Every limit is a global default plus a per-tenant override, expressed
 purely in settings -- no migration, mirroring the
 ``agent_runs_disabled_tenants`` precedent. The override string is a CSV
 of ``<tenant-uuid>=<int>`` pairs; a tenant absent from the override map
-falls back to the global default. **A limit of ``0`` (the default for
-every knob) disables that control entirely** -- no Valkey round-trip --
-so existing tenants are unaffected until an operator opts in. The lab
-enables tight caps for the untrusted-visitor tenant only.
+falls back to the global default (``600`` dispatches/min, ``16``
+concurrent ops). **A limit of ``0`` disables that control entirely** --
+no Valkey round-trip. The lab can tighten caps for an untrusted tenant
+via the per-tenant override map.
 
 Fail-loud on a Valkey outage
 ============================

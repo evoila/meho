@@ -17209,6 +17209,14 @@ type TimelineUiTopologyTimelineGetParams struct {
 	Cursor *string    `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// VaultIndexUiVaultGetParams defines parameters for VaultIndexUiVaultGet.
+type VaultIndexUiVaultGetParams struct {
+	Target   *string `form:"target,omitempty" json:"target,omitempty"`
+	Mount    *string `form:"mount,omitempty" json:"mount,omitempty"`
+	Path     *string `form:"path,omitempty" json:"path,omitempty"`
+	SignedIn *string `form:"signed_in,omitempty" json:"signed_in,omitempty"`
+}
+
 // VaultDeleteConfirmUiVaultDeleteConfirmGetParams defines parameters for VaultDeleteConfirmUiVaultDeleteConfirmGet.
 type VaultDeleteConfirmUiVaultDeleteConfirmGetParams struct {
 	Target *string `form:"target,omitempty" json:"target,omitempty"`
@@ -22681,7 +22689,7 @@ type ClientInterface interface {
 	TimelineUiTopologyTimelineGet(ctx context.Context, params *TimelineUiTopologyTimelineGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// VaultIndexUiVaultGet request
-	VaultIndexUiVaultGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	VaultIndexUiVaultGet(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// VaultAuthUiVaultAuthGet request
 	VaultAuthUiVaultAuthGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -31510,8 +31518,8 @@ func (c *Client) TimelineUiTopologyTimelineGet(ctx context.Context, params *Time
 	return c.Client.Do(req)
 }
 
-func (c *Client) VaultIndexUiVaultGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewVaultIndexUiVaultGetRequest(c.Server)
+func (c *Client) VaultIndexUiVaultGet(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewVaultIndexUiVaultGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -61481,7 +61489,7 @@ func NewTimelineUiTopologyTimelineGetRequest(server string, params *TimelineUiTo
 }
 
 // NewVaultIndexUiVaultGetRequest generates requests for VaultIndexUiVaultGet
-func NewVaultIndexUiVaultGetRequest(server string) (*http.Request, error) {
+func NewVaultIndexUiVaultGetRequest(server string, params *VaultIndexUiVaultGetParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -61497,6 +61505,76 @@ func NewVaultIndexUiVaultGetRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Target != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target", runtime.ParamLocationQuery, *params.Target); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Mount != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "mount", runtime.ParamLocationQuery, *params.Mount); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Path != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "path", runtime.ParamLocationQuery, *params.Path); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.SignedIn != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "signed_in", runtime.ParamLocationQuery, *params.SignedIn); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -64157,7 +64235,7 @@ type ClientWithResponsesInterface interface {
 	TimelineUiTopologyTimelineGetWithResponse(ctx context.Context, params *TimelineUiTopologyTimelineGetParams, reqEditors ...RequestEditorFn) (*TimelineUiTopologyTimelineGetResponse, error)
 
 	// VaultIndexUiVaultGetWithResponse request
-	VaultIndexUiVaultGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error)
+	VaultIndexUiVaultGetWithResponse(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error)
 
 	// VaultAuthUiVaultAuthGetWithResponse request
 	VaultAuthUiVaultAuthGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*VaultAuthUiVaultAuthGetResponse, error)
@@ -75747,6 +75825,7 @@ func (r TimelineUiTopologyTimelineGetResponse) StatusCode() int {
 type VaultIndexUiVaultGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -82392,8 +82471,8 @@ func (c *ClientWithResponses) TimelineUiTopologyTimelineGetWithResponse(ctx cont
 }
 
 // VaultIndexUiVaultGetWithResponse request returning *VaultIndexUiVaultGetResponse
-func (c *ClientWithResponses) VaultIndexUiVaultGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error) {
-	rsp, err := c.VaultIndexUiVaultGet(ctx, reqEditors...)
+func (c *ClientWithResponses) VaultIndexUiVaultGetWithResponse(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error) {
+	rsp, err := c.VaultIndexUiVaultGet(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -97372,6 +97451,16 @@ func ParseVaultIndexUiVaultGetResponse(rsp *http.Response) (*VaultIndexUiVaultGe
 	response := &VaultIndexUiVaultGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
 	}
 
 	return response, nil

@@ -1545,7 +1545,17 @@ The web console is the one place where MEHO shows a secret value.
   it nothing runs and the result shows the same notice. Opening the Vault
   read address as a whole page (a browser navigation, not an htmx request)
   is no try: the route answers with a redirect (`303`) to `/ui/vault`
-  before anything runs. No read runs and no row is written. On the Operations
+  before anything runs. No read runs and no row is written. After the
+  sign-in for a Vault read, the browser comes back to
+  `/ui/vault?signed_in=1&target=<name>&mount=<mount>&path=<path>`
+  (`vault_page_after_sign_in`): the form is filled in again, and the note
+  `vault/_signed_in_again.html` says what comes next and has one "Read
+  secret" button. The page does not start the read itself, because a read
+  makes an approval request and anybody can send a link. The note shows only
+  when the session has the fresh sign-in, not because the address says so.
+  The sign-in takes a return address of at most 2,048 characters. For a
+  longer one the fields are left out and the note asks the person to fill in
+  the form. On the Operations
   page the sign-in comes back to
   `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
   (`operations_page_path`): that address opens the run window of the
@@ -1637,6 +1647,8 @@ The web console is the one place where MEHO shows a secret value.
   `backend/tests/test_ui_vault_value_read.py` (a cancelled read, a read
   whose client drops the connection, the `303` in the published API
   file, and the upgrade row of the two reasons),
+  `backend/tests/test_ui_vault_after_sign_in.py` (the way back to the Vault
+  page after the sign-in),
   `backend/tests/test_ui_operations.py`.
 
 ## Passkey touch routes

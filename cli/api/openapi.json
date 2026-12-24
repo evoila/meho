@@ -29506,8 +29506,54 @@
           "ui-vault"
         ],
         "summary": "Vault Index",
-        "description": "Render the full-page KV browser: pickers + an empty key list.",
+        "description": "Render the full-page KV browser: pickers + an empty key list.\n\nThe address can fill in the form. It never starts a read.",
         "operationId": "vault_index_ui_vault_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "nullable": true,
+              "title": "Mount"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "nullable": true,
+              "title": "Path"
+            }
+          },
+          {
+            "name": "signed_in",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 8,
+              "default": "",
+              "title": "Signed In"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -29515,6 +29561,16 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

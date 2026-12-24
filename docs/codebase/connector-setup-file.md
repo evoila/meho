@@ -363,6 +363,29 @@ A connector whose login setup ever named a field of the format (for example
 `key`, `name` or `path`) as a secret field cannot be exported as a setup
 file. A new name does not change this.
 
+## Compare two setup files
+
+`backend/scripts/compare_setup_files.py` says whether two installs hold the
+same setup. It is a test tool of this repo, not a MEHO operation:
+
+```bash
+cd backend && uv run python -m scripts.compare_setup_files first.json second.json
+```
+
+- It prints one line per difference: the group or the operation, the field,
+  and both values. It does not compare the time of a confirmation.
+- Exit code `0`: the same setup. `1`: a difference, or a file has an entry in
+  `left_out`, so MEHO cannot say that the files are the same. `2`: a file
+  cannot be read. It reads a file with `parse_setup_file`, so it refuses what
+  the import refuses.
+- The lines hold texts of the files. Read them before you share them.
+
+The steps for a person are in `docs-site/guides/move-a-connector.md`.
+`test_a_person_sets_up_the_second_install_until_both_exports_are_the_same`
+does the same steps from one tenant to another. Two differences stay: the
+text for agents, which a person cannot store yet, and the note about approval
+that was turned off at the source.
+
 ## Dependencies
 
 - `operations/ingest/group_attributes.py` (`stored_answers`).
@@ -382,6 +405,7 @@ file. A new name does not change this.
   `operation_policy_override`, `tenant_policy`, `spec_provenance`,
   `ingested_auth_profile`, `target`, `audit_log` (only its login ids).
 - Tests: `tests/test_operations_ingest_setup_file.py` (the import),
+  `tests/test_scripts_compare_setup_files.py` (the comparison),
   `cli/internal/cmd/connector/ingest_setup_file_test.go` (its CLI flag),
   `tests/test_api_v1_connectors_setup_file.py` (the REST read),
   `tests/integration/test_setup_file_one_snapshot_pg.py` (one read moment,

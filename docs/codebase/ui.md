@@ -3065,6 +3065,11 @@ switches happen client-side via `cy.layout({name}).run()`, and filter
 changes round-trip to the server as a full-page navigation so the URL
 captures the active mode for copy/paste.
 
+A replacement of Cytoscape.js is planned
+([decision](../decisions/2026-12-22-topology-canvas-island.md)).
+[topology-canvas-benchmark.md](topology-canvas-benchmark.md) compares two ways
+to draw the new map. Nothing of it is in the product.
+
 ### Module layout
 
 | Module | Purpose |

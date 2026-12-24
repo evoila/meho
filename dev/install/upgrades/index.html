@@ -5721,6 +5721,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>The three request limits now default in code to <code>600</code> dispatches per minute per principal (<code>DISPATCH_RATE_LIMIT_PER_MINUTE</code>), <code>16</code> concurrent operations per principal (<code>DISPATCH_MAX_CONCURRENT_OPS</code>), and <code>60</code> new MCP sessions per minute per tenant (<code>MCP_SESSION_START_LIMIT_PER_MINUTE</code>). Previously these defaulted to <code>0</code> in code and were set only by the Helm chart. All three counters run on Valkey and fail closed when Valkey is missing or unreachable: every dispatch fails with <code>connector_error</code> and every MCP <code>initialize</code> fails with an error. Leaving a Helm chart value empty (<code>""</code>) or unset uses the code default; <code>"0"</code> turns a limit off.</td>
+<td>No action for a Helm chart install (the limits are unchanged, and Valkey is already wired). For a Docker Compose, bare-metal, or local run without Valkey, either connect Valkey or set <code>DISPATCH_RATE_LIMIT_PER_MINUTE=0</code>, <code>DISPATCH_MAX_CONCURRENT_OPS=0</code>, and <code>MCP_SESSION_START_LIMIT_PER_MINUTE=0</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td><code>MEHO_RUNNER_KEY_DIR</code>, <code>MEHO_RUNNER_SPOOL_DIR</code>, <code>MEHO_RUNNER_SPOOL_MAX_FILES</code>, <code>MEHO_RUNNER_TICK_INTERVAL_SECONDS</code>, <code>MEHO_RUNNER_VAULT_TIMEOUT_SECONDS</code>, <code>SESSION_STORE_MAX_UPLOAD_BYTES</code> (<code>config.sessionStore.maxUploadBytes</code>), <code>SESSION_STORE_MAX_UNPACKED_BYTES</code> (<code>config.sessionStore.maxUnpackedBytes</code>), <code>SESSION_STORE_MAX_FILES</code> (<code>config.sessionStore.maxFiles</code>), and <code>KB_SIMILAR_MIN_SCORE</code> are now fixed at their defaults (<code>/var/lib/meho/runner-key</code>, <code>/var/lib/meho/runner-spool</code>, 1000, 60 s, 10 s, 25 MiB, 64 MiB, 2000, and 0.85).</td>
 <td>On a runner with another key folder, mount its volume at <code>/var/lib/meho/runner-key</code> before updating; remove these variables from <code>extraEnv</code> or runner env and remove the three keys from <code>config.sessionStore</code> in your Helm values file.</td>
 </tr>

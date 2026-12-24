@@ -12,7 +12,14 @@ The runner never listens; it dials central. This wraps an
   :data:`ASSIGNMENT_UNCHANGED` sentinel — the loop keeps its cache).
 * :meth:`RunnerClient.post_results` — ``POST`` a batch of results.
 
-Both raise a single :class:`RunnerClientError` on any transport or
+Between two ticks a runner that checks signatures makes two more calls
+(:mod:`meho_backplane.runner.commands`):
+
+* :meth:`RunnerClient.fetch_next_command` — ``GET`` the next gateway command;
+  MEHO holds the call until one is ready or the wait is over.
+* :meth:`RunnerClient.post_command_result` — ``POST`` the result of one command.
+
+All raise a single :class:`RunnerClientError` on any transport or
 non-success status; the loop treats that uniformly as "reuse the cached
 assignment / spool the batch". The central routes land in #2499; this
 module is exercised against :class:`httpx.MockTransport` here.
@@ -25,7 +32,7 @@ in the :data:`~meho_backplane.runner.wire.WIRE_VERSION_HEADER` header), the
 digest of its connector packages (in the
 :data:`~meho_backplane.runner.package_set.PACKAGE_SET_HEADER` header, #5038) and
 a bounded timeout so a hung central cannot stall a tick indefinitely. When
-central refuses the wire version, both calls raise
+central refuses the wire version, every call raises
 :class:`RunnerWireVersionMismatchError` with central's text, which names
 both versions.
 """
@@ -35,6 +42,7 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncGenerator
 from typing import Final
+from urllib.parse import quote
 
 import httpx
 import structlog
@@ -47,10 +55,18 @@ from meho_backplane.runner.login import (
     uses_proxy_settings,
 )
 from meho_backplane.runner.package_set import PACKAGE_SET_HEADER, local_package_set
-from meho_backplane.runner.wire import RefusedResult, RunnerAssignment, RunnerResultBatch
+from meho_backplane.runner.wire import (
+    GatewayCommandEnvelope,
+    GatewayResultBody,
+    RefusedResult,
+    RunnerAssignment,
+    RunnerResultBatch,
+)
 
 __all__ = [
     "ASSIGNMENT_UNCHANGED",
+    "COMMAND_UNKNOWN",
+    "EFFECT_CHAIN_TAMPER",
     "RunnerClient",
     "RunnerClientError",
     "RunnerWireVersionMismatchError",
@@ -60,10 +76,18 @@ _log = structlog.get_logger(__name__)
 
 _ASSIGNMENT_PATH: Final[str] = "/api/v1/checks/assignment"
 _RESULTS_PATH: Final[str] = "/api/v1/checks/results"
+_COMMAND_ALREADY_CONSUMED: Final[str] = "gateway_command_already_consumed"
 _DEFAULT_TIMEOUT_SECONDS: Final[float] = 10.0
 _RETRYABLE_CLIENT_STATUSES: Final[frozenset[int]] = frozenset({401, 403, 408, 429})
 _CODE_PATTERN: Final = re.compile(r"[a-z0-9_]{1,64}")
 _HTTP_401: Final[int] = 401
+
+#: :attr:`RunnerClientError.code` when MEHO does not know the reported command.
+COMMAND_UNKNOWN: Final[str] = "gateway_command_not_found"
+
+#: :attr:`RunnerClientError.code` when the effect records do not continue the
+#: chain MEHO has for this runner.
+EFFECT_CHAIN_TAMPER: Final[str] = "effect_chain_tamper"
 
 
 class RunnerClientError(RuntimeError):
@@ -235,6 +259,65 @@ class RunnerClient:
                 code=_code_of(resp),
             )
         return _refused_of(resp)
+
+    async def fetch_next_command(self, wait_seconds: int) -> GatewayCommandEnvelope | None:
+        """Ask for the next gateway command; ``None`` when none came within *wait_seconds*."""
+        try:
+            resp = await self._client.get(
+                self._gateway_path("next"),
+                params={"wait": wait_seconds},
+                timeout=wait_seconds + _DEFAULT_TIMEOUT_SECONDS,
+            )
+        except (httpx.HTTPError, RunnerLoginError) as exc:
+            raise RunnerClientError(f"command fetch failed: {exc!r}") from exc
+        if resp.status_code == httpx.codes.NO_CONTENT:
+            return None
+        _raise_for_wire_version_mismatch(resp)
+        if resp.status_code != httpx.codes.OK:
+            raise RunnerClientError(
+                f"command fetch returned status {resp.status_code}", status_code=resp.status_code
+            )
+        try:
+            return GatewayCommandEnvelope.model_validate(resp.json())
+        except ValueError as exc:
+            raise RunnerClientError(f"command payload invalid: {error_text(exc)}") from exc
+
+    async def post_command_result(self, body: GatewayResultBody) -> None:
+        """Report one command result. Returns when MEHO has it, also from an earlier try."""
+        try:
+            resp = await self._client.post(
+                self._gateway_path("result"), json=body.model_dump(mode="json")
+            )
+        except (httpx.HTTPError, RunnerLoginError) as exc:
+            raise RunnerClientError(f"command result post failed: {exc!r}") from exc
+        _raise_for_wire_version_mismatch(resp)
+        code = _command_refusal_code(resp)
+        if resp.is_success or code == _COMMAND_ALREADY_CONSUMED:
+            return
+        raise RunnerClientError(
+            f"command result post returned status {resp.status_code} ({code or 'no code'})",
+            status_code=resp.status_code,
+            code=code,
+        )
+
+    def _gateway_path(self, call: str) -> str:
+        return f"/api/v1/gateway/{quote(self._runner_id, safe='')}/{call}"
+
+
+def _command_refusal_code(resp: httpx.Response) -> str | None:
+    """The refusal code of a command report: the part of ``detail`` before a colon, or ``None``.
+
+    Only a code this module knows is returned, never the text MEHO sent. A
+    404 of a proxy has none, so it is not read as an unknown command.
+    """
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    code = detail.partition(":")[0] if isinstance(detail, str) else None
+    known = (_COMMAND_ALREADY_CONSUMED, COMMAND_UNKNOWN, EFFECT_CHAIN_TAMPER)
+    return code if code in known else None
 
 
 def _refused_of(resp: httpx.Response) -> list[RefusedResult]:

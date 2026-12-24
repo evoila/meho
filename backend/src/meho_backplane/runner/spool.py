@@ -70,6 +70,14 @@ def _log() -> structlog.typing.FilteringBoundLogger:
 
 
 _TMP_SUFFIX = ".tmp"
+
+#: File ending that marks a gateway command whose result MEHO has.
+_REPORTED_SUFFIX = ".reported"
+
+#: How long the marker of a reported command is kept: one day. A command
+#: expires minutes after it is made, and the runner refuses an expired one, so
+#: an older marker is not needed to stop a second run.
+_REPORTED_KEEP_SECONDS = 24 * 60 * 60
 _SET_ASIDE_DIR = "set-aside"
 #: The mark in a set-aside file: true once MEHO saved its notice, or once the
 #: runner dropped it.
@@ -385,6 +393,9 @@ class ExecutedCommandStore:
     * :meth:`load_result` returns the stored result, or ``None`` when the id
       is unknown **or** the marker is still empty (recorded but the execution
       never produced a stored result — e.g. a crash mid-dispatch).
+    * :meth:`mark_reported` puts a ``<command_id>.reported`` file next to it
+      once MEHO has the result, and empties the result. :meth:`unreported`
+      lists the ids without one, so a restarted runner still reports them.
     """
 
     def __init__(self, executed_dir: str | os.PathLike[str]) -> None:
@@ -441,3 +452,28 @@ class ExecutedCommandStore:
                 "runner_executed_store_unreadable", path=str(path), error=type(exc).__name__
             )
             return None
+
+    def unreported(self) -> list[str]:
+        """The recorded command ids whose result MEHO does not have yet, oldest first."""
+        waiting = [p for p in _batch_files(self._dir) if not self._reported_path(p.stem).exists()]
+        return [p.stem for p in sorted(waiting, key=lambda p: (p.stat().st_mtime, p.name))]
+
+    def mark_reported(self, command_id: str) -> None:
+        """Note that MEHO has the result of *command_id*, and drop the stored answer.
+
+        The id itself stays recorded, so the command is still never run again.
+        """
+        self._reported_path(command_id).touch(mode=0o600)
+        os.truncate(self._path(command_id), 0)
+        self._forget_old()
+
+    def _reported_path(self, command_id: str) -> Path:
+        return self._dir / f"{command_id}{_REPORTED_SUFFIX}"
+
+    def _forget_old(self) -> None:
+        """Remove the files of commands reported more than a day ago."""
+        oldest = time.time() - _REPORTED_KEEP_SECONDS
+        for marker in self._dir.glob(f"*{_REPORTED_SUFFIX}"):
+            if marker.stat().st_mtime < oldest:
+                self._path(marker.stem).unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)

@@ -7771,12 +7771,40 @@ type FreshnessCompare struct {
 	Type               string   `json:"type"`
 }
 
-// GatewayCommandEnvelope The claimed-command envelope returned by “GET .../next“ (200).
+// GatewayCommandDispatch What the runner needs to run a gateway command, besides the call itself.
+//
+// Stored on the “gateway_command“ row at mint time. “handler_ref“ and
+// “principal“ are the values the signature binds, so a change of either
+// makes the runner refuse the command.
+type GatewayCommandDispatch struct {
+	HandlerRef string  `json:"handler_ref"`
+	ImplId     *string `json:"impl_id,omitempty"`
+	PackageSet *string `json:"package_set"`
+
+	// Principal Principal context an executed op runs under, carried on each item.
+	//
+	// Enough to reconstruct an :class:`~meho_backplane.auth.operator.Operator`
+	// on the runner without a JWT: the runner never sees a bearer token for
+	// the acting principal (the op was already authorized centrally), so the
+	// reconstructed operator's ``raw_jwt`` is empty.
+	Principal RunnerPrincipal `json:"principal"`
+	Product   string          `json:"product"`
+	Version   *string         `json:"version,omitempty"`
+}
+
+// GatewayCommandEnvelope The claimed command that “GET /api/v1/gateway/{runner}/next“ returns.
 type GatewayCommandEnvelope struct {
+	// Dispatch What the runner needs to run a gateway command, besides the call itself.
+	//
+	// Stored on the ``gateway_command`` row at mint time. ``handler_ref`` and
+	// ``principal`` are the values the signature binds, so a change of either
+	// makes the runner refuse the command.
+	Dispatch         *GatewayCommandDispatch `json:"dispatch,omitempty"`
 	ExpiresAt        *time.Time              `json:"expires_at"`
 	Id               openapi_types.UUID      `json:"id"`
 	OpId             string                  `json:"op_id"`
 	Params           map[string]interface{}  `json:"params"`
+	SafetyLevel      *string                 `json:"safety_level"`
 	Signature        *string                 `json:"signature"`
 	TargetDescriptor *map[string]interface{} `json:"target_descriptor"`
 }

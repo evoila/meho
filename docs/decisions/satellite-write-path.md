@@ -1,7 +1,7 @@
 # Satellite write path is a scoped hybrid, not a per-customer install (decision)
 
 **Status:** decided — operator determination of record; governs the satellite write path
-**Shipped:** in part. The parts of the write path (signed work items, the allowlist, the wrapped credential and the effect audit) are in the code. No approved change reaches a runner yet.
+**Shipped:** in part. The parts of the write path (signed work items, the allowlist, the wrapped credential, the effect audit, and the runner loop that takes and runs signed commands) are in the code. No approved change reaches a runner yet.
 **Date:** 2026-08-29 (changed 2026-11-18, see "Change on 18 November 2026")
 **Goal:** governed remote mutations — reachability prerequisite of the management-plane-lockdown Goal
 **Initiative:** [#2901](https://github.com/evoila/meho/issues/2901) — satellite write path, security-review-first design

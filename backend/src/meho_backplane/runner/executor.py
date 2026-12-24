@@ -75,6 +75,7 @@ from meho_backplane.runner.satellite_tier import (
     evaluate_remote_write_gate,
     parse_runner_allowlist,
 )
+from meho_backplane.runner.settings import write_allowlist, write_verify_key
 from meho_backplane.runner.spool import ExecutedCommandStore
 from meho_backplane.runner.wire import RunnerResult, RunnerWorkItem
 from meho_backplane.runner.work_item_signing import (
@@ -132,8 +133,6 @@ def _screen_item(
     import so an out-of-tree ``handler_ref`` never triggers a module-load side
     effect.
     """
-    from meho_backplane.settings import get_settings
-
     tier = classify_satellite_tier(item.safety_level, op_id=item.op_id)
     if tier is SatelliteMintTier.EXCLUDED:
         return (
@@ -173,7 +172,7 @@ def _screen_item(
         )
         decision = evaluate_remote_write_gate(
             op_id=item.op_id,
-            allowlist=parse_runner_allowlist(get_settings().satellite_write_allowlist),
+            allowlist=parse_runner_allowlist(write_allowlist()),
             target_scope=target_scope,
         )
         if not decision.permitted:
@@ -232,8 +231,6 @@ def _verify_signature(
     fail closed. Running the same command twice is refused by
     :func:`execute_command_once`, keyed on the signed command id.
     """
-    from meho_backplane.settings import get_settings
-
     prefix = f"gateway command for op {item.op_id!r} refused"
     if not item.signature:
         return (
@@ -248,7 +245,7 @@ def _verify_signature(
             "runner's id, so it cannot run twice or on another runner"
         )
     try:
-        verify_key = load_verify_key(get_settings().satellite_write_verify_key)
+        verify_key = load_verify_key(write_verify_key())
     except SigningKeyUnavailableError as exc:
         return f"{prefix}: {exc}"
 

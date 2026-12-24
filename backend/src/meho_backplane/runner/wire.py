@@ -53,7 +53,7 @@ treats it purely as a cache key — it never parses it.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -69,8 +69,10 @@ from pydantic import (
 )
 
 from meho_backplane.auth.operator import PrincipalKind, TenantRole
+from meho_backplane.runner.effect_audit import EFFECT_RECORDS_PER_REPORT_MAX, EffectAuditRecord
 
 __all__ = [
+    "COMMAND_ANSWER_MAX_BYTES",
     "FEATURES_HEADER",
     "FEATURE_SCHEDULED_CHECKS",
     "RESULTS_PER_BATCH_MAX",
@@ -79,6 +81,9 @@ __all__ = [
     "WIRE_VERSION_HEADER",
     "WIRE_VERSION_MISMATCH",
     "WIRE_VERSION_WHEN_MISSING",
+    "GatewayCommandDispatch",
+    "GatewayCommandEnvelope",
+    "GatewayResultBody",
     "ResolvedTargetDescriptor",
     "RunnerAssignment",
     "RunnerPrincipal",
@@ -280,6 +285,79 @@ class RunnerWorkItem(BaseModel):
     #: waiting state change move it forward. Set only for such a check, and
     #: only for a runner that names :data:`FEATURE_SCHEDULED_CHECKS`.
     next_due_at: datetime | None = None
+
+
+#: The largest answer (as compact JSON) a runner sends for one gateway command:
+#: 256 KB, the same cap as for one check result.
+COMMAND_ANSWER_MAX_BYTES = 256 * 1024
+
+
+class GatewayCommandDispatch(BaseModel):
+    """What the runner needs to run a gateway command, besides the call itself.
+
+    Stored on the ``gateway_command`` row at mint time. ``handler_ref`` and
+    ``principal`` are the values the signature binds, so a change of either
+    makes the runner refuse the command.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    product: str
+    version: str = ""
+    impl_id: str = ""
+    handler_ref: str
+    principal: RunnerPrincipal
+    #: See :attr:`RunnerWorkItem.package_set`.
+    package_set: str | None = None
+
+
+class GatewayCommandEnvelope(BaseModel):
+    """The claimed command that ``GET /api/v1/gateway/{runner}/next`` returns."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    op_id: str
+    params: dict[str, Any]
+    # ``None`` for a targetless synthetic op (net.*); a resolved descriptor
+    # the runner's handler duck-reads otherwise.
+    target_descriptor: dict[str, Any] | None
+    # The centre's Ed25519 ``signature`` over the canonical work-item payload
+    # and the ``expires_at`` freshness bound it covers, both verified offline
+    # at the edge. The mint signs every command, a ``safe`` one too.
+    signature: str | None = None
+    expires_at: datetime | None = None
+    # The signed risk level and the rest of the work item. ``None`` when the
+    # row has no dispatch data; the runner refuses such a command.
+    safety_level: str | None = None
+    dispatch: GatewayCommandDispatch | None = None
+
+
+class GatewayResultBody(BaseModel):
+    """POST body for ``.../result`` — the runner's outcome report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    command_id: UUID = Field(description="The delivered command's id.")
+    outcome: Literal["succeeded", "failed"] = Field(
+        description="Terminal outcome to record for the command."
+    )
+    result: dict[str, Any] | None = Field(
+        default=None,
+        description="Structured success payload (for a 'succeeded' outcome).",
+    )
+    error: str | None = Field(
+        default=None,
+        description="Failure summary (for a 'failed' outcome).",
+    )
+    # Store-and-forward effect audit (#3193, mechanism 4): the runner forwards
+    # its hash-chained effect records with the result report. Empty for a
+    # ``safe`` read, which records no effect.
+    effect_records: list[EffectAuditRecord] = Field(
+        default_factory=list,
+        max_length=EFFECT_RECORDS_PER_REPORT_MAX,
+        description="Tamper-evident store-and-forward effect audit records to ingest.",
+    )
 
 
 class RunnerAssignment(BaseModel):

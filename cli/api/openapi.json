@@ -41412,6 +41412,44 @@
         "title": "FreshnessCompare",
         "description": "Age comparator over a timestamp carried in the payload.\n\nThe observed value is the timestamp: an RFC3339 string (which **must**\ncarry a timezone offset -- a naive string is ``unknown`` because a\nhost-TZ-dependent comparison is banned) or an ``int``/``float`` of epoch\nseconds interpreted as UTC. ``age = now - timestamp``; ``age >\nmax_age_seconds`` is ``critical``, ``> degraded_age_seconds`` (when set)\nis ``degraded``, otherwise ``ok`` (a future timestamp is ``ok``). ``now``\nis injected by the caller -- the op-result envelope carries no timestamp\nfield of its own."
       },
+      "GatewayCommandDispatch": {
+        "properties": {
+          "product": {
+            "type": "string",
+            "title": "Product"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": ""
+          },
+          "impl_id": {
+            "type": "string",
+            "title": "Impl Id",
+            "default": ""
+          },
+          "handler_ref": {
+            "type": "string",
+            "title": "Handler Ref"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/RunnerPrincipal"
+          },
+          "package_set": {
+            "type": "string",
+            "nullable": true,
+            "title": "Package Set"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product",
+          "handler_ref",
+          "principal"
+        ],
+        "title": "GatewayCommandDispatch",
+        "description": "What the runner needs to run a gateway command, besides the call itself.\n\nStored on the ``gateway_command`` row at mint time. ``handler_ref`` and\n``principal`` are the values the signature binds, so a change of either\nmakes the runner refuse the command."
+      },
       "GatewayCommandEnvelope": {
         "properties": {
           "id": {
@@ -41444,6 +41482,15 @@
             "format": "date-time",
             "nullable": true,
             "title": "Expires At"
+          },
+          "safety_level": {
+            "type": "string",
+            "nullable": true,
+            "title": "Safety Level"
+          },
+          "dispatch": {
+            "$ref": "#/components/schemas/GatewayCommandDispatch",
+            "nullable": true
           }
         },
         "type": "object",
@@ -41454,7 +41501,7 @@
           "target_descriptor"
         ],
         "title": "GatewayCommandEnvelope",
-        "description": "The claimed-command envelope returned by ``GET .../next`` (200)."
+        "description": "The claimed command that ``GET /api/v1/gateway/{runner}/next`` returns."
       },
       "GatewayResultAck": {
         "properties": {

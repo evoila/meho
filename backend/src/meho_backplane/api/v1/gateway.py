@@ -57,13 +57,12 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import datetime
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi import status as http_status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.runner_guard import (
@@ -92,7 +91,12 @@ from meho_backplane.operations.gateway_commands import (
     GatewayCommandAlreadyConsumedError,
     accept_command_result,
 )
-from meho_backplane.runner.effect_audit import EFFECT_RECORDS_PER_REPORT_MAX, EffectAuditRecord
+from meho_backplane.runner.effect_audit import EffectAuditRecord
+from meho_backplane.runner.wire import (
+    GatewayCommandDispatch,
+    GatewayCommandEnvelope,
+    GatewayResultBody,
+)
 
 __all__ = ["router"]
 
@@ -118,54 +122,6 @@ _CLAIM_POLL_INTERVAL_SECONDS: Final[float] = 1.0
 # ---------------------------------------------------------------------------
 # Request / response models
 # ---------------------------------------------------------------------------
-
-
-class GatewayCommandEnvelope(BaseModel):
-    """The claimed-command envelope returned by ``GET .../next`` (200)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    id: uuid.UUID
-    op_id: str
-    params: dict[str, Any]
-    # ``None`` for a targetless synthetic op (net.*); a resolved descriptor
-    # the runner's handler duck-reads otherwise.
-    target_descriptor: dict[str, Any] | None
-    # Remote-write signing (#3189): the centre's Ed25519 ``signature`` over the
-    # canonical work-item payload and the ``expires_at`` freshness bound it
-    # covers, both verified offline at the edge. ``None`` for a ``safe``
-    # capability (the read path, unsigned) — signing is a write-tier property.
-    signature: str | None = None
-    expires_at: datetime | None = None
-
-
-class GatewayResultBody(BaseModel):
-    """POST body for ``.../result`` — the runner's outcome report."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    command_id: uuid.UUID = Field(description="The delivered command's id.")
-    outcome: Literal["succeeded", "failed"] = Field(
-        description="Terminal outcome to record for the command."
-    )
-    result: dict[str, Any] | None = Field(
-        default=None,
-        description="Structured success payload (for a 'succeeded' outcome).",
-    )
-    error: str | None = Field(
-        default=None,
-        description="Failure summary (for a 'failed' outcome).",
-    )
-    # Store-and-forward effect audit (#3193, mechanism 4): the runner forwards
-    # its hash-chained effect records with the result report. Empty for a
-    # ``safe`` read (which mints no signed capability and records no effect) and
-    # for a legacy runner that predates the field — the ingest is a no-op then,
-    # so the field is backward-compatible.
-    effect_records: list[EffectAuditRecord] = Field(
-        default_factory=list,
-        max_length=EFFECT_RECORDS_PER_REPORT_MAX,
-        description="Tamper-evident store-and-forward effect audit records to ingest.",
-    )
 
 
 class GatewayResultAck(BaseModel):
@@ -221,6 +177,12 @@ def _envelope(command: GatewayCommand) -> GatewayCommandEnvelope:
         target_descriptor=command.target_descriptor,
         signature=command.signature,
         expires_at=command.expires_at,
+        safety_level=command.safety_level,
+        dispatch=(
+            GatewayCommandDispatch.model_validate(command.dispatch)
+            if command.dispatch is not None
+            else None
+        ),
     )
 
 

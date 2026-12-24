@@ -24,8 +24,8 @@ from meho_backplane.audit_query import query_audit
 from meho_backplane.audit_query.schemas import AuditQueryFilters
 from meho_backplane.core import company_login_host as host
 from meho_backplane.core.company_login import SECRET_ENV
-from meho_backplane.core.company_login_audit import AUDIT_PATH
-from meho_backplane.core.keycloak import Plan, RealmStageError, Reply, finish_realm
+from meho_backplane.core.company_login_audit import AUDIT_PATH, tenants_of_groups
+from meho_backplane.core.keycloak import Plan, RealmStageError, Reply, finish_realm, group_lookup
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.settings import get_settings
@@ -377,6 +377,134 @@ async def test_a_tenant_that_cannot_be_read_stops_before_any_change(
     assert await _act(kc, monkeypatch, "on", *_OPTIONS) == host.EXIT_FAILED
     assert _writes(kc) == []
     assert await _audit_rows() == []
+
+
+def _malformed_group_payloads(group_id: str) -> list[tuple[str, dict[str, object]]]:
+    name = "MEHO-Operators"
+    good = {"id": group_id, "name": name, "path": f"/{name}"}
+    return [
+        ("empty-dict", {}),
+        ("empty-id", {"id": "", "name": name, "path": f"/{name}"}),
+        ("non-string-id", {"id": 123, "name": name, "path": f"/{name}"}),
+        ("wrong-id", {"id": "other-group-id", "name": name, "path": f"/{name}"}),
+        ("missing-name-and-path", {"id": group_id}),
+        ("empty-name", {"id": group_id, "name": ""}),
+        ("wrong-name", {"id": group_id, "name": "MEHO-Readers"}),
+        ("empty-path", {"id": group_id, "path": ""}),
+        ("wrong-path", {"id": group_id, "path": "/MEHO-Readers"}),
+        ("name-ok-but-empty-path", {"id": group_id, "name": name, "path": ""}),
+        ("name-ok-but-wrong-path", {"id": group_id, "name": name, "path": "/MEHO-Readers"}),
+        ("attributes-empty-list", {**good, "attributes": []}),
+        ("attributes-empty-string", {**good, "attributes": ""}),
+        ("attributes-string", {**good, "attributes": "bad"}),
+        ("attributes-int", {**good, "attributes": 0}),
+        ("attributes-bool", {**good, "attributes": False}),
+        ("meho-tenant-none", {**good, "attributes": {"meho_tenant": None}}),
+        (
+            "meho-tenant-string",
+            {**good, "attributes": {"meho_tenant": f"{_TENANT_ID}:main:Operators"}},
+        ),
+        ("meho-tenant-dict", {**good, "attributes": {"meho_tenant": {}}}),
+        ("meho-tenant-empty-list", {**good, "attributes": {"meho_tenant": []}}),
+        (
+            "meho-tenant-multi-value",
+            {
+                **good,
+                "attributes": {
+                    "meho_tenant": [
+                        f"{_TENANT_ID}:main:Operators",
+                        f"{_OTHER_ID}:acme:Operators",
+                    ]
+                },
+            },
+        ),
+        ("meho-tenant-item-none", {**good, "attributes": {"meho_tenant": [None]}}),
+        ("meho-tenant-item-int", {**good, "attributes": {"meho_tenant": [123]}}),
+        ("meho-tenant-item-dict", {**good, "attributes": {"meho_tenant": [{}]}}),
+        ("meho-tenant-empty-string", {**good, "attributes": {"meho_tenant": [""]}}),
+        ("meho-tenant-missing-uuid", {**good, "attributes": {"meho_tenant": [":main:Operators"]}}),
+        (
+            "meho-tenant-invalid-uuid",
+            {**good, "attributes": {"meho_tenant": [f"not-a-uuid-{_SECRET}:main:Operators"]}},
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case_index",
+    range(len(_malformed_group_payloads("g"))),
+    ids=[case_id for case_id, _ in _malformed_group_payloads("g")],
+)
+async def test_malformed_group_tenant_metadata_stops_before_any_change(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    case_index: int,
+) -> None:
+    group_id = kc.groups["MEHO-Operators"]["id"]
+    _, payload = _malformed_group_payloads(group_id)[case_index]
+    before = kc.state()
+    kc.answers = {("GET", f"/groups/{group_id}"): Reply(200, payload)}
+
+    assert await kc.login("meho", "meho-admin", _ADMIN_SECRET)
+    with pytest.raises(RealmStageError) as raised:
+        await tenants_of_groups(kc, group_lookup(kc), {"MEHO-Operators"})
+    assert _SECRET not in str(raised.value)
+
+    kc.calls.clear()
+    assert await _act(kc, monkeypatch, "on", *_OPTIONS) == host.EXIT_FAILED
+    assert _writes(kc) == []
+    assert kc.state() == before
+    assert await _audit_rows() == []
+    out, err = capfd.readouterr()
+    assert "Nothing was changed." in err
+    assert "[ok]" not in out
+    assert _SECRET not in out + err
+    assert _ADMIN_SECRET not in out + err
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"attributes": None},
+        {"attributes": {}},
+        {"attributes": {"platform_admin": ["true"]}},
+    ],
+    ids=["no-attributes-key", "attributes-none", "attributes-empty", "no-meho-tenant-key"],
+)
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"name": "MEHO-Platform-Admins"},
+        {"path": "/MEHO-Platform-Admins"},
+        {"name": "MEHO-Platform-Admins", "path": "/MEHO-Platform-Admins"},
+    ],
+    ids=["name-only", "path-only", "name-and-path"],
+)
+async def test_legitimate_non_tenant_group_succeeds(
+    kc: CompanyKeycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, object],
+    identity: dict[str, str],
+) -> None:
+    group_id = kc.groups["MEHO-Platform-Admins"]["id"]
+    kc.answers = {("GET", f"/groups/{group_id}"): Reply(200, {"id": group_id, **identity, **extra})}
+
+    assert await kc.login("meho", "meho-admin", _ADMIN_SECRET)
+    assert await tenants_of_groups(kc, group_lookup(kc), {"MEHO-Platform-Admins"}) == {
+        "MEHO-Platform-Admins": frozenset()
+    }
+
+    options = [
+        f"--discovery-url={_DISCOVERY}",
+        "--client-id=meho-keycloak",
+        "--group=Root=MEHO-Platform-Admins",
+    ]
+    assert await _act(kc, monkeypatch, "on", *options) == host.EXIT_DONE
+    [row] = await _audit_rows()
+    assert row.tenant_id is None
+    assert row.payload["company_groups"] == {"Root": "MEHO-Platform-Admins"}
 
 
 async def test_a_missing_right_names_the_role_and_changes_nothing(

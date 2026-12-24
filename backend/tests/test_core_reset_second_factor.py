@@ -117,6 +117,21 @@ class FakeAdmin:
 _OTP = {"id": "cred-otp", "type": "otp", "userLabel": "phone"}
 _CODES = {"id": "cred-codes", "type": "recovery-authn-codes"}
 _PASSWORD = {"id": "cred-password", "type": "password"}
+#: Groups answers of a wrong shape. The empty-looking ones are not "no tenants".
+UNREADABLE_GROUPS: list[Any] = [
+    None,
+    {"error": "unexpected"},
+    [None],
+    ["odd"],
+    *([{"attributes": value}] for value in ("odd", "", [], 0, False)),
+    *([{"attributes": {"meho_tenant": value}}] for value in ("odd", "", {}, 0, False)),
+    *([{"attributes": {"meho_tenant": [value]}}] for value in (None, 0, False, {})),
+    # One good group does not hide a bad one.
+    [
+        {"attributes": {"meho_tenant": [f"{_TENANT}:acme:Admins"]}},
+        {"attributes": {"meho_tenant": ""}},
+    ],
+]
 
 
 def _args(user: str = "admin") -> argparse.Namespace:
@@ -245,8 +260,7 @@ async def test_failed_read_changes_nothing(capfd: pytest.CaptureFixture[str]) ->
             "the entry of the recovery codes has no id",
         ),
         (_CREDS, [_CODES, {"id": None, "type": "otp"}], "the entry of the one-time code has no id"),
-        (f"{_USER}/groups", {"error": "unexpected"}, "the answer is not readable"),
-        (f"{_USER}/groups", [None], "the answer is not readable"),
+        *((f"{_USER}/groups", data, "the answer is not readable") for data in UNREADABLE_GROUPS),
     ],
 )
 async def test_an_unreadable_answer_is_not_read_as_none(
@@ -260,6 +274,27 @@ async def test_an_unreadable_answer_is_not_read_as_none(
     assert admin.writes() == []
     assert f"{text}. Nothing was changed." in capfd.readouterr().err
     assert await _audit_rows() == []
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        [],
+        [{"name": "Staff"}],
+        [{"attributes": None}],
+        [{"attributes": {}}],
+        [{"attributes": {"meho_tenant": None}}],
+        [{"attributes": {"meho_tenant": []}}],
+    ],
+)
+async def test_a_person_in_no_tenant_can_be_reset(groups: list[Any]) -> None:
+    admin = FakeAdmin([_OTP])
+    admin.replies[("GET", f"{_USER}/groups")] = Reply(200, groups)
+
+    assert await _run(admin) == rsf.EXIT_DONE
+
+    assert ("DELETE", f"{_CREDS}/cred-otp") in admin.writes()
+    assert [row.tenant_id for row in await _audit_rows()] == [None]
 
 
 async def test_an_entry_of_another_type_needs_no_id() -> None:

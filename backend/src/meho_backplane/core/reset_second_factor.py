@@ -185,7 +185,8 @@ async def _tenants_of(admin: Admin, user_path: str, username: str) -> list[uuid.
     """The tenants of the user's groups (``meho_tenant`` is ``<uuid>:<name>:<role>``).
 
     An answer of another shape is a failure, not "no tenants": the audit row
-    of a tenant would then be missing.
+    of a tenant would then be missing. Only a key that is absent or null
+    counts as empty; ``""``, ``0`` or ``false`` is a wrong shape.
     """
     groups = await _get(
         admin,
@@ -198,15 +199,21 @@ async def _tenants_of(admin: Admin, user_path: str, username: str) -> list[uuid.
         raise unreadable
     tenants: set[uuid.UUID] = set()
     for group in groups:
-        attributes = (group.get("attributes") or {}) if isinstance(group, dict) else None
+        if not isinstance(group, dict):
+            raise unreadable
+        attributes = group.get("attributes")
+        if attributes is None:
+            continue
         if not isinstance(attributes, dict):
             raise unreadable
-        values = attributes.get("meho_tenant") or []
-        if not isinstance(values, list):
+        values = attributes.get("meho_tenant")
+        if values is None:
+            continue
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
             raise unreadable
         for value in values:
             try:
-                tenants.add(uuid.UUID(str(value).split(":", 1)[0]))
+                tenants.add(uuid.UUID(value.split(":", 1)[0]))
             except ValueError:
                 continue
     return sorted(tenants)

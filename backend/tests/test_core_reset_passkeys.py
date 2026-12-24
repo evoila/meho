@@ -40,6 +40,7 @@ from tests.test_core_reset_second_factor import (
     _TENANT,
     _USER,
     _USERS,
+    UNREADABLE_GROUPS,
     FakeAdmin,
 )
 
@@ -278,10 +279,7 @@ async def test_a_keycloak_failure_fails_the_run_but_the_approval_passkeys_go(
         (Reply(500, None), "Keycloak answered HTTP 500"),
         (Reply(403, None), "Keycloak answered HTTP 403"),
         (RealmStageError("Keycloak request failed: ReadTimeout"), "ReadTimeout"),
-        (Reply(200, None), "the answer is not readable"),
-        (Reply(200, ["odd"]), "the answer is not readable"),
-        (Reply(200, [{"attributes": "odd"}]), "the answer is not readable"),
-        (Reply(200, [{"attributes": {"meho_tenant": "odd"}}]), "the answer is not readable"),
+        *((Reply(200, data), "the answer is not readable") for data in UNREADABLE_GROUPS),
     ],
 )
 async def test_unreadable_groups_fail_the_run_but_the_approval_passkeys_go(

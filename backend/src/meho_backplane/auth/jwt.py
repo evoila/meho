@@ -994,7 +994,8 @@ def retired_role_groups(groups: Iterable[object], entries: Iterable[object]) -> 
 
     *groups* holds group names or full paths, as in the ``groups`` claim. A
     sub-group of a retired group counts too, because Keycloak gives it the
-    ``tenant_role`` of its parent. *entries* holds ``meho_tenant`` values
+    ``tenant_role`` of its parent; a short group name does not show the
+    parent. *entries* holds ``meho_tenant`` values
     (``<tenant-uuid>:<tenant>:<kind>``). Upper and lower case do not count.
     Sign-in and the run-approval role check both use this.
     """

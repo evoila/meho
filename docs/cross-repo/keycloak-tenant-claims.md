@@ -566,9 +566,13 @@ A realm that an older MEHO version set up can still have these two groups
 and an `approver` mapper. MEHO does not remove them from the realm.
 
 - **The groups give no access.** A person whose tenant and role come from
-  one of them, or from a sub-group, is refused with
-  `401 retired_role_group`, and the message names the group. In a login
-  with several tenants, only the tenant of the retired group is lost.
+  one of them is refused with `401 retired_role_group`, and the message
+  names the group. In a login with several tenants, only the tenant of
+  the retired group is lost.
+- **Sub-groups.** A sub-group of a retired group counts too when the token
+  shows it: with the `meho_tenants` list, or with **Full group path** on.
+  A token with short group names and no list does not name the parent
+  group, so move the members of sub-groups by hand.
 - **Move each person** to one of the three role groups
   ([Step 3](#step-3--put-each-person-in-one-group)), and take them out of
   the old group. Then delete the empty group.

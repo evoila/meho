@@ -36,6 +36,7 @@ from meho_backplane.db.models import (
     AuditLog,
     WebSession,
 )
+from meho_backplane.logging import configure_logging
 from meho_backplane.operations import approval_lists
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.csrf import CSRF_HEADER_NAME
@@ -76,6 +77,19 @@ def _required(_bff_env: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def _logged_before() -> Iterator[None]:
+    """The page has already logged under the log setup of production.
+
+    That setup keeps a logger from its first use. In a full run an earlier test
+    does this; here it always happens, so the order of the tests does not matter.
+    """
+    with marker_check("not used"):
+        configure_logging()
+        page._log_failure("logged_before", RuntimeError(), list_id=uuid.uuid4(), step=1)
+        yield
 
 
 def _setting(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
@@ -377,7 +391,7 @@ def test_a_failed_step_stops_the_list_and_the_rest_still_waits() -> None:
     assert 'data-approval-list-step="3" data-step-state="not_approved"' in body
 
 
-def test_the_error_text_of_a_run_is_not_kept_with_the_list() -> None:
+def test_the_error_text_of_a_run_is_not_kept_with_the_list(_logged_before: None) -> None:
     lists = _Lists()
     _seed(1, "dangerous")
     failing = _fake_resume({"op.step1"})
@@ -396,12 +410,15 @@ def test_the_error_text_of_a_run_is_not_kept_with_the_list() -> None:
     (row,) = _challenges()
     assert row.list_progress is not None and row.list_progress["state"] == "stopped"
     assert _SECRET not in json.dumps(row.list_progress)
+    assert "approval_list_stopped" in [entry["event"] for entry in logs]
     assert _SECRET not in str(logs)
     assert _SECRET not in str(_decisions())
     assert _SECRET not in lists.call("GET", f"/ui/approvals/lists/{challenge.id}").text
 
 
-def test_an_unexpected_error_stops_the_list_and_its_text_is_not_logged() -> None:
+def test_an_unexpected_error_stops_the_list_and_its_text_is_not_logged(
+    _logged_before: None,
+) -> None:
     lists = _Lists()
     ids = [_seed(n, "dangerous") for n in (1, 2)]
     lists.resume = AsyncMock(side_effect=RuntimeError(f"login failed for {_SECRET}"))
@@ -425,6 +442,7 @@ def test_an_unexpected_error_stops_the_list_and_its_text_is_not_logged() -> None
 
 
 async def test_a_note_that_fails_is_logged_without_its_text(
+    _logged_before: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     failed = asyncio.Event()

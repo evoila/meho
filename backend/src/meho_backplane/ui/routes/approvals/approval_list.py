@@ -105,8 +105,6 @@ from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_approval_list_router"]
 
-log = structlog.get_logger(__name__)
-
 _require_operator = Depends(require_ui_operator)
 
 #: How long a list waits for a step that the waiting requester runs.
@@ -482,7 +480,7 @@ async def _finish(
             touch_method=_passkey.TOUCH_METHOD_WEBAUTHN,
             passkey_id=str(passkey.id),
         )
-        log.info(
+        _log().info(
             "ui_approval_list_touch_done",
             challenge_id=str(challenge.id),
             lines=len(proof.lines),
@@ -511,9 +509,15 @@ async def _note(list_id: uuid.UUID, step: int, state: str, detail: str | None = 
         await db_session.commit()
 
 
+def _log() -> Any:
+    # Resolved per call: a logger that is kept from its first use goes on writing
+    # to the log setup of that moment.
+    return structlog.get_logger(__name__)
+
+
 def _log_failure(event: str, exc: Exception, *, list_id: uuid.UUID, step: int) -> None:
     """Log an unexpected error by its class only: its text can hold a secret or SQL values."""
-    log.warning(event, list_id=str(list_id), step=step, error_class=type(exc).__name__)
+    _log().warning(event, list_id=str(list_id), step=step, error_class=type(exc).__name__)
 
 
 @contextlib.asynccontextmanager
@@ -604,10 +608,10 @@ async def _run_list(
                 )
             if why is not None:
                 await _note(list_id, position, "stopped", why)
-                log.info("approval_list_stopped", list_id=str(list_id), step=position)
+                _log().info("approval_list_stopped", list_id=str(list_id), step=position)
                 return
         await _note(list_id, position, "done")
-        log.info("approval_list_done", list_id=str(list_id), lines=len(proof.lines))
+        _log().info("approval_list_done", list_id=str(list_id), lines=len(proof.lines))
     except Exception as exc:
         _log_failure("approval_list_failed", exc, list_id=list_id, step=position)
         # When this note fails too, the old note tells the page that the list stopped.

@@ -3851,7 +3851,8 @@ limits nobody.</p>
 <li><code>match</code> names a <code>category</code>, a <code>connector</code> (<code>*</code> is any text) and a
   <code>risk</code> level, or some of them.</li>
 <li><code>approvers</code> lists login group kinds: <code>Readers</code>, <code>Operators</code>, <code>Admins</code>.
-  A file may still use the old kinds <code>SA-Operators</code> and <code>Approvers</code>.</li>
+  MEHO refuses a file that names another kind, also the older
+  <code>SA-Operators</code> and <code>Approvers</code>.</li>
 <li>MEHO refuses an entry that names a group that may approve none of the
   changes it fits, and an entry that leaves a risk level with no group
   that may approve it.</li>
@@ -3873,9 +3874,9 @@ categories name the kind of system of each connector and decide nothing.</p>
 <h2 id="which-login-group-is-which-team">Which login group is which team<a class="headerlink" href="#which-login-group-is-which-team" title="Permanent link">&para;</a></h2>
 <p>A tenant's file can say which login group is which team, in <code>bindings</code>.
 A binding gives a group one of the three group kinds (<code>Readers</code>,
-<code>Operators</code>, <code>Admins</code>) and a set of categories. A file may still use the
-old kinds <code>SA-Operators</code> and <code>Approvers</code>: MEHO reads them as <code>Operators</code>
-and <code>Readers</code>.</p>
+<code>Operators</code>, <code>Admins</code>) and a set of categories. MEHO refuses a file that
+names another kind. In a file from an older MEHO version, write
+<code>Operators</code> for <code>SA-Operators</code> and <code>Readers</code> for <code>Approvers</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">bindings</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">match</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">group</span><span class="p">:</span><span class="w"> </span><span class="nv">/MEHO-Operators/Network</span><span class="p p-Indicator">}</span><span class="w">   </span><span class="c1"># the full path of the group</span>
 <span class="w">    </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Operators</span>

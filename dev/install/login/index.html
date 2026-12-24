@@ -3455,8 +3455,10 @@ on each login client copies them into the token.</p>
 </tbody>
 </table>
 <p>A realm made by an older MEHO version can also have <code>MEHO-SA-Operators</code>
-and <code>MEHO-Approvers</code>. MEHO reads them as <code>MEHO-Operators</code> and
-<code>MEHO-Readers</code>. A new realm does not have them, so a recipe that maps people into them stops the setup.</p>
+and <code>MEHO-Approvers</code>. These two groups give no access: MEHO refuses the
+login with <code>401 retired_role_group</code> and names the group. Move each person
+to one of the three groups above. A new realm does not have the two
+groups, so a recipe that maps people into them stops the setup.</p>
 <p><code>MEHO-Platform-Admins</code> is separate. It adds <code>platform_admin</code> to the
 token and gives no tenant or role. Only the first admin needs it.</p>
 <p>The full decision, with the reasons, is in the

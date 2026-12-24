@@ -4367,7 +4367,7 @@ the end, then return to the trail.</p>
 <td>MEHO manages clients and users in the realm (<code>meho-admin</code>), and runs scheduled checks (<code>meho-check-runner</code>)</td>
 </tr>
 <tr>
-<td>8 protocol mappers</td>
+<td>7 protocol mappers</td>
 <td>On the login clients (<code>meho-cli-approve</code> and <code>meho-web-approve</code> without <code>meho-mcp-audience</code>)</td>
 <td>Make issued tokens carry the claims the backplane validates</td>
 </tr>
@@ -4411,7 +4411,7 @@ the end, then return to the trail.</p>
 <div class="admonition tip">
 <p class="admonition-title">There is an automation for this</p>
 <p>The CLI ships an idempotent helper — <code>meho admin keycloak
-bootstrap-clients</code> — that creates the three public clients, the eight
+bootstrap-clients</code> — that creates the three public clients, the seven
 mappers, the four default scopes, the three <code>mcp:*</code> scopes, the
 three groups and <code>MEHO-Platform-Admins</code>, and puts the first admin
 user in <code>MEHO-Admins</code> and <code>MEHO-Platform-Admins</code>, in one
@@ -4427,7 +4427,7 @@ changes of its own sign-in clients through the operation
 origin, a new name or description, turning a client on, and removing
 a client's own login flow (not on the approval clients). The helper sets its values again on every run: it
 overwrites the redirect URIs, web origins and flow switches of the
-three clients, and the eight mappers, also <code>tenant-id</code> and
+three clients, and the seven mappers, also <code>tenant-id</code> and
 <code>tenant-role</code>. If you do run it on an existing realm, run it with
 <code>--dry-run</code> first: it reads the realm and prints each change, with
 the old and the new value, and changes nothing.</p>
@@ -5203,7 +5203,7 @@ Advanced → Authentication flow overrides</strong>).</p>
 <h2 id="step-3-add-the-protocol-mappers">Step 3 — Add the protocol mappers<a class="headerlink" href="#step-3-add-the-protocol-mappers" title="Permanent link">&para;</a></h2>
 <p>Tokens minted by <code>meho-cli</code> must carry the same claim shape the
 backplane validates — otherwise tokens are issued cleanly and then
-rejected on every call. Add these eight mappers to the client:</p>
+rejected on every call. Add these seven mappers to the client:</p>
 <table>
 <thead>
 <tr>
@@ -5239,12 +5239,6 @@ rejected on every call. Add these eight mappers to the client:</p>
 <td>Rejected with <code>missing_tenant_role_claim</code>.</td>
 </tr>
 <tr>
-<td><code>approver</code></td>
-<td>User Attribute (<strong>User Attribute</strong> = <code>approver</code>, <strong>Claim JSON Type</strong> <code>boolean</code>)</td>
-<td><code>approver</code>, only for <code>MEHO-Approvers</code></td>
-<td>MEHO does not read this claim for approval, so the mapper is not needed for approval.</td>
-</tr>
-<tr>
 <td><code>platform-admin</code></td>
 <td>User Attribute (<strong>User Attribute</strong> = <code>platform_admin</code>, <strong>Claim JSON Type</strong> <code>boolean</code>)</td>
 <td><code>platform_admin</code>, only for <code>MEHO-Platform-Admins</code></td>
@@ -5264,8 +5258,8 @@ rejected on every call. Add these eight mappers to the client:</p>
 </tr>
 </tbody>
 </table>
-<p>On the four User Attribute mappers <code>tenant-id</code>, <code>tenant-role</code>,
-<code>approver</code> and <code>platform-admin</code>, set <strong>Token Claim Name</strong> to the same
+<p>On the three User Attribute mappers <code>tenant-id</code>, <code>tenant-role</code> and
+<code>platform-admin</code>, set <strong>Token Claim Name</strong> to the same
 name as the attribute, <strong>Add to access token</strong> on, <strong>Add to ID token</strong>
 off, <strong>Add to userinfo</strong> on, and keep <strong>Multivalued</strong> and <strong>Aggregate
 attribute values</strong> off. On <code>meho-tenants</code>, set the same token switches,
@@ -5687,7 +5681,7 @@ differences:</p>
 </tr>
 </tbody>
 </table>
-<p>The eight mappers and four default scopes apply identically. Which MCP
+<p>The seven mappers and four default scopes apply identically. Which MCP
 client uses which flow — and everything else client-side — is the
 <a href="../../clients/">Connect clients</a> section's territory.</p>
 <h2 id="the-mcp-clients-of-the-ai-tools">The MCP clients of the AI tools<a class="headerlink" href="#the-mcp-clients-of-the-ai-tools" title="Permanent link">&para;</a></h2>
@@ -5722,7 +5716,7 @@ adds them to a running realm at the next upgrade.</p>
 <ol>
 <li>Make each client exactly like <code>meho-mcp</code> (the table above): public,
    standard flow with PKCE <code>S256</code>, the same loopback redirect URIs, the
-   eight mappers, the four default scopes, <code>offline_access</code> and the three
+   seven mappers, the four default scopes, <code>offline_access</code> and the three
    <code>mcp:*</code> scopes as optional scopes, and the 48-hour offline idle limit.
    Only the client ID and the name differ.</li>
 <li>Give neither client a fixed tenant or role. A person gets their tenant
@@ -5766,7 +5760,7 @@ more profiles). It makes <code>meho-mcp-profile-&lt;name&gt;</code>.</p>
 <p><strong>By hand.</strong></p>
 <ol>
 <li>Make a client exactly like <code>meho-mcp</code>: public, standard flow with PKCE
-   <code>S256</code>, the same redirect URIs, the eight mappers, the four default
+   <code>S256</code>, the same redirect URIs, the seven mappers, the four default
    scopes and the same optional scopes.</li>
 <li>Add one more mapper on the client itself, not in a client scope:
    <strong>Mappers → Add mapper → By configuration → Hardcoded claim</strong>.</li>
@@ -6010,8 +6004,10 @@ is refused <code>call_operation</code>
 <a href="../../guides/approvals-and-break-glass/#a-segregated-approver">Approvals and break-glass</a>).
 No role gives it today. Roles that customers define come later:</p>
 <ul>
-<li>MEHO reads the old group <strong><code>MEHO-Approvers</code></strong> as Readers. Its members
-  do not approve and do not see the Approvals pages.</li>
+<li>The group <strong><code>MEHO-Approvers</code></strong> of an older realm gives no access. MEHO
+  refuses the login of its members with <code>401 retired_role_group</code>.</li>
+<li>An <code>approver</code> mapper that an older realm still has gives nothing. You
+  can delete it from each client.</li>
 <li>MEHO does not read the <code>approver</code> claim of the token, in any token
   form. A token that carries it gets no approval right from it.</li>
 </ul>

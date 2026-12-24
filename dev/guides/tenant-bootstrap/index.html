@@ -3720,15 +3720,15 @@ hyphen.</p>
 <h2 id="step-3-tell-meho-the-new-group-names">Step 3: Tell MEHO the new group names<a class="headerlink" href="#step-3-tell-meho-the-new-group-names" title="Permanent link">&para;</a></h2>
 <p>MEHO checks that a person is in only one role group. It knows the role
 groups by name, from the <code>JWT_ROLE_GROUPS</code> setting. The default is the
-five <code>MEHO-*</code> groups that ship with MEHO. Upper and lower case do not
+three <code>MEHO-*</code> role groups that ship with MEHO. Upper and lower case do not
 count: <code>meho-acme-readers</code> is the same group as <code>MEHO-acme-Readers</code>.</p>
 <p>Add the new names to the setting, through <code>extraEnv</code> in your Helm
-values. The value replaces the default, so list the five default groups
+values. The value replaces the default, so list the three default groups
 too:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">extraEnv</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">JWT_ROLE_GROUPS</span>
 <span class="w">    </span><span class="nt">value</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">&gt;-</span>
-<span class="w">      </span><span class="no">MEHO-Readers,MEHO-Operators,MEHO-SA-Operators,MEHO-Admins,MEHO-Approvers,</span>
+<span class="w">      </span><span class="no">MEHO-Readers,MEHO-Operators,MEHO-Admins,</span>
 <span class="w">      </span><span class="no">MEHO-acme-Readers,MEHO-acme-Operators,MEHO-acme-Admins</span>
 </code></pre></div>
 <p>Without this step, logins still work, but MEHO does not notice a person

@@ -781,6 +781,10 @@ approved:
     connector_id: pfsense-ssh-2.7
     change: opens_preview
     reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: proxmox.api.get_secret
+    connector_id: proxmox-api-8.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
   - op_id: rke2.node.config.get
     connector_id: rke2-ssh-1.x
     change: opens_preview

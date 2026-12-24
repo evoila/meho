@@ -4,6 +4,7 @@
 **Self-approval for MEHO-SA-Operators:** shipped in 0.44.0. See [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md).
 **Superseded in part by:** [configurable policy](2026-11-09-configurable-policy.md). It replaces rule 1 "One group per person": a login keeps exactly one base level (read-only, operator or admin), and may have any number of custom roles on top. The rest of this record stays.
 **Changed by:** [the four default roles](2026-11-18-four-default-roles.md) (not built yet). New installs will get three role groups (Readers, Operators, Admins) and the platform admin group. MEHO will read MEHO-SA-Operators as Operators and MEHO-Approvers as Readers.
+**Changed in 0.53.0:** the three role groups are MEHO-Readers, MEHO-Operators and MEHO-Admins. MEHO-SA-Operators and MEHO-Approvers give no access: MEHO refuses the login with `401 retired_role_group`.
 **Issue:** [#4590](https://github.com/evoila/meho/issues/4590)
 **Initiative:** [#3959](https://github.com/evoila/meho/issues/3959) — people log in with their company account, and their group decides their tenant and role
 **Used by:** `meho admin keycloak bootstrap-clients`, the built-in Keycloak setup ([#4040](https://github.com/evoila/meho/issues/4040)), the company login recipes under #3959 ([`docs-site/install/login/`](../../docs-site/install/login/index.md))

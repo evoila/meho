@@ -1830,7 +1830,7 @@ registration at all.
 The map + remediation strings live in `mcp/human_only.py`; the
 registry-absence + wire-behaviour + static re-add guards are in
 `tests/test_mcp_human_only_surface.py`. The approval groups
-(MEHO-Operators, MEHO-Admins and the old groups read as those roles) decide only
+(MEHO-Operators and MEHO-Admins) decide only
 *which people* may approve on REST, the command line and the web
 interface; they never open an MCP path.
 

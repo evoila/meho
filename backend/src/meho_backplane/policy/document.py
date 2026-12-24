@@ -17,7 +17,7 @@ It holds:
 * ``routing``: who is asked to approve a change that waits, by category,
   connector or risk level (:mod:`meho_backplane.policy.routing`).
 * ``bindings``: which login group is which team. A group, matched by its
-  full path or its group attribute, gets one of the five group kinds and a
+  full path or its group attribute, gets one of the three group kinds and a
   set of categories (:mod:`meho_backplane.policy.bindings`). Only a
   tenant's file holds bindings.
 * ``limits``: in the install's file only, the outer limit of each kind of
@@ -82,7 +82,6 @@ from meho_backplane.policy.limits import PolicyLimits, not_read_mistake
 from meho_backplane.policy.store import _check_labels
 
 __all__ = [
-    "ACCEPTED_KINDS",
     "ALL_CATEGORIES",
     "BINDING_PRINCIPALS",
     "GROUP_KINDS",
@@ -107,28 +106,8 @@ MAX_POLICY_BYTES: Final[int] = 1024 * 1024
 
 _CATEGORY_RE: Final[str] = r"^[a-z][a-z0-9_-]{0,62}$"
 
-#: The login group kinds a file shows: Readers, Operators, Admins.
-GROUP_KINDS: Final[tuple[str, ...]] = ("Readers", "Operators", "Admins")
-
-#: The two old kinds a file may still use, and the kind MEHO reads each as.
-_OLD_KINDS_READ_AS: Final[dict[str, str]] = {
-    RoleGroup.SA_OPERATORS.value: RoleGroup.OPERATORS.value,
-    RoleGroup.APPROVERS.value: RoleGroup.READERS.value,
-}
-
-#: Every kind a file accepts: the three kinds and the two old kinds.
-ACCEPTED_KINDS: Final[tuple[str, ...]] = tuple(kind.value for kind in RoleGroup)
-
-
-def read_kind(kind: str) -> str:
-    """The kind MEHO reads *kind* as.
-
-    ``SA-Operators`` is read as ``Operators`` and ``Approvers`` as ``Readers``.
-    A binding gives this kind. A routing entry keeps the old kind: it
-    matches only the members of that old login group
-    (:mod:`meho_backplane.policy.routing`).
-    """
-    return _OLD_KINDS_READ_AS.get(kind, kind)
+#: The login group kinds a file may name: Readers, Operators, Admins.
+GROUP_KINDS: Final[tuple[str, ...]] = tuple(kind.value for kind in RoleGroup)
 
 
 _PATTERN = Annotated[str, Field(min_length=1, max_length=200)]
@@ -242,19 +221,17 @@ class PolicyRoute(_Strict):
     """``routing[]``: one entry. The group kinds that are asked to approve."""
 
     match: PolicyRouteMatch
-    approvers: list[str] = Field(min_length=1, max_length=len(ACCEPTED_KINDS))
+    approvers: list[str] = Field(min_length=1, max_length=len(GROUP_KINDS))
 
     @field_validator("approvers")
     @classmethod
     def _known_kinds(cls, value: list[str]) -> list[str]:
-        if any(kind not in ACCEPTED_KINDS for kind in value):
+        if any(kind not in GROUP_KINDS for kind in value):
             raise ValueError(
                 "names a group kind that does not exist; use " + ", ".join(GROUP_KINDS)
             )
         if len(set(value)) != len(value):
             raise ValueError("names a group kind twice")
-        # An old kind stays as written: it matches only the members of that
-        # old login group, never the whole new role.
         return value
 
 
@@ -296,9 +273,9 @@ class PolicyBinding(_Strict):
     @field_validator("kind")
     @classmethod
     def _known_kind(cls, value: str) -> str:
-        if value not in ACCEPTED_KINDS:
+        if value not in GROUP_KINDS:
             raise ValueError("is not a group kind; use " + ", ".join(GROUP_KINDS))
-        return read_kind(value)
+        return value
 
     @field_validator("principal")
     @classmethod

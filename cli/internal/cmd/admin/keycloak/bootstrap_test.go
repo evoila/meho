@@ -793,7 +793,7 @@ func TestBootstrap_FreshRealmCreatesEverything(t *testing.T) {
 		t.Errorf("MCPClientID = %q, want meho-mcp", res.MCPClientID)
 	}
 
-	// The CLI and MCP clients have 8 mappers each; the approval client
+	// The CLI and MCP clients have 7 mappers each; the approval client
 	// has the same without meho-mcp-audience.
 	for uuid, mappers := range fake.mappers {
 		names := make(map[string]bool)
@@ -801,13 +801,13 @@ func TestBootstrap_FreshRealmCreatesEverything(t *testing.T) {
 			names[m.Name] = true
 		}
 		if fake.clients[uuid].ClientID == "meho-cli-approve" {
-			if len(mappers) != 7 || names["meho-mcp-audience"] {
-				t.Errorf("approval client has mappers %v, want 7 without meho-mcp-audience", names)
+			if len(mappers) != 6 || names["meho-mcp-audience"] {
+				t.Errorf("approval client has mappers %v, want 6 without meho-mcp-audience", names)
 			}
 			continue
 		}
-		if len(mappers) != 8 {
-			t.Errorf("client %s has %d mappers, want 8",
+		if len(mappers) != 7 {
+			t.Errorf("client %s has %d mappers, want 7",
 				uuid, len(mappers))
 		}
 		for _, want := range []string{
@@ -815,7 +815,6 @@ func TestBootstrap_FreshRealmCreatesEverything(t *testing.T) {
 			"meho-mcp-audience",
 			"tenant-id",
 			"tenant-role",
-			"approver",
 			"platform-admin",
 			"meho-tenants",
 			"groups-claim",
@@ -1084,14 +1083,13 @@ func TestBootstrap_MapperShapeMatchesReferenceScript(t *testing.T) {
 			mcp.Config["included.custom.audience"])
 	}
 
-	// tenant-id / tenant-role / approver — stock User Attribute mappers
+	// tenant-id / tenant-role / platform-admin — stock User Attribute mappers
 	// that read the group attributes. No fixed value anywhere.
 	for _, tc := range []struct {
 		mapper, attr, jsonType string
 	}{
 		{"tenant-id", "tenant_id", "String"},
 		{"tenant-role", "tenant_role", "String"},
-		{"approver", "approver", "boolean"},
 		{"platform-admin", "platform_admin", "boolean"},
 	} {
 		m := byName[tc.mapper]
@@ -1797,7 +1795,7 @@ func TestBootstrap_CreatesThreeRoleGroupsWithAttributes(t *testing.T) {
 // A realm made by the older version of the command has fixed-value
 // tenant-id / tenant-role mappers on both clients and a `meho-admins`
 // group with the admin user in it. A run replaces the two fixed mappers
-// with User Attribute mappers, adds the approver mapper, creates the
+// with User Attribute mappers, creates the
 // three groups and puts the admin user in MEHO-Admins. Old groups are
 // left alone. A second run then changes nothing.
 func TestBootstrap_UpgradeReplacesFixedValueMappers(t *testing.T) {
@@ -1838,15 +1836,15 @@ func TestBootstrap_UpgradeReplacesFixedValueMappers(t *testing.T) {
 
 	for _, clientID := range []string{"meho-cli", "meho-mcp"} {
 		byName := fake.clientMappers(t, clientID)
-		if len(byName) != 8 {
-			t.Errorf("%s has %d mappers, want 8", clientID, len(byName))
+		if len(byName) != 7 {
+			t.Errorf("%s has %d mappers, want 7", clientID, len(byName))
 		}
 		for name, m := range byName {
 			if m.ProtocolMapper == "oidc-hardcoded-claim-mapper" {
 				t.Errorf("%s still has fixed-value mapper %s", clientID, name)
 			}
 		}
-		for _, name := range []string{"tenant-id", "tenant-role", "approver"} {
+		for _, name := range []string{"tenant-id", "tenant-role"} {
 			if got := byName[name].ProtocolMapper; got != "oidc-usermodel-attribute-mapper" {
 				t.Errorf("%s mapper %s type = %q", clientID, name, got)
 			}
@@ -1987,6 +1985,34 @@ func TestBootstrap_LeavesOlderRoleGroupsAlone(t *testing.T) {
 	}
 	if g := fake.groups["uuid-sa"]; g == nil || !slices.Equal(g.Attributes["tenant_role"], []string{"operator"}) {
 		t.Errorf("MEHO-SA-Operators changed: %v", g)
+	}
+}
+
+// A realm whose clients already have an `approver` mapper keeps it as it
+// is: the command neither changes nor removes it, and it adds none to a
+// client that has no such mapper.
+func TestBootstrap_LeavesAnOldApproverMapperAlone(t *testing.T) {
+	fake := newFakeKeycloak()
+	opts := fullOpts().withDefaults()
+	old := userAttributeMapper("approver", "approver", "boolean")
+	old.ID = "mapper-old-approver"
+	old.Config["userinfo.token.claim"] = "false"
+	want := maps.Clone(old.Config)
+	cliClient := opts.desiredCLIClient()
+	cliClient.ID = "uuid-old-cli"
+	fake.clients[cliClient.ID] = cliClient
+	fake.mappers[cliClient.ID] = []protocolMapperRep{old}
+
+	if _, _, err := runBootstrapOnce(t, fake, fullOpts()); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+
+	got, ok := fake.clientMappers(t, "meho-cli")["approver"]
+	if !ok || got.ID != old.ID || !maps.Equal(got.Config, want) {
+		t.Errorf("old approver mapper changed: %+v", got)
+	}
+	if _, ok := fake.clientMappers(t, "meho-mcp")["approver"]; ok {
+		t.Error("meho-mcp got an approver mapper")
 	}
 }
 

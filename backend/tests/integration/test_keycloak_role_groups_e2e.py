@@ -593,10 +593,10 @@ async def test_a_person_only_in_a_team_group_gets_the_claims_bindings_match(
     assert operator.tenant_role is TenantRole.OPERATOR
     for match in ({"group": "/MEHO-Operators/Network"}, {"attribute": _TEAM_ATTRIBUTE}):
         entries = bindings_from_document(
-            {"bindings": [{"match": match, "kind": "SA-Operators", "categories": ["network"]}]}
+            {"bindings": [{"match": match, "kind": "Operators", "categories": ["network"]}]}
         )
         bound = bind(operator, claims, entries)
         assert bound.bound_kind is RoleGroup.OPERATORS, match
         assert bound.bound_categories == frozenset({"network"})
-    short = {"match": {"group": "/Network"}, "kind": "SA-Operators", "categories": ["*"]}
+    short = {"match": {"group": "/Network"}, "kind": "Operators", "categories": ["*"]}
     assert bind(operator, claims, bindings_from_document({"bindings": [short]})).bound_kind is None

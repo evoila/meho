@@ -147,18 +147,9 @@ def test_the_approver_claim_gives_no_right_under_any_name() -> None:
     assert _flat(approver=True, x_approver=True).approver is False
 
 
-@pytest.mark.parametrize(
-    ("group", "old_group"),
-    [("MEHO-SA-Operators", RoleGroup.SA_OPERATORS), ("/Other", None), ("Other", None)],
-)
-def test_the_old_operators_group_has_a_fixed_name(group: str, old_group: RoleGroup | None) -> None:
-    assert _flat(groups=[group]).old_group is old_group
-
-
-def test_the_shipped_bindings_name_the_fixed_old_group() -> None:
+def test_the_shipped_bindings_name_the_three_role_groups() -> None:
     kinds = {d["match"]["group"]: d["kind"] for d in shipped_binding_documents(get_settings())}
-    assert kinds["/MEHO-SA-Operators"] == "Operators"
-    assert "/Other" not in kinds
+    assert set(kinds) == {"/MEHO-Readers", "/MEHO-Operators", "/MEHO-Admins"}
 
 
 def test_the_start_warns_about_every_old_variable() -> None:

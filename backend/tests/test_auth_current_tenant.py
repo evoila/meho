@@ -247,7 +247,7 @@ async def test_several_tenants_header_for_one_of_them(
     header: str, tenant: uuid.UUID, role: TenantRole, approver: bool
 ) -> None:
     operator = _operator(
-        meho_tenants=[_ENTRY_A_READERS, _ENTRY_B_OPERATORS, f"{_TENANT_C}:team3:Approvers"]
+        meho_tenants=[_ENTRY_A_READERS, _ENTRY_B_OPERATORS, f"{_TENANT_C}:team3:Readers"]
     )
     picked = await select_current_tenant(operator, header)
     assert (picked.tenant_id, picked.tenant_role, picked.approver) == (tenant, role, approver)

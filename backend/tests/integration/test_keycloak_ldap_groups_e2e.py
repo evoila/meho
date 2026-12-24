@@ -492,7 +492,6 @@ async def test_a_directory_member_gets_the_groups_tenant_and_role(
     assert operator.principal_kind is PrincipalKind.USER
     assert operator.auth_time is not None
     assert operator.tenant_role is want_role
-    # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
     assert operator.approver is False
     assert operator.platform_admin is False
 
@@ -651,7 +650,6 @@ async def test_b_directory_member_gets_the_parent_groups_tenant_and_role(
     assert operator.principal_kind is PrincipalKind.USER
     assert operator.auth_time is not None
     assert operator.tenant_role is want_role
-    # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
     assert operator.approver is False
     assert operator.platform_admin is False
 

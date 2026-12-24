@@ -330,7 +330,7 @@ both. The port must match the one in the config below. A realm made from
 the chart's realm file, or with `meho admin keycloak bootstrap-clients`,
 already has `http://localhost:*` and `http://127.0.0.1:*`, which cover
 both paths on any port. The rest of the
-`meho-mcp` client shape (public PKCE client, eight protocol mappers,
+`meho-mcp` client shape (public PKCE client, seven protocol mappers,
 six default scopes, and `offline_access`, `mcp:read`, `mcp:execute` and
 `mcp:admin` optional) is in
 [Keycloak realm setup](../install/keycloak-realm.md).

@@ -13,8 +13,8 @@ environment values the subchart's StatefulSet sets. Then:
    tenant, without the approver flag. The token also carries the MCP
    audience.
 2. The realm has three role groups and no MEHO-SA-Operators or
-   MEHO-Approvers group. The ``approver`` mapper still reads the flag from a
-   group that an admin adds.
+   MEHO-Approvers group, and no client has an ``approver`` mapper. MEHO
+   refuses a person of a MEHO-Approvers group that an admin adds.
 3. The three confidential clients authenticate with the secrets from the
    environment, so Keycloak filled the placeholders. ``meho-admin`` can read
    the realm's clients; ``meho-check-runner`` tokens carry only their own
@@ -48,6 +48,7 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from fastapi import HTTPException
 
 from meho_backplane.auth.agent_token import get_client_credentials_token
 from meho_backplane.auth.jwt import clear_jwks_cache, verify_jwt_for_audience
@@ -281,7 +282,7 @@ def test_the_realm_has_three_role_groups_and_no_approver_group(keycloak: _Keyclo
     assert not names & {"MEHO-SA-Operators", "MEHO-Approvers"}
 
 
-async def test_approvers_group_is_read_as_readers(
+async def test_a_person_of_a_retired_group_is_refused(
     keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     admin = f"{keycloak.base_url}/admin/realms/meho"
@@ -297,12 +298,11 @@ async def test_approvers_group_is_read_as_readers(
             },
         },
     ).raise_for_status()
-    operator = await _login(
-        keycloak, "approver", "MEHO-Approvers", monkeypatch, f"{_PUBLIC_URL}/mcp"
-    )
-    assert str(operator.tenant_id) == _TENANT_ID
-    assert operator.tenant_role is TenantRole.READ_ONLY
-    assert operator.approver is False
+    with pytest.raises(HTTPException) as refused:
+        await _login(keycloak, "approver", "MEHO-Approvers", monkeypatch, f"{_PUBLIC_URL}/mcp")
+    assert refused.value.status_code == 401
+    assert str(refused.value.detail).startswith("retired_role_group: ")
+    assert "MEHO-Approvers" in str(refused.value.detail)
 
 
 def _token_claims(access_token: str) -> dict[str, Any]:

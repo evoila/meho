@@ -3,9 +3,9 @@
 The `bindings` section of a tenant's policy file
 ([policy.md](policy.md)) says which login group is which team. A binding
 gives a group one of three group kinds (`Readers`, `Operators`,
-`Admins`) and a set of categories. The old kinds `SA-Operators` and
-`Approvers` are still accepted: MEHO reads them as `Operators` and
-`Readers` (`read_kind` in `policy/document.py`). There are no new roles.
+`Admins`) and a set of categories. The import refuses any other
+kind, also the retired kinds `SA-Operators` and `Approvers`. There are no
+new roles.
 
 **The present state.** The bindings are stored and checked at import, but
 the login path applies none. A login keeps the kind MEHO works out from
@@ -23,7 +23,7 @@ Code: `backend/src/meho_backplane/policy/bindings.py`.
 ```yaml
 bindings:
   - match: {group: /MEHO-Operators/Network}   # the group's full path
-    kind: SA-Operators
+    kind: Operators
     categories: [network]
   - match: {attribute: tenant-a-storage}         # a value of the group attribute
     kind: Operators
@@ -74,15 +74,16 @@ another case.
   data. The import diff (and `meho policy diff`) has a `bindings` section
   with `added`, `changed` and `removed`, compared with the **stored**
   bindings. A file without `bindings` removes every stored binding.
-- A binding stored with an old kind (`SA-Operators`, `Approvers`) keeps
-  it. `canonical_sha256` and the bindings diff compare a binding by the
-  kind MEHO reads it as (`binding_meaning` in `policy/document.py`).
+- A binding that an older version stored with a retired kind
+  (`SA-Operators`, `Approvers`) stays as stored. It decides nothing, and
+  the bindings diff and the export show it as written. The exported file
+  imports only after the kind is changed to `Operators` or `Readers`.
 - `meho policy export` of a tenant writes the stored `bindings` part, as
-  stored, and the file imports again with "No change.". A tenant with no
+  stored, and a file with today's kinds imports again with "No change.". A tenant with no
   stored bindings gets no `bindings` part.
 - No login path calls `bind`, and the shipped bindings
   (`shipped_binding_documents`, made from the login setting
-  `JWT_ROLE_GROUPS` and the old group `MEHO-SA-Operators`) count nowhere. A
+  `JWT_ROLE_GROUPS`) count nowhere. A
   login's kind, role and approve flags come from its token.
 
 ## The import checks
@@ -147,7 +148,7 @@ attribute values with the tenant's name in them.
 ## References
 
 - `docs/decisions/2026-11-09-configurable-policy.md`, decision 2.
-- `docs/decisions/login-role-groups.md`: the five groups and the mappers.
+- `docs/decisions/login-role-groups.md`: the role groups and the mappers.
 - Login setup: `docs-site/install/keycloak-realm.md` and
   `docs/cross-repo/keycloak-tenant-claims.md`.
 - Tests: `backend/tests/test_policy_bindings.py`,

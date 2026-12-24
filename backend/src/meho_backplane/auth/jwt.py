@@ -115,7 +115,6 @@ from meho_backplane.auth.operator import (
     TenantMembership,
     TenantRole,
     group_grant,
-    old_group_of,
 )
 from meho_backplane.health import ProbeResult
 from meho_backplane.settings import Settings, get_settings
@@ -139,7 +138,6 @@ __all__ = [
     "AUDIENCE_NOT_CONFIGURED_REMEDIATION",
     "JWKS_CACHE_TTL_SECONDS",
     "JWT_LEEWAY_SECONDS",
-    "OLD_SA_OPERATORS_GROUP",
     "clear_jwks_cache",
     "keycloak_readiness_probe",
     "mark_token_checked",
@@ -985,6 +983,63 @@ def role_groups_of(groups: Iterable[object], settings: Settings) -> list[str]:
     return found
 
 
+#: The kinds of the two retired login groups, ``MEHO-SA-Operators`` and
+#: ``MEHO-Approvers``. MEHO knows them only to refuse a login that has no
+#: other source for its role, with a message that names the group.
+_RETIRED_GROUP_KINDS: Final[frozenset[str]] = frozenset({"sa-operators", "approvers"})
+
+
+def retired_role_groups(groups: Iterable[object], entries: Iterable[object]) -> list[str]:
+    """The names in *groups* and *entries* that stand for a retired role group.
+
+    *groups* holds group names or full paths, as in the ``groups`` claim. A
+    sub-group of a retired group counts too, because Keycloak gives it the
+    ``tenant_role`` of its parent. *entries* holds ``meho_tenant`` values
+    (``<tenant-uuid>:<tenant>:<kind>``). Upper and lower case do not count.
+    Sign-in and the run-approval role check both use this.
+    """
+    retired_names = {f"meho-{kind}" for kind in _RETIRED_GROUP_KINDS}
+    found = [
+        item.lstrip("/")
+        for item in groups
+        if isinstance(item, str) and _group_key(item).split("/", 1)[0] in retired_names
+    ]
+    found += [
+        item
+        for item in entries
+        if isinstance(item, str)
+        and item.count(":") == 2
+        and item.rsplit(":", 1)[1].strip().casefold() in _RETIRED_GROUP_KINDS
+    ]
+    return sorted(set(found))
+
+
+def _reject_retired_role_group(claims: Any) -> None:
+    """Refuse a token without a good tenant entry that names a retired role group.
+
+    MEHO would read the role of such a token from ``tenant_role``, and
+    Keycloak can copy that value from the retired group. So a retired group
+    refuses the login, also next to another role group. The group names come
+    from the trusted issuer's signed token, so they are safe to log and to
+    send back.
+    """
+    groups = claims.get(_GROUPS_CLAIM_NAME)
+    entries = claims.get(TENANTS_CLAIM)
+    found = retired_role_groups(
+        groups if isinstance(groups, list) else [groups],
+        entries if isinstance(entries, list) else [entries],
+    )
+    if not found:
+        return
+    structlog.get_logger(__name__).warning("retired_role_group", groups=found)
+    raise _http_401(
+        f"retired_role_group: this login is in a group that gives no access to MEHO "
+        f"any more ({', '.join(found)}). Ask your admin to take you out of it and to put "
+        "you in exactly one of MEHO-Readers, MEHO-Operators or MEHO-Admins, or your "
+        "tenant's own group, then log in again."
+    )
+
+
 def _reject_multiple_role_groups(claims: Any, settings: Settings) -> None:
     """Refuse a token whose ``groups`` claim names more than one role group.
 
@@ -1414,46 +1469,6 @@ def _extract_platform_admin(claims: Any, settings: Settings) -> bool:
     return _realm_access_has_platform_admin_role(claims, role_name)
 
 
-#: The old default group that MEHO reads as Readers.
-_OLD_APPROVERS_GROUP: Final[str] = "MEHO-Approvers"
-
-#: The old default group that MEHO reads as Operators.
-OLD_SA_OPERATORS_GROUP: Final[str] = "MEHO-SA-Operators"
-
-
-def _old_group(
-    claims: Any,
-    principal_kind: PrincipalKind,
-    tenants: tuple[TenantMembership, ...],
-) -> RoleGroup | None:
-    """The old login group (SA-Operators or Approvers) of the start tenant, or ``None``.
-
-    It gives no right. A routing entry that names an old kind matches only
-    its members.
-
-    * A machine login: ``None``.
-    * A token with a tenant list: the group of the first entry, when it is
-      an old kind. A list that MEHO could not read gives ``None``.
-    * A token without a tenant list: the ``groups`` claim. The group
-      ``MEHO-SA-Operators`` gives ``SA-Operators``, ``MEHO-Approvers`` gives
-      ``Approvers``. A leading ``/`` and upper or lower case do not count; a sub-group does not
-      match. A ``groups`` claim that is not a list of texts gives ``None``.
-    """
-    if principal_kind in MACHINE_PRINCIPAL_KINDS:
-        return None
-    if TENANTS_CLAIM in claims:
-        return old_group_of(tenants[0].group) if tenants else None
-    raw = claims.get(_GROUPS_CLAIM_NAME)
-    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
-        return None
-    names = {_group_key(item) for item in raw}
-    if _group_key(OLD_SA_OPERATORS_GROUP) in names:
-        return RoleGroup.SA_OPERATORS
-    if _group_key(_OLD_APPROVERS_GROUP) in names:
-        return RoleGroup.APPROVERS
-    return None
-
-
 #: The claim that marks a login that may only import knowledge (#5728).
 KB_IMPORT_ONLY_CLAIM: str = "kb_import_only"
 #: The claim that marks a login that may only export knowledge (#5730).
@@ -1534,7 +1549,7 @@ def _tenants_claim_malformed(claims: Any) -> bool:
     A value that is not a list, or a list with any entry that
     :func:`parse_tenant_entry` refuses, counts as malformed;
     :func:`_extract_tenants` already logged that claim or entry and kept
-    the good entries for :attr:`Operator.tenants`. The SA-Operators flag
+    the good entries for :attr:`Operator.tenants`. The self-approval flag
     does not trust such a claim: it stays off in every tenant, also after
     :func:`~meho_backplane.auth.current_tenant.select_current_tenant`
     switches the tenant. No claim gives ``False``.
@@ -1548,7 +1563,7 @@ def _tenants_claim_malformed(claims: Any) -> bool:
 def _self_approver_from_tenants(
     claims: Any, tenants: tuple[TenantMembership, ...], tenant_id: UUID
 ) -> bool:
-    """Decide the SA-Operators flag from the ``meho_tenants`` claim as sent.
+    """Decide the self-approval flag from the ``meho_tenants`` claim as sent.
 
     The whole claim must be good (:func:`_tenants_claim_malformed`).
     *tenants* holds the good entries of the claim. Exactly one of them
@@ -1568,8 +1583,7 @@ def _extract_self_approver(
 ) -> bool:
     """Read whether the login group of *tenant_id* gives self-approval.
 
-    No default group gives it: ``MEHO-SA-Operators`` is read as
-    Operators. An Admin approves their own change through the
+    No default group gives it. An Admin approves their own change through the
     ``tenant_admin`` role (:attr:`Operator.may_self_approve`). The flag
     is off by default and fails closed: anything unclear gives ``False``.
 
@@ -1782,8 +1796,9 @@ def _start_tenant(
     counting a bad entry that names a listed tenant, and the
     first entry is the start value; the flat claims are not used.
     :func:`~meho_backplane.auth.current_tenant.select_current_tenant` then
-    picks the tenant the request names. A token without a list: today's
-    one-group check and the flat ``tenant_id`` and ``tenant_role`` claims.
+    picks the tenant the request names. A token without a good
+    list entry: no retired role group, the one-group check, and the flat
+    ``tenant_id`` and ``tenant_role`` claims.
     MEHO does not read the ``approver`` claim in any token form: it gives
     no right, so the flag is off.
     """
@@ -1792,6 +1807,7 @@ def _start_tenant(
         _reject_bad_entry_of_a_listed_tenant(claims, tenants)
         grant = group_grant(tenants[0].group)
         return tenants[0].tenant_id, grant.role, grant.approver
+    _reject_retired_role_group(claims)
     _reject_multiple_role_groups(claims, settings)
     return (
         _extract_tenant_id(claims),
@@ -1928,7 +1944,6 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
             runner_id=runner_id,
             tenants=tenants,
             self_approver=self_approver,
-            old_group=_old_group(claims, principal_kind, tenants),
             tenants_claim_malformed=tenants_claim_malformed,
             auth_time=auth_time,
             token_exp=_extract_exp(claims),

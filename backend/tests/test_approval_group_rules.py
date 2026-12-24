@@ -6,8 +6,8 @@
 The rules are in ``docs/decisions/approval-groups-and-self-approval.md``.
 These tests check the code against them on the service layer and over REST:
 
-* a MEHO-Admin may approve their own change, at every risk level; a
-  person in the old group MEHO-SA-Operators is read as an Operator;
+* a MEHO-Admin may approve their own change, at every risk level;
+  a token of a retired login group is refused;
 * another person's ``dangerous`` or ``destructive`` change may be approved
   only by the groups the decision record names; everyone else gets 403;
 * a lower-risk change keeps the reviewer rule (#3243);
@@ -344,19 +344,19 @@ async def _post(ac: httpx.AsyncClient, route: str, request_id: uuid.UUID, token:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["approve", "decide"])
-async def test_rest_an_sa_operators_token_is_read_as_an_operator_and_refused(
+async def test_rest_a_token_of_a_retired_group_decides_nothing(
     route: str,
     _client: tuple[httpx.AsyncClient, Any],  # noqa: F811
     _fake_resume: list[uuid.UUID],  # noqa: F811
 ) -> None:
     ac, key = _client
-    request_id = await _park("destructive", requester="op-sa")
+    request_id = await _park("caution")
     token = _rest_token(key, "op-sa", groups=["MEHO-SA-Operators"])
 
     response = await _post(ac, route, request_id, token)
 
-    assert response.status_code == 403, response.text
-    assert response.json()["detail"].startswith("self_approval_forbidden:")
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"].startswith("retired_role_group:")
     assert await _status(request_id) == ApprovalRequestStatus.PENDING.value
     assert _fake_resume == []
 

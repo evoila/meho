@@ -6,11 +6,11 @@
 // provisioning. The first verb (G0.9.1-T11 / #791) is
 // `bootstrap-clients`, which idempotently provisions:
 //
-//  1. The public `meho-cli` device-code client + 8 protocol mappers
+//  1. The public `meho-cli` device-code client + 7 protocol mappers
 //     + 4 default client scopes (`basic`, `roles`, `web-origins`,
 //     `acr`).
 //  2. The public `meho-mcp` authorization-code+PKCE client +
-//     the same 8 mappers + 4 default scopes.
+//     the same 7 mappers + 4 default scopes.
 //  3. The three MEHO role groups. Their attributes give each person
 //     their tenant and role (docs/decisions/login-role-groups.md).
 //     Also `MEHO-Platform-Admins`, and on request the three groups of
@@ -62,7 +62,7 @@ func NewRootCmd() *cobra.Command {
 			"talk to a Keycloak admin REST API directly. The first " +
 			"verb is `bootstrap-clients`, which idempotently " +
 			"provisions the public device-code client, the public " +
-			"MCP browser-flow client, their 8 protocol mappers, " +
+			"MCP browser-flow client, their 7 protocol mappers, " +
 			"their 4 default client scopes, the three MEHO role " +
 			"groups, MEHO-Platform-Admins, and an admin user — the realm-side prerequisites " +
 			"for `meho login` and the MCP onramp.",
@@ -126,7 +126,7 @@ func newBootstrapClientsCmd() *cobra.Command {
 			"  * the public authorization-code+PKCE MCP client (default name `meho-mcp`)\n" +
 			"  * two copies of the MCP client with their own names: `meho-mcp-code` for Claude Code and `meho-mcp-desktop` for Claude Desktop. MEHO lists them in `GET /api/v1/auth-config` once present in Keycloak, so each tool signs in with its own client and keeps a saved login of its own\n" +
 			"  * with `--mcp-profile <name>`: one more copy of the MCP client, `meho-mcp-profile-<name>`, with a fixed claim mapper that writes `mcp_profile: <name>` into every token. MEHO takes such a token only at `/mcp?profile=<name>`, and refuses it at `/mcp`, at another profile and at the REST API\n" +
-			"  * 8 protocol mappers on the CLI and MCP clients (audience-meho-backplane, meho-mcp-audience, groups-claim, and the User Attribute mappers tenant-id, tenant-role, approver, platform-admin and meho-tenants); the approval client gets the same without meho-mcp-audience\n" +
+			"  * 7 protocol mappers on the CLI and MCP clients (audience-meho-backplane, meho-mcp-audience, groups-claim, and the User Attribute mappers tenant-id, tenant-role, platform-admin and meho-tenants); the approval client gets the same without meho-mcp-audience. A mapper with another name stays as it is\n" +
 			"  * 4 default client scopes on each client (basic, roles, web-origins, acr) — including the load-bearing `basic` scope that carries the `sub` claim in Keycloak 25+\n" +
 			"  * the `mcp:read`, `mcp:execute` and `mcp:admin` client scopes, plus `offline_access`, as optional scopes on the MCP client — MEHO's MCP clients ask for them at login, and Keycloak refuses a login that asks for a scope the client does not offer\n" +
 			"  * `offline_access` as an optional scope on the CLI client, with a 48-hour idle limit, so `meho login` gets a login that renews itself (`--cli-offline-access=0` turns it off, also on an existing client)\n" +
@@ -152,7 +152,7 @@ func newBootstrapClientsCmd() *cobra.Command {
 			"The command is for a new realm. On a realm that already " +
 			"works, it sets these values again and overwrites what an " +
 			"admin changed: on the five clients the redirect URIs, " +
-			"web origins, flow switches and named attributes; the eight " +
+			"web origins, flow switches and named attributes; the seven " +
 			"mappers, also `tenant-id` and `tenant-role`; and the " +
 			"attributes of the role groups. It also adds the groups, " +
 			"scopes and admin user that are missing. To change one " +

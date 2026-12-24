@@ -36,7 +36,7 @@ the end, then return to the trail.
 | `meho-web-approve` | Confidential client with the secret of `meho-web`, authorization-code + PKCE, with the login flow `meho approval sign-in level` | The console's second sign-in, before it shows a secret value. Redirect URI `https://<host>/ui/auth/approval-callback`. See [The console approval client](#the-console-approval-client-meho-web-approve). |
 | `meho approval touch` | Login flow, bound to `meho-web`, with two levels | Level 1 is the normal console login. Level 3 (`meho-touch`) asks for a passkey touch every time. See [The passkey touch level](#the-passkey-touch-level). |
 | `meho-admin`, `meho-check-runner` | Confidential service clients | MEHO manages clients and users in the realm (`meho-admin`), and runs scheduled checks (`meho-check-runner`) |
-| 8 protocol mappers | On the login clients (`meho-cli-approve` and `meho-web-approve` without `meho-mcp-audience`) | Make issued tokens carry the claims the backplane validates |
+| 7 protocol mappers | On the login clients (`meho-cli-approve` and `meho-web-approve` without `meho-mcp-audience`) | Make issued tokens carry the claims the backplane validates |
 | 4 default client scopes | On the login clients | Including the `basic` scope that carries the mandatory `sub` claim |
 | `mcp:read`, `mcp:execute`, `mcp:admin` | Client scopes, optional on `meho-mcp` | The scopes MEHO's MCP clients ask for at login |
 | `offline_access` | Built-in client scope, optional on `meho-cli` and `meho-mcp` | The long login that renews itself |
@@ -48,7 +48,7 @@ the end, then return to the trail.
 !!! tip "There is an automation for this"
 
     The CLI ships an idempotent helper — `meho admin keycloak
-    bootstrap-clients` — that creates the three public clients, the eight
+    bootstrap-clients` — that creates the three public clients, the seven
     mappers, the four default scopes, the three `mcp:*` scopes, the
     three groups and `MEHO-Platform-Admins`, and puts the first admin
     user in `MEHO-Admins` and `MEHO-Platform-Admins`, in one
@@ -65,7 +65,7 @@ the end, then return to the trail.
     origin, a new name or description, turning a client on, and removing
     a client's own login flow (not on the approval clients). The helper sets its values again on every run: it
     overwrites the redirect URIs, web origins and flow switches of the
-    three clients, and the eight mappers, also `tenant-id` and
+    three clients, and the seven mappers, also `tenant-id` and
     `tenant-role`. If you do run it on an existing realm, run it with
     `--dry-run` first: it reads the realm and prints each change, with
     the old and the new value, and changes nothing.
@@ -608,7 +608,7 @@ Advanced → Authentication flow overrides**).
 
 Tokens minted by `meho-cli` must carry the same claim shape the
 backplane validates — otherwise tokens are issued cleanly and then
-rejected on every call. Add these eight mappers to the client:
+rejected on every call. Add these seven mappers to the client:
 
 | Mapper name | Type | Output claim | Without it |
 |---|---|---|---|
@@ -616,13 +616,12 @@ rejected on every call. Add these eight mappers to the client:
 | `meho-mcp-audience` | Audience mapper (**Included Custom Audience** = `https://<backplane-host>/mcp`, **no trailing slash**) | adds the MCP resource URI to `aud` | Tokens work for the REST API but not for `/mcp`. |
 | `tenant-id` | User Attribute (**User Attribute** = `tenant_id`, **Claim JSON Type** `String`) | `tenant_id`, from the person's group | Rejected with `missing_tenant_claim`. |
 | `tenant-role` | User Attribute (**User Attribute** = `tenant_role`, **Claim JSON Type** `String`) | `tenant_role`, from the person's group | Rejected with `missing_tenant_role_claim`. |
-| `approver` | User Attribute (**User Attribute** = `approver`, **Claim JSON Type** `boolean`) | `approver`, only for `MEHO-Approvers` | MEHO does not read this claim for approval, so the mapper is not needed for approval. |
 | `platform-admin` | User Attribute (**User Attribute** = `platform_admin`, **Claim JSON Type** `boolean`) | `platform_admin`, only for `MEHO-Platform-Admins` | Nobody gets rights across tenants. |
 | `meho-tenants` | User Attribute (**User Attribute** = `meho_tenant`, **Token Claim Name** = `meho_tenants`, **Claim JSON Type** `String`, **Multivalued** on, **Aggregate attribute values** on) | `meho_tenants`, a list with one entry per role group of the person | The token does not list the person's tenants. One tenant still works. |
 | `groups-claim` | Group-membership mapper | `groups` | Group-gated surfaces silently return empty results. |
 
-On the four User Attribute mappers `tenant-id`, `tenant-role`,
-`approver` and `platform-admin`, set **Token Claim Name** to the same
+On the three User Attribute mappers `tenant-id`, `tenant-role` and
+`platform-admin`, set **Token Claim Name** to the same
 name as the attribute, **Add to access token** on, **Add to ID token**
 off, **Add to userinfo** on, and keep **Multivalued** and **Aggregate
 attribute values** off. On `meho-tenants`, set the same token switches,
@@ -1003,7 +1002,7 @@ differences:
 | `mcp:read`, `mcp:execute`, `mcp:admin` client scopes | Create each, then assign as **Optional** | The Claude Code plugin and the Claude Desktop bundle ask for `mcp:read mcp:execute` at every login, and for `mcp:admin` when you turn on the operator tools. Keycloak does not ship these scopes. Create each one under **Client scopes → Create client scope**: protocol **OpenID Connect**, **Include in token scope** On. Then add all three to `meho-mcp` as **Optional**. If one is missing, Keycloak refuses the login with `invalid_scope`. `meho-cli` does not get them. |
 | Client Offline Session Idle (attribute `client.offline.session.idle.timeout`) | **`172800`** seconds (48 hours) | Sets how long the MCP login lasts with no use. Without it, the realm's Offline Session Idle applies (30 days by default). If you set up the client by hand, set it on the **Advanced** tab of the client, or with `kcadm.sh update clients/<client-uuid> -r <realm> -s 'attributes."client.offline.session.idle.timeout"=172800'`. |
 
-The eight mappers and four default scopes apply identically. Which MCP
+The seven mappers and four default scopes apply identically. Which MCP
 client uses which flow — and everything else client-side — is the
 [Connect clients](../clients/index.md) section's territory.
 
@@ -1026,7 +1025,7 @@ adds them to a running realm at the next upgrade.
 
 1. Make each client exactly like `meho-mcp` (the table above): public,
    standard flow with PKCE `S256`, the same loopback redirect URIs, the
-   eight mappers, the four default scopes, `offline_access` and the three
+   seven mappers, the four default scopes, `offline_access` and the three
    `mcp:*` scopes as optional scopes, and the 48-hour offline idle limit.
    Only the client ID and the name differ.
 2. Give neither client a fixed tenant or role. A person gets their tenant
@@ -1075,7 +1074,7 @@ more profiles). It makes `meho-mcp-profile-<name>`.
 **By hand.**
 
 1. Make a client exactly like `meho-mcp`: public, standard flow with PKCE
-   `S256`, the same redirect URIs, the eight mappers, the four default
+   `S256`, the same redirect URIs, the seven mappers, the four default
    scopes and the same optional scopes.
 2. Add one more mapper on the client itself, not in a client scope:
    **Mappers → Add mapper → By configuration → Hardcoded claim**.
@@ -1288,8 +1287,10 @@ is refused `call_operation`
 [Approvals and break-glass](../guides/approvals-and-break-glass.md#a-segregated-approver)).
 No role gives it today. Roles that customers define come later:
 
-- MEHO reads the old group **`MEHO-Approvers`** as Readers. Its members
-  do not approve and do not see the Approvals pages.
+- The group **`MEHO-Approvers`** of an older realm gives no access. MEHO
+  refuses the login of its members with `401 retired_role_group`.
+- An `approver` mapper that an older realm still has gives nothing. You
+  can delete it from each client.
 - MEHO does not read the `approver` claim of the token, in any token
   form. A token that carries it gets no approval right from it.
 

@@ -153,18 +153,18 @@ hyphen.
 
 MEHO checks that a person is in only one role group. It knows the role
 groups by name, from the `JWT_ROLE_GROUPS` setting. The default is the
-five `MEHO-*` groups that ship with MEHO. Upper and lower case do not
+three `MEHO-*` role groups that ship with MEHO. Upper and lower case do not
 count: `meho-acme-readers` is the same group as `MEHO-acme-Readers`.
 
 Add the new names to the setting, through `extraEnv` in your Helm
-values. The value replaces the default, so list the five default groups
+values. The value replaces the default, so list the three default groups
 too:
 
 ```yaml
 extraEnv:
   - name: JWT_ROLE_GROUPS
     value: >-
-      MEHO-Readers,MEHO-Operators,MEHO-SA-Operators,MEHO-Admins,MEHO-Approvers,
+      MEHO-Readers,MEHO-Operators,MEHO-Admins,
       MEHO-acme-Readers,MEHO-acme-Operators,MEHO-acme-Admins
 ```
 

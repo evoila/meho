@@ -127,6 +127,8 @@ class FakeKeycloak:
         # Step settings by id, and the realm's attributes (with its sign-in levels).
         self.configs: dict[str, dict[str, Any]] = {}
         self.realm_attributes: dict[str, str] = {"frontendUrl": "https://kc.example.invalid"}
+        # The realm's login theme; Keycloak leaves the key out when it is not set.
+        self.login_theme: str | None = None
         self._add_flow({"alias": "browser", "providerId": "basic-flow", "topLevel": True})
         # Keycloak's built-in browser flow: the recovery code step is off.
         self._add_flow(
@@ -203,6 +205,7 @@ class FakeKeycloak:
                     self.configs[config_id] = copy.deepcopy(configs[step["authenticatorConfig"]])
                     made["config"] = config_id
         self.realm_attributes.update(realm.get("attributes", {}))
+        self.login_theme = realm.get("loginTheme")
         for client in realm.get("clients", []):
             client = copy.deepcopy(client)
             overrides = client.get("authenticationFlowBindingOverrides", {})
@@ -297,6 +300,7 @@ class FakeKeycloak:
                 "flows": self.flows,
                 "configs": self.configs,
                 "realm_attributes": self.realm_attributes,
+                "login_theme": self.login_theme,
                 "totp_action": self.totp_action,
                 "master_users": self.master_users,
             }
@@ -372,7 +376,10 @@ class FakeKeycloak:
         if path == "/admin/realms/meho":
             if not self.flow_rights:
                 return Reply(403, {"error": "HTTP 403 Forbidden"})
-            return Reply(200, {"realm": "meho", "attributes": copy.deepcopy(self.realm_attributes)})
+            realm = {"realm": "meho", "attributes": copy.deepcopy(self.realm_attributes)}
+            if self.login_theme is not None:
+                realm["loginTheme"] = self.login_theme
+            return Reply(200, realm)
         if path.startswith("/admin/realms/meho/authentication/") and not self.flow_rights:
             return Reply(403, {"error": "HTTP 403 Forbidden"})
         if match := re.fullmatch(r"/admin/realms/meho/authentication/config/([^/]+)", path):
@@ -522,8 +529,13 @@ class FakeKeycloak:
         if path == "/admin/realms/meho":
             if not (self.flow_rights and self.flow_write_rights):
                 return Reply(403, {"error": "HTTP 403 Forbidden"})
-            # Keycloak sets the attributes of the body and drops the others.
-            self.realm_attributes = copy.deepcopy(body["attributes"])
+            # Keycloak keeps every setting the body leaves out. With
+            # ``attributes`` it sets those of the body and drops the others.
+            assert set(body) <= {"attributes", "loginTheme"}, body
+            if "attributes" in body:
+                self.realm_attributes = copy.deepcopy(body["attributes"])
+            if "loginTheme" in body:
+                self.login_theme = body["loginTheme"]
             return Reply(204, None)
         if path == "/admin/realms/meho/authentication/required-actions/CONFIGURE_TOTP":
             assert self.flow_rights

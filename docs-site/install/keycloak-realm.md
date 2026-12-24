@@ -1323,6 +1323,7 @@ set them once (see [A realm that already runs](#a-realm-that-already-runs)).
 | Realm settings → **Login** → Login screen customization | Enable Passkeys | On |
 | Authentication → Policies → **Webauthn Passwordless Policy** | User verification requirement | Required (the device asks for a PIN or a fingerprint) |
 | Authentication → Policies → **Webauthn Passwordless Policy** | Discoverable credential | Required |
+| Realm settings → **Themes** | Login theme | `meho`. The bootstrap Job sets it when it is empty. See [The MEHO sign-in look](#the-meho-sign-in-look). |
 
 Keycloak 26.7 replaced the old setting **Require discoverable credential**
 (Yes or No) with **Discoverable credential**. Leave the old one at
@@ -1506,6 +1507,74 @@ To do it by hand in the Keycloak admin console:
 
 By hand, the way back is the same: bind `browser` as the **Browser Flow**
 again.
+
+## The MEHO sign-in look
+
+MEHO has a login theme for Keycloak: the sign-in pages then look like the
+MEHO web console, in light and dark. It changes only the look. No text,
+field or step changes. The theme is optional: MEHO works the same without
+it.
+
+**With the built-in Keycloak you do nothing.** A new install has the look.
+An install that already runs gets it at the next upgrade, when the realm has
+no login theme yet. If you picked a login theme yourself, MEHO keeps it, and
+the log of the bootstrap Job says so. To switch, do step 3 below.
+
+**With your own Keycloak,** add it by hand:
+
+1. **Get the theme folder.** Take it from the MEHO version you run. It is
+   the folder `deploy/charts/meho/charts/keycloak/files/theme/meho` at the
+   release tag:
+
+    ```bash
+    git clone --depth 1 --branch <your MEHO version, like v0.53.0> \
+      https://github.com/evoila/meho.git
+    cd meho
+    ```
+
+2. **Put it into Keycloak's `themes` folder and restart Keycloak.** Keycloak
+   keeps themes in memory, so it shows a new one only after a restart.
+
+    A plain Keycloak server:
+
+    ```bash
+    cp -r deploy/charts/meho/charts/keycloak/files/theme/meho \
+      /opt/keycloak/themes/
+    ```
+
+    Then restart Keycloak the way you always do.
+
+    Keycloak in a container: put the folder into your image, and run the new
+    image. `<your Keycloak image>` is the one you run now:
+
+    ```dockerfile
+    FROM <your Keycloak image>
+    COPY deploy/charts/meho/charts/keycloak/files/theme/meho /opt/keycloak/themes/meho
+    ```
+
+    A read-only volume at `/opt/keycloak/themes/meho` works too. With the
+    Keycloak Operator, use the image.
+
+3. **Pick the theme.** In the Keycloak admin console, open the realm of
+   MEHO, then **Realm settings → Themes → Login theme**, pick `meho`, and
+   **Save**. Do this in the admin console: MEHO refuses this change of its
+   own login realm through `keycloak.realm.update`.
+
+4. **Check.** Open the MEHO web console in a private window. The sign-in
+   page shows the MEHO look.
+
+**The way back:** pick the login theme you had before. Do this before you
+remove the folder.
+
+**Which Keycloak versions.** The theme is tested only with the Keycloak
+version of MEHO's built-in Keycloak: 26.8.1. It builds on Keycloak's own
+theme `keycloak.v2`. On another version, look at the sign-in form, the
+one-time code page and an error page, in light and dark.
+
+**After each upgrade** of MEHO, copy the folder again and restart Keycloak.
+After each upgrade of MEHO or of Keycloak, look at the pages again. A
+browser can keep the old look for up to 30 days; a private window shows the
+new one.
 
 ## Wire it into Helm
 

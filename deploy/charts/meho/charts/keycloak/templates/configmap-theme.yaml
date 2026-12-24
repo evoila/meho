@@ -1,0 +1,13 @@
+# The MEHO look on the sign-in pages: the login theme `meho`, mounted read-only
+# into Keycloak's themes folder. A ConfigMap key cannot hold a `/`, so each
+# key is the file's path with `__` in its place; the StatefulSet maps it back.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "coreKeycloak.fullname" . }}-theme
+  labels:
+    {{- include "coreKeycloak.labels" . | nindent 4 }}
+data:
+  {{- range $path, $_ := .Files.Glob "files/theme/meho/**" }}
+  {{ trimPrefix "files/theme/meho/" $path | replace "/" "__" }}: {{ $.Files.Get $path | quote }}
+  {{- end }}

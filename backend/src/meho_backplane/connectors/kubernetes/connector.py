@@ -293,6 +293,17 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "failure policy. All read-only. Pair with the 'events' group for "
         "the refusal message itself."
     ),
+    "vks": (
+        "Use for VKS (vSphere Kubernetes Service, also called TKG) clusters "
+        "on a vSphere Supervisor: which clusters exist and are they healthy, "
+        "why is one not, which nodes does it have, and which Kubernetes "
+        "releases and cluster classes can a new one use. Holds five reads and "
+        "no changes: ``k8s.vks.cluster.list``, ``k8s.vks.cluster.info``, "
+        "``k8s.vks.machine.list``, ``k8s.vks.release.list`` and "
+        "``k8s.vks.cluster_class.list``. The target must be the Supervisor. "
+        "For the pods inside a VKS cluster, use the 'workload' group with a "
+        "target for that cluster."
+    ),
 }
 
 
@@ -2051,6 +2062,61 @@ class KubernetesConnector(Connector):
         )
 
         return await k8s_admission_webhook_list(self, target, operator, params)
+
+    async def k8s_vks_cluster_list(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.vks.cluster.list``."""
+        from meho_backplane.connectors.kubernetes.ops_vks import k8s_vks_cluster_list as _h
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_vks_cluster_info(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.vks.cluster.info``."""
+        from meho_backplane.connectors.kubernetes.ops_vks import k8s_vks_cluster_info as _h
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_vks_machine_list(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.vks.machine.list``."""
+        from meho_backplane.connectors.kubernetes.ops_vks import k8s_vks_machine_list as _h
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_vks_release_list(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.vks.release.list``."""
+        from meho_backplane.connectors.kubernetes.ops_vks import k8s_vks_release_list as _h
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_vks_cluster_class_list(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.vks.cluster_class.list``."""
+        from meho_backplane.connectors.kubernetes.ops_vks import k8s_vks_cluster_class_list as _h
+
+        return await _h(self, target, operator, params)
 
     @classmethod
     async def register_operations(cls) -> None:

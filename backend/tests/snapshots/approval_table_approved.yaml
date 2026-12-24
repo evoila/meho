@@ -442,6 +442,14 @@ approved:
     connector_id: secret-broker-1.x
     change: lost_never_custom_policy
     reason: the switch CUSTOM_POLICY is gone; no install can turn it on
+  - op_id: spaces.import
+    connector_id: spaces-records-1.x
+    change: lost_never_custom_policy
+    reason: the switch CUSTOM_POLICY is gone; no install can turn it on
+  - op_id: spaces.member.disable
+    connector_id: spaces-records-1.x
+    change: lost_never_custom_policy
+    reason: the switch CUSTOM_POLICY is gone; no install can turn it on
   - op_id: targets.mark_high_risk
     connector_id: targets-registry-1.x
     change: lost_never_custom_policy
@@ -657,3 +665,31 @@ approved:
     connector_id: policy-registry-1.x
     change: lost_every_call_waits
     reason: policy.apply now retains all policy revisions so cannot_be_undone is false while keeping its governed approval rules
+  - op_id: spaces.assign
+    connector_id: spaces-records-1.x
+    change: removed
+    reason: the project owner decided that Spaces leaves the MEHO core
+  - op_id: spaces.drift
+    connector_id: spaces-records-1.x
+    change: removed
+    reason: the project owner decided that Spaces leaves the MEHO core
+  - op_id: spaces.import
+    connector_id: spaces-records-1.x
+    change: removed
+    reason: the project owner decided that Spaces leaves the MEHO core
+  - op_id: spaces.member.disable
+    connector_id: spaces-records-1.x
+    change: removed
+    reason: the project owner decided that Spaces leaves the MEHO core
+  - op_id: spaces.overview
+    connector_id: spaces-records-1.x
+    change: removed
+    reason: the project owner decided that Spaces leaves the MEHO core
+  - op_id: spaces.reassign
+    connector_id: spaces-records-1.x
+    change: removed
+    reason: the project owner decided that Spaces leaves the MEHO core
+  - op_id: spaces.unassign
+    connector_id: spaces-records-1.x
+    change: removed
+    reason: the project owner decided that Spaces leaves the MEHO core

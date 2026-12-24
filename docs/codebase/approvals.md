@@ -2887,7 +2887,7 @@ safe to run twice). So does the sign-in of a hosted agent run that a
 schedule or an event starts (`_authenticate_scheduled_agent`). When MEHO finds only machine logins, the list is
 empty and only an admin may approve.
 
-The checks investigator runs as an agent (`run_scheduled`), so its
+The checks investigator runs as an agent that an event trigger starts, so its
 requests follow the agent row. A sensor never makes a request.
 
 **What MEHO stores.** Migration `0178` adds four columns and a table:

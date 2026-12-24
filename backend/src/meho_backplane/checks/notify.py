@@ -18,7 +18,7 @@ Two notice kinds, one delivery seam
 ===================================
 
 #2721 added the second message this module renders: the investigator's
-:class:`~meho_backplane.checks.investigate.ChecksFinding` once the run is
+:class:`~meho_backplane.checks.findings.ChecksFinding` once the run is
 terminal and its noise-suppression policy is persisted
 (:class:`FindingNotice` / :func:`schedule_finding_notification`). Both kinds
 share the same background-task set, the same never-raise posture, and the
@@ -387,7 +387,7 @@ class FindingNotice:
     """One investigator finding, detached for the background send (#2721).
 
     A notifier-owned projection of
-    :class:`~meho_backplane.checks.investigate.ChecksFinding` plus the
+    :class:`~meho_backplane.checks.findings.ChecksFinding` plus the
     Dashboard context the mail needs, for the same reason
     :class:`NotifyMember` is one: this module must not import
     :mod:`meho_backplane.checks.investigate`, which imports *it*.
@@ -947,7 +947,7 @@ def _finding_body(notice: FindingNotice) -> str:
     """Build the plain-text body: verdict header, summary, evidence, action.
 
     Deliberately the same section order as
-    :func:`~meho_backplane.checks.investigate._render_finding_body` (the
+    :func:`~meho_backplane.checks.findings.render_finding_body` (the
     memory entry the same finding is written to), so an operator reading the
     mail and an operator reading the memory entry see one shape. The
     ``run_id`` is carried so the recipient can pull the full durable run

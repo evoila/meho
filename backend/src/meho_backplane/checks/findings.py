@@ -8,15 +8,11 @@ summary, evidence and an optional advice text. MEHO stores it in tenant memory
 as ``checks-noise-<group key>``, so a known cause stays quiet next time, and
 mails it to the Dashboard's mail address.
 
-Two callers use this module:
-
-* the old investigator path (:mod:`meho_backplane.checks.investigate`), which
-  starts the agent itself and waits for the answer;
-* the event drain (:mod:`meho_backplane.events.drain`), through
-  :func:`record_finding_for_event`. An agent started by an ordinary event
-  trigger has no step after its run, so the drain calls this module when
-  such a run ends. It checks the stored run, its trigger and the Dashboard
-  event that started it before it writes anything.
+The event drain (:mod:`meho_backplane.events.drain`) calls this module through
+:func:`record_finding_for_event`. An agent started by an ordinary event
+trigger has no step after its run, so the drain calls this module when such a
+run ends. It checks the stored run, its trigger and the Dashboard event that
+started it before it writes anything.
 
 Like the investigator, this module imports no operations dispatcher. It reads
 a stored run and writes memory and mail.
@@ -343,8 +339,8 @@ async def record_finding_for_event(payload: dict[str, object]) -> bool:
     """Store and mail the finding of a run that a Dashboard event started (#6183).
 
     *payload* is the payload of an ``agent_run.completed`` event. Returns
-    ``True`` when a finding was stored. Does nothing (``False``) when the
-    switch is off, the run did not succeed, a Dashboard event trigger did not
+    ``True`` when a finding was stored. Does nothing (``False``) when
+    the run did not succeed, a Dashboard event trigger did not
     start the run (:func:`_load_dashboard_run`), the answer is not a finding
     (any agent may answer in another shape), or this run's finding is already
     stored (a replayed event). Raises only when no view of the targets is

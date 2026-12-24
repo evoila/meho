@@ -78,9 +78,9 @@ new Dashboard (no state) the wait has no time limit, but there too only a
 Sensor that never had a confirmed state can wait.
 
 The notifier is the second, independent consumer of #2507's transition
-claim. The first is the diagnose-only investigator
-(`docs/codebase/checks-investigator.md`), which fires on a **worsening**
-edge only. Both read the same compare-and-swap on
+claim. The first publishes the Dashboard change as events, which can start
+an agent such as the checks investigator
+(`docs/codebase/checks-investigator.md`). Both read the same compare-and-swap on
 `check_dashboards.last_rollup_state`; neither knows about the other.
 
 Delivery goes through the `mail.*` connector's shared
@@ -304,10 +304,10 @@ including `ok -> unknown`, since `unknown` shares rank 1 with
    that lost the Dashboard edge leaves the member memos to the winner.
 2. **Routing** (`investigate._process_transition`). The worsening filter
    that used to live inside the claim now sits at this single site,
-   unchanged in meaning: `worsening and non_green` → investigator. Every
-   claimed edge → `schedule_dashboard_notification`. Every "new problem"
+   unchanged in meaning: `worsening and non_green` → one event per cause
+   group, any other edge → one event. Every claimed edge → `schedule_dashboard_notification`. Every "new problem"
    notice → `schedule_dashboard_notification` as well, and nothing else:
-   a member change never reaches the investigator.
+   a member change publishes no Dashboard event.
 3. **Threshold + flap window + screen + send**
    (`notify_dashboard_transition`). Unset recipient short-circuits; a
    recovery crossing clears the Dashboard's flap windows; then the rank
@@ -561,10 +561,9 @@ at `_MAX_EVIDENCE_LINES` (20) lines each clipped at `_MAX_FIELD_CHARS`.
 Gating: the finding mail fires on `notify_email` alone. There is
 deliberately **no** `notify_min_state` check — that floor is defined over
 a transition *edge* (`max(rank(previous), rank(current))`) and a finding
-is not an edge. The volume control is the investigator's own fire gate,
-already far narrower than any state floor: a finding exists only when the
-edge worsened into a non-green state with an actively-failing member, the
-correlated cause was novel, no run for it was in flight, and the budget
+is not an edge. The volume control is the event trigger: a finding exists
+only when a cause-group event matched the trigger's filter (the example one
+leaves out known noise), no run for that cause was in flight, and the budget
 gate admitted it.
 
 #2721's review flagged the operator surprise in this and #2732 re-put
@@ -590,9 +589,8 @@ Fire-and-forget in two senses:
   because the transport bounds one SMTP session at 30 seconds. For a
   transition that keeps it off the check runner's persist path (which
   awaits `investigate_on_transition` inline in `_persist_outcome`); for a
-  finding it keeps it out of the investigator's *serial* cause-group loop,
-  where an inline session would delay the next group's diagnosis, not just
-  its mail. Strong references live in `_NOTIFICATIONS` (one set, both
+  finding it keeps it out of the event drain, where an inline session would
+  delay every later event. Strong references live in `_NOTIFICATIONS` (one set, both
   kinds) so a task cannot be garbage-collected mid-flight;
   `_await_pending_notifications()` is the deterministic test drain for
   both.
@@ -745,8 +743,7 @@ from the memo would mean re-mailing every unchanged evaluation.
   claim precedent the flap window follows
 - `backend/alembic/versions/0068_add_check_dashboard_notify.py`
 - `backend/tests/test_checks_notify.py`,
-  `backend/tests/test_checks_investigate.py` (the finding mail through
-  the investigation seam),
+  `backend/tests/test_checks_findings.py` (the finding mail after a run),
   `backend/tests/migrations/test_migration_0068_add_check_dashboard_notify.py`,
   `backend/tests/migrations/test_migration_0116_add_check_dashboard_sensor_member_state.py`
 - `docs/codebase/connectors-mail.md`,

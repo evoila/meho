@@ -101,6 +101,13 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AGENT_GRANT_REQUIRED": (
         "an agent needs a matching grant on every install; nothing replaces this variable"
     ),
+    "CHECKS_INVESTIGATOR_AGENT": (
+        "a Dashboard change starts an agent only through an event trigger; create one from "
+        "examples/checks-investigator"
+    ),
+    "CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS": (
+        "MEHO stores the finding when the run ends, with no waiting time; nothing replaces it"
+    ),
     "JSONFLUX_ANSWER_READY": "a large answer always has items, counts and one read-more line",
     "CONNECTOR_LIST_PRODUCT_ALIASES": (
         "the product filter of meho_connector_list always matches other product names"

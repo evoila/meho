@@ -133,8 +133,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "checks_evidence_prune_enabled",
         "checks_evidence_prune_interval_seconds",
         "checks_evidence_retention_days",
-        "checks_investigation_poll_timeout_seconds",
-        "checks_investigator_agent",
         "checks_notify_suppression_window_minutes",
         "composite_max_depth",
         "console_ca_file",

@@ -69,6 +69,6 @@ Check the agent's grant with
 4. If the finding says `re_escalate: false`, the next change for the same
    group is published with `known_noise: true`. The trigger does not match it.
 
-The old investigator path in MEHO steps aside when this trigger exists, so one
-Dashboard change never starts the agent twice. See
-`docs/codebase/checks-investigator.md`, "Two paths".
+The agent also gets the text that you saved on the Dashboard
+(`--investigator-prompt`). Without this trigger, a Dashboard change starts no
+agent. See `docs/codebase/checks-investigator.md`.

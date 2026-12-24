@@ -101,7 +101,9 @@ def synthesize_event_prompt(event_kind: str, payload: Mapping[str, Any]) -> str:
     kind with a registered normaliser; every other event kind (the internal
     ``agent_run.completed`` producer, and anything unrecognised) gets the
     generic structured render. The body -- whichever path -- is always wrapped
-    with :func:`wrap_untrusted_text` before it reaches the fired agent.
+    with :func:`wrap_untrusted_text` before it reaches the fired agent. A
+    Dashboard's own text for the agent follows the envelope in its own markers
+    (:func:`~meho_backplane.events.normalizers.checks_events.operator_section`).
     """
     source_kind = _external_source_kind(event_kind)
     vendor = _REGISTRY.get(source_kind) if source_kind is not None else None
@@ -111,7 +113,11 @@ def synthesize_event_prompt(event_kind: str, payload: Mapping[str, Any]) -> str:
         body = checks_events.build_prompt(event_kind, payload)
     else:
         body = _generic_prompt_body(event_kind, payload)
-    return _PROMPT_PREAMBLE + wrap_untrusted_text(body)
+    return (
+        _PROMPT_PREAMBLE
+        + wrap_untrusted_text(body)
+        + checks_events.operator_section(event_kind, payload)
+    )
 
 
 def _external_source_kind(event_kind: str) -> str | None:

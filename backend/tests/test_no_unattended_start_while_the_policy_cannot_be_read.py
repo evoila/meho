@@ -8,8 +8,8 @@ change itself, and goes through a real starter of unattended work:
 
 * the Sensor tick (``_run_evaluation``);
 * the poll of a satellite runner (``GET /api/v1/checks/assignment``);
-* a scheduled agent run (``run_one_tick`` of the scheduler) and the Sensor
-  investigator (``_fire_investigation``);
+* a scheduled agent run (``run_one_tick`` of the scheduler) and an event start
+  (``run_one_drain_tick``), which also starts the checks investigator;
 * the backstop: a call of a runner login stores no approval request.
 
 The broken part is a true input: a stored policy row that the model
@@ -31,7 +31,6 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
-import meho_backplane.checks.investigate as investigate
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.checks import runner as sensor_runner
 from meho_backplane.db.engine import get_sessionmaker
@@ -354,29 +353,6 @@ async def test_a_scheduled_start_of_a_tenant_whose_part_is_readable_is_started()
 
     [run] = await _wait_for_agent_runs(1, trigger=AgentRunTrigger.SCHEDULED)
     assert run.status == AgentRunStatus.SUCCEEDED.value, (run.status, run.error)
-
-
-@pytest.mark.asyncio
-async def test_an_investigator_is_not_started_while_the_install_part_cannot_be_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    await _seed_tenant_and_agent()
-    await _store(_REFUSED, None)
-    monkeypatch.setattr(investigate, "get_agent_invoker", _make_no_call_invoker)
-
-    outcome = await investigate._fire_investigation(
-        name="reporter",
-        client_id="agent:reporter",
-        secret="s",
-        work_ref="CHK-1",
-        briefing="Look at the failed check.",
-        group_key="group-1",
-        tenant_id=_TENANT_A,
-    )
-
-    assert outcome is not None
-    assert outcome.status == AgentRunStatus.FAILED
-    assert (outcome.error or "").startswith("policy_not_readable"), outcome.error
 
 
 @pytest.mark.asyncio

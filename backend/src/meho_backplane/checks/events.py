@@ -116,12 +116,14 @@ async def publish_dashboard_changed(
     group_key: str | None = None,
     members: Sequence[dict[str, object]] = (),
     known_noise: bool = False,
+    investigator_prompt: str | None = None,
 ) -> None:
     """Write one ``check.dashboard.changed`` row in its own transaction.
 
     A cause group (*group_key* set) gives ``worsening: true`` and the group's
     Sensors in ``cause_group.members``. Every other claimed edge gives
-    ``worsening: false`` and ``cause_group: null``.
+    ``worsening: false`` and ``cause_group: null``. *investigator_prompt* is
+    the Dashboard's text for the agent (#2721); a blank one becomes ``null``.
     """
     cause_group: dict[str, object] | None = None
     coalesce_key = f"dashboard:{dashboard_id}"
@@ -137,6 +139,7 @@ async def publish_dashboard_changed(
         "worsening": worsening,
         "cause_group": cause_group,
         "known_noise": known_noise,
+        "investigator_prompt": (investigator_prompt or "").strip() or None,
         "coalesce_key": coalesce_key,
     }
     async with get_sessionmaker()() as session:

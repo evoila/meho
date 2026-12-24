@@ -400,17 +400,6 @@ class RuntimeSettings(BaseModel):
     # checks runner (a watchdog with its own kill switch is how the
     # silent-stall class stays invisible).
     sensor_runner_stall_after_ticks: int = Field(default=6, ge=2, le=1000)
-    # Initiative #2416 (#2507) — tiered-triage investigator wiring. A Dashboard
-    # green→non-green transition (detected at #2505's persist seam) fires a
-    # diagnose-only agent run via ``AgentInvoker.run_scheduled`` against the
-    # tenant's enabled definition whose name matches ``checks_investigator_agent``
-    # (opt-in: absent/disabled ⇒ the wiring logs and skips). A deep investigation
-    # routinely outlives ``agent.limits.SYNC_TIMEOUT_SECONDS`` (converts to async), so
-    # ``checks_investigation_poll_timeout_seconds`` bounds the background poll that
-    # waits for the terminal finding before the memory write-back. Set via
-    # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
-    checks_investigator_agent: str = "checks-investigator"
-    checks_investigation_poll_timeout_seconds: int = Field(default=600, ge=1, le=86400)
     # With this switch on, the stored result of a check run whose call failed
     # also names the HTTP status of the call, or the phase when no HTTP
     # answer came. Off by default: the result is as before. Set via
@@ -686,13 +675,6 @@ def runtime_env() -> dict[str, Any]:
         ),
         sensor_runner_stall_after_ticks=int(
             os.environ.get("SENSOR_RUNNER_STALL_AFTER_TICKS", "6"),
-        ),
-        checks_investigator_agent=os.environ.get(
-            "CHECKS_INVESTIGATOR_AGENT",
-            "checks-investigator",
-        ),
-        checks_investigation_poll_timeout_seconds=int(
-            os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
         runner_check_results_retention_days=int(

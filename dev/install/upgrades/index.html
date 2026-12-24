@@ -5676,6 +5676,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Over MCP, a <code>work_ref</code> argument that names another ticket id than the <code>Meho-Work-Ref</code> header of the request is refused (<code>work_ref_conflict</code>) in every tool that writes the ticket id; before, the argument won. A request with two <code>Meho-Work-Ref</code> headers with different ids gets HTTP 400 on every route.</td>
+<td>If a client or gateway sends the <code>Meho-Work-Ref</code> header, send the same ticket id in <code>work_ref</code> (only <code>call_operation</code> and <code>meho_agents_run</code> inherit the header when <code>work_ref</code> is left out). A gateway must replace the header of the client, not add a second one.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>MCP refuses a request after <code>initialize</code> without a valid <code>Mcp-Session-Id</code> header; Claude Code and Claude Desktop always sign in with <code>meho-mcp-code</code> and <code>meho-mcp-desktop</code>. <code>MCP_REQUIRE_SESSION_ID</code>, <code>MCP_CLIENT_PER_TOOL_KIND</code>, and the Helm chart key <code>config.mcpClientPerToolKind</code> are gone.</td>
 <td>With your own Keycloak, run <code>meho admin keycloak bootstrap-clients</code> (or create the <code>meho-mcp-code</code> and <code>meho-mcp-desktop</code> clients) before the update. Remove <code>MCP_REQUIRE_SESSION_ID</code>, <code>MCP_CLIENT_PER_TOOL_KIND</code>, and <code>config.mcpClientPerToolKind</code> from your Helm values or environment configuration.</td>
 </tr>

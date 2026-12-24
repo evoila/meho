@@ -22,11 +22,11 @@ from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session, SessionTransaction, object_session
 
 from meho_backplane.db.models import AuditLog
-from meho_backplane.otel_export.endpoint import check_endpoint
-from meho_backplane.otel_export.exporter import OtlpExporter
+from meho_backplane.otel_export.endpoint import check_bearer_token, check_endpoint
+from meho_backplane.otel_export.exporter import ExportStatus, OtlpExporter
 from meho_backplane.otel_export.schema import AuditExportEvent, event_from_row
 
-__all__ = ["otel_export"]
+__all__ = ["export_status", "otel_export"]
 
 _log = structlog.get_logger(__name__)
 
@@ -37,19 +37,23 @@ _exporter: OtlpExporter | None = None
 
 
 @asynccontextmanager
-async def otel_export(endpoint: str) -> AsyncIterator[None]:
+async def otel_export(endpoint: str, bearer_token: str = "") -> AsyncIterator[None]:
     """Export the audit rows saved inside the block to *endpoint*.
 
     With an empty *endpoint* nothing is started and nothing is sent. A value
     that is not a usable address raises
-    :class:`~meho_backplane.otel_export.endpoint.OtlpEndpointError`, which
-    stops the start of MEHO.
+    :class:`~meho_backplane.otel_export.endpoint.OtlpEndpointError`, and a
+    *bearer_token* that cannot be sent safely raises
+    :class:`~meho_backplane.otel_export.endpoint.OtlpTokenError`. Both stop
+    the start of MEHO.
     """
     global _exporter
     if not endpoint:
         yield
         return
-    exporter = OtlpExporter(check_endpoint(endpoint))
+    address = check_endpoint(endpoint)
+    check_bearer_token(bearer_token, address)
+    exporter = OtlpExporter(address, bearer_token=bearer_token)
     exporter.start()
     _exporter = exporter
     try:
@@ -57,6 +61,12 @@ async def otel_export(endpoint: str) -> AsyncIterator[None]:
     finally:
         _exporter = None
         await exporter.stop()
+
+
+def export_status() -> ExportStatus:
+    """The state of the running export, or ``off``. Sends nothing and never fails."""
+    exporter = _exporter
+    return ExportStatus(state="off") if exporter is None else exporter.status()
 
 
 @event.listens_for(AuditLog, "after_insert")

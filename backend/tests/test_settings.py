@@ -228,6 +228,7 @@ _OTHER_SECRET_SETTINGS = (
     ("metrics_auth_token", "METRICS_AUTH_TOKEN"),
     ("corpus_service_token", "CORPUS_SERVICE_TOKEN"),
     ("web_push_vapid_private_key", "WEB_PUSH_VAPID_PRIVATE_KEY"),
+    ("otel_export_bearer_token", "OTEL_EXPORT_BEARER_TOKEN"),
 )
 
 

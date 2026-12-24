@@ -24,6 +24,7 @@ import json
 import time
 import uuid
 from collections import Counter, deque
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from itertools import islice
@@ -42,7 +43,14 @@ from meho_backplane.otel_export.schema import (
 )
 from meho_backplane.version import deployed_version_label
 
-__all__ = ["DROP_REASONS", "OTEL_EXPORT_DROPPED_TOTAL", "DropReason", "OtlpExporter"]
+__all__ = [
+    "DROP_REASONS",
+    "OTEL_EXPORT_DROPPED_TOTAL",
+    "DropReason",
+    "ExportState",
+    "ExportStatus",
+    "OtlpExporter",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -77,6 +85,27 @@ _REJECTED_FIELD: Final[dict[str, str]] = {
 _TRY_AGAIN: Final[frozenset[int]] = frozenset({408, 429, 502, 503, 504})
 
 
+#: ``off``: no collector is set. ``starting``: the collector gave no answer yet.
+#: ``ok`` / ``failing``: how the last send of each signal went.
+ExportState = Literal["off", "starting", "ok", "failing"]
+
+
+@dataclass(frozen=True)
+class ExportStatus:
+    """What the export did so far, from memory: reading it sends nothing.
+
+    ``problems`` names the kind of the last failure by signal (``logs``,
+    ``metrics``), or ``sender`` when the background task ended. It never holds
+    the address, the token or text of the collector. ``waiting`` and
+    ``dropped`` count the events of all tenants.
+    """
+
+    state: ExportState
+    problems: dict[str, str] = field(default_factory=dict)
+    waiting: int = 0
+    dropped: dict[str, int] = field(default_factory=lambda: dict.fromkeys(DROP_REASONS, 0))
+
+
 class _Sent(Enum):
     ACCEPTED = "accepted"
     TRY_AGAIN = "try_again"
@@ -90,11 +119,17 @@ class OtlpExporter:
         self,
         endpoint: str,
         *,
+        bearer_token: str = "",
         transport: httpx.AsyncBaseTransport | None = None,
         queue_limit: int = _QUEUE_LIMIT,
     ) -> None:
         self._endpoint = endpoint
-        self._client = httpx.AsyncClient(transport=transport, timeout=_REQUEST_LIMIT_SECONDS)
+        # httpx follows no redirect by itself, so the token goes to this address only.
+        self._client = httpx.AsyncClient(
+            transport=transport,
+            timeout=_REQUEST_LIMIT_SECONDS,
+            headers={"Authorization": f"Bearer {bearer_token}"} if bearer_token else None,
+        )
         self._queue: deque[AuditExportEvent] = deque()
         self._queue_limit = queue_limit
         self._events: Counter[tuple[str, ...]] = Counter()
@@ -102,8 +137,10 @@ class OtlpExporter:
         self._dropped: Counter[str] = Counter(dict.fromkeys(DROP_REASONS, 0))
         #: Tries in a row that the collector could not take; sets the wait.
         self._failures = 0
-        #: Signals whose last send failed, so each failure is logged once.
-        self._failing: set[str] = set()
+        #: The kind of the last failure, by signal. A signal leaves when a send works.
+        self._problems: dict[str, str] = {}
+        #: Whether the collector took anything since the start.
+        self._accepted = False
         self._metrics_due = 0.0
         self._started = unix_nano(datetime.now(UTC))
         # A new id at each start: the counts start at zero again, and two
@@ -133,6 +170,19 @@ class OtlpExporter:
         """Count *count* events that will not be sent."""
         self._dropped[reason] += count
         OTEL_EXPORT_DROPPED_TOTAL.labels(reason=reason).inc(count)
+
+    def status(self) -> ExportStatus:
+        """What the export did so far. Reads memory only."""
+        problems = dict(self._problems)
+        if self._task is not None and self._task.done():
+            problems["sender"] = "stopped"
+        state: ExportState = "ok" if self._accepted else "starting"
+        return ExportStatus(
+            state="failing" if problems else state,
+            problems=problems,
+            waiting=len(self._queue),
+            dropped=dict(self._dropped),
+        )
 
     def start(self) -> None:
         """Start the background task that sends the line."""
@@ -209,12 +259,14 @@ class OtlpExporter:
     def _note(self, signal: str, sent: _Sent, problem: str | None) -> _Sent:
         """Log the first failure of *signal* and its recovery, not each try."""
         self._failures = self._failures + 1 if sent is _Sent.TRY_AGAIN else 0
-        if problem is None and signal in self._failing:
-            self._failing.remove(signal)
-            _log.info("otel_export_recovered", signal=signal)
-        elif problem is not None and signal not in self._failing:
-            self._failing.add(signal)
+        if problem is None:
+            self._accepted = True
+            if self._problems.pop(signal, None) is not None:
+                _log.info("otel_export_recovered", signal=signal)
+            return sent
+        if signal not in self._problems:
             _log.warning("otel_export_failed", signal=signal, result=sent.value, problem=problem)
+        self._problems[signal] = problem
         return sent
 
     def _logs_body(self, events: list[AuditExportEvent]) -> dict[str, Any]:

@@ -16,14 +16,17 @@ and the value never passes through the caller:
   the reference or a hash of it.
 
 A call that sets both ``client_secret_ref`` and ``representation.secret``,
-or a reference with no path or no field name, is refused before it waits
-for approval (:func:`client_secret_ref_problem`). The handlers refuse it too.
-No refusal text repeats a value.
+a reference with no path or no field name, or one with a second ``#``, is
+refused before it waits for approval (:func:`client_secret_ref_problem`).
+The handlers refuse it too. No refusal text repeats a value.
 
-Both ops carry the tag :data:`CLIENT_SECRET_TAG`: the flight recorder keeps
-no body of their calls, and an error answer of Keycloak comes back without
-Keycloak's text, which could repeat the secret MEHO sent. The errors MEHO
-writes itself (:exc:`KeycloakClientCallError`) keep their text.
+Both ops have the class ``credential_write`` (:mod:`.op_classes`), so a
+waiting request keeps its params only in the encrypted one-time store, also
+a plain ``representation.secret``. They carry the tag
+:data:`CLIENT_SECRET_TAG`: the flight recorder keeps no body of their calls,
+and an error answer of Keycloak comes back without Keycloak's text, which
+could repeat the secret MEHO sent. The errors MEHO writes itself
+(:exc:`KeycloakClientCallError`) keep their text.
 """
 
 from __future__ import annotations
@@ -66,8 +69,9 @@ DEFAULT_CLIENT_SECRET_FIELD: Final = "client_secret"
 #: Marks an op that sends a secret (``SECRET_FAMILY_TAGS`` of the flight recorder).
 CLIENT_SECRET_TAG: Final = "credential-write"
 
-#: Stands for the secret in a check that runs before MEHO reads it.
-_SECRET_MARK: Final = f"<from {CLIENT_SECRET_REF_PARAM}>"
+#: Stands for the secret in a check that runs before MEHO reads it. An
+#: object of its own, so it is never equal to a stored secret.
+_SECRET_MARK: Final = object()
 
 CLIENT_SECRET_PROPS: dict[str, Any] = {
     CLIENT_SECRET_REF_PARAM: {
@@ -123,7 +127,7 @@ def client_secret_ref_problem(params: dict[str, Any]) -> str | None:
     if params.get(CLIENT_SECRET_REF_PARAM) is None:
         return None
     ref, field = _split_ref(params[CLIENT_SECRET_REF_PARAM])
-    if not ref or not field or ref.endswith(":"):
+    if not ref or not field or ref.endswith(":") or "#" in ref:
         return (
             f"{CLIENT_SECRET_REF_PARAM} must name a stored secret as '<path>#<field>', "
             "for example 'vault:<path>#<field>'"
@@ -177,7 +181,7 @@ async def with_client_secret(
         _ClientSecretTarget(name=target.name, host=target.host, secret_ref=ref),
         operator,
         param=CLIENT_SECRET_REF_PARAM,
-        mount=str(params.get(CLIENT_SECRET_MOUNT_PARAM) or DEFAULT_KV_MOUNT).strip(),
+        mount=(params.get(CLIENT_SECRET_MOUNT_PARAM) or "").strip() or DEFAULT_KV_MOUNT,
     )
     value = stored.get(field) if isinstance(stored, dict) else None
     secret = strip_credential_value(value) if isinstance(value, str) else ""

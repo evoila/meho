@@ -19,7 +19,14 @@ declare_op_classes(
     # The pin keeps a waiting request's params in the encrypted handoff
     # store, keeps the request bodies out of flight-recorder traces and
     # sends only an aggregate to the feed.
-    credential_write=("keycloak.realm.update",),
+    # The two client writes set a client's secret, from a reference
+    # (``client_secret_ref``) or as a plain ``representation.secret``, so
+    # they get the same pin.
+    credential_write=(
+        "keycloak.realm.update",
+        "keycloak.client.create",
+        "keycloak.client.update",
+    ),
     # Makes a login flow and binds it to a client. Its params hold only a
     # client id, so it is a plain write. ``.ensure_approval_flow`` is not a
     # write suffix, so it needs this pin.

@@ -133,6 +133,7 @@ from meho_backplane.connectors.keycloak.ops_meho_own_login_guard import (
     refuse_login_realm_write,
     refuse_own_client_write,
 )
+from meho_backplane.connectors.keycloak.ops_write_client_pin import read_client_to_update
 from meho_backplane.connectors.keycloak.ops_write_client_secret import (
     KeycloakClientCallError,
     client_secret_ref_problem,
@@ -469,7 +470,10 @@ async def keycloak_client_update(
     client back, so fields the caller did not send (and every protocol
     mapper) stay as they are (#3941, see :mod:`.ops_write_merge`). Raises
     :exc:`KeycloakClientCallError` when the
-    clientId resolves to no client. ``client_secret_ref`` names a stored
+    clientId resolves to no client. The approved run of a request changes
+    the client whose UUID is on the approval card, and is refused when that
+    client is gone or has another name (:mod:`.ops_write_client_pin`).
+    ``client_secret_ref`` names a stored
     secret: MEHO reads it after the check of its own sign-in clients and
     sets it as ``secret`` (:mod:`.ops_write_client_secret`).
     """
@@ -477,23 +481,11 @@ async def keycloak_client_update(
     if problem is not None:
         raise KeycloakClientCallError(problem)
     realms = resolve_realm_config(target)
-    uuid = _opt_str(params.get("id"))
     client_id = _opt_str(params.get("client_id"))
-    if uuid is None:
-        if client_id is None:
-            raise KeycloakClientCallError(
-                "keycloak.client.update requires either 'id' (UUID) or 'client_id'"
-            )
-        uuid = await self._find_client_uuid(
-            target, realms.managed_realm, client_id, operator=operator
-        )
-        if uuid is None:
-            raise KeycloakClientCallError(
-                "keycloak.client.update: the realm of the target has no client with "
-                "the 'client_id' of this call. Nothing was changed."
-            )
+    uuid, current = await read_client_to_update(
+        self, operator, target, params, realms.managed_realm
+    )
     path = fill_path(_CLIENT_PATH, {"realm": realms.managed_realm, "client-uuid": uuid})
-    current = await self._get_admin_json(target, path, operator=operator)
     await refuse_own_client_write(
         self,
         operator,

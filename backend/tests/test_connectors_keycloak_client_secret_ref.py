@@ -10,19 +10,24 @@ through ``dispatch`` against a mocked Keycloak and a fake Vault and prove:
 * MEHO reads the value under the caller's identity and Keycloak gets it as
   ``secret``; the result, the approval request, the audit row, the flight
   recorder and the event outbox never hold it;
-* a waiting request reads nothing from Vault, and its params and its card
-  show the reference;
+* a waiting request reads nothing from Vault, and its card shows the
+  reference; its params, also a plain ``representation.secret``, are only in
+  the encrypted one-time store;
+* the approved run of an update changes the client on the approval card, or
+  nothing;
 * a bad reference, or a reference next to ``representation.secret``, is
   refused before it waits and again when it runs;
 * another tenant's path, a refused read and a missing or empty field stop
   the call before Keycloak gets a write;
-* an error text of Keycloak that repeats the secret does not reach the caller;
+* an error text of Keycloak that repeats the secret reaches neither the caller
+  nor a log line;
 * the call contract names the parameter.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -32,6 +37,7 @@ import hvac.exceptions
 import pytest
 import respx
 from sqlalchemy import select
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.keycloak import KeycloakConnector  # also loads the registry
@@ -54,12 +60,20 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._preview import proposed_effect_for_agent
 from meho_backplane.operations._request_preview import preview_dispatch
+from meho_backplane.operations.approval_handoff import ApprovalExecutionPayload
+from meho_backplane.operations.approval_queue import (
+    approve_request,
+    composite_resume_binding,
+    resume_dispatch_after_approval,
+)
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
+from tests.conftest import MehoLogs
 
 from ._vault_fakes import install_fake_client
 
@@ -75,6 +89,9 @@ _CLIENT_PATH = f"{_CLIENTS_PATH}/{_CLIENT_UUID}"
 
 _TENANT_A = uuid.UUID("0000aaaa-0000-0000-0000-000000000499")
 _TENANT_B = uuid.UUID("0000bbbb-0000-0000-0000-000000000499")
+#: Another client that got the name of the first one later.
+_OTHER_UUID = "99999999-2222-3333-4444-555555555555"
+_OTHER_PATH = f"{_CLIENTS_PATH}/{_OTHER_UUID}"
 _PATH = f"tenants/{_TENANT_A}/apps/web"
 _REF = f"vault:{_PATH}#web_secret"
 
@@ -120,6 +137,17 @@ def _operator(tenant_id: uuid.UUID = _TENANT_A) -> Operator:
         raw_jwt="<caller-jwt>",
         tenant_id=tenant_id,
         tenant_role=TenantRole.OPERATOR,
+    )
+
+
+def _approver() -> Operator:
+    """A second person, a tenant admin who approves in the web console."""
+    return _operator().model_copy(
+        update={
+            "sub": "keycloak-client-secret-approver",
+            "tenant_role": TenantRole.TENANT_ADMIN,
+            "web_session": True,
+        }
     )
 
 
@@ -195,19 +223,25 @@ class _Keycloak:
             200, json={"access_token": "kc-admin-token", "expires_in": 300}
         )
         mock.get(f"/admin/realms/{_REALM}").respond(200, json={"realm": _REALM})
-        mock.get(_CLIENTS_PATH).respond(200, json=[_CLIENT_BEFORE])
-        mock.get(_CLIENT_PATH).respond(200, json=_CLIENT_BEFORE)
+        self.by_name = mock.get(_CLIENTS_PATH).respond(200, json=[_CLIENT_BEFORE])
+        self.client = mock.get(_CLIENT_PATH).respond(200, json=_CLIENT_BEFORE)
+        mock.get(_OTHER_PATH).respond(200, json={**_CLIENT_BEFORE, "id": _OTHER_UUID})
         self.create = mock.post(_CLIENTS_PATH).respond(
             201, headers={"Location": f"{_KC_BASE_URL}{_CLIENT_PATH}"}
         )
         self.update = mock.put(_CLIENT_PATH).respond(204)
+        self.other_update = mock.put(_OTHER_PATH).respond(204)
 
     def write(self, op_id: str) -> Any:
         return self.create if op_id == _CREATE else self.update
 
     @property
     def writes(self) -> int:
-        return int(self.create.call_count + self.update.call_count)
+        routes = (self.create, self.update, self.other_update)
+        return int(sum(route.call_count for route in routes))
+
+    def give_the_name_to_another_client(self) -> None:
+        self.by_name.respond(200, json=[{**_CLIENT_BEFORE, "id": _OTHER_UUID}])
 
 
 @pytest.fixture
@@ -222,11 +256,44 @@ async def _rows(model: Any) -> list[Any]:
 
 
 async def _assert_stored_nowhere(*values: str) -> None:
-    for model in (ApprovalRequest, AuditLog, DispatchTrace, DispatchTraceSpan, EventOutbox):
+    for model in (
+        ApprovalRequest,
+        ApprovalExecutionPayload,
+        AuditLog,
+        DispatchTrace,
+        DispatchTraceSpan,
+        EventOutbox,
+    ):
         for row in await _rows(model):
             text = repr({c.key: getattr(row, c.key) for c in row.__table__.columns})
             for value in values:
                 assert value not in text, model.__name__
+
+
+def _assert_not_logged(events: list[Any], logs: MehoLogs) -> None:
+    """Neither the structured events (*events*) nor any other log line holds a secret."""
+    assert events
+    for text in (repr(events), logs.text()):
+        assert _VALUE not in text
+        assert _OLD_VALUE not in text
+
+
+async def _wait(op_id: str, params: dict[str, Any]) -> ApprovalRequest:
+    """Send the call; returns the request that waits for a person."""
+    result = await _dispatch(op_id, params, approved=False)
+    assert result.status == "awaiting_approval", result.error
+    (request,) = await _rows(ApprovalRequest)
+    return request  # type: ignore[no-any-return]
+
+
+async def _approve_and_run(request: ApprovalRequest) -> Any:
+    async with get_sessionmaker()() as session:
+        await approve_request(session, request.id, operator=_approver())
+        await session.commit()
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request.id)
+        assert row is not None
+        return await resume_dispatch_after_approval(operator=_approver(), request=row)
 
 
 both_ops = pytest.mark.parametrize("op_id", [_CREATE, _UPDATE])
@@ -239,10 +306,16 @@ both_ops = pytest.mark.parametrize("op_id", [_CREATE, _UPDATE])
 
 @both_ops
 async def test_the_stored_value_reaches_keycloak_and_nothing_else(
-    op_id: str, kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+    op_id: str,
+    kc: _Keycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     vault = install_fake_client(monkeypatch, secret={"web_secret": f" {_VALUE}\n", "other": "x"})
-    result = await _dispatch(op_id, _params(op_id, client_secret_ref=_REF), approved=True)
+    with capture_logs() as events:
+        result = await _dispatch(op_id, _params(op_id, client_secret_ref=_REF), approved=True)
 
     assert result.status == "ok", result.error
     # Vault was read as the caller, at the path without the field name.
@@ -255,6 +328,7 @@ async def test_the_stored_value_reaches_keycloak_and_nothing_else(
     # The recorder is on, so the call left a trace to search.
     assert [span for span in await _rows(DispatchTraceSpan) if span.span_kind == "vendor_call"]
     await _assert_stored_nowhere(_VALUE, _OLD_VALUE)
+    _assert_not_logged(events, meho_logs)
 
 
 async def test_an_update_names_the_secret_as_a_changed_field(
@@ -278,6 +352,18 @@ async def test_the_field_and_the_mount_have_defaults(
     assert result.status == "ok", result.error
     assert vault.secrets.kv.v2.read_calls[0]["mount_point"] == "secret"
     assert json.loads(kc.write(op_id).calls.last.request.content)["secret"] == _VALUE
+
+
+@both_ops
+async def test_a_blank_mount_is_the_default_mount(
+    op_id: str, kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
+    params = _params(op_id, client_secret_ref=_REF, client_secret_mount="  ")
+    result = await _dispatch(op_id, params, approved=True)
+
+    assert result.status == "ok", result.error
+    assert vault.secrets.kv.v2.read_calls[0]["mount_point"] == "secret"
 
 
 @both_ops
@@ -315,19 +401,160 @@ async def test_a_waiting_request_shows_the_reference_and_reads_no_vault(
     op_id: str, kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
-    params = _params(op_id, client_secret_ref=_REF, client_secret_mount="secret")
-    result = await _dispatch(op_id, params, approved=False)
+    request = await _wait(
+        op_id, _params(op_id, client_secret_ref=_REF, client_secret_mount="secret")
+    )
 
-    assert result.status == "awaiting_approval", result.error
     assert vault.auth.jwt.login_calls == []
     assert kc.writes == 0
-    (request,) = await _rows(ApprovalRequest)
-    assert request.params == params
+    # The params are only in the encrypted one-time store.
+    assert request.params is None
+    assert request.execution_handle is not None
     card = request.proposed_effect["preview"]
     assert card["client_secret_ref"] == _REF
     assert card["client_secret_mount"] == "secret"
     assert _VALUE not in json.dumps(request.proposed_effect)
     await _assert_stored_nowhere(_VALUE, _OLD_VALUE)
+
+
+@both_ops
+async def test_the_caller_sees_the_reference_on_its_own_request(op_id: str, kc: _Keycloak) -> None:
+    params = _params(op_id, client_secret_ref=_REF)
+    request = await _wait(op_id, params)
+    shown = proposed_effect_for_agent(
+        op_id,
+        request.proposed_effect,
+        params=request.params,
+        connector_id=_CONNECTOR_ID,
+        tenant=str(_TENANT_A),
+    )
+
+    assert shown is not None
+    assert shown["preview"]["client_secret_ref"] == _REF
+    assert shown["preview"]["new_values"] == params["representation"]
+    assert {"current_values", "current_values_available", "grant"}.isdisjoint(shown["preview"])
+
+
+@both_ops
+async def test_a_plain_secret_is_not_stored_in_clear_and_still_reaches_keycloak(
+    op_id: str, kc: _Keycloak
+) -> None:
+    params = _params(op_id)
+    params["representation"]["secret"] = _VALUE
+    request = await _wait(op_id, params)
+
+    assert request.params is None
+    assert request.execution_handle is not None
+    await _assert_stored_nowhere(_VALUE, _OLD_VALUE)
+
+    result = await _approve_and_run(request)
+
+    assert result.status == "ok", result.error
+    assert json.loads(kc.write(op_id).calls.last.request.content)["secret"] == _VALUE
+    assert _VALUE not in result.model_dump_json()
+    await _assert_stored_nowhere(_VALUE, _OLD_VALUE)
+
+
+# ---------------------------------------------------------------------------
+# The approved run changes the client on the card
+# ---------------------------------------------------------------------------
+
+_BY_NAME = {"client_id": "app-a", "representation": {"enabled": True}, "client_secret_ref": _REF}
+
+
+async def test_the_approved_run_changes_the_client_on_the_card(
+    kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
+    request = await _wait(_UPDATE, _BY_NAME)
+    assert request.proposed_effect["preview"]["id"] == _CLIENT_UUID
+
+    result = await _approve_and_run(request)
+
+    assert result.status == "ok", result.error
+    assert result.result["id"] == _CLIENT_UUID
+    assert json.loads(kc.update.calls.last.request.content)["secret"] == _VALUE
+    assert kc.writes == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [("gone", "does not exist any more"), ("renamed", "has another clientId now")],
+)
+@pytest.mark.parametrize("named_by", ["client_id", "id"])
+async def test_the_approved_run_never_writes_to_another_client(
+    named_by: str, change: str, words: str, kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name points to a new client after the approval: neither client is written."""
+    vault = install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
+    params = _BY_NAME if named_by == "client_id" else _params(_UPDATE, client_secret_ref=_REF)
+    request = await _wait(_UPDATE, params)
+    kc.give_the_name_to_another_client()
+    if change == "gone":
+        kc.client.respond(404, json={"error": "Could not find client"})
+    else:
+        kc.client.respond(200, json={**_CLIENT_BEFORE, "clientId": "app-a-old"})
+
+    result = await _approve_and_run(request)
+
+    assert result.status == "error"
+    assert words in result.extras["exception_message"]
+    assert vault.auth.jwt.login_calls == []
+    assert kc.writes == 0
+
+
+async def test_a_card_that_shows_no_client_is_refused_at_the_run(
+    kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MEHO could not find the client for the card; the name exists when the run starts."""
+    vault = install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
+    kc.by_name.respond(200, json=[])
+    request = await _wait(_UPDATE, _BY_NAME)
+    assert request.proposed_effect["preview"]["id"] is None
+    kc.give_the_name_to_another_client()
+
+    result = await _approve_and_run(request)
+
+    assert result.status == "error"
+    assert "does not show which client" in result.extras["exception_message"]
+    assert vault.auth.jwt.login_calls == []
+    assert kc.writes == 0
+
+
+@pytest.mark.parametrize("card_id", [_OTHER_UUID, "", None, 7], ids=repr)
+async def test_an_id_that_is_not_the_one_on_the_card_is_refused(
+    card_id: Any, kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
+    with composite_resume_binding(
+        subop_op_id=_UPDATE,
+        subop_params_hash="h",
+        resume_parent=None,
+        proposed_effect={"preview": {"id": card_id}},
+    ):
+        result = await _dispatch(_UPDATE, _params(_UPDATE, client_secret_ref=_REF), approved=True)
+
+    assert result.status == "error"
+    assert "approval card" in result.extras["exception_message"]
+    assert vault.auth.jwt.login_calls == []
+    assert kc.writes == 0
+
+
+async def test_a_name_that_is_not_the_client_on_a_card_without_a_name_is_refused(
+    kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
+    with composite_resume_binding(
+        subop_op_id=_UPDATE,
+        subop_params_hash="h",
+        resume_parent=None,
+        proposed_effect={"preview": {"id": _CLIENT_UUID, "client_id": None}},
+    ):
+        result = await _dispatch(_UPDATE, {**_BY_NAME, "client_id": "app-b"}, approved=True)
+
+    assert result.status == "error"
+    assert "has another clientId now" in result.extras["exception_message"]
+    assert kc.writes == 0
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +566,7 @@ _BAD_CALLS: dict[str, dict[str, Any]] = {
     "no-field-name": {"client_secret_ref": f"vault:{_PATH}#"},
     "no-path": {"client_secret_ref": "vault:#web_secret"},
     "only-a-field": {"client_secret_ref": "#web_secret"},
+    "two-fields": {"client_secret_ref": f"vault:{_PATH}#other#web_secret"},
 }
 
 
@@ -480,17 +708,24 @@ async def test_an_update_of_an_unknown_client_says_so_and_reads_no_vault(
 
 @both_ops
 async def test_an_error_text_that_repeats_the_secret_is_withheld(
-    op_id: str, kc: _Keycloak, monkeypatch: pytest.MonkeyPatch
+    op_id: str,
+    kc: _Keycloak,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    meho_logs: MehoLogs,
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     install_fake_client(monkeypatch, secret={"web_secret": _VALUE})
     kc.write(op_id).mock(
         return_value=httpx.Response(400, json={"errorMessage": f"{_VALUE} is not allowed"})
     )
-    result = await _dispatch(op_id, _params(op_id, client_secret_ref=_REF), approved=True)
+    with capture_logs() as events:
+        result = await _dispatch(op_id, _params(op_id, client_secret_ref=_REF), approved=True)
 
     assert result.status == "error"
     assert _VALUE not in result.model_dump_json()
-    await _assert_stored_nowhere(_VALUE)
+    await _assert_stored_nowhere(_VALUE, _OLD_VALUE)
+    _assert_not_logged(events, meho_logs)
 
 
 # ---------------------------------------------------------------------------
@@ -513,3 +748,6 @@ def test_the_helpers_read_odd_params_without_an_error() -> None:
         assert requested_with_secret_mark(params) == {}
         assert client_secret_card_fields(params) == {}
     assert client_secret_card_fields({"client_secret_ref": 7, "client_secret_mount": " "}) == {}
+    # The mark is never equal to a stored secret, whatever its text is.
+    mark = requested_with_secret_mark({"client_secret_ref": _REF})["secret"]
+    assert mark != "<from client_secret_ref>"

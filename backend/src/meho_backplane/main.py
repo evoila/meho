@@ -286,6 +286,7 @@ from meho_backplane.operations.stored_answer_retention import (
 )
 from meho_backplane.operations.stored_credential_values import clear_stored_credential_values
 from meho_backplane.operations.unpriced_model import warn_if_model_unpriced
+from meho_backplane.otel_export import otel_export
 from meho_backplane.removed_variables import check_removed_variables
 from meho_backplane.request_body_limit import RequestBodyLimitMiddleware
 from meho_backplane.request_usage.retention import (
@@ -1066,20 +1067,23 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     size budget is not the first thing a future contributor has to
     refactor when adding a fourth background loop.
     """
-    await _run_lifespan_startup()
-    reset_drain_state()
-    undo_stop_hook = install_stop_signal_hook()
-    tasks: _BackgroundTasks | None = None
-    try:
-        async with operation_catalog_write():
-            tasks = await _start_background_tasks_or_none()
-        yield
-    finally:
-        if tasks is not None:
-            await _drain_running_operations()
-            await _stop_background_tasks(tasks)
-        undo_stop_hook()
+    # Outermost, so it also copies the audit rows of the start and of the
+    # drain. A wrong OTEL_EXPORTER_OTLP_ENDPOINT stops the start here.
+    async with otel_export(get_settings().otel_exporter_otlp_endpoint):
+        await _run_lifespan_startup()
         reset_drain_state()
+        undo_stop_hook = install_stop_signal_hook()
+        tasks: _BackgroundTasks | None = None
+        try:
+            async with operation_catalog_write():
+                tasks = await _start_background_tasks_or_none()
+            yield
+        finally:
+            if tasks is not None:
+                await _drain_running_operations()
+                await _stop_background_tasks(tasks)
+            undo_stop_hook()
+            reset_drain_state()
 
 
 def api_docs_enabled() -> bool:

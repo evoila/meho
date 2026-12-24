@@ -106,8 +106,8 @@ collects every VM in the common migration inventory shape. It lives in
   "hyperv_pwsh_executed"`. Carries `fingerprint`, `probe`, `about`, the 18
   bound-method op shims, `register_operations`, and the operator-less `execute`
   dispatcher shim.
-- `HypervOp` (`ops.py`) — a frozen dataclass mirroring the
-  `register_typed_operation` kwargs; each op declares its `handler_attr`,
+- `HypervOp` (`ops.py`) — the shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`)
+  under a local name; each op declares its `handler_attr`,
   schemas, `group_key`, `safety_level`, `requires_approval`, and
   `llm_instructions`.
 - `HYPERV_OPS` (`ops.py`) — the registration tuple, composed by `_hyperv_ops()`

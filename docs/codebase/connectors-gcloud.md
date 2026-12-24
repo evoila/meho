@@ -285,8 +285,8 @@ on a sandbox project follows in a separate Task.
   `impl_id="gcloud-rest"`, `priority=1`. Auth via Google ADC +
   `impersonated_credentials.Credentials`; per-target token cache;
   auto-refresh on 401 via `refresh_token()`.
-- **`GcloudOp`** (`ops.py`) — frozen dataclass holding metadata for one
-  typed op. Fields mirror `register_typed_operation()` kwargs:
+- **`GcloudOp`** (`ops.py`) — the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name. Fields mirror `register_typed_operation()` kwargs:
   `op_id`, `handler_attr`, `summary`, `description`, `parameter_schema`,
   `response_schema`, `group_key`, `tags`, `safety_level`,
   `requires_approval`, `llm_instructions`.

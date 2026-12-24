@@ -43,61 +43,17 @@ GCP REST URL references
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Literal
-
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 from meho_backplane.connectors.gcloud.workload_identity import (
     LOCATION_PATTERN,
     SERVICE_ACCOUNT_PATTERN,
 )
-from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = ["GCLOUD_OPS", "GcloudOp"]
 
 
-@dataclass(frozen=True)
-class GcloudOp:
-    """Metadata for one gcloud op the connector registers at startup.
-
-    Fields mirror the keyword arguments that
-    :func:`~meho_backplane.operations.typed_register.register_typed_operation`
-    accepts so :meth:`GcloudConnector.register_gcloud_typed_operations`
-    can splat the dataclass into the helper without per-op boilerplate.
-    ``handler_attr`` is the attribute name on :class:`GcloudConnector`
-    that exposes the async handler; the connector resolves the bound method
-    against itself at registration time so the dispatcher's import-handler
-    walk can recover the callable from the persisted
-    ``module.ClassName.method`` dotted path.
-
-    Mirrors the :class:`~meho_backplane.connectors.bind9.ops.Bind9Op` and
-    :class:`~meho_backplane.connectors.kubernetes.ops.KubernetesOp` shapes.
-    """
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any] | None
-    group_key: str | None
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None
-    #: What a call can do for good (``register_typed_operation``): delete,
-    #: stop or overwrite something, and whether it gives or takes rights.
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool | None = None
-    #: The six facts of what a call does (``register_typed_operation``). None means
-    #: "not declared"; every operation here declares all six.
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
+#: The row type of the operation tables of this connector.
+GcloudOp = TypedOpSpec
 
 
 # ---------------------------------------------------------------------------

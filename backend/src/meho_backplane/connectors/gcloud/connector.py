@@ -103,6 +103,7 @@ from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.log_host import error_text, host_for_log
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors.adapters.http import (
     HttpConnector,
     ResponseTooLargeError,
@@ -898,62 +899,13 @@ class GcloudConnector(
         """
         del embedding_service  # see docstring — kwarg accepted for runner-compatibility
         from meho_backplane.connectors.gcloud.ops import GCLOUD_OPS
-        from meho_backplane.operations.typed_register import register_typed_operation
 
-        bindings: list[tuple[Any, Any]] = []
-        for op in GCLOUD_OPS:
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"GcloudConnector op {op.op_id!r} declares "
-                    f"handler_attr={op.handler_attr!r} but the class has no such attribute"
-                )
-            bindings.append((op, handler))
-
-        for op, handler in bindings:
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = _WHEN_TO_USE_BY_GROUP.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"GcloudConnector op {op.op_id!r} declares "
-                        f"group_key={op.group_key!r} but no curated "
-                        f"when_to_use exists for that key. Add an entry "
-                        f"to _WHEN_TO_USE_BY_GROUP in "
-                        f"meho_backplane.connectors.gcloud.connector."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                hard_to_undo=op.hard_to_undo,
-                changes_rights=op.changes_rights,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                caller_address=op.caller_address,
-                llm_instructions=op.llm_instructions,
-            )
+        registered = await register_typed_op_specs(
+            cls, GCLOUD_OPS, when_to_use_by_group=_WHEN_TO_USE_BY_GROUP
+        )
         _log.info(
             "gcloud_operations_registered",
-            count=len(bindings),
+            count=registered,
             product=cls.product,
             version=cls.version,
             impl_id=cls.impl_id,

@@ -35,6 +35,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.execute_shim import run_without_dispatcher
 from meho_backplane.connectors._shared.pwsh import PwshRunError, pwsh_run
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.ssh import SshConnector, ssh_unreachable_fingerprint
 from meho_backplane.connectors.adapters.ssh_target_form import (
@@ -540,62 +541,12 @@ class MsadConnector(SshConnector):
         mirrors the winsrv / windows_dns / rke2 shape. Fails closed if an op
         declares a ``group_key`` with no curated ``when_to_use``.
         """
-        from meho_backplane.operations.typed_register import register_typed_operation
-
-        bindings: list[tuple[Any, Any]] = []
-        for op in MSAD_OPS:
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"MsadConnector op {op.op_id!r} declares "
-                    f"handler_attr={op.handler_attr!r} but the class has no such attribute"
-                )
-            bindings.append((op, handler))
-
-        for op, handler in bindings:
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = MSAD_WHEN_TO_USE_BY_GROUP.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"MsadConnector op {op.op_id!r} declares "
-                        f"group_key={op.group_key!r} but no curated when_to_use "
-                        f"exists for that key. Add an entry to "
-                        f"MSAD_WHEN_TO_USE_BY_GROUP in "
-                        f"meho_backplane.connectors.msad.ops."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                hard_to_undo=op.hard_to_undo,
-                changes_rights=op.changes_rights,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                caller_address=op.caller_address,
-                llm_instructions=op.llm_instructions,
-            )
+        registered = await register_typed_op_specs(
+            cls, MSAD_OPS, when_to_use_by_group=MSAD_WHEN_TO_USE_BY_GROUP
+        )
         _log.info(
             "msad_operations_registered",
-            count=len(bindings),
+            count=registered,
             product=cls.product,
             version=cls.version,
             impl_id=cls.impl_id,

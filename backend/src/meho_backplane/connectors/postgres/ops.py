@@ -32,46 +32,16 @@ Catalog + statistics facts are pinned to the PostgreSQL 16 monitoring docs
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 from meho_backplane.connectors.postgres.session import MAX_SQL_LENGTH
-from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = ["PG_OPS", "PG_WHEN_TO_USE_BY_GROUP", "PostgresOp"]
 
 
-@dataclass(frozen=True)
-class PostgresOp:
-    """Metadata for one Postgres op the connector registers at startup.
-
-    Fields mirror the keyword arguments
-    :func:`~meho_backplane.operations.typed_register.register_typed_operation`
-    accepts so the registrar can splat the dataclass into the helper.
-    ``handler_attr`` is the async-handler attribute name on
-    :class:`~meho_backplane.connectors.postgres.connector.PostgresConnector`.
-    """
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any] | None
-    group_key: str | None
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
-    changes_rights: bool | None = None
+#: The row type of the operation tables of this connector.
+PostgresOp = TypedOpSpec
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``

@@ -5,8 +5,8 @@
 
 Every command that changes the machine takes the lock right after its root
 check: admin-network, target-networks, log-server, uninstall, certificate,
-keyholder, reset-second-factor and keycloak-console. While install.sh or another meho-host
-command holds it, the command stops with one [FAIL] line and changes
+keyholder, reset-second-factor, keycloak-console and company-login. While
+install.sh or another meho-host command holds it, the command stops with one [FAIL] line and changes
 nothing. unseal takes no lock, so a keyholder can unseal OpenBao while an
 update waits for it. check, support-bundle and --help only read. The lock
 of target-networks has more tests in test_meho_host_target_networks.py, and
@@ -140,6 +140,12 @@ class HeldLockTests(LockTestCase):
         self.assertEqual(0, self.host.run("keycloak-console", "on").returncode)
 
         self.assert_stops_unchanged("keycloak-console", "off")
+
+    def test_company_login_stops_while_the_lock_is_held(self) -> None:
+        options = ("--discovery-url", "https://idp.test/x", "--client-id", "c", "--group", "a=b")
+        for args in (("on", *options), ("redirect", "off"), ("off",)):
+            with self.subTest(args=args):
+                self.assert_stops_unchanged("company-login", *args, stdin="made-up-secret\n")
 
 
 class UnsafeLockFolderTests(LockTestCase):

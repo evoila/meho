@@ -78,9 +78,9 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 from meho_backplane.connectors.keycloak._paths import (
     _ADMIN_REALM_PATH,
     _CLIENT_PATH,
@@ -98,7 +98,6 @@ from meho_backplane.connectors.keycloak._paths import (
 from meho_backplane.connectors.keycloak.realm_params import check_answered_realm
 from meho_backplane.connectors.keycloak.redaction import redact_secret_fields
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
-from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -122,44 +121,8 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
-class KeycloakOp:
-    """Metadata for one keycloak op the connector registers at startup.
-
-    Fields mirror the keyword arguments
-    :func:`~meho_backplane.operations.typed_register.register_typed_operation`
-    accepts so the connector's ``register_operations()`` classmethod can
-    splat the dataclass into the helper without per-op boilerplate.
-    ``handler_attr`` is the attribute name on
-    :class:`~meho_backplane.connectors.keycloak.connector.KeycloakConnector`
-    exposing the async handler; the connector resolves the bound method
-    against itself at registration time so the dispatcher's
-    :func:`~meho_backplane.operations._handler_resolve.import_handler`
-    walk recovers the callable from the persisted
-    ``module.ClassName.method`` dotted path.
-    """
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any] | None
-    group_key: str | None
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool | None = None
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
+#: The row type of the operation tables of this connector.
+KeycloakOp = TypedOpSpec
 
 
 #: Largest ``max`` a list op sends to Keycloak. The same limit as the events reads.

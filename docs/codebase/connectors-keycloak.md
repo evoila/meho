@@ -100,7 +100,8 @@ fresh target with no asserted version still resolves.
   after the DELETE. The realm delete (#3886) has its row in the same table
   and its guards, approval card and handler in `ops_write_realm_delete.py`.
 - `KeycloakOp` + `READ_OPS` (`connectors/keycloak/ops_read.py`) — the
-  op-metadata dataclass and the ten-op read registration table (the bind9 /
+  shared row type `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local
+  name and the ten-op read registration table (the bind9 /
   pfSense `ops`-table precedent). `WHEN_TO_USE_BY_GROUP` maps each op
   group to its curated selection blurb.
 - `WRITE_OPS` (`connectors/keycloak/ops_write_schemas.py`, re-exported by

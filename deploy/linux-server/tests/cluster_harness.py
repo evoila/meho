@@ -114,6 +114,7 @@ def initial_state() -> dict[str, Any]:
         "fail": [],
         "down": False,
         "key_inputs": [],
+        "company_login": {"calls": [], "fails": {}},
     }
 
 

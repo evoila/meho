@@ -37,7 +37,12 @@ state is one JSON file, $MEHO_FAKE/cluster.json:
   "patch configmap" (of a ConfigMap only), "get configmap", "delete", "create", "apply" and "restart" (of OpenBao's StatefulSet and
   of the meho Deployment), "get ingress", "patch ingress" and "get secret";
 - "down": true when RKE2 does not answer at all;
-- "key_inputs": every call that got the unseal key on standard input.
+- "key_inputs": every call that got the unseal key on standard input;
+- "company_login": the runs of the core module of company-login
+  (meho_backplane.core.company_login_host): "calls", each run with its
+  "args" and its "stdin"; "fails": the exit code of an action that fails,
+  by action. The module itself is tested in
+  backend/tests/test_core_company_login_host.py.
 
 Like the chart's unseal helper, the fake unseals a sealed server when the
 Secret meho-core-vault-unseal holds the right key; it does so at the next
@@ -71,6 +76,7 @@ INGRESS_PATHS_TEMPLATE = (
     'jsonpath={range .spec.rules[0].http.paths[*]}{.path}{"|"}{.backend.service.name}'
     '{"|"}{.backend.service.port.number}{"\\n"}{end}'
 )
+COMPANY_MODULE = "meho_backplane.core.company_login_host"
 CONSOLE_ADMIN_SECRET = "meho-core-console-admin"
 CONSOLE_ADMIN_TEMPLATE = (
     'go-template={{with index .data "username"}}username={{base64decode .}}{{"\\n"}}{{end}}'
@@ -124,6 +130,11 @@ def _get(state: State, words: list[str]) -> int:
         return 0
     if kind == "ingress":
         return _ingress_paths(state, name, words)
+    if kind == "secret" and words[3:] == ["--ignore-not-found", "-o", "name"]:
+        if "get secret" in state["fail"]:
+            return _error("Internal error occurred: the Secret could not be read")
+        print(f"secret/{name}" if name in state["objects"] else "", end="")
+        return 0
     template = next((word for word in words if word.startswith("go-template=")), "")
     if kind == "configmap" and HELM_OWNER_MARK in template:
         return _configmap_owner(state, name)
@@ -364,9 +375,47 @@ def _bao(state: State, command: list[str], interactive: bool, stdin: str) -> int
     return _error(f"the fake bao does not know: {' '.join(command)}")
 
 
+def company_values(args: list[str]) -> str:
+    """The values file as the core module prints it for these options."""
+    options = [arg.removeprefix("--").split("=", 1) for arg in args]
+    one = {name: value for name, value in options if name != "group"}
+    company = {
+        "enabled": True,
+        "alias": "company",
+        "displayName": one.get("name", "Company account"),
+        "discoveryUrl": one["discovery-url"],
+        "clientId": one["client-id"],
+        "clientSecret": {"secretName": "meho-company-login", "secretKey": "client_secret"},
+        "scopes": "openid profile email",
+        "groupsClaim": one.get("groups-claim", "groups"),
+        "groupMap": dict(value.rsplit("=", 1) for name, value in options if name == "group"),
+        "autoRedirect": one["auto-redirect"] == "on",
+    }
+    values = {"coreKeycloak": {"companyLogin": company}}
+    return json.dumps(values, indent=2, ensure_ascii=False) + "\n"
+
+
+def _company_login(state: State, args: list[str], stdin: str) -> int:
+    company = state["company_login"]
+    company["calls"].append({"args": args, "stdin": stdin})
+    rc: int = company["fails"].get(args[0], 0)
+    if rc == 3:
+        print(f"[FAIL] the module stopped at {args[0]}. Fix: try again.", file=sys.stderr)
+    if rc:
+        return rc
+    print(company_values(args[1:]) if args[0] == "values" else f"[ok]   module: {args[0]}", end="")
+    if args[0] != "values":
+        print()
+    return 0
+
+
 def _exec(state: State, words: list[str], stdin: str) -> int:
     separator = words.index("--")
     head, command = words[1:separator], words[separator + 1 :]
+    if command[:3] == ["python", "-m", COMPANY_MODULE]:
+        if head != ["-i", "deploy/meho", "-c", "backplane"]:
+            return _error(f"the fake kubectl does not know: exec {' '.join(head)}")
+        return _company_login(state, command[3:], stdin)
     if POD not in head or "-c" not in head or head[head.index("-c") + 1] != "bao":
         return _error(f"the fake kubectl does not know: exec {' '.join(head)}")
     return _bao(state, command, "-i" in head, stdin)

@@ -14,7 +14,7 @@ from meho_backplane.redaction.secret_fields import (
     scrub_secret_fields,
     scrub_secret_fields_in_text,
 )
-from tests._time_limits import wallclock_limit
+from tests._time_limits import coverage_time_limit, wallclock_limit
 
 
 @pytest.mark.parametrize(
@@ -496,7 +496,8 @@ def test_many_unclosed_loc_lists_are_scrubbed_quickly() -> None:
     text = '{"loc": [' * 2000 + '"password"], "input": "hunter2"'
     started = time.monotonic()
     scrubbed = scrub_secret_fields_in_text(text)
-    assert time.monotonic() - started < wallclock_limit(2.0)
+    # Coverage makes this scan about 6 times slower, more than the factor of 3.
+    assert time.monotonic() - started < wallclock_limit(coverage_time_limit(2.0))
     assert scrubbed.endswith(f'"password"], "input": "{SECRET_FIELD_MARKER}"')
 
 

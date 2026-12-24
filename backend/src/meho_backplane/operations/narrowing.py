@@ -5,9 +5,9 @@
 
 An admin can restrict one caller to some connectors, targets, operations and
 a highest risk level (``permission_narrowing``). The policy decision asks
-:func:`narrowing_refusal` for every call and every step of a multi-step
+:func:`check_narrowing` for every call and every step of a multi-step
 operation, before a standing grant, an agent rule or a run approval counts.
-The answer is a refusal or nothing, so a restriction never gives a right,
+The answer only refuses, so a restriction never gives a right,
 and a call it allows still waits for approval as before.
 
 * **Who is restricted** comes from what MEHO checked or made itself
@@ -23,8 +23,9 @@ and a call it allows still waits for approval as before.
 * **An approval keeps the restrictions it was asked under.** The request
   records them (:func:`record_narrowing`). When one of them ended while the
   request waited, the approved call does not run, also when the caller has a
-  new and wider restriction by then. A call whose restriction ended before
-  its request was stored makes no request.
+  new and wider restriction by then. The restrictions the policy decision
+  checked the call against must all still hold when its request is stored;
+  else the call makes no request.
 * **What MEHO cannot tell is refused**: a call with no target under a target
   list, a list it cannot read, a run whose parent run it cannot find.
 """
@@ -63,9 +64,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "NARROWING_KEY",
+    "NarrowingAnswer",
     "NarrowingRefusedError",
+    "check_narrowing",
     "narrowing_of",
-    "narrowing_refusal",
     "record_narrowing",
     "recorded_narrowing",
 ]
@@ -136,21 +138,36 @@ def recorded_narrowing(subject: Mapping[str, Any] | None) -> NarrowingRecord:
 
 
 async def record_narrowing(
-    session: AsyncSession, tenant_id: UUID, record: NarrowingRecord
+    session: AsyncSession, tenant_id: UUID, record: NarrowingRecord, checked: Iterable[UUID]
 ) -> NarrowingRecord:
     """*record* with the ids of the restrictions that hold now, for a new approval request.
 
+    *checked* are the restrictions the policy decision checked the call
+    against (:attr:`NarrowingAnswer.held`). Each must still hold. The keys of
+    *record* alone do not show that one ended: another restriction of the
+    same caller may hold, and a deleted one leaves no row.
+
     Raises:
-        NarrowingRefusedError: a restriction of *record* ended, or MEHO
-            cannot tell which ones hold.
+        NarrowingRefusedError: a restriction of *record* or *checked* ended
+            or was deleted, or MEHO cannot tell which ones hold.
     """
+    record = record.merged(NarrowingRecord(ids=tuple(checked)))
     found = await _find(session, tenant_id, record)
     if found.refusal is not None:
         raise NarrowingRefusedError(found.refusal)
     return record.merged(NarrowingRecord(ids=tuple(row.id for row in found.live)))
 
 
-async def narrowing_refusal(
+class NarrowingAnswer(NamedTuple):
+    """What the restrictions of the caller say to one call."""
+
+    #: Why they refuse the call, or ``None``.
+    refusal: str | None
+    #: The restrictions the call was checked against, when they allow it.
+    held: tuple[UUID, ...] = ()
+
+
+async def check_narrowing(
     operator: Operator,
     *,
     op_id: str,
@@ -158,8 +175,8 @@ async def narrowing_refusal(
     connector_id: str | None,
     target: Any,
     level: str,
-) -> str | None:
-    """Why a restriction of the caller refuses this call, or ``None``.
+) -> NarrowingAnswer:
+    """Whether a restriction of the caller refuses this call, and which ones were asked.
 
     *level* is the level in force. *steps* are the declared steps of a
     multi-step operation: one that is not allowed refuses the operation
@@ -173,12 +190,14 @@ async def narrowing_refusal(
 
     found = cast("_Found", await remembered(("narrowing", operator.tenant_id, record), load))
     if found.refusal is not None:
-        return found.refusal
+        return NarrowingAnswer(found.refusal)
     for row in found.live:
         why = await _outside(row, op_id, steps, connector_id, target, level)
         if why is not None:
-            return f"{PERMISSION_NARROWED}: {why} (permission restriction {row.id})"
-    return None
+            return NarrowingAnswer(
+                f"{PERMISSION_NARROWED}: {why} (permission restriction {row.id})"
+            )
+    return NarrowingAnswer(None, tuple(row.id for row in found.live))
 
 
 class _Found(NamedTuple):
@@ -223,8 +242,8 @@ async def _find(session: AsyncSession, tenant_id: UUID, record: NarrowingRecord)
     if gone:
         return _Found(
             refusal=(
-                f"{PERMISSION_NARROWED}: the permission restriction {min(gone)} was revoked or "
-                "ran out, so nothing asked under it runs"
+                f"{PERMISSION_NARROWED}: the permission restriction {min(gone)} was revoked, "
+                "ran out or was deleted, so nothing asked under it runs"
             )
         )
     return _Found(live=tuple(live))

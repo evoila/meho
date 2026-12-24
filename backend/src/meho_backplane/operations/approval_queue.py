@@ -1846,6 +1846,7 @@ async def create_pending_request(
     wait_reason: str | None = None,
     allow_same_call_reuse: bool = True,
     op_class: str | None = None,
+    checked_restrictions: tuple[uuid.UUID, ...] = (),
 ) -> ApprovalRequest:
     """Insert a pending :class:`ApprovalRequest` row + one audit row.
 
@@ -1948,6 +1949,10 @@ async def create_pending_request(
             Used when *proposed_effect* is ``None`` (the effect could not be
             built), so a class stored on an ingested row still counts: the
             request stores no plain parameters of a ``credential_write``.
+        checked_restrictions: The permission restrictions the policy decision
+            checked this call against
+            (:attr:`~meho_backplane.policy.stamp.RuleStamp.restrictions`).
+            Each must still hold now.
 
     Returns:
         The flushed :class:`ApprovalRequest` row (new, or reused).
@@ -1958,7 +1963,7 @@ async def create_pending_request(
         NoPersonWaitsError: the stored policy cannot be read and no person
             or agent session waits for this call; nothing is stored.
         NarrowingRefusedError: a permission restriction of the caller ended
-            since the policy decision; nothing is stored.
+            or was deleted since the policy decision; nothing is stored.
     """
     if _no_person_waits(operator):
         raise NoPersonWaitsError(NO_PERSON_WAITS_TEXT)
@@ -2006,6 +2011,7 @@ async def create_pending_request(
         session,
         operator.tenant_id,
         narrowing_of(operator) if requester is None else recorded_narrowing(requester.subject),
+        checked_restrictions,
     )
     asker = _Asker(
         principal_kind,

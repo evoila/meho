@@ -33,7 +33,7 @@ The order:
    from the call.
    Then the **permission restrictions** of the caller's session, hosted
    agent run or login client
-   (:func:`~meho_backplane.operations.narrowing.narrowing_refusal`), at that
+   (:func:`~meho_backplane.operations.narrowing.check_narrowing`), at that
    level: a call outside one of them is refused (``model:narrowed``), before
    any grant or rule that lets a call run counts.
 3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`). Its first
@@ -108,6 +108,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from uuid import UUID
 
 import structlog
 
@@ -126,7 +127,7 @@ from meho_backplane.operations.call_level import (
     with_stored_facts,
 )
 from meho_backplane.operations.card_reads import remembered
-from meho_backplane.operations.narrowing import narrowing_refusal
+from meho_backplane.operations.narrowing import check_narrowing
 from meho_backplane.operations.role_floors import asker_floor_denial, role_floor_denial
 from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
@@ -364,6 +365,8 @@ class _Inputs:
     #: The answer of the read scope of a service login, asked once per call: the
     #: cover lookup and the run read the same answer (:func:`_read_scope_refusal`).
     read_scope: dict[str, str | None] = field(default_factory=dict)
+    #: The permission restrictions of the caller this call was checked against.
+    restrictions: tuple[UUID, ...] = ()
 
 
 def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswer:
@@ -425,7 +428,13 @@ def _card_level(level: LevelInForce | None) -> str | None:
     return level.level
 
 
-def _stamp(rule: str, verdict: str, level: LevelInForce | None, text: str | None = None) -> None:
+def _stamp(
+    rule: str,
+    verdict: str,
+    level: LevelInForce | None,
+    text: str | None = None,
+    restrictions: tuple[UUID, ...] = (),
+) -> None:
     source, _, rule_id = rule.partition(":")
     keep_rule(
         RuleStamp(
@@ -435,6 +444,7 @@ def _stamp(rule: str, verdict: str, level: LevelInForce | None, text: str | None
             decided=True,
             verdict=verdict,
             level=_card_level(level),
+            restrictions=restrictions,
         )
     )
 
@@ -730,7 +740,7 @@ async def _run(
     denial = await _read_scope_refusal(facts, inputs, covered=cover_reason is not None)
     if denial is not None:
         return _refuse("model:read_scope", denial, level)
-    _stamp(answer.rule, "run", level)
+    _stamp(answer.rule, "run", level, restrictions=inputs.restrictions)
     return CallDecision(PermissionVerdict.AUTO_EXECUTE, cover_reason, answer.rule, level)
 
 
@@ -766,7 +776,7 @@ async def _wait(
             reason = f"{reason}; {hint}"
         if inputs.refused_run_approvals:
             reason = f"{reason}; {inputs.refused_run_approvals[0]}"
-    _stamp(answer.rule, "wait", level, text)
+    _stamp(answer.rule, "wait", level, text, inputs.restrictions)
     return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 
 
@@ -833,7 +843,7 @@ async def decide_call(facts: CallFacts) -> CallDecision:
         return _refuse(*refusal)
     inputs = await _inputs(facts, actor_sub)
     # Before any grant or rule that lets the call run; a restriction only refuses.
-    narrowed = await narrowing_refusal(
+    narrowed = await check_narrowing(
         operator,
         op_id=facts.descriptor.op_id,
         steps=_declared_steps(facts.descriptor),
@@ -841,8 +851,9 @@ async def decide_call(facts: CallFacts) -> CallDecision:
         target=facts.target,
         level=inputs.level.level,
     )
-    if narrowed is not None:
-        return _refuse("model:narrowed", narrowed, inputs.level)
+    if narrowed.refusal is not None:
+        return _refuse("model:narrowed", narrowed.refusal, inputs.level)
+    inputs = replace(inputs, restrictions=narrowed.held)
     own_columns = _own_columns(operator, actor_sub)
     floor = _person_role_floor(facts)
     if floor is not None and (actor_sub is None or _ask(inputs, "service_agent").answer == "run"):

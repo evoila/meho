@@ -38,7 +38,7 @@ it.
 
 ## When it is checked
 
-`decide_call` asks `narrowing_refusal` (`operations/narrowing.py`) after it
+`decide_call` asks `check_narrowing` (`operations/narrowing.py`) after it
 knows the level in force and before any standing grant, run approval or
 agent rule can let the call run. The audit row names the rule
 `model:narrowed`, and the answer has the code `permission_narrowed`.
@@ -60,9 +60,11 @@ ended or was deleted, the call does not run, whoever approved it and
 whichever way it runs. A new and wider restriction does not bring the old
 request back: the caller asks again.
 
-When a restriction ends after the policy decision and before the request is
-stored, the call is refused with `permission_narrowed` and no request is
-stored.
+The policy decision hands on which restrictions it checked the call against
+(`RuleStamp.restrictions`). Each of them must still hold when the request is
+stored. If one ended or was deleted since, the call is refused with
+`permission_narrowed` and no request is stored, also when the caller has
+another restriction that holds.
 
 Two sign-in sessions or two login clients never share a waiting request, with
 or without a retry key. Else a restriction set later for the second one would

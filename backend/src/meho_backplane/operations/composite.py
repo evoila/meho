@@ -1559,6 +1559,9 @@ async def _gate_subop(
                         allow_same_call_reuse=False,
                         wait_reason=wait_reason,
                         op_class=descriptor_op_class(descriptor),
+                        checked_restrictions=(
+                            step_rule.restrictions if step_rule is not None else ()
+                        ),
                     )
                     await session.commit()
             except (NoPersonWaitsError, NarrowingRefusedError) as exc:

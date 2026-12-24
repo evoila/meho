@@ -160,7 +160,7 @@ async def _end(restriction: uuid.UUID, how: str) -> None:
     elif how == "replaced":
         old = await _row(restriction)
         await _change(restriction, revoked_at=now)
-        await _restrict(old.bound_to, old.bound_value)
+        await _restrict(old.bound_to, old.bound_value, tenant_id=old.tenant_id)
     elif how == "made_smaller":
         await _change(restriction, allowed_ops=["vault.kv.other"])
     else:
@@ -658,14 +658,25 @@ async def _assert_no_request_and_one_denied_row(op_id: str) -> None:
     assert PERMISSION_NARROWED in str(row.payload)
 
 
-@pytest.mark.parametrize("how", ["revoked", "ran_out"])
+async def _another_that_holds(beside: str | None, tenant_id: uuid.UUID = _TENANT) -> None:
+    """A second restriction of the same caller, bound to its session or its login client."""
+    if beside is not None:
+        await _restrict(beside, _GATEWAY if beside == CLIENT else None, tenant_id=tenant_id)
+
+
+@pytest.mark.parametrize("beside", [None, SESSION, CLIENT])
+@pytest.mark.parametrize("how", ["revoked", "ran_out", "deleted", "replaced"])
 @pytest.mark.usefixtures("op")
 async def test_a_restriction_that_ends_right_before_the_request_is_stored_stores_none(
-    monkeypatch: pytest.MonkeyPatch, how: str
+    monkeypatch: pytest.MonkeyPatch, how: str, beside: str | None
 ) -> None:
-    """Else the request would name no restriction, and a later, wider one would let it run."""
+    """Else the request would not name it, and the call could run under another one.
+
+    *beside*: another restriction of the caller holds all the time.
+    """
     target = await _stored_target()
     restriction = await _restrict()
+    await _another_that_holds(beside)
     _right_before_the_request(monkeypatch, lambda: _end(restriction, how))
 
     result = await _call(_in_session(_person("person-1")), target)
@@ -673,6 +684,29 @@ async def test_a_restriction_that_ends_right_before_the_request_is_stored_stores
     _assert_refused(result)
     assert str(restriction) in str(result.error)
     await _assert_no_request_and_one_denied_row(_OP)
+
+
+@pytest.mark.parametrize("ends", ["none", "of_another_tenant"])
+@pytest.mark.usefixtures("op")
+async def test_a_request_names_every_restriction_the_decision_checked(
+    monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """The control: nothing of the caller ended, so the call waits.
+
+    A restriction of another tenant, with the same session, does not count.
+    """
+    target = await _stored_target()
+    mine = {await _restrict(), await _restrict(CLIENT, _GATEWAY)}
+    foreign = await _restrict(tenant_id=_OTHER_TENANT)
+    how = "kept" if ends == "none" else "deleted"
+    _right_before_the_request(monkeypatch, lambda: _end(foreign, how))
+
+    result = await _call(_in_session(_person("person-1")), target)
+
+    assert result.status == "awaiting_approval", result
+    request = await _request(uuid.UUID(result.extras["approval_request_id"]))
+    record = recorded_narrowing(approval_queue.requester_of(request).subject)
+    assert set(record.ids) == mine
 
 
 @pytest.mark.usefixtures("op")
@@ -702,11 +736,14 @@ async def test_a_parent_run_that_is_gone_right_before_the_request_is_stored_stor
     await _assert_no_request_and_one_denied_row(_OP)
 
 
+@pytest.mark.parametrize("beside", [None, SESSION, CLIENT])
+@pytest.mark.parametrize("how", ["revoked", "deleted", "replaced"])
 async def test_a_step_whose_restriction_ends_right_before_its_request_stores_none(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, how: str, beside: str | None
 ) -> None:
     restriction = await _restrict(tenant_id=levelpack._TENANT)
-    _right_before_the_request(monkeypatch, lambda: _end(restriction, "revoked"))
+    await _another_that_holds(beside, levelpack._TENANT)
+    _right_before_the_request(monkeypatch, lambda: _end(restriction, how))
 
     result = await _call_the_run()
 

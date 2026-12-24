@@ -57,6 +57,12 @@ _TENANT = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 _HANDLER = "meho_backplane.connectors.net.ops.net_tcp_check"
 
 
+@pytest.fixture(autouse=True)
+def _short_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in MEHO answers an empty queue at once; do not wait a second after it."""
+    monkeypatch.setattr(commands_module, "_EMPTY_POLL_PAUSE_SECONDS", 0.1)
+
+
 def _ack(report: dict[str, Any], status_code: int = 200) -> httpx.Response:
     """MEHO's answer to a report it took."""
     return httpx.Response(

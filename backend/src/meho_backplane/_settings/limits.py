@@ -27,6 +27,20 @@ from meho_backplane._settings._env import (
 #: (``operations/delivery_budget.py``, ``refuse_undeliverable_receipt``).
 RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES: Final[int] = 2048
 
+#: Code defaults for the three per-request limits (#7366). Shared by
+#: :class:`LimitSettings` fields and :func:`limit_env` so they cannot drift.
+DEFAULT_DISPATCH_RATE_LIMIT_PER_MINUTE: Final[int] = 600
+DEFAULT_DISPATCH_MAX_CONCURRENT_OPS: Final[int] = 16
+DEFAULT_MCP_SESSION_START_LIMIT_PER_MINUTE: Final[int] = 60
+
+
+def _int_env_or_default(name: str, default: int) -> int:
+    """Read an integer env var, falling back to *default* when unset or blank."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return int(raw.strip())
+
 
 class LimitSettings(BaseModel):
     """Limit settings.
@@ -179,10 +193,11 @@ class LimitSettings(BaseModel):
     #: ``search_operations`` / ``preview_operation`` / ``result_query``,
     #: on CLI, MCP and the REST dispatch route alike), keyed
     #: ``meho:ratelimit:dispatch:{tenant}:{principal}`` on the broadcast
-    #: Valkey. ``0`` (the default) disables the limit entirely -- no
-    #: Valkey round-trip -- so existing tenants are unaffected until an
-    #: operator opts in. Set via ``DISPATCH_RATE_LIMIT_PER_MINUTE``.
-    dispatch_rate_limit_per_minute: int = Field(default=0, ge=0)
+    #: Valkey. Defaults to ``600``; ``0`` disables the limit entirely (no
+    #: Valkey round-trip). Set via ``DISPATCH_RATE_LIMIT_PER_MINUTE``.
+    dispatch_rate_limit_per_minute: int = Field(
+        default=DEFAULT_DISPATCH_RATE_LIMIT_PER_MINUTE, ge=0
+    )
     #: #3500 -- per-tenant overrides for ``dispatch_rate_limit_per_minute``.
     #: CSV of ``<tenant-uuid>=<int>`` pairs (case-insensitive UUID,
     #: whitespace ignored); a tenant absent from the map uses the global
@@ -192,9 +207,9 @@ class LimitSettings(BaseModel):
     dispatch_rate_limit_per_minute_overrides: str = ""
     #: #3500 -- per-principal cap on concurrent in-flight top-level
     #: dispatches, keyed ``meho:concurrency:dispatch:{tenant}:{principal}``.
-    #: ``0`` (the default) disables the cap. Set via
+    #: Defaults to ``16``; ``0`` disables the cap. Set via
     #: ``DISPATCH_MAX_CONCURRENT_OPS``.
-    dispatch_max_concurrent_ops: int = Field(default=0, ge=0)
+    dispatch_max_concurrent_ops: int = Field(default=DEFAULT_DISPATCH_MAX_CONCURRENT_OPS, ge=0)
     #: #3500 -- per-tenant overrides for ``dispatch_max_concurrent_ops``
     #: (same ``<tenant-uuid>=<int>`` CSV shape). Set via
     #: ``DISPATCH_MAX_CONCURRENT_OPS_OVERRIDES``.
@@ -209,9 +224,11 @@ class LimitSettings(BaseModel):
     #: #3500 -- per-tenant cap on new MCP sessions per minute. MEHO holds
     #: no session store, so this bounds ``initialize`` handshakes per
     #: window (each is one new session) -- the cheap, deterministic proxy
-    #: for a "concurrent sessions" cap. ``0`` (the default) disables it.
+    #: for a "concurrent sessions" cap. Defaults to ``60``; ``0`` disables it.
     #: Set via ``MCP_SESSION_START_LIMIT_PER_MINUTE``.
-    mcp_session_start_limit_per_minute: int = Field(default=0, ge=0)
+    mcp_session_start_limit_per_minute: int = Field(
+        default=DEFAULT_MCP_SESSION_START_LIMIT_PER_MINUTE, ge=0
+    )
     #: #3500 -- per-tenant overrides for
     #: ``mcp_session_start_limit_per_minute`` (same ``<tenant-uuid>=<int>``
     #: CSV shape). Set via ``MCP_SESSION_START_LIMIT_PER_MINUTE_OVERRIDES``.
@@ -313,15 +330,17 @@ def limit_env() -> dict[str, Any]:
         runner_enroll_rate_per_minute=int(
             os.environ.get("RUNNER_ENROLL_RATE_PER_MINUTE", "60"),
         ),
-        dispatch_rate_limit_per_minute=int(
-            os.environ.get("DISPATCH_RATE_LIMIT_PER_MINUTE", "0"),
+        dispatch_rate_limit_per_minute=_int_env_or_default(
+            "DISPATCH_RATE_LIMIT_PER_MINUTE",
+            DEFAULT_DISPATCH_RATE_LIMIT_PER_MINUTE,
         ),
         dispatch_rate_limit_per_minute_overrides=os.environ.get(
             "DISPATCH_RATE_LIMIT_PER_MINUTE_OVERRIDES",
             "",
         ).strip(),
-        dispatch_max_concurrent_ops=int(
-            os.environ.get("DISPATCH_MAX_CONCURRENT_OPS", "0"),
+        dispatch_max_concurrent_ops=_int_env_or_default(
+            "DISPATCH_MAX_CONCURRENT_OPS",
+            DEFAULT_DISPATCH_MAX_CONCURRENT_OPS,
         ),
         dispatch_max_concurrent_ops_overrides=os.environ.get(
             "DISPATCH_MAX_CONCURRENT_OPS_OVERRIDES",
@@ -330,8 +349,9 @@ def limit_env() -> dict[str, Any]:
         dispatch_concurrency_slot_ttl_seconds=int(
             os.environ.get("DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS", "3600"),
         ),
-        mcp_session_start_limit_per_minute=int(
-            os.environ.get("MCP_SESSION_START_LIMIT_PER_MINUTE", "0"),
+        mcp_session_start_limit_per_minute=_int_env_or_default(
+            "MCP_SESSION_START_LIMIT_PER_MINUTE",
+            DEFAULT_MCP_SESSION_START_LIMIT_PER_MINUTE,
         ),
         mcp_session_start_limit_per_minute_overrides=os.environ.get(
             "MCP_SESSION_START_LIMIT_PER_MINUTE_OVERRIDES",

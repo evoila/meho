@@ -278,12 +278,18 @@ async def test_the_preview_and_the_call_give_one_answer(
             format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
         )
     # A preview writes nothing and takes no slot. When it reaches the
-    # per-minute limit, the limit counts it as one request, as it counts the
-    # call. Only this case turns the limit on and gets past the params check.
+    # per-minute limit (enabled by default at 600/min), the limit counts it as
+    # one request, as it counts the call. The cases that reach the per-minute
+    # check are over-the-per-minute-limit, all-slots-taken, and reveal-refused.
     # It shows no request and no value.
+    reaches_rate_limit = case in {
+        "over-the-per-minute-limit",
+        "all-slots-taken",
+        "reveal-refused",
+    }
     assert await _audit_rows(op_id) == 0
     assert await _approval_requests() == 0
-    assert _per_minute_count(valkey) == counted + (case == "over-the-per-minute-limit")
+    assert _per_minute_count(valkey) == counted + reaches_rate_limit
     assert _slot_counters(valkey) == slots
     assert _REQUEST_KEYS.isdisjoint(preview)
     assert SECRET_VALUE not in str(preview)

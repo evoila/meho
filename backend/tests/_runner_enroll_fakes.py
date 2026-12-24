@@ -86,6 +86,10 @@ class FakeValkey:
         self.calls += 1
         return self.add(name, 1)
 
+    async def decr(self, name: str) -> int:
+        self.calls += 1
+        return self.add(name, -1)
+
     async def expire(self, name: str, time: int) -> bool:
         self.calls += 1
         return self.set_expiry(name, time)

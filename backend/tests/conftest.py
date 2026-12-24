@@ -406,6 +406,33 @@ def approval_step_counter(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.fixture(autouse=True)
+def dispatch_and_mcp_limit_counter(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """Count dispatch and MCP session limits in memory unless a test runs Valkey.
+
+    The three request limits are on by default in code (600, 16, 60) and count
+    on the shared Valkey. Most unit and integration tests boot Postgres, k3s,
+    Keycloak, or Vault without a local Valkey, so they get an isolated
+    in-memory counter here (matching :func:`approval_step_counter`). Tests that
+    boot a real Valkey container via ``valkey_url`` or ``broadcast_runtime``
+    are left unpatched so they talk to that Valkey. Any test that checks
+    Valkey-down or custom limits replaces ``get_broadcast_client`` on
+    ``operations.dispatch_limits`` or ``mcp.session_limit`` itself.
+    """
+    if "valkey_url" in request.fixturenames or "broadcast_runtime" in request.fixturenames:
+        return None
+    from tests._runner_enroll_fakes import FakeValkey
+
+    fake = FakeValkey()
+    monkeypatch.setattr(
+        "meho_backplane.operations.dispatch_limits.get_broadcast_client", lambda: fake
+    )
+    monkeypatch.setattr("meho_backplane.mcp.session_limit.get_broadcast_client", lambda: fake)
+    return fake
+
+
+@pytest.fixture(autouse=True)
 def chat_notices_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """No chat notice starts when a test makes an approval request.
 

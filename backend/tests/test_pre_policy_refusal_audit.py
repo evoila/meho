@@ -24,6 +24,7 @@ from sqlalchemy import select
 from meho_backplane.audit_query import AuditQueryFilters, query_audit
 from meho_backplane.auth.jwt import verify_jwt
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors import registry as connector_registry
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
@@ -144,6 +145,7 @@ async def stub_ops() -> AsyncIterator[None]:
     try:
         yield
     finally:
+        connector_registry._REGISTRY_V2.pop(("stub", "1.x", "stub"), None)
         reset_dispatcher_caches()
 
 

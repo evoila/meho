@@ -8,7 +8,8 @@ The module runs against saved Keycloak Admin REST answers (a fake
 Cases: a user with a one-time code and recovery codes, a user without them,
 an unknown user, a failure part-way, a write whose reply was lost, a user in
 two tenants, a database that cannot be reached, and an audit row that cannot
-be written. No output holds the client secret.
+be written. The cases of ``--passkeys`` are in
+``test_core_reset_passkeys.py``. No output holds the client secret.
 """
 
 from __future__ import annotations
@@ -119,7 +120,7 @@ _PASSWORD = {"id": "cred-password", "type": "password"}
 
 
 def _args(user: str = "admin") -> argparse.Namespace:
-    return argparse.Namespace(user=user, by="alice", host="meho-node-1")
+    return argparse.Namespace(user=user, by="alice", host="meho-node-1", passkeys=False)
 
 
 async def _audit_rows() -> list[AuditLog]:
@@ -230,6 +231,18 @@ async def test_failed_read_changes_nothing(capfd: pytest.CaptureFixture[str]) ->
     assert "cannot read the credentials of admin: Keycloak answered HTTP 500" in err
     assert "Nothing was changed." in err
     assert await _audit_rows() == []
+
+
+async def test_credentials_that_are_not_a_list_are_not_read_as_none(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    admin = FakeAdmin([_OTP])
+    admin.replies[("GET", _CREDS)] = Reply(200, {"error": "unexpected"})
+
+    assert await _run(admin) == rsf.EXIT_FAILED
+
+    assert admin.writes() == []
+    assert "the answer is not a list. Nothing was changed." in capfd.readouterr().err
 
 
 async def test_database_down_changes_nothing(

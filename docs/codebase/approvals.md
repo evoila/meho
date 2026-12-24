@@ -7337,15 +7337,18 @@ a message: the approve itself checks the person again, as always.
 
 **What the message holds.** A JSON object with `title`, `body` (the tenant
 name and the request id), `tag` (`approval-<request id>`) and `url`
-(`/ui/approvals`). Never the operation, the parameters or the target. It is
+(`/ui/approvals?open=<request id>`, which opens the request's window; a
+summary has `/ui/approvals`). Never the operation, the parameters or the target. It is
 encrypted for each browser (RFC 8291, `aes128gcm`; `web_push/encryption.py`),
 so the push service cannot read it. The request carries a token signed with
 the push key (RFC 8292, `Authorization: vapid t=..., k=...`), whose `sub` is
 `BACKPLANE_URL` when that is an `https://` address. Other headers: `TTL`
 (one day), `Urgency: high`, and `Topic` (the request id), so the result
 also replaces a first message that the push service has not delivered yet.
-The service worker shows the notification; a click opens the approvals page
-of this MEHO, never another address.
+The service worker shows the notification; a click opens that address on
+this MEHO, never another address. The page reads the request in the
+tenant of the person's session, so a request of another tenant does not
+open.
 
 **Rate limit.** A person gets at most one "An approval waits" message per
 tenant per 30 seconds (`RATE_LIMIT_SECONDS`). The messages held back in that

@@ -67,6 +67,18 @@ _PATCH_ANSWER: dict[str, int] = {
 _REFUSED = sorted(f for f, code in _PATCH_ANSWER.items() if code == 422)
 _CLEARED = sorted(f for f, code in _PATCH_ANSWER.items() if code == 200)
 
+# The fields that refuse ``null`` when a target is made. The others may be empty.
+_CREATE_REFUSED = {
+    "aliases",
+    "auth_model",
+    "extras",
+    "host",
+    "product",
+    "secret_field_map",
+    "verify_tls",
+    "vpn_required",
+}
+
 # A stored target where every field that may be empty holds a value.
 _STORED: dict[str, Any] = {
     "host": "example.com",
@@ -106,6 +118,16 @@ def _send(client: TestClient, method: str, path: str, body: dict[str, Any]) -> A
         return client.request(method, path, json=body, headers=headers)
 
 
+def _fields_refused(response: Any) -> list[str]:
+    """The field each mistake is about. ``product`` is refused later, in one record."""
+    detail = response.json()["detail"]
+    if isinstance(detail, dict):
+        assert detail["kind"] == "invalid_null"
+        return [detail["field"]]
+    assert all(entry["loc"][0] == "body" and len(entry["loc"]) == 2 for entry in detail)
+    return [entry["loc"][1] for entry in detail]
+
+
 async def _stored_row(target_id: uuid.UUID) -> dict[str, Any]:
     async with get_sessionmaker()() as session:
         row = await session.get(TargetORM, target_id)
@@ -127,7 +149,7 @@ async def test_null_for_a_field_that_must_have_a_value_is_refused_and_changes_no
     response = _send(console, "PATCH", f"/api/v1/targets/{_NAME}", {field: None})
 
     assert response.status_code == 422, response.text
-    assert field in response.text
+    assert _fields_refused(response) == [field]
     assert await _stored_row(row.id) == before
 
 
@@ -172,11 +194,20 @@ def test_the_update_schema_allows_null_only_where_null_clears(field: str) -> Non
 
 
 @pytest.mark.parametrize("field", sorted(set(TargetCreate.model_fields) - {"name"}))
-def test_null_on_create_is_refused_or_accepted_never_a_server_error(
+async def test_null_on_create_is_refused_only_for_a_field_that_must_have_a_value(
     console: TestClient, field: str
 ) -> None:
     body = {"name": "new-target", "product": "ssh", "host": "example.com", field: None}
 
     response = _send(console, "POST", "/api/v1/targets", body)
 
-    assert response.status_code in (201, 422), response.text
+    async with get_sessionmaker()() as session:
+        made = (await session.execute(select(TargetORM.name))).scalars().all()
+    if field in _CREATE_REFUSED:
+        assert response.status_code == 422, response.text
+        assert _fields_refused(response) == [field]
+        assert made == []
+    else:
+        assert response.status_code == 201, response.text
+        assert response.json()[field] is None
+        assert made == ["new-target"]

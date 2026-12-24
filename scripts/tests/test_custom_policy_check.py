@@ -952,6 +952,28 @@ class Check13Test(DryRunTestCase):
         ]
         self.assertEqual([line for line in after if not line.startswith("[skip]")], [], after)
 
+    def test_without_the_id_of_the_target_no_grant_is_asked_for(self) -> None:
+        for answer in (
+            {"code": 404, "body": {"detail": "not found"}},
+            {"code": 503, "body": {"id": "22222222-2222-4222-8222-222222222222"}},
+            {"code": 200, "body": {"name": "web-a"}},
+            {"code": 200, "body": {"id": None}},
+            {"code": 200, "body": []},
+            {"code": 200, "body": None},
+        ):
+            with self.subTest(answer=answer):
+                self.answers = good_answers()
+                self.answers["c13-target"] = answer
+                # A grant request would now get no answer and print a [left] line.
+                del self.answers["c13-grant"]
+                result = self.run_script()
+                self.assert_one_fail(
+                    result,
+                    self.GRANT,
+                    f"not tried; the id of target web-a could not be read: HTTP {answer['code']}",
+                )
+                self.assertEqual(self.left_lines(result), [])
+
     def test_a_lost_answer_to_the_grant_is_an_unknown_grant(self) -> None:
         del self.answers["c13-grant"]
         result = self.run_script()
@@ -1072,6 +1094,24 @@ class Check14Test(DryRunTestCase):
         self.answers = good_answers()
         self.set_decision("c14-admin", "req-c14-destructive", OPERATOR_RULE, OTHER_ADMIN_SUB)
         self.assert_one_fail(self.run_script(), self.ADMIN, "expected rule approve:admin_all")
+
+    def test_a_failed_read_says_nothing_about_the_run(self) -> None:
+        for step, line in (
+            ("c14-admin-run", "check 14 destructive (the run after the Admin's approval, REST)"),
+            ("c16-run", "check 16 (the run after the approval, REST)"),
+        ):
+            for code in (503, 0):
+                with self.subTest(step=step, code=code):
+                    self.answers = good_answers()
+                    self.answers[step]["code"] = code
+                    fail = self.assert_one_fail(
+                        self.run_script(),
+                        line,
+                        "no state",
+                        "audit row none",
+                        f"could not read the request: HTTP {code}",
+                    )
+                    self.assertNotIn(audit_id(step), fail)
 
     def test_the_run_after_the_admins_approval_must_end_executed(self) -> None:
         for state in ("failed", "uncertain", "started", None):
@@ -1750,6 +1790,36 @@ class TakeBackTest(DryRunTestCase):
                 "[left] the changes of the tenant's policy file (checks 18 and 19): needs a person",
             ],
         )
+
+    def test_an_import_that_puts_the_file_back_and_still_waits_is_taken_back(self) -> None:
+        for reply in ("y", "n"):
+            with self.subTest(reply=reply):
+                self.answers = good_answers()
+                self.answers["p-takeback"] = {"code": 0, "body": reply}
+                self.answers["takeback-queue"] = queue(
+                    waiting(
+                        "req-import",
+                        ADMIN_SUB,
+                        "meho.policy.import",
+                        work_ref=f"{WORK_REF}-p-takeback",
+                    )
+                )
+                self.answers["withdraw-req-import-status"] = request("pending", ADMIN_SUB)
+                self.answers["withdraw-req-import"] = {"code": 403, "body": None}
+                self.assertEqual(
+                    self.left_lines(self.run_script())[0],
+                    "[left] request req-import (sent with ADMIN_TOKEN): not withdrawn, HTTP 403",
+                )
+
+    def test_the_second_read_of_the_queue_names_no_request_again(self) -> None:
+        entries = queue(
+            waiting("req-session", PERSON_SUB, "k8s.restart"),
+            waiting("req-stranger", "service-2", "k8s.restart", work_ref=f"{WORK_REF}-p12"),
+        )
+        self.answers["withdraw-queue"] = self.answers["takeback-queue"] = entries
+        result = self.run_script()
+        self.assertEqual(result.stdout.count("request req-session of PERSON_TOKEN waits"), 1)
+        self.assertEqual(len(self.left_lines(result)), 1, result.stdout)
 
     def test_overrides_that_cannot_be_read_back_are_not_confirmed(self) -> None:
         self.answers["takeback-overrides"] = {"code": 500, "body": None}

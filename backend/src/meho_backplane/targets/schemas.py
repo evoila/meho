@@ -13,8 +13,8 @@ Four models cover the full CRUD + list contract:
 * :class:`TargetCreate` — POST body. All required fields explicit; optional
   fields have documented defaults matching the ORM column defaults.
   Rejects unknown fields (``extra='forbid'``).
-* :class:`TargetUpdate` — PATCH body. Every field optional; only fields
-  that are not ``None`` are applied by the route handler. ``name`` is
+* :class:`TargetUpdate` — PATCH body. Every field optional; the route
+  handler applies only the sent fields, also a sent ``null``. ``name`` is
   intentionally absent — rename = delete + create. ``product`` is
   patchable as of G0.14-T4 (#1145) with route-handler validation
   against the registered connector products; rejects unknown fields

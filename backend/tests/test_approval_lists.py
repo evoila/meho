@@ -8,6 +8,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -215,6 +216,40 @@ async def test_the_use_checks_the_phone_rule_itself() -> None:
     assert (await _touch(shown, on_phone=True)).list_hash == shown.list_hash
 
 
+async def _replaced_list(times: int) -> tuple[list[uuid.UUID], uuid.UUID | None]:
+    """The ids of a list that was replaced *times* times, and the one MEHO finds from the first."""
+    shown = await _build(await _store(_row(1)))
+    async with get_sessionmaker()() as session, session.begin():
+        chain = [
+            await lists.start_list_touch(
+                session, shown, operator=_admin(), channel="web", session_kind="browser"
+            )
+            for _ in range(times + 1)
+        ]
+        ids = [challenge.id for challenge in chain]
+        for before, after in pairwise(ids):
+            await lists.end_list_touch(session, before, operator=_admin(), replaced_by=after)
+    async with get_sessionmaker()() as session:
+        found = await lists.current_list_touch(session, ids[0], operator=_admin())
+    return ids, found.id if found is not None else None
+
+
+async def test_a_replaced_list_is_followed_only_so_far() -> None:
+    ids, found = await _replaced_list(lists._MAX_REPLACED)
+    assert found == ids[-1]
+    # Not an old list from the middle: that one would read as "ended".
+    _ids, found = await _replaced_list(lists._MAX_REPLACED + 1)
+    assert found is None
+
+
+async def test_lists_that_replace_each_other_do_not_loop_for_ever() -> None:
+    ids, _found = await _replaced_list(1)
+    async with get_sessionmaker()() as session, session.begin():
+        await lists.end_list_touch(session, ids[1], operator=_admin(), replaced_by=ids[0])
+    async with get_sessionmaker()() as session:
+        assert await lists.current_list_touch(session, ids[0], operator=_admin()) is None
+
+
 def _challenge(**values: Any) -> ApprovalPresenceChallenge:
     now = datetime.now(UTC)
     fields = {"used_at": now, "expires_at": now + timedelta(minutes=1), **values}
@@ -253,6 +288,9 @@ def test_where_a_run_is(values: dict[str, Any], state: str, stopped_at: int | No
         ("/ui/approvals", "browser"),
         ("/ui/approvals?app=2", "browser"),
         ("/ui/approvals/lists/x?app=1", "browser"),
+        ("https://elsewhere.example/ui/approvals?app=1", "browser"),
+        ("//elsewhere.example/ui/approvals?app=1", "browser"),
+        ("app:/ui/approvals?app=1", "browser"),
         ("//[", "browser"),
         ("", "browser"),
         (None, "browser"),

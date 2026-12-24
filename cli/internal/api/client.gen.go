@@ -2269,7 +2269,7 @@ type ApprovalListBody struct {
 	// Ids The requests of the list. All must belong to one change ticket.
 	Ids *[]openapi_types.UUID `json:"ids"`
 
-	// WorkRef The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES.
+	// WorkRef The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused.
 	WorkRef *string `json:"work_ref"`
 }
 

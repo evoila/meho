@@ -140,9 +140,16 @@ _PAGE: Final[int] = 500
 #: A running list renews its note every 30 seconds. An older note means it stopped.
 _NO_NEWS: Final[timedelta] = timedelta(minutes=2)
 
+#: How many times one list can be replaced before MEHO stops to follow it.
+_MAX_REPLACED: Final[int] = 100
+
 _PHONE_ONLY: Final[str] = (
     "This list deletes something. Approve it on your phone, in the installed MEHO app. "
     "If you use the app now, sign out, open MEHO from the home screen and sign in there."
+)
+_STEP_MISSING: Final[str] = (
+    "MEHO cannot find every step of this list, so it does not say how the list stands. "
+    "Look at the requests of the change."
 )
 LIST_INTERRUPTED: Final[str] = (
     "MEHO stopped working on this list, for example because it was restarted. "
@@ -159,6 +166,7 @@ class ApprovalListError(Exception):
 
     def __init__(self, reason: str, message: str, left_out: Sequence[LeftOut] = ()) -> None:
         self.reason = reason
+        self.message = message
         self.left_out = tuple(left_out)
         super().__init__(message)
 
@@ -577,22 +585,31 @@ async def end_list_touch(
 async def current_list_touch(
     session: AsyncSession, challenge_id: uuid.UUID, *, operator: Operator
 ) -> ApprovalPresenceChallenge | None:
-    """The operator's own list touch, or the newest one that replaced it."""
-    challenge = await own_list_touch(session, challenge_id, operator=operator)
-    seen = {challenge_id}
-    while challenge is not None and challenge.used_at is None:
+    """The operator's own list touch, or the newest one that replaced it.
+
+    ``None`` too when the list was replaced more than :data:`_MAX_REPLACED`
+    times: an old list in the middle would read as "nothing was approved".
+    """
+    for _ in range(_MAX_REPLACED + 1):
+        challenge = await own_list_touch(session, challenge_id, operator=operator)
+        if challenge is None or challenge.used_at is not None:
+            return challenge
         after = (challenge.list_progress or {}).get("replaced_by")
-        if after is None or uuid.UUID(after) in seen:
-            break
-        seen.add(uuid.UUID(after))
-        challenge = await own_list_touch(session, uuid.UUID(after), operator=operator)
-    return challenge
+        if after is None:
+            return challenge
+        challenge_id = uuid.UUID(after)
+    _log.warning("approval_list_replaced_too_often", challenge_id=str(challenge_id))
+    return None
 
 
 async def list_lines(
     session: AsyncSession, challenge: ApprovalPresenceChallenge
 ) -> list[ApprovalRequest]:
-    """The requests of the list of *challenge*, in the order of the list."""
+    """The requests of the list of *challenge*, in the order of the list.
+
+    :class:`ApprovalListError` when one of them is not stored any more: a
+    shorter list would give the later steps a wrong position.
+    """
     found = await session.execute(
         select(ApprovalRequest).where(
             ApprovalRequest.id.in_([uuid.UUID(value) for value in challenge.request_ids]),
@@ -600,7 +617,13 @@ async def list_lines(
         )
     )
     by_id = {str(row.id): row for row in found.scalars()}
-    return [by_id[value] for value in challenge.request_ids if value in by_id]
+    missing = [value for value in challenge.request_ids if value not in by_id]
+    if missing:
+        _log.warning(
+            "approval_list_step_missing", challenge_id=str(challenge.id), missing=len(missing)
+        )
+        raise ApprovalListError("list_step_missing", _STEP_MISSING)
+    return [by_id[value] for value in challenge.request_ids]
 
 
 @dataclass(frozen=True)

@@ -56,6 +56,7 @@ from meho_backplane.operations.approval_queue import (
     approval_risk_level,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.work_ref import WORK_REF_FILTER_DESCRIPTION, WorkRefFilter
 
 __all__ = ["router"]
 
@@ -75,13 +76,11 @@ class ApprovalListBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    work_ref: str | None = Field(
+    work_ref: WorkRefFilter | None = Field(
         default=None,
-        min_length=1,
-        max_length=256,
         description=(
             "The change ticket. The list has its waiting requests, oldest first, "
-            "up to APPROVAL_BATCH_MAX_LINES."
+            f"up to APPROVAL_BATCH_MAX_LINES. {WORK_REF_FILTER_DESCRIPTION}"
         ),
     )
     ids: list[uuid.UUID] | None = Field(
@@ -202,6 +201,14 @@ def _conflict(reason: str, message: str, exc: ApprovalListError | None = None) -
     )
 
 
+async def _has_passkey(operator: Operator) -> bool:
+    """Whether the person has a passkey; on its own session, as the lookup starts a transaction."""
+    async with get_sessionmaker()() as session:
+        return bool(
+            await list_passkeys(session, tenant_id=operator.tenant_id, user_sub=operator.sub)
+        )
+
+
 async def _asked_list(
     session: AsyncSession, operator: Operator, body: ApprovalListBody
 ) -> tuple[ApprovalList, int]:
@@ -257,13 +264,12 @@ async def make_approval_list_link(
     if not lists_on():
         raise _conflict("touch_not_required", "This MEHO does not need a passkey touch.")
     try:
+        has_passkey = await _has_passkey(operator)
         async with get_sessionmaker()() as session:
             shown, more = await _asked_list(session, operator, body)
             if not any(approval_risk_level(row) in TOUCH_RISK_LEVELS for row in shown.lines):
                 raise _conflict("touch_not_required", "No step of the list needs a passkey touch.")
-            if not await list_passkeys(
-                session, tenant_id=operator.tenant_id, user_sub=operator.sub
-            ):
+            if not has_passkey:
                 raise _conflict("list_no_passkey", _NO_PASSKEY)
             await limit_touch_link(operator)
             challenge = await start_list_touch(
@@ -275,7 +281,7 @@ async def make_approval_list_link(
             status_code=http_status.HTTP_404_NOT_FOUND, detail="approval_request_not_found"
         ) from exc
     except ApprovalListError as exc:
-        raise _conflict(exc.reason, str(exc), exc) from exc
+        raise _conflict(exc.reason, exc.message, exc) from exc
     except (CompositeRiskLookupError, PasskeyError) as exc:
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -316,7 +322,8 @@ async def show_approval_list(
     When the person took steps out on the console page, the answer is about
     the new list: ``list_id`` and ``lines`` are those of the new one.
 
-    404 when there is no such list, or another person made it.
+    404 when there is no such list, or another person made it. 409
+    ``list_step_missing`` when a step of the list is not stored any more.
     """
     _bind("approval.list_show", "read")
     async with get_sessionmaker()() as session:
@@ -325,7 +332,10 @@ async def show_approval_list(
             raise HTTPException(
                 status_code=http_status.HTTP_404_NOT_FOUND, detail="approval_list_not_found"
             )
-        rows = await list_lines(session, challenge)
+        try:
+            rows = await list_lines(session, challenge)
+        except ApprovalListError as exc:
+            raise _conflict(exc.reason, exc.message) from exc
     run = list_run(challenge)
     return ApprovalListRunView.model_validate(
         {

@@ -21,10 +21,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
+from urllib.parse import unquote
 
 import pytest
 import respx
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -40,7 +41,9 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.csrf import CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import approval_list as page
 from meho_backplane.ui.routes.approvals.passkey_touch import PASSKEY_REFUSED_HEADER
+from meho_backplane.ui.routes.approvals.step_limit import STEP_REFUSED_HEADER
 from tests._console_app import console_app_guard
+from tests._log_marker import marker_check
 from tests._webauthn_soft_authenticator import SoftAuthenticator
 from tests.test_ui_approvals import (
     _HX_HEADERS,
@@ -398,6 +401,53 @@ def test_the_error_text_of_a_run_is_not_kept_with_the_list() -> None:
     assert _SECRET not in lists.call("GET", f"/ui/approvals/lists/{challenge.id}").text
 
 
+def test_an_unexpected_error_stops_the_list_and_its_text_is_not_logged() -> None:
+    lists = _Lists()
+    ids = [_seed(n, "dangerous") for n in (1, 2)]
+    lists.resume = AsyncMock(side_effect=RuntimeError(f"login failed for {_SECRET}"))
+    lists.open()
+    (challenge,) = _challenges()
+    lists.touch(challenge.id)
+    # Every record, as the log setup of production writes it: with the text of
+    # an attached exception.
+    with marker_check("") as logs:
+        lists.run()
+    failed = [line for line in logs if "approval_list_failed" in line]
+    assert failed
+    assert all("RuntimeError" in line for line in failed)
+    assert _SECRET not in "".join(logs)
+    assert _statuses(ids) == ["approved", "pending"]
+    body = lists.call("GET", f"/ui/approvals/lists/{challenge.id}").text
+    assert "Stopped at step 1 of 2." in body
+    # The step was approved, so the page must not say that it was not run.
+    assert "does not know whether it ran" in body
+    assert _SECRET not in body
+
+
+async def test_a_note_that_fails_is_logged_without_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = asyncio.Event()
+
+    async def _note(*_args: Any, **_kwargs: Any) -> None:
+        if notes:
+            failed.set()
+            raise RuntimeError(f"[parameters: {_SECRET}]")
+        notes.append("first")
+
+    notes: list[str] = []
+    monkeypatch.setattr(page, "_note", _note)
+    monkeypatch.setattr(page, "_BEAT_SECONDS", 0.01)
+    with marker_check("") as logs:
+        async with page._beating(uuid.uuid4(), 1):
+            await asyncio.wait_for(failed.wait(), 5)
+            await asyncio.sleep(0.05)
+    failed_notes = [line for line in logs if "approval_list_note_failed" in line]
+    assert failed_notes
+    assert all("RuntimeError" in line for line in failed_notes)
+    assert _SECRET not in "".join(logs)
+
+
 def test_a_step_that_changes_during_the_run_is_not_approved() -> None:
     lists = _Lists()
     ids = [_seed(n, "dangerous") for n in (1, 2, 3)]
@@ -629,6 +679,61 @@ def test_a_list_that_deletes_is_approved_in_the_app_on_a_phone() -> None:
 
 
 # --- fail closed ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["", "%20", "CHG-hidden%E2%80%8B7", "x" * 257])
+def test_a_ticket_id_that_breaks_the_rule_shows_no_list(raw: str) -> None:
+    lists = _Lists()
+    _seed(1, "dangerous")
+    opened = lists.call("GET", f"/ui/approvals/lists?work_ref={raw}")
+    picked = lists.call("POST", "/ui/approvals/lists", {"work_ref": unquote(raw)})
+    for answer in (opened, picked):
+        assert answer.status_code == 422, answer.text
+        assert "data-passkey-touch" not in answer.text
+    assert _challenges() == []
+
+
+@pytest.mark.parametrize("gone", ["deleted", "other-tenant"])
+def test_a_list_with_a_missing_step_is_not_shown_as_a_shorter_list(gone: str) -> None:
+    lists = _Lists()
+    ids = [_seed(n, "dangerous") for n in (1, 2)]
+    lists.open()
+    (challenge,) = _challenges()
+    begun = lists.begin(challenge.id)
+
+    async def _lose_the_first() -> None:
+        first = ApprovalRequest.id == ids[0]
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                delete(ApprovalRequest).where(first)
+                if gone == "deleted"
+                else update(ApprovalRequest).where(first).values(tenant_id=_TENANT_B)
+            )
+
+    async def _done() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                update(ApprovalPresenceChallenge).values(
+                    used_at=datetime.now(UTC), list_progress={"step": 2, "state": "done"}
+                )
+            )
+
+    _seed_tenant(_TENANT_B, "tenant-b")
+    asyncio.run(_lose_the_first())
+    touched = lists.finish(challenge.id, lists.device.assertion(begun.text, origin=_ORIGIN))
+    assert touched.status_code == 503
+    assert _statuses(ids[1:]) == ["pending"]
+    assert lists.runs == []
+    assert lists.begin(challenge.id).status_code == 409
+
+    asyncio.run(_done())
+    for path in (f"/ui/approvals/lists/{challenge.id}", f"/ui/approvals/lists/{challenge.id}/run"):
+        answer = lists.call("GET", path)
+        assert answer.status_code == 503
+        # The console script puts such an answer into the page, so the page stops to ask.
+        assert answer.headers[STEP_REFUSED_HEADER] == "1"
+        assert "cannot find every step of this list" in answer.text
+        assert "Done." not in answer.text
 
 
 def test_when_meho_cannot_check_a_risk_level_there_is_no_way_to_approve() -> None:

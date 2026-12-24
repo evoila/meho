@@ -209,21 +209,31 @@ type listOutcome struct {
 }
 
 // listOutcomes is the outcome of each request in run, by request id. A
-// request that is not there was not part of the list.
+// request that is not there was not part of the list. A step ran OK only
+// when MEHO says that it is approved and its result is "executed"; the
+// state of the list alone is not enough.
 func listOutcomes(run *api.ApprovalListRunView) map[uuid.UUID]listOutcome {
 	out := make(map[uuid.UUID]listOutcome, len(run.Lines))
 	for _, line := range run.Lines {
 		res := listOutcome{outcome: stepNotRun, detail: "not approved; it still waits", status: line.Status}
+		approved := line.Status == string(api.ApprovalRequestStatusApproved)
+		result := (*api.ApprovalResultState)(line.ResultState)
 		switch {
 		case run.State == api.ApprovalListRunViewStateEnded:
 			res.detail = "the touch link ended; not approved with this link"
 		case run.StoppedAt != nil && line.Position == *run.StoppedAt:
 			res.outcome, res.detail = stepStopped, "the list stopped here"
 			if run.Detail != nil {
-				res.detail = *run.Detail
+				res.detail = output.SafeText(*run.Detail)
 			}
-		case run.State == api.ApprovalListRunViewStateDone || line.Status == string(api.ApprovalRequestStatusApproved):
+		case approved && result != nil && *result == api.ApprovalResultStateExecuted:
 			res.outcome, res.detail = stepApproved, "approved with your passkey touch; ran OK"
+		case approved:
+			res.outcome = stepStopped
+			res.detail = fmt.Sprintf("approved, but MEHO does not say that it ran OK (run: %s). "+
+				"Check the target and `meho approvals show %s`", output.SafeText(runStateLabel(result)), line.ApprovalRequestId)
+		case line.Status != string(api.ApprovalRequestStatusPending):
+			res.detail = "not approved by this list; it is " + output.SafeText(line.Status)
 		}
 		out[line.ApprovalRequestId] = res
 	}
@@ -231,14 +241,20 @@ func listOutcomes(run *api.ApprovalListRunView) map[uuid.UUID]listOutcome {
 }
 
 // listProblem says why not every request was approved and ran OK; "" when
-// each was. left is the number of requests that still wait.
-func listProblem(run *api.ApprovalListRunView, left int) string {
+// each was. outcomes is listOutcomes of run; left is the number of requests
+// that still wait.
+func listProblem(run *api.ApprovalListRunView, outcomes map[uuid.UUID]listOutcome, left int) string {
 	switch run.State {
 	case api.ApprovalListRunViewStateEnded:
 		return "The touch link ended. MEHO approved nothing with it. If you approved the change in the MEHO " +
 			"app, check it with `meho approvals list`. Else run the command again for a new link."
 	case api.ApprovalListRunViewStateStopped:
 		return "The list stopped before its end. The lines above say where and why."
+	}
+	for _, got := range outcomes {
+		if got.outcome != stepApproved {
+			return "The list ended, but MEHO does not say that every step ran OK. The lines above say which."
+		}
 	}
 	if left > 0 {
 		return fmt.Sprintf("%d request(s) were not in the list and still wait. Run the command again for them.", left)
@@ -300,7 +316,7 @@ func approveManyAsList(
 		}
 	}
 	printManySummary(cmd, results, jsonOut)
-	if why := listProblem(run, left); why != "" {
+	if why := listProblem(run, outcomes, left); why != "" {
 		return true, output.RenderError(cmd.ErrOrStderr(), output.Unexpected(why), jsonOut)
 	}
 	return true, nil
@@ -358,7 +374,7 @@ func approveChangeAsList(
 		switch {
 		case inList:
 			step.Outcome, step.Detail, step.Status = got.outcome, got.detail, got.status
-			if got.outcome == stepStopped {
+			if got.outcome == stepStopped && res.StoppedAt == 0 {
 				res.StoppedAt = step.Step
 			}
 		case items[i].Status == api.ApprovalRequestStatusPending:
@@ -372,7 +388,7 @@ func approveChangeAsList(
 			printInOrderStep(cmd.OutOrStdout(), step, len(items))
 		}
 	}
-	why := listProblem(run, left)
+	why := listProblem(run, outcomes, left)
 	res.Completed = why == ""
 	if opts.JSONOut {
 		if err := output.PrintJSON(cmd.OutOrStdout(), res); err != nil {

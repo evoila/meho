@@ -36,6 +36,8 @@ def kind_of_sign_in(return_to: str | None) -> str:
         page = urlsplit(return_to or "")
     except ValueError:
         return BROWSER
+    if page.scheme or page.netloc:
+        return BROWSER
     if page.path == _START_PATH and parse_qs(page.query).get("app") == ["1"]:
         return INSTALLED_APP
     return BROWSER

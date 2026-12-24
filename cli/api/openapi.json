@@ -13975,7 +13975,7 @@
           "approvals"
         ],
         "summary": "Show Approval List",
-        "description": "How the list goes, step by step.\n\nWhen the person took steps out on the console page, the answer is about\nthe new list: ``list_id`` and ``lines`` are those of the new one.\n\n404 when there is no such list, or another person made it.",
+        "description": "How the list goes, step by step.\n\nWhen the person took steps out on the console page, the answer is about\nthe new list: ``list_id`` and ``lines`` are those of the new one.\n\n404 when there is no such list, or another person made it. 409\n``list_step_missing`` when a step of the list is not stored any more.",
         "operationId": "show_approval_list_api_v1_approvals_lists__list_id__get",
         "parameters": [
           {
@@ -31302,11 +31302,9 @@
         "properties": {
           "work_ref": {
             "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
             "nullable": true,
             "title": "Work Ref",
-            "description": "The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES."
+            "description": "The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused."
           },
           "ids": {
             "items": {

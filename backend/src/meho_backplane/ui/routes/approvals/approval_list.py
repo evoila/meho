@@ -132,6 +132,13 @@ _NO_RIGHT_NOW: Final[str] = (
     "Your sign-in ended or your role changed while the list ran, so MEHO approved no more steps."
 )
 _CANNOT_GO_ON: Final[str] = "MEHO could not go on with this step. It was not run by this list."
+_NOT_KNOWN: Final[str] = (
+    "MEHO could not go on with this step and does not know whether it ran. Open the step to see "
+    "what happened, and check the target first."
+)
+_CANNOT_CHECK: Final[str] = (
+    "MEHO could not check the risk level of a step just now. Try again in a moment."
+)
 
 #: The runs of this process. A task that nobody holds could be dropped.
 _running: set[asyncio.Task[None]] = set()
@@ -364,9 +371,9 @@ async def _begin(request: Request, session: UISessionContext, list_id: uuid.UUID
             shown = await build_list(db_session, operator, [row.id for row in rows])
             check_session(shown, on_phone=_is_phone(request, session))
     except ApprovalListError as exc:
-        return PlainTextResponse(str(exc), status_code=status.HTTP_409_CONFLICT)
-    except CompositeRiskLookupError as exc:
-        return PlainTextResponse(str(exc), status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return PlainTextResponse(exc.message, status_code=status.HTTP_409_CONFLICT)
+    except CompositeRiskLookupError:
+        return PlainTextResponse(_CANNOT_CHECK, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
     refusal = await refuse_touch_start(operator)
     if refusal is not None:
         return mark_refused(PlainTextResponse(refusal.text), refusal)
@@ -504,6 +511,11 @@ async def _note(list_id: uuid.UUID, step: int, state: str, detail: str | None = 
         await db_session.commit()
 
 
+def _log_failure(event: str, exc: Exception, *, list_id: uuid.UUID, step: int) -> None:
+    """Log an unexpected error by its class only: its text can hold a secret or SQL values."""
+    log.warning(event, list_id=str(list_id), step=step, error_class=type(exc).__name__)
+
+
 @contextlib.asynccontextmanager
 async def _beating(list_id: uuid.UUID, step: int) -> AsyncIterator[None]:
     """Note the step now, and renew the note until the step has ended."""
@@ -513,8 +525,8 @@ async def _beating(list_id: uuid.UUID, step: int) -> AsyncIterator[None]:
             await asyncio.sleep(_BEAT_SECONDS)
             try:
                 await _note(list_id, step, "running")
-            except Exception:
-                log.warning("approval_list_note_failed", list_id=str(list_id), exc_info=True)
+            except Exception as exc:
+                _log_failure("approval_list_note_failed", exc, list_id=list_id, step=step)
 
     await _note(list_id, step, "running")
     beat = asyncio.create_task(_beat())
@@ -596,11 +608,11 @@ async def _run_list(
                 return
         await _note(list_id, position, "done")
         log.info("approval_list_done", list_id=str(list_id), lines=len(proof.lines))
-    except Exception:
-        log.warning("approval_list_failed", list_id=str(list_id), step=position, exc_info=True)
+    except Exception as exc:
+        _log_failure("approval_list_failed", exc, list_id=list_id, step=position)
         # When this note fails too, the old note tells the page that the list stopped.
         with contextlib.suppress(Exception):
-            await _note(list_id, position, "stopped", _CANNOT_GO_ON)
+            await _note(list_id, position, "stopped", _NOT_KNOWN)
 
 
 async def _open_window(
@@ -624,12 +636,12 @@ async def _open_window(
 
 
 async def _or_unavailable(request: Request, answer: Any, *, as_page: bool = False) -> Any:
-    """*answer*, or 503 when MEHO cannot check a risk level or the person's passkeys."""
+    """*answer*, or 503 when MEHO cannot check a risk level, the passkeys or a step of the list."""
     try:
         return await answer
     except CompositeRiskLookupError as exc:
         text = str(exc)
-    except PasskeyError as exc:
+    except (PasskeyError, ApprovalListError) as exc:
         text = exc.message
     return _refusal(request, status.HTTP_503_SERVICE_UNAVAILABLE, text, as_page=as_page)
 
@@ -684,7 +696,9 @@ def build_approval_list_router() -> APIRouter:
         challenge = await _own(await _passkey._person(session), list_id)
         if challenge is None or challenge.used_at is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="list_not_found")
-        return await _render_run(request, challenge, "approvals/_list_run.html")
+        return await _or_unavailable(
+            request, _render_run(request, challenge, "approvals/_list_run.html")
+        )
 
     @router.post("/ui/approvals/lists/{list_id}/passkey/begin")
     async def approval_list_passkey_begin(

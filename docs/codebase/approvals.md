@@ -5632,7 +5632,8 @@ of the approve. When a step does not end OK, the later steps were never
 approved: they still wait, and no other caller can run them. The run renews a
 note on the challenge row every 30 seconds. When MEHO restarts, the note gets
 old, and after 2 minutes the page says that the list stopped. The note never
-holds the error text of a run.
+holds the error text of a run. An unexpected error is logged by its class
+only.
 
 **Steps that delete something.** A list with a `destructive` step is approved
 only in the installed MEHO app on a phone. The start page of the app is
@@ -5652,11 +5653,16 @@ approves nothing. `409` has `detail.detail`: `touch_not_required`,
 not be in a list refuses the list, so no later step runs before it by
 surprise; name it in `exclude` to go on without it. `GET
 /api/v1/approvals/lists/{list_id}` says how the run goes, only to the person
-who made it. It follows a list that the person changed on the page.
+who made it. It follows a list that the person changed on the page, up to 100
+changes; after that the answer is `404`. When a step of the list is not
+stored any more, the answer is `409` `list_step_missing`, never a shorter
+list. The console says the same with a `503`.
 
 **Command line.** `meho approvals approve --filter-work-ref REF --in-order`
 and several ids ask for one list first. When MEHO refuses the list, the
-command prints why and goes on one by one.
+command prints why and goes on one by one. It says that a step ran OK only
+when the step is `approved` and its `result_state` is `executed`; any other
+answer ends with an error.
 
 **Audit.** Each step has its own decision row. `approval_auth.list` has the
 list hash, the position and the count; `approval_auth.binding` names the

@@ -131,13 +131,19 @@ func listLink(n, destructive, more int) api.ApprovalListLinkView {
 }
 
 // listRunOf is the list in state; statuses are those of the requests ids.
+// An approved request ran OK.
 func listRunOf(state string, stoppedAt int, detail string, ids []int, statuses ...string) api.ApprovalListRunView {
 	v := api.ApprovalListRunView{ListId: uuid.MustParse(listID), State: api.ApprovalListRunViewState(state)}
 	if stoppedAt > 0 {
 		v.StoppedAt, v.Detail = &stoppedAt, &detail
 	}
 	for i, n := range ids {
-		v.Lines = append(v.Lines, api.ApprovalListStepView{Position: i + 1, ApprovalRequestId: uuid.MustParse(inOrderID(n)), OpId: "op.same", Status: statuses[i]})
+		line := api.ApprovalListStepView{Position: i + 1, ApprovalRequestId: uuid.MustParse(inOrderID(n)), OpId: "op.same", Status: statuses[i]}
+		if statuses[i] == "approved" {
+			ranOK := string(api.ApprovalResultStateExecuted)
+			line.ResultState = &ranOK
+		}
+		v.Lines = append(v.Lines, line)
 	}
 	return v
 }
@@ -197,6 +203,53 @@ func TestListStopsAndSaysWhichStepsStillWait(t *testing.T) {
 	for i, want := range []string{stepApproved, stepStopped, stepNotRun} {
 		if res.Steps[i].Outcome != want {
 			t.Errorf("step %d outcome %q, want %q", i+1, res.Steps[i].Outcome, want)
+		}
+	}
+}
+
+// The state of the list alone never makes a step "ran OK".
+func TestListStepIsOKOnlyWithAResultThatSaysSo(t *testing.T) {
+	result := func(s string) *string { return &s }
+	cases := []struct {
+		name, state, status string
+		result              *string
+		wantDetail          string
+	}{
+		{"no result", "done", "approved", nil, "does not say that it ran OK"},
+		{"failed", "done", "approved", result("failed"), "(run: FAILED)"},
+		{"uncertain", "done", "approved", result("uncertain"), "(run: UNCERTAIN)"},
+		{"started", "done", "approved", result("started"), "(run: started)"},
+		{"not started", "done", "approved", result("not_started"), "(run: not-run)"},
+		{"unknown result", "done", "approved", result("sl\x1b[2Jeeping"), "does not say that it ran OK"},
+		{"empty result", "done", "approved", result(""), "does not say that it ran OK"},
+		{"still pending", "done", "pending", nil, "it still waits"},
+		{"pending with a good result", "done", "pending", result("executed"), "it still waits"},
+		{"rejected", "done", "rejected", nil, "it is rejected"},
+		{"failed in a stopped list", "stopped", "approved", result("failed"), "(run: FAILED)"},
+	}
+	for _, tc := range cases {
+		for name, args := range map[string][]string{"in order": inOrderArgs, "ids": {inOrderID(1), inOrderID(2)}} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				run := listRunOf(tc.state, 0, "", []int{1, 2}, "approved", tc.status)
+				run.Lines[1].ResultState = tc.result
+				s := &listServer{
+					rows: pendingRows("dangerous", "dangerous"), linkHT: http.StatusOK, linkBody: listLink(2, 0, 0),
+					runs: []any{run},
+				}
+				got := s.run(t, args, "")
+				if got.err == nil {
+					t.Fatalf("want an error\n%s", got.stdout)
+				}
+				if !strings.Contains(got.stdout, tc.wantDetail) {
+					t.Errorf("stdout misses %q:\n%s", tc.wantDetail, got.stdout)
+				}
+				if strings.Count(got.stdout, "; ran OK") > 1 || strings.Contains(got.stdout, "Done:") {
+					t.Errorf("the second step reads as OK:\n%s", got.stdout)
+				}
+				if strings.Contains(got.stdout+got.stderr, "\x1b") {
+					t.Error("a control character reached the terminal")
+				}
+			})
 		}
 	}
 }
@@ -324,6 +377,7 @@ func TestListStateThatCannotBeReadIsAnError(t *testing.T) {
 	odd := listRunOf("sleeping", 0, "", []int{1, 2}, "pending", "pending")
 	for name, s := range map[string]*listServer{
 		"unknown list":  {runHT: http.StatusNotFound, runs: []any{map[string]string{"detail": listNotFound}}},
+		"missing step":  {runHT: http.StatusConflict, runs: []any{map[string]any{"detail": map[string]string{"detail": "list_step_missing"}}}},
 		"server error":  {runHT: http.StatusInternalServerError, runs: []any{map[string]string{"detail": "x"}}},
 		"unknown state": {runs: []any{odd}},
 	} {

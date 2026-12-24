@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from meho_backplane.api.v1 import approval_lists as api
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.webauthn_models import WebAuthnCredential
 from meho_backplane.auth.webauthn_service import PasskeyStoreError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalPresenceChallenge, ApprovalRequest, AuditLog
@@ -43,17 +45,26 @@ _CHANGE = "gh:example/repo#7"
 _Client = tuple[httpx.AsyncClient, Any]
 
 
+async def _add_passkey(*, sub: str = "op-approver", tenant_id: uuid.UUID = _TENANT_A) -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            WebAuthnCredential(
+                tenant_id=tenant_id,
+                user_sub=sub,
+                credential_id=uuid.uuid4().bytes,
+                public_key=b"made-up",
+                sign_count=0,
+                transports=[],
+                label="Test phone",
+                created_at=datetime.now(UTC),
+            )
+        )
+
+
 @pytest.fixture(autouse=True)
-def _has_passkey(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """The passkeys of the person; a test empties the list to take them away."""
-    passkeys: list[object] = [object()]
-
-    async def _list(_session: Any, *, tenant_id: uuid.UUID, user_sub: str) -> list[object]:
-        assert (tenant_id, user_sub) == (_TENANT_A, "op-approver")
-        return passkeys
-
-    monkeypatch.setattr(api, "list_passkeys", _list)
-    return passkeys
+async def _passkey(_settings_env: None) -> None:
+    """The person has one real stored passkey. The route looks it up itself."""
+    await _add_passkey()
 
 
 async def _step(
@@ -184,12 +195,16 @@ async def test_without_the_touch_required_there_is_no_list(
 
 
 @pytest.mark.usefixtures("_required")
-async def test_refusals_make_no_touch(_client: _Client, _has_passkey: list[object]) -> None:
+async def test_refusals_make_no_touch(_client: _Client) -> None:
     assert _reason(await _make(_client, {"work_ref": _CHANGE})) == "list_empty"
     caution = await _step("caution")
     assert _reason(await _make(_client, {"ids": [str(caution)]})) == "touch_not_required"
     await _step()
-    _has_passkey.clear()
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(update(WebAuthnCredential).values(revoked_at=datetime.now(UTC)))
+    # A passkey of another person or of another tenant does not count.
+    await _add_passkey(sub="op-other")
+    await _add_passkey(tenant_id=_TENANT_B)
     assert _reason(await _make(_client, {"work_ref": _CHANGE})) == "list_no_passkey"
     assert await _challenges() == []
 
@@ -200,6 +215,9 @@ async def test_refusals_make_no_touch(_client: _Client, _has_passkey: list[objec
     [
         {},
         {"work_ref": ""},
+        {"work_ref": "   "},
+        {"work_ref": "CHG-hidden\u200b7"},
+        {"work_ref": "x" * 257},
         {"work_ref": None, "ids": None},
         {"ids": []},
         {"ids": ["x"]},
@@ -276,6 +294,33 @@ async def test_the_command_line_follows_a_list_that_was_changed_on_the_page(
     answer = (await ac.get(f"{_PATH}/{list_id}", headers=_person(key))).json()
     assert (answer["list_id"], answer["state"]) == (new, "waiting")
     assert [line["approval_request_id"] for line in answer["lines"]] == [str(ids[0])]
+
+
+@pytest.mark.usefixtures("_required")
+@pytest.mark.parametrize("gone", ["deleted", "other-tenant"])
+async def test_a_list_with_a_missing_step_is_an_error_and_no_shorter_list(
+    _client: _Client, gone: str
+) -> None:
+    ids = [await _step(), await _step()]
+    list_id = (await _make(_client, {"work_ref": _CHANGE})).json()["list_id"]
+    first = ApprovalRequest.id == ids[0]
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            delete(ApprovalRequest).where(first)
+            if gone == "deleted"
+            else update(ApprovalRequest).where(first).values(tenant_id=_TENANT_B)
+        )
+        # The run ended: without the check this would read as "done".
+        await session.execute(
+            update(ApprovalPresenceChallenge).values(
+                used_at=datetime.now(UTC), list_progress={"step": 2, "state": "done"}
+            )
+        )
+    ac, key = _client
+    answer = await ac.get(f"{_PATH}/{list_id}", headers=_person(key))
+    assert _reason(answer) == "list_step_missing"
+    assert "cannot find every step" in answer.json()["detail"]["message"]
+    assert "lines" not in answer.text
 
 
 @pytest.mark.usefixtures("_required")

@@ -42,9 +42,12 @@ Azure has no product version, so the version is a date, like
 `hetzner-rest-2026.04`. The wildcard row lets every `azure` target find the
 connector, also a new target without a fingerprint.
 
-Why typed only: Azure publishes its API descriptions as Swagger 2.0, which
-MEHO's spec ingestion does not read. Hand-written operations also give clear
-groups, risk levels and guidance for the AI.
+Why typed only: see the decision
+[Public cloud connectors have typed and multi-step operations only](../decisions/2026-12-24-public-cloud-connectors-typed-only.md).
+
+The risk level of every operation, and whether it needs approval, is on
+[Azure and Entra ID risk levels](../../docs-site/reference/azure-risk-levels.md).
+That page is generated from the code.
 
 ## Key types
 
@@ -1934,8 +1937,10 @@ standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
 sign-in. A person in the web console then runs the `caution` one at once; a
 `dangerous` one waits by its level. Calls by token, by a
-service login without a grant and by an agent still wait. They are described in "Writes: CSV import, groups and
-assessments" below.
+service login without a grant and by an agent still wait. The import is the
+exception: it cannot be undone, so a person approves each call, and no standing
+grant and no run approval covers it. The four are described in "Writes: CSV
+import, groups and assessments" below.
 
 Azure Migrate keeps its data with two providers, each with its own pinned
 API version:
@@ -2080,7 +2085,8 @@ standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
 sign-in. A person in the web console then runs the `caution` one at once; a
 `dangerous` one waits by its level. Calls by token, by a
-service login without a grant and by an agent still wait. The fifth,
+service login without a grant and by an agent still wait. The import is the
+exception: a person approves each call of it. The fifth,
 `azure.migrate.job.list`, is a `safe` read. The login needs the
 "Azure Migrate Decide and Plan Expert" role on the project's resource
 group. Whether that role also covers the import site is not proven yet; the

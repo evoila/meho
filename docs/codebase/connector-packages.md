@@ -257,7 +257,8 @@ of secrets from results, and a result handle (a link to the stored result)
 for a long list. The handler returns plain data.
 
 Before you build, run MEHO's operation contract check
-(`backend/tests/cross/test_operation_contracts.py`) with the package's folder in
+(`backend/tests/cross/test_operation_contracts.py`, rules in
+[operation-contracts.md](operation-contracts.md)) with the package's folder in
 a MEHO checkout. The review for tier 2 asks for it too.
 
 ### Bring catalog rows

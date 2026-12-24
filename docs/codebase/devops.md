@@ -4138,8 +4138,8 @@ History: #726 gated `--cov` to push-only on the belief that pytest-cov
 was the unit job's dominant cost; the #771 diagnostic (#793) disproved
 that — the real cost was per-test descriptor re-embedding (fixed in
 #799) — and `--cov` ran on every PR for a while. #1982 then took
-coverage out of the required unit lane for good (the OOM story in
-[`sonarcloud.md`](sonarcloud.md)), #1987 gave it its own non-required,
+coverage out of the required unit lane for good (with coverage, the unit
+run needed more memory than the runner has), #1987 gave it its own non-required,
 push-only job, #3172 sharded that job, and #4910 moved it to the nightly
 run. The `quality-gate.yml` whole-job
 `continue-on-error` means a missing or late artefact never blocks a
@@ -4209,7 +4209,7 @@ in the correct subdir on its own.
 (cd backend && uv run mypy src/)
 (cd backend && uv run pytest -x --cov=meho_backplane --cov-report=term tests/)
 # The CI coverage run is nightly, in 15 shards, with COVERAGE_CORE=ctrace;
-# see "Coverage handoff to SonarCloud" above and sonarcloud.md.
+# see "Coverage handoff to SonarCloud" above.
 
 # Go
 # CGO_ENABLED=1 is required for `go test -race` — same reason ci.yml

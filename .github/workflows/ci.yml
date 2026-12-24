@@ -3492,7 +3492,7 @@ jobs:
     # larger-memory pool + a runs-on move): the recurring ~47-min OOM /
     # runner-loss on this pool — which silently killed coverage on every main
     # push from 2026-06-20, collapsing SonarCloud coverage 65.8% -> ~24% (see
-    # the memory table above and docs/codebase/sonarcloud.md) — was the pool's
+    # the memory table above) — was the pool's
     # 8Gi runner limit vs this job's 12.48-GiB serial sweep. Fixed IN PLACE by
     # a later change (heavy pool resized to 14Gi request==limit); this
     # `runs-on:` label is correct and stays. An OOM would still only skip one

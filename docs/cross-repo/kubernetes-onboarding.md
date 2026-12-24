@@ -11,8 +11,7 @@ Copyright (c) 2026 evoila Group
 > [#948](https://github.com/evoila/meho/issues/948) credential-broker
 > wiring landed, `meho operation call k8s-1.x k8s.<op> --target …` reads the
 > kubeconfig out of Vault under the operator's identity and executes a
-> real read against the cluster — the rubric **State 2** wiring per
-> [`docs/codebase/connector-release-readiness.md`](../codebase/connector-release-readiness.md).
+> real read against the cluster (**State 2**, see "What 'State 2' means here").
 > The op handlers live in
 > [`backend/src/meho_backplane/connectors/kubernetes/`](../../backend/src/meho_backplane/connectors/kubernetes/);
 > the engineering-facing companion is
@@ -24,8 +23,7 @@ Copyright (c) 2026 evoila Group
 
 ## What "State 2" means here
 
-Per the
-[connector release-readiness rubric](../codebase/connector-release-readiness.md):
+A connector ships in three states:
 
 - **State 1** (where this connector was before G3.10): dispatch +
   catalog only — ops indexed and searchable, but the default

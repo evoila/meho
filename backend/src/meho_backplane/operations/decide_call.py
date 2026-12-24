@@ -31,6 +31,11 @@ The order:
    fact (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`).
    The fact "has a preview" comes from what the server registered, never
    from the call.
+   Then the **permission restrictions** of the caller's session, hosted
+   agent run or login client
+   (:func:`~meho_backplane.operations.narrowing.narrowing_refusal`), at that
+   level: a call outside one of them is refused (``model:narrowed``), before
+   any grant or rule that lets a call run counts.
 3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`). Its first
    step: while a stored ``approvals`` part cannot be read, every call waits
    (``model:policy_not_readable_waits``). Then the level,
@@ -121,6 +126,7 @@ from meho_backplane.operations.call_level import (
     with_stored_facts,
 )
 from meho_backplane.operations.card_reads import remembered
+from meho_backplane.operations.narrowing import narrowing_refusal
 from meho_backplane.operations.role_floors import asker_floor_denial, role_floor_denial
 from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
@@ -167,6 +173,10 @@ RULE_TEXTS: Final[dict[str, str]] = {
     "model:unconfirmed_on_high_risk": (
         "the target is high risk, and nobody has confirmed the facts of this imported "
         "operation, which has no preview; a person confirms them in the review drawer first"
+    ),
+    "model:narrowed": (
+        "a permission restriction of the caller's session, hosted agent run or login client "
+        "does not allow this call"
     ),
     "model:read_scope": "the call is outside the read scope of this service login",
     "model:destructive_waits": "a destructive operation always waits for a person's approval",
@@ -805,6 +815,13 @@ async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
     )
 
 
+def _declared_steps(descriptor: EndpointDescriptor) -> list[str]:
+    """The operations of the declared steps of a multi-step operation, at every depth."""
+    from meho_backplane.operations.approved_run_rights import card_steps_of
+
+    return [step for _, step in card_steps_of(descriptor.op_id, "")]
+
+
 async def decide_call(facts: CallFacts) -> CallDecision:
     """Run, wait or refuse for one call, with the level in force; see the module text."""
     operator = facts.operator
@@ -815,6 +832,17 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if refusal is not None:
         return _refuse(*refusal)
     inputs = await _inputs(facts, actor_sub)
+    # Before any grant or rule that lets the call run; a restriction only refuses.
+    narrowed = await narrowing_refusal(
+        operator,
+        op_id=facts.descriptor.op_id,
+        steps=_declared_steps(facts.descriptor),
+        connector_id=facts.connector_id or connector_id_of(facts.descriptor),
+        target=facts.target,
+        level=inputs.level.level,
+    )
+    if narrowed is not None:
+        return _refuse("model:narrowed", narrowed, inputs.level)
     own_columns = _own_columns(operator, actor_sub)
     floor = _person_role_floor(facts)
     if floor is not None and (actor_sub is None or _ask(inputs, "service_agent").answer == "run"):

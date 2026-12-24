@@ -756,6 +756,10 @@ What `decide_call` reads, in this order:
    machine, a console, or a read of stored secrets through a generic
    call); and every call of an operation that its connector marked "a
    person approves each call" (`declare_per_call_approval`).
+   At that level a permission restriction of the caller's session, hosted
+   agent run or login client can refuse the call (`model:narrowed`), before
+   any grant or rule lets it run
+   ([permission-narrowing.md](permission-narrowing.md)).
 3. **Run or wait** (`decide`): the level, the caller's column, the role,
    the agent rules as cells, the outer limits and the operation rules of
    `approvals.operations`. It reads only the parts `agents`, `limits` and

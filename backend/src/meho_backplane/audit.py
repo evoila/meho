@@ -809,11 +809,19 @@ def _extract_work_ref(scope: Scope) -> str | None:
     ticket. A present header that is empty or blank breaks the rule and
     raises :class:`~meho_backplane.work_ref.WorkRefError`, like any other
     bad value.
+
+    A proxy may add its own header next to the one the client sent. Two
+    headers with the same ticket id are fine. Two different ids are refused:
+    MEHO cannot know which one the proxy vouches for.
     """
-    for name, value in scope.get("headers", ()):
-        if name.lower() == _WORK_REF_HEADER:
-            return decode_work_ref_header(value)
-    return None
+    refs = {
+        decode_work_ref_header(value)
+        for name, value in scope.get("headers", ())
+        if name.lower() == _WORK_REF_HEADER
+    }
+    if len(refs) > 1:
+        raise WorkRefError("work_ref was sent more than once with different ids", rule="conflict")
+    return next(iter(refs), None)
 
 
 def _extract_session_id(scope: Scope) -> uuid.UUID | None:
@@ -1076,8 +1084,9 @@ class AuditMiddleware:
         # request's rows. ``None`` header -> no bind -> NULL, unchanged.
         # The bind runs BEFORE the ``/mcp`` skip below (#4256), so the MCP
         # audit rows and the dispatch rows written inside each tool call
-        # carry the header too. A ``work_ref`` tool argument still wins:
-        # ``call_operation`` binds it over this value for its dispatch.
+        # carry the header too. An MCP tool argument ``work_ref`` with
+        # another ticket id is refused (``mcp/work_ref_conflict.py``); the
+        # ``work_ref`` of a REST body still wins over the header.
         work_ref_token = None
         try:
             work_ref_header = _extract_work_ref(scope)

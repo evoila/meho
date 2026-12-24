@@ -1573,6 +1573,36 @@ login client.
 Tests: `tests/test_mcp_profile_connectors.py`,
 `tests/test_mcp_profile_targets.py`, `tests/test_mcp_profile_token.py`.
 
+## Behind a gateway
+
+A gateway may send the calls of many logins over one pool of connections.
+MEHO keeps nothing per connection: it reads the login, the tenant, the
+session id and the ticket id from the headers of each request. So a gateway
+may reuse a connection for any login. It must follow three rules:
+
+- **One MCP session for each login and tenant.** The `Mcp-Session-Id` is
+  signed for the login and tenant that called `initialize`. With another
+  login, or the same login in another tenant, it gets HTTP 404 before the
+  call runs. A missing or malformed id is always refused.
+- **One `Meho-Work-Ref` header.** The gateway replaces the header of the
+  client. Two headers with different ids are refused with HTTP 400. A
+  `work_ref` argument with another id is refused too, see
+  [run-approvals.md](run-approvals.md#one-ticket-id-per-mcp-call).
+- **The login of the caller on each request.** One shared login for all
+  callers makes them one person in the audit log and for approvals.
+
+`tests/test_mcp_gateway_work_ref.py` proves this with nine calls of three
+logins over two connections on a real socket.
+
+**Not proven yet: a real gateway product.** No wire capture through one
+exists. Before MEHO code depends on what a product sends, capture
+`initialize`, `notifications/initialized`, `tools/list`, one safe
+`tools/call` and one refused call of two logins, on both sides of the
+gateway. Remove tokens before you store it. Read from it: which headers the
+gateway adds, replaces or drops, whether it passes `Mcp-Session-Id` and
+`MCP-Protocol-Version` on unchanged, whether the token still has MEHO as its
+audience, and whether two logins ever share one session id.
+
 ## The current tenant of a session (#5239)
 
 One login can list several tenants (the `meho_tenants` claim). An MCP

@@ -9,7 +9,8 @@ call), but it must still read the header there. These tests send a
 ``call_operation`` through ``POST /mcp`` and check the audit rows:
 
 * the header lands on the MCP row and on the DISPATCH row;
-* a ``work_ref`` tool argument wins over the header on the DISPATCH row;
+* a ``work_ref`` tool argument with another ticket id than the header is
+  refused, and the operation does not run;
 * the next request without the header gets no work ref (no leak).
 """
 
@@ -105,7 +106,9 @@ async def _stub_op() -> AsyncIterator[None]:
         reset_dispatcher_caches()
 
 
-def _call(client: TestClient, request_id: int, headers: dict[str, str], **extra: str) -> None:
+def _call(
+    client: TestClient, request_id: int, headers: dict[str, str], **extra: str
+) -> dict[str, Any]:
     """Send one ``call_operation`` for the stub op through ``POST /mcp``."""
     response = post_mcp(
         client,
@@ -121,7 +124,8 @@ def _call(client: TestClient, request_id: int, headers: dict[str, str], **extra:
         headers=headers,
     )
     assert response.status_code == 200
-    assert "error" not in response.json(), response.json()
+    body: dict[str, Any] = response.json()
+    return body
 
 
 async def _rows(method: str) -> list[AuditLog]:
@@ -142,19 +146,27 @@ async def _rows(method: str) -> list[AuditLog]:
 async def test_mcp_work_ref_header_reaches_audit_rows(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
-    """Header only, then header plus argument, then nothing."""
+    """Header only, header plus another argument, nothing, argument only."""
     client, _op = client_with_operator
 
     # 1. Header only: both rows carry the header value.
-    _call(client, 1, {"Meho-Work-Ref": _HEADER_REF})
-    # 2. Header and a different ``work_ref`` argument: the argument wins
-    #    on the DISPATCH row, as on REST.
-    _call(client, 2, {"Meho-Work-Ref": _HEADER_REF}, work_ref=_ARG_REF)
+    assert "error" not in _call(client, 1, {"Meho-Work-Ref": _HEADER_REF})
+    # 2. Header and a different ``work_ref`` argument: refused, nothing runs.
+    refused = _call(client, 2, {"Meho-Work-Ref": _HEADER_REF}, work_ref=_ARG_REF)
+    assert refused["error"]["data"] == {"reason": "work_ref_conflict"}
     # 3. No header, no argument: no work ref, nothing left over from 1 or 2.
-    _call(client, 3, {})
+    assert "error" not in _call(client, 3, {})
+    # 4. Argument only: no header to conflict with, so the argument counts.
+    assert "error" not in _call(client, 4, {}, work_ref=_ARG_REF)
 
     mcp_rows = await _rows("MCP")
     dispatch_rows = await _rows("DISPATCH")
-    assert [r.work_ref for r in mcp_rows] == [_HEADER_REF, _HEADER_REF, None]
-    assert [r.work_ref for r in dispatch_rows] == [_HEADER_REF, _ARG_REF, None]
+    # The refusal keeps its audit row, under the ticket id of the header.
+    assert [(r.work_ref, r.status_code) for r in mcp_rows] == [
+        (_HEADER_REF, 200),
+        (_HEADER_REF, 403),
+        (None, 200),
+        (None, 200),
+    ]
+    assert [r.work_ref for r in dispatch_rows] == [_HEADER_REF, None, _ARG_REF]
     assert work_ref_var.get() is None

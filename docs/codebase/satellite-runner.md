@@ -643,12 +643,25 @@ could only refuse them (`open_command_worker`, log line
   `<spool folder>/commands` before it runs the command. The same id never
   runs again, also after a restart. The runner removes the files of a command
   one day after MEHO got its result; a command expires minutes after it is
-  made, so by then its signature check refuses it.
+  made, so by then its signature check refuses it. When MEHO sends a command
+  again after its report, for example from a restored database, the runner does
+  not run it and reports it as failed with `duplicate_delivery: ...`, so the
+  row in MEHO gets a final state.
 - **Report.** The result is on disk before it is sent to
   `POST /gateway/{runner}/result`, with the waiting effect records of
   `<spool folder>/effect-chain`. A result that could not be sent goes out
-  after the next tick or after a restart. When MEHO answers that it already
-  has the result, the runner counts it as sent.
+  after the next tick or after a restart. The runner counts a result as sent
+  only on HTTP 200 with an answer that names the same command id
+  (`wire.GatewayResultAck`), or on HTTP 409 `gateway_command_already_consumed`.
+  Every other answer keeps the result and its effect records. One report
+  carries at most 1,000 effect records; the rest go out with the next reports.
+- **Unreadable effect records.** When the runner cannot read the folder, the
+  head or any record of its effect chain, it sends no result and takes no
+  command (log line `runner_effect_chain_unreadable`), and tries again after
+  the next tick.
+- **Runner name.** The name is part of the address of both calls. The runner
+  sends nothing when the name holds anything but letters, digits, `-`, `_` and
+  `.`, or is `.` or `..`.
 - **No new command while a result waits.** So no change runs while the record
   of the last one is missing. When MEHO answers `effect_chain_tamper`, the
   runner takes no more commands until it is restarted. When MEHO does not know

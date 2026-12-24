@@ -48,7 +48,7 @@ from meho_backplane.db.models import (
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.runner.client import RunnerClient
-from meho_backplane.runner.commands import CommandWorker
+from meho_backplane.runner.commands import ALREADY_REPORTED, CommandWorker
 from meho_backplane.runner.effect_audit import EffectAuditChain
 from meho_backplane.runner.spool import ExecutedCommandStore
 from meho_backplane.settings import get_settings
@@ -366,6 +366,9 @@ async def test_the_same_command_from_the_queue_again_does_not_run(
     await site().serve()  # a new process on the same folder
 
     assert len(calls) == 1
+    row = await _row(command_id)
+    assert (row.status, row.error) == ("failed", ALREADY_REPORTED)
+    assert len(await _audit("gateway.command.result")) == 2
 
 
 async def test_a_command_for_one_runner_does_not_run_on_another(

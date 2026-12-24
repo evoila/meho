@@ -56,13 +56,11 @@ hold).
 from __future__ import annotations
 
 import asyncio
-import uuid
 from typing import Annotated, Any, Final
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi import status as http_status
-from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.runner_guard import (
@@ -95,6 +93,7 @@ from meho_backplane.runner.effect_audit import EffectAuditRecord
 from meho_backplane.runner.wire import (
     GatewayCommandDispatch,
     GatewayCommandEnvelope,
+    GatewayResultAck,
     GatewayResultBody,
 )
 
@@ -117,21 +116,6 @@ _runner_package_set = Depends(runner_package_set)
 #: this interval, not by the runner's tick cadence. Tests monkeypatch it
 #: down for a fast, deterministic hold assertion.
 _CLAIM_POLL_INTERVAL_SECONDS: Final[float] = 1.0
-
-
-# ---------------------------------------------------------------------------
-# Request / response models
-# ---------------------------------------------------------------------------
-
-
-class GatewayResultAck(BaseModel):
-    """Response for a successful ``.../result`` report (200)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    command_id: uuid.UUID
-    status: str  # "succeeded" | "failed"
-    completed_at: str
 
 
 # ---------------------------------------------------------------------------

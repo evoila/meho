@@ -396,6 +396,8 @@ class ExecutedCommandStore:
     * :meth:`mark_reported` puts a ``<command_id>.reported`` file next to it
       once MEHO has the result, and empties the result. :meth:`unreported`
       lists the ids without one, so a restarted runner still reports them.
+    * :meth:`report_again` stores a new result and removes that file, for a
+      command MEHO delivers again after it was reported.
     """
 
     def __init__(self, executed_dir: str | os.PathLike[str]) -> None:
@@ -466,6 +468,15 @@ class ExecutedCommandStore:
         self._reported_path(command_id).touch(mode=0o600)
         os.truncate(self._path(command_id), 0)
         self._forget_old()
+
+    def is_reported(self, command_id: str) -> bool:
+        """Whether MEHO already has a result of *command_id*."""
+        return self._reported_path(command_id).exists()
+
+    def report_again(self, command_id: str, result: RunnerResult) -> None:
+        """Make *result* wait for a report, although *command_id* was reported before."""
+        self.store_result(command_id, result)
+        self._reported_path(command_id).unlink(missing_ok=True)
 
     def _reported_path(self, command_id: str) -> Path:
         return self._dir / f"{command_id}{_REPORTED_SUFFIX}"

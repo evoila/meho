@@ -360,6 +360,16 @@ class GatewayResultBody(BaseModel):
     )
 
 
+class GatewayResultAck(BaseModel):
+    """Response for a successful ``.../result`` report (200)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    command_id: UUID
+    status: str  # "succeeded" | "failed"
+    completed_at: str
+
+
 class RunnerAssignment(BaseModel):
     """The runner's current work assignment, fetched each tick.
 

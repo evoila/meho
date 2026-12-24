@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import os
+import shutil
 import time
 import uuid
 from collections.abc import Callable
@@ -28,11 +29,16 @@ from structlog.testing import capture_logs
 from meho_backplane.runner import commands as commands_module
 from meho_backplane.runner import loop as loop_module
 from meho_backplane.runner.client import RunnerClient, RunnerClientError
-from meho_backplane.runner.commands import INTERRUPTED, CommandWorker, open_command_worker
-from meho_backplane.runner.effect_audit import EffectAuditChain
+from meho_backplane.runner.commands import (
+    ALREADY_REPORTED,
+    INTERRUPTED,
+    CommandWorker,
+    open_command_worker,
+)
+from meho_backplane.runner.effect_audit import EFFECT_RECORDS_PER_REPORT_MAX, EffectAuditChain
 from meho_backplane.runner.settings import RunnerSettings
 from meho_backplane.runner.spool import ExecutedCommandStore
-from meho_backplane.runner.wire import COMMAND_ANSWER_MAX_BYTES, RunnerResult
+from meho_backplane.runner.wire import COMMAND_ANSWER_MAX_BYTES, GatewayResultBody, RunnerResult
 from meho_backplane.runner.work_item_signing import (
     TARGETLESS_SCOPE,
     SignedWorkItem,
@@ -41,9 +47,21 @@ from meho_backplane.runner.work_item_signing import (
 )
 from meho_backplane.settings import get_settings
 
-_RUNNER = "site one/a"  # a name that needs quoting in an address
+_RUNNER = "site-one.a"
 _TENANT = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 _HANDLER = "meho_backplane.connectors.net.ops.net_tcp_check"
+
+
+def _ack(report: dict[str, Any], status_code: int = 200) -> httpx.Response:
+    """MEHO's answer to a report it took."""
+    return httpx.Response(
+        status_code,
+        json={
+            "command_id": report["command_id"],
+            "status": report["outcome"],
+            "completed_at": "2026-01-01T00:00:00+00:00",
+        },
+    )
 
 
 class _Central:
@@ -54,7 +72,7 @@ class _Central:
         self.reports: list[dict[str, Any]] = []
         self.polls = 0
         self.paths: set[str] = set()
-        self.report_answer: Callable[[], httpx.Response] = lambda: httpx.Response(200, json={})
+        self.report_answer: Callable[[dict[str, Any]], httpx.Response] = _ack
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.paths.add(request.url.raw_path.decode().partition("?")[0])
@@ -64,7 +82,7 @@ class _Central:
                 return httpx.Response(200, json=self.queue.pop(0))
             return httpx.Response(204)
         self.reports.append(json.loads(request.content))
-        return self.report_answer()
+        return self.report_answer(self.reports[-1])
 
 
 def _worker(central: Callable[[httpx.Request], httpx.Response], folder: Path) -> CommandWorker:
@@ -198,8 +216,8 @@ async def test_a_runner_without_the_central_settings_checks_and_runs_a_command(
     assert report["result"]["connected"] is True
     assert report["effect_records"] == []  # a read changes nothing
     assert central.paths == {
-        "/api/v1/gateway/site%20one%2Fa/next",
-        "/api/v1/gateway/site%20one%2Fa/result",
+        "/api/v1/gateway/site-one.a/next",
+        "/api/v1/gateway/site-one.a/result",
     }
 
 
@@ -220,15 +238,33 @@ async def test_a_runner_that_stopped_during_a_command_reports_it_and_does_not_ru
 @pytest.mark.parametrize(
     "answer",
     [
-        lambda: httpx.Response(503),
-        lambda: httpx.Response(404, text="<html>no route</html>"),
-        lambda: httpx.Response(422, json={"detail": [{"type": "extra_forbidden"}]}),
-        lambda: httpx.Response(409, json=["not", "an", "object"]),
-        lambda: httpx.Response(401, json={"detail": "expired"}),
+        lambda _report: httpx.Response(503),
+        lambda _report: httpx.Response(404, text="<html>no route</html>"),
+        lambda _report: httpx.Response(422, json={"detail": [{"type": "extra_forbidden"}]}),
+        lambda _report: httpx.Response(409, json=["not", "an", "object"]),
+        lambda _report: httpx.Response(401, json={"detail": "expired"}),
+        # A 200 that is not MEHO's answer to this report.
+        lambda _report: httpx.Response(200, text="<html>sign in</html>"),
+        lambda _report: httpx.Response(200),
+        lambda _report: httpx.Response(200, json={}),
+        lambda _report: httpx.Response(200, json=None),
+        lambda _report: httpx.Response(200, json=[]),
+        lambda report: _ack({**report, "command_id": str(uuid.uuid4())}),
+        lambda report: _ack({**report, "command_id": None}),
+        # The right answer with another status.
+        lambda report: _ack(report, 201),
+        lambda report: _ack(report, 202),
+        lambda _report: httpx.Response(204),
+        # A known code with a status MEHO does not send it with.
+        lambda _report: httpx.Response(200, json={"detail": "gateway_command_already_consumed"}),
+        lambda _report: httpx.Response(404, json={"detail": "gateway_command_already_consumed"}),
+        lambda _report: httpx.Response(409, json={"detail": "gateway_command_not_found"}),
+        lambda _report: httpx.Response(502, json={"detail": "gateway_command_not_found"}),
+        lambda _report: httpx.Response(400, json={"detail": "effect_chain_tamper: seq 4"}),
     ],
 )
 async def test_no_new_command_while_a_result_waits_and_the_result_is_sent_again(
-    tmp_path: Path, answer: Callable[[], httpx.Response]
+    tmp_path: Path, answer: Callable[[dict[str, Any]], httpx.Response]
 ) -> None:
     command_id = _finished(tmp_path)
     _effects(tmp_path, command_id)
@@ -241,7 +277,7 @@ async def test_no_new_command_while_a_result_waits_and_the_result_is_sent_again(
     assert _store(tmp_path).unreported() == [command_id]
     assert len(_chain(tmp_path).unforwarded()) == 2
 
-    central.report_answer = lambda: httpx.Response(200, json={})
+    central.report_answer = _ack
     await _serve(worker)
     assert central.polls > 0
     assert [r["command_id"] for r in central.reports] == [command_id, command_id]
@@ -254,7 +290,7 @@ async def test_a_lost_answer_counts_as_reported_when_meho_already_has_the_result
 ) -> None:
     _effects(tmp_path, _finished(tmp_path))
     central = _Central()
-    central.report_answer = lambda: httpx.Response(
+    central.report_answer = lambda _report: httpx.Response(
         409, json={"detail": "gateway_command_already_consumed"}
     )
 
@@ -267,7 +303,7 @@ async def test_a_broken_effect_chain_stops_the_commands_until_a_restart(tmp_path
     command_id = _finished(tmp_path)
     _effects(tmp_path, command_id)
     central = _Central()
-    central.report_answer = lambda: httpx.Response(
+    central.report_answer = lambda _report: httpx.Response(
         409, json={"detail": "effect_chain_tamper: expected seq 4"}
     )
     worker = _worker(central, tmp_path)
@@ -286,14 +322,14 @@ async def test_effect_records_of_an_unknown_command_go_out_with_the_next_report(
 ) -> None:
     _effects(tmp_path, _finished(tmp_path))
     central = _Central()
-    central.report_answer = lambda: httpx.Response(
+    central.report_answer = lambda _report: httpx.Response(
         404, json={"detail": "gateway_command_not_found"}
     )
     worker = _worker(central, tmp_path)
     assert await worker.report_waiting()
     assert _store(tmp_path).unreported() == []
 
-    central.report_answer = lambda: httpx.Response(200, json={})
+    central.report_answer = _ack
     _finished(tmp_path)
     assert await worker.report_waiting()
 
@@ -398,3 +434,161 @@ def test_a_reported_command_stays_recorded_for_a_day_and_keeps_no_answer(tmp_pat
     store.mark_reported(recent)
 
     assert not store.has(old) and store.has(recent)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("", ".", "..", "a/b", "a\\b", "a?b", "a#b", "a b"),
+        *("a%2fb", "a%2Fb", "%2e%2e", "%2E%2e", "a\r\nb", "a\n", "a\x7fb"),
+    ],
+)
+async def test_a_runner_name_that_could_change_the_address_sends_nothing(name: str) -> None:
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(204)
+
+    async with RunnerClient(
+        central_url="https://meho.test",
+        runner_id=name,
+        token="tok",
+        transport=httpx.MockTransport(answer),
+    ) as client:
+        with pytest.raises(RunnerClientError, match="runner name"):
+            await client.fetch_next_command(1)
+        with pytest.raises(RunnerClientError, match="runner name"):
+            await client.post_command_result(
+                GatewayResultBody(command_id=uuid.uuid4(), outcome="succeeded")
+            )
+
+    assert sent == []
+
+
+def _break_last_record(chain: Path) -> None:
+    (chain / "000000000001.json").write_text('{"runner_id": "cut o', encoding="utf-8")
+
+
+def _break_all_records(chain: Path) -> None:
+    for name in ("000000000000.json", "000000000001.json"):
+        (chain / name).write_bytes(b"\xff\xfe\x00")
+
+
+def _record_without_access(chain: Path) -> None:
+    (chain / "000000000001.json").unlink()
+    (chain / "000000000001.json").mkdir()  # reading it fails for every user, also root
+
+
+def _break_head(chain: Path) -> None:
+    (chain / "head.json").write_text("{}", encoding="utf-8")
+
+
+def _break_folder(chain: Path) -> None:
+    shutil.rmtree(chain)
+    chain.write_text("not a folder", encoding="utf-8")
+
+
+_BREAKS = [
+    _break_last_record,
+    _break_all_records,
+    _record_without_access,
+    _break_head,
+    _break_folder,
+]
+
+
+@pytest.mark.parametrize("break_chain", _BREAKS)
+async def test_no_report_and_no_new_command_while_the_effect_records_cannot_be_read(
+    tmp_path: Path, break_chain: Callable[[Path], None]
+) -> None:
+    command_id = _finished(tmp_path)
+    _effects(tmp_path, command_id)
+    chain = tmp_path / "effect-chain"
+    shutil.copytree(chain, tmp_path / "good-copy")
+    break_chain(chain)
+    central = _Central()
+    worker = _worker(central, tmp_path)
+
+    with capture_logs() as logs:
+        await _serve(worker)
+
+    assert [entry["event"] for entry in logs] == ["runner_effect_chain_unreadable"]
+    assert central.reports == [] and central.polls == 0
+    assert _store(tmp_path).unreported() == [command_id]
+
+    # Readable again: the result and all its records go out.
+    if chain.is_dir():
+        shutil.rmtree(chain)
+    else:
+        chain.unlink()
+    shutil.copytree(tmp_path / "good-copy", chain)
+    assert await worker.report_waiting()
+    (report,) = central.reports
+    assert [r["seq"] for r in report["effect_records"]] == [0, 1]
+
+
+@pytest.mark.parametrize("break_chain", _BREAKS)
+async def test_no_new_command_with_unreadable_effect_records_and_no_waiting_result(
+    tmp_path: Path, break_chain: Callable[[Path], None]
+) -> None:
+    _effects(tmp_path, str(uuid.uuid4()))
+    break_chain(tmp_path / "effect-chain")
+    central = _Central()
+
+    await _serve(_worker(central, tmp_path))
+
+    assert central.polls == 0
+
+
+async def test_more_effect_records_than_one_report_may_carry_go_out_in_parts(
+    tmp_path: Path,
+) -> None:
+    first = _finished(tmp_path)
+    for _ in range(EFFECT_RECORDS_PER_REPORT_MAX // 2 + 1):
+        _effects(tmp_path, first)
+    central = _Central()
+    worker = _worker(central, tmp_path)
+
+    assert await worker.report_waiting()
+    assert len(_chain(tmp_path).unforwarded()) == 2
+    _finished(tmp_path)
+    assert await worker.report_waiting()
+
+    sent = [[r["seq"] for r in report["effect_records"]] for report in central.reports]
+    limit = EFFECT_RECORDS_PER_REPORT_MAX
+    assert sent == [list(range(limit)), [limit, limit + 1]]
+    assert _chain(tmp_path).unforwarded() == []
+
+
+async def test_a_command_delivered_again_after_its_report_is_reported_as_a_duplicate(
+    tmp_path: Path,
+) -> None:
+    """The delivery has no dispatch data: a duplicate is reported before anything else."""
+    command_id = _finished(tmp_path)
+    central = _Central()
+    worker = _worker(central, tmp_path)
+    assert await worker.report_waiting()
+    central.queue.append(
+        {
+            "id": command_id,
+            "op_id": "demo.op",
+            "params": {},
+            "target_descriptor": None,
+            "signature": None,
+            "expires_at": None,
+        }
+    )
+    central.report_answer = lambda _report: httpx.Response(503)
+
+    await _serve(worker)
+    assert _store(tmp_path).unreported() == [command_id]
+    central.report_answer = _ack
+    assert await _worker(central, tmp_path).report_waiting()  # also after a restart
+
+    assert [(r["command_id"], r["outcome"], r["error"]) for r in central.reports] == [
+        (command_id, "succeeded", None),
+        (command_id, "failed", ALREADY_REPORTED),
+        (command_id, "failed", ALREADY_REPORTED),
+    ]
+    assert _store(tmp_path).unreported() == [] and _store(tmp_path).has(command_id)

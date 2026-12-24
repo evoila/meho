@@ -61,9 +61,15 @@ one-time code app was on the same device and the recovery codes are gone
 too, run the command a second time without `--passkeys` (see
 [A person lost the one-time code app](../install/form-2-linux-server.md#a-person-lost-the-one-time-code-app)).
 
-When Keycloak does not answer, the command still removes the approval
-passkeys, says what is missing and ends with exit code 1. Run it again: it
-is safe to run twice.
+The command first signs in to Keycloak and looks up the person there,
+because MEHO stores the approval passkeys under the person's Keycloak id.
+If that fails, it says "Nothing was changed", and **the approval passkeys
+still work**.
+
+If Keycloak fails after that, the command still removes the approval
+passkeys, says what is missing and ends with exit code 1.
+
+In both cases, run it again when Keycloak works: it is safe to run twice.
 
 **On your own Kubernetes** there is no `meho-host` command. A Keycloak
 admin does this in the Keycloak admin console:

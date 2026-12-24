@@ -783,12 +783,14 @@ Steps of the module:
    then keep only the user whose name matches without case (Keycloak
    ignores case in user names). None: `[FAIL]`, nothing changed.
 3. Read the user, and the user's groups: the tenants of the user are the
-   tenants that the groups' `meho_tenant` attribute names.
+   tenants that the groups' `meho_tenant` attribute names. An answer of
+   another shape is a failure, not "no tenants".
 4. Check that the database answers (`SELECT 1`). If not: `[FAIL]`, nothing
    changed.
 5. `GET .../users/{id}/credentials`, and `DELETE .../credentials/{id}` for
    each of type `otp` and `recovery-authn-codes`. A 404 means it is gone
-   already.
+   already. The whole answer is checked first: an entry without a type, or
+   one to delete without an id, is a failure and nothing is deleted.
 6. `PUT .../users/{id}`: the user read in step 3 with `UPDATE_PASSWORD`
    and `CONFIGURE_TOTP` added to `requiredActions` (PUT replaces the whole
    list, so the other actions stay).
@@ -839,8 +841,14 @@ and 6 are different, and step 7 does more:
   `passkeys`, `signed_out`, `removed_approval_passkeys` (the ids of that
   tenant only) and `ended_console_sessions`.
 
-Step 7 runs also when step 5 or 6 failed. The row then has `result:
-error`, and the command ends with exit code 1. When the row cannot be
+Step 7 runs also when step 5 or 6 failed, or when step 3 could not read
+the groups. In that last case steps 5 and 6 are left out, and the audit
+rows go to the tenants of the person's own rows in MEHO (one row without a
+tenant when there is none), so run the command again. The rows have
+`result: error`, and the command ends with exit code 1. When steps 1 and 2,
+the read of the user or step 4 fail, nothing is changed in MEHO either:
+without the Keycloak user id, MEHO cannot tell whose passkeys to remove.
+When the row cannot be
 written, the approval passkeys and the console sessions stay as they were.
 A sign-out whose reply was lost is `signed_out` in `maybe_changed`.
 

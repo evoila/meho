@@ -37,7 +37,10 @@ example with a phone. Steps 3 and 4 are then different:
 The approval passkeys that MEHO stores itself are not in Keycloak. So step 5
 also removes them, in every tenant, and ends the person's console sessions,
 in the transaction of the audit rows. It does so also when step 3 or 4
-failed: a lost device must not go on approving because Keycloak is down.
+failed, or when Keycloak did not give the user's groups (steps 3 and 4 are
+then left out): a lost device must not go on approving because Keycloak
+fails. Only the login and step 1 must work, because MEHO knows the person by
+the Keycloak user id.
 
 Exit code ``0`` when all is done and the audit rows are written. Exit code
 ``3`` on any failure, after one ``[FAIL]`` line; ``meho-host`` turns it into
@@ -179,22 +182,59 @@ async def find_user(admin: Admin, username: str) -> dict[str, Any] | None:
 
 
 async def _tenants_of(admin: Admin, user_path: str, username: str) -> list[uuid.UUID]:
-    """The tenants of the user's groups (``meho_tenant`` is ``<uuid>:<name>:<role>``)."""
+    """The tenants of the user's groups (``meho_tenant`` is ``<uuid>:<name>:<role>``).
+
+    An answer of another shape is a failure, not "no tenants": the audit row
+    of a tenant would then be missing.
+    """
     groups = await _get(
         admin,
         f"{user_path}/groups",
         f"cannot read the groups of {username}",
         briefRepresentation="false",
     )
+    unreadable = ResetError(f"cannot read the groups of {username}: the answer is not readable")
+    if not isinstance(groups, list):
+        raise unreadable
     tenants: set[uuid.UUID] = set()
-    for group in groups if isinstance(groups, list) else []:
-        attributes = group.get("attributes") if isinstance(group, dict) else None
-        for value in (attributes or {}).get("meho_tenant") or []:
+    for group in groups:
+        attributes = (group.get("attributes") or {}) if isinstance(group, dict) else None
+        if not isinstance(attributes, dict):
+            raise unreadable
+        values = attributes.get("meho_tenant") or []
+        if not isinstance(values, list):
+            raise unreadable
+        for value in values:
             try:
                 tenants.add(uuid.UUID(str(value).split(":", 1)[0]))
             except ValueError:
                 continue
     return sorted(tenants)
+
+
+def _credentials_to_remove(
+    credentials: Any, username: str, kinds: tuple[str, ...]
+) -> list[tuple[str, str]]:
+    """The ``(type, id)`` of each credential of *kinds* in Keycloak's answer.
+
+    An entry that MEHO cannot read is a failure. It may be a passkey, so to
+    skip it would report a reset that did not remove everything.
+    """
+    problem = f"cannot read the credentials of {username}"
+    if not isinstance(credentials, list):
+        raise ResetError(f"{problem}: the answer is not a list")
+    found: list[tuple[str, str]] = []
+    for credential in credentials:
+        kind = credential.get("type") if isinstance(credential, dict) else None
+        if not isinstance(kind, str) or not kind:
+            raise ResetError(f"{problem}: an entry has no type")
+        if kind not in kinds:
+            continue
+        credential_id = credential.get("id")
+        if not isinstance(credential_id, str) or not credential_id:
+            raise ResetError(f"{problem}: the entry of {_TYPE_WORDS[kind]} has no id")
+        found.append((kind, credential_id))
+    return found
 
 
 async def _remove_credentials(
@@ -204,18 +244,11 @@ async def _remove_credentials(
     credentials = await _get(
         admin, f"{user_path}/credentials", f"cannot read the credentials of {result.username}"
     )
-    if not isinstance(credentials, list):
-        # Not "no credentials": MEHO does not know what is still there.
-        raise ResetError(
-            f"cannot read the credentials of {result.username}: the answer is not a list"
-        )
-    for credential in credentials:
-        kind = credential.get("type") if isinstance(credential, dict) else None
-        if kind not in kinds or not credential.get("id"):
-            continue
+    # The whole answer is checked before the first delete.
+    for kind, credential_id in _credentials_to_remove(credentials, result.username, kinds):
         try:
             reply = await admin.call(
-                "DELETE", f"{user_path}/credentials/{quote(str(credential['id']), safe='')}"
+                "DELETE", f"{user_path}/credentials/{quote(credential_id, safe='')}"
             )
         except RealmStageError as exc:
             result.uncertain.append(kind)
@@ -275,7 +308,10 @@ async def reset_second_factor(
     """Do steps 1 to 4 of the module docstring. ``None`` when the user is unknown.
 
     A failure in step 3 or 4 is kept in :attr:`Reset.error`, so the caller
-    still writes the audit row of what changed.
+    still writes the audit row of what changed. With *passkeys*, a failure to
+    read the groups is kept there too. Keycloak is then not changed, because
+    not every tenant would get its row, but the caller still removes the
+    approval passkeys in MEHO.
     """
     user = await find_user(admin, username)
     if user is None:
@@ -286,7 +322,12 @@ async def reset_second_factor(
         passkeys=passkeys,
     )
     user_path = f"{_USERS}/{quote(result.user_id, safe='')}"
-    result.tenant_ids = await _tenants_of(admin, user_path, result.username)
+    try:
+        result.tenant_ids = await _tenants_of(admin, user_path, result.username)
+    except ResetError as exc:
+        if not passkeys:
+            raise
+        result.error = str(exc)
     try:
         await check_database()
     except Exception as exc:
@@ -294,6 +335,8 @@ async def reset_second_factor(
             "cannot reach the MEHO database, so no audit row could be written: "
             f"{type(exc).__name__}"
         ) from None
+    if result.error:
+        return result
     try:
         await _change(admin, user, result)
     except ResetError as exc:
@@ -329,6 +372,7 @@ async def _remove_in_meho(
     web_sessions = await session.scalars(
         select(WebSession)
         .where(WebSession.operator_sub == user_id, WebSession.revoked_at.is_(None))
+        .order_by(WebSession.id)
         .with_for_update()
     )
     for web_session in web_sessions:

@@ -48,6 +48,7 @@ _SOMEONE_ELSE = "7f1d2c3b-0000-4000-8000-00000000000a"
 _BINDING = "b" * 64
 _ORIGIN = "https://meho.test"
 _LOGOUT = ("POST", f"{_USER}/logout")
+_GROUPS = ("GET", f"{_USER}/groups")
 _PASSKEY = {"id": "cred-passkey", "type": "webauthn-passwordless", "userLabel": "iPhone"}
 _SECOND_STEP = {"id": "cred-second", "type": "webauthn"}
 
@@ -212,6 +213,25 @@ async def test_every_tenant_is_cleaned_and_sees_only_its_own_passkeys(
     [
         (("GET", _CREDS), Reply(500, None), "Keycloak answered HTTP 500"),
         (("GET", _CREDS), Reply(200, None), "the answer is not a list"),
+        (("GET", _CREDS), Reply(200, [_PASSKEY, "odd"]), "an entry has no type"),
+        (("GET", _CREDS), Reply(200, [_PASSKEY, None]), "an entry has no type"),
+        (("GET", _CREDS), Reply(200, [_PASSKEY, {"id": "x"}]), "an entry has no type"),
+        (("GET", _CREDS), Reply(200, [_PASSKEY, {"id": "x", "type": 7}]), "an entry has no type"),
+        (
+            ("GET", _CREDS),
+            Reply(200, [_PASSKEY, {"type": "webauthn"}]),
+            "the entry of a second-step passkey has no id",
+        ),
+        (
+            ("GET", _CREDS),
+            Reply(200, [_SECOND_STEP, {"id": "", "type": "webauthn-passwordless"}]),
+            "the entry of a sign-in passkey has no id",
+        ),
+        (
+            ("GET", _CREDS),
+            Reply(200, [_SECOND_STEP, {"id": 7, "type": "webauthn-passwordless"}]),
+            "the entry of a sign-in passkey has no id",
+        ),
         (("DELETE", f"{_CREDS}/cred-passkey"), Reply(403, None), "Keycloak answered HTTP 403"),
         (_LOGOUT, Reply(403, None), "cannot sign out admin: Keycloak answered HTTP 403"),
         (_LOGOUT, RealmStageError("Keycloak request failed: ReadTimeout"), "ReadTimeout"),
@@ -238,6 +258,10 @@ async def test_a_keycloak_failure_fails_the_run_but_the_approval_passkeys_go(
     assert "Nothing was changed" not in out.out + out.err
     assert "[ok]   signed admin out" not in out.out
     assert "had no passkey" not in out.out
+    assert _SECRET not in out.out + out.err
+    if failing == ("GET", _CREDS):
+        # An answer with one unreadable entry deletes nothing in Keycloak.
+        assert admin.writes() == []
     row = (await _reset_rows())[_TENANT]
     assert row.status_code == 500
     assert row.payload["result"] == "error"
@@ -246,6 +270,72 @@ async def test_a_keycloak_failure_fails_the_run_but_the_approval_passkeys_go(
     lost_reply = isinstance(answer, Exception)
     assert row.payload["maybe_changed"] == (["signed_out"] if lost_reply else [])
     assert ("a device may still be signed in" in out.out) is lost_reply
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [
+        (Reply(500, None), "Keycloak answered HTTP 500"),
+        (Reply(403, None), "Keycloak answered HTTP 403"),
+        (RealmStageError("Keycloak request failed: ReadTimeout"), "ReadTimeout"),
+        (Reply(200, None), "the answer is not readable"),
+        (Reply(200, ["odd"]), "the answer is not readable"),
+        (Reply(200, [{"attributes": "odd"}]), "the answer is not readable"),
+        (Reply(200, [{"attributes": {"meho_tenant": "odd"}}]), "the answer is not readable"),
+    ],
+)
+async def test_unreadable_groups_fail_the_run_but_the_approval_passkeys_go(
+    answer: Reply | Exception, text: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # MEHO's own rows name the tenants, because Keycloak does not.
+    here = await _add_passkey(SoftAuthenticator())
+    theirs = await _add_passkey(SoftAuthenticator(), user_sub=_SOMEONE_ELSE)
+    session_there = await _add_session(tenant_id=_OTHER_TENANT)
+    session_theirs = await _add_session(tenant_id=_OTHER_TENANT, user_sub=_SOMEONE_ELSE)
+    admin = _admin()
+    admin.replies[_GROUPS] = answer
+
+    assert await _run(admin) == rsf.EXIT_FAILED
+
+    assert admin.writes() == []
+    assert await _revoked(WebAuthnCredential) == {here: True, theirs: False}
+    assert await _revoked(WebSession) == {session_there: True, session_theirs: False}
+    out = capfd.readouterr()
+    assert "cannot read the groups of admin" in out.err
+    assert text in out.err
+    assert "run the command again" in out.err
+    assert "Nothing was changed" not in out.out + out.err
+    assert "had no passkey" not in out.out
+    assert _SECRET not in out.out + out.err
+    rows = await _reset_rows()
+    assert set(rows) == {_TENANT, _OTHER_TENANT}
+    for row in rows.values():
+        assert row.status_code == 500
+        assert row.payload["result"] == "error"
+        assert row.payload["signed_out"] is False
+        assert row.payload["removed_credentials"] == []
+        assert _SECRET not in str(row.payload)
+    assert rows[_TENANT].payload["removed_approval_passkeys"] == [str(here)]
+    assert rows[_OTHER_TENANT].payload["removed_approval_passkeys"] == []
+    assert rows[_OTHER_TENANT].payload["ended_console_sessions"] == 1
+
+
+async def test_unreadable_groups_and_no_database_change_nothing(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    async def down() -> None:
+        raise OSError("connection refused")
+
+    passkey = await _add_passkey(SoftAuthenticator())
+    monkeypatch.setattr(rsf, "_check_database", down)
+    admin = _admin()
+    admin.replies[_GROUPS] = Reply(500, None)
+
+    assert await _run(admin) == rsf.EXIT_FAILED
+
+    assert admin.writes() == []
+    assert await _revoked(WebAuthnCredential) == {passkey: False}
+    assert "Nothing was changed." in capfd.readouterr().err
 
 
 async def test_no_audit_row_means_the_approval_passkeys_stay_and_the_run_fails(

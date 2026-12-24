@@ -233,16 +233,42 @@ async def test_failed_read_changes_nothing(capfd: pytest.CaptureFixture[str]) ->
     assert await _audit_rows() == []
 
 
-async def test_credentials_that_are_not_a_list_are_not_read_as_none(
-    capfd: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(
+    ("path", "data", "text"),
+    [
+        (_CREDS, {"error": "unexpected"}, "the answer is not a list"),
+        (_CREDS, [_OTP, "odd"], "an entry has no type"),
+        (_CREDS, [_OTP, {"id": "x", "type": ""}], "an entry has no type"),
+        (
+            _CREDS,
+            [_OTP, {"type": "recovery-authn-codes"}],
+            "the entry of the recovery codes has no id",
+        ),
+        (_CREDS, [_CODES, {"id": None, "type": "otp"}], "the entry of the one-time code has no id"),
+        (f"{_USER}/groups", {"error": "unexpected"}, "the answer is not readable"),
+        (f"{_USER}/groups", [None], "the answer is not readable"),
+    ],
+)
+async def test_an_unreadable_answer_is_not_read_as_none(
+    path: str, data: Any, text: str, capfd: pytest.CaptureFixture[str]
 ) -> None:
     admin = FakeAdmin([_OTP])
-    admin.replies[("GET", _CREDS)] = Reply(200, {"error": "unexpected"})
+    admin.replies[("GET", path)] = Reply(200, data)
 
     assert await _run(admin) == rsf.EXIT_FAILED
 
     assert admin.writes() == []
-    assert "the answer is not a list. Nothing was changed." in capfd.readouterr().err
+    assert f"{text}. Nothing was changed." in capfd.readouterr().err
+    assert await _audit_rows() == []
+
+
+async def test_an_entry_of_another_type_needs_no_id() -> None:
+    admin = FakeAdmin([_OTP])
+    admin.replies[("GET", _CREDS)] = Reply(200, [{"type": "password"}, _OTP])
+
+    assert await _run(admin) == rsf.EXIT_DONE
+
+    assert ("DELETE", f"{_CREDS}/cred-otp") in admin.writes()
 
 
 async def test_database_down_changes_nothing(

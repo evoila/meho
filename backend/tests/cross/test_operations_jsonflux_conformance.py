@@ -257,7 +257,7 @@ async def _dropped_scalar_siblings(descriptors: list[Any]) -> dict[str, list[str
     The reducer context is built from the descriptor exactly as the
     dispatcher builds it, so an op's ``result_scalars`` hint is honoured.
     """
-    from meho_backplane.operations.dispatcher import (
+    from meho_backplane.operations._dispatch.descriptor_hints import (
         _result_digest_from_descriptor,
         _result_objects_from_descriptor,
         _result_scalars_from_descriptor,
@@ -525,7 +525,7 @@ async def _lost_parts(descriptors: list[Any]) -> dict[str, list[str]]:
         ResultHandleStore,
         ResultRecordKindError,
     )
-    from meho_backplane.operations.dispatcher import (
+    from meho_backplane.operations._dispatch.descriptor_hints import (
         _result_digest_from_descriptor,
         _result_objects_from_descriptor,
         _result_scalars_from_descriptor,
@@ -578,7 +578,7 @@ async def test_registered_rows_plus_parts_ops_keep_their_parts_on_reduction(
     stub_embedding_service: AsyncMock,
 ) -> None:
     """#5139: no registered typed or multi-step op loses a part when it spills."""
-    from meho_backplane.operations.dispatcher import _result_digest_from_descriptor
+    from meho_backplane.operations._dispatch.descriptor_hints import _result_digest_from_descriptor
 
     _eager_import_connectors()
     await run_typed_op_registrars(embedding_service=stub_embedding_service)

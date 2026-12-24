@@ -963,7 +963,7 @@ and `mcp/audit.py`). The dispatcher
 asks for the preview hash and the "what else is affected" block when the
 level of the row is `destructive`: the registered level with the raises of
 the install and the tenant, as in earlier releases
-(`_handle_needs_approval` in `operations/dispatcher.py`). So a call of an
+(`_handle_needs_approval` in `operations/_dispatch/park_call.py`). So a call of an
 operation that an admin raised to `destructive`, also by an "approval on"
 edit, is refused without the hash of a preview. When the operation has no
 preview with the block, the refusal says so in plain words: the operation
@@ -972,7 +972,7 @@ target. A level that only the high-risk mark, a step or the facts made
 `destructive` waits and binds nothing.
 
 The approval card of a waiting call holds two levels (`stamp_card_levels`
-in `operations/dispatcher.py`). `safety_level` is the level in force of
+in `operations/_dispatch/approval_card.py`). `safety_level` is the level in force of
 the call, from the gate, so the approve rules read it: a call that its
 target raises to `destructive` is approved only by an Admin.
 `registered_level` is the level of the operation's own row. The preview

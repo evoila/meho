@@ -44,7 +44,7 @@ contract explicit).
 Handler methods live on
 :class:`~meho_backplane.connectors.harbor.connector.HarborConnector`
 (``robot_create`` / ``robot_delete``) so the dispatcher's
-:func:`~meho_backplane.operations.dispatcher._maybe_bind_method` can
+:func:`~meho_backplane.operations._dispatch.run_handler._maybe_bind_method` can
 bind them to the per-process connector instance at dispatch time.
 This mirrors the bind9 / Kubernetes pattern for connectors whose
 handlers need the HTTP transport.

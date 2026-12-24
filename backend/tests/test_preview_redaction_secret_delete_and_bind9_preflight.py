@@ -671,9 +671,16 @@ async def test_k8s_secret_delete_preview_never_leaks_secret_values() -> None:
     assert canary not in repr(denied_res.model_dump(mode="json"))
 
     # Connector resolution failure on a blast-radius op surfaces resolution reason clearly.
-    with patch(
-        "meho_backplane.operations.dispatcher._resolve_connector_instance",
-        new=AsyncMock(return_value=(None, "no_connector_registered", "k8s-1.x missing")),
+    no_connector = AsyncMock(return_value=(None, "no_connector_registered", "k8s-1.x missing"))
+    with (
+        patch(
+            "meho_backplane.operations._dispatch.approval_card._resolve_connector_instance",
+            new=no_connector,
+        ),
+        patch(
+            "meho_backplane.operations._dispatch.connector_step._resolve_connector_instance",
+            new=no_connector,
+        ),
     ):
         res_unavail = await dispatch(
             operator=_operator(),

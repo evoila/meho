@@ -72,6 +72,7 @@ from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._dispatch.http_errors import _profile_expiry_statuses
 from meho_backplane.operations._errors import (
     _UPSTREAM_MESSAGE_CAP,
     RESTAGE_KV_PUT_DATA_ARG,
@@ -81,7 +82,6 @@ from meho_backplane.operations._errors import (
     result_connector_auth_failed,
 )
 from meho_backplane.operations._handler_resolve import get_or_create_connector_instance
-from meho_backplane.operations.dispatcher import _profile_expiry_statuses
 from meho_backplane.settings import get_settings
 from tests._agent_grants import give_read_everything
 from tests._confirmed_facts import confirmed_facts

@@ -74,7 +74,7 @@ See
 ### Advisory (success path, after the audit commit)
 
 ```text
-dispatcher._reduce_and_audit_success(...)   # after the audit commit
+_dispatch.reduce_answer._reduce_and_audit_success(...)   # after the audit commit
   → build_target_activity_advisory(...)     # #2550 fragment (write-gated)
   → build_checks_alert_advisory(...)        # #2718 fragment (all classes)
   → build_reflex_advisory(operator, op_class, target_name)   # this fragment
@@ -324,7 +324,7 @@ surface on the human render.
   the claim rules in `backend/src/meho_backplane/broadcast/claim_state.py`
   (#3762), the claim lookup's index (migration `0135`),
   the merge seam + gate in
-  `backend/src/meho_backplane/operations/dispatcher.py`,
+  `backend/src/meho_backplane/operations/_dispatch/reduce_answer.py`,
   `result_announce_required` in
   `backend/src/meho_backplane/operations/_errors.py`,
   `tenant.announce_gate_enabled` (migration `0077`).

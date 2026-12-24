@@ -854,7 +854,7 @@ knows nobody behind the agent, only an admin may approve. See
   `_service_read_scope_denial` (#4992)
 - `backend/src/meho_backplane/operations/service_read_scopes.py` — the
   read scope store and its call-time check
-- `backend/src/meho_backplane/operations/dispatcher.py` — `_handle_needs_approval`
+- `backend/src/meho_backplane/operations/_dispatch/park_call.py` — `_handle_needs_approval`
 - [agent-permission-grants.md](agent-permission-grants.md) — how to list,
   create and revoke grants (REST, CLI, and the operator-plane MCP tools
   `meho_agents_grant_list`, `_show`, `_create`, `_revoke`; G11.2-T6 #819)

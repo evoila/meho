@@ -21,7 +21,7 @@ manifest (see ``connectors/kubernetes/_apply_manifest.py``).
 for approval, before anything is stored:
 
 * the dispatcher, before it stores the approval request
-  (``dispatcher._handle_needs_approval``);
+  (``_dispatch.park_call._handle_needs_approval``);
 * the gate of a step of a multi-step operation
   (``composite.enforce_subop_policy``);
 * ``preview_operation``, when the call would wait for approval
@@ -109,7 +109,7 @@ async def refresh_rejected_session(ctx: PreviewContext, exc: httpx.HTTPStatusErr
     path.
     """
     # Imported lazily: the dispatcher imports this module.
-    from meho_backplane.operations.dispatcher import _profile_expiry_statuses
+    from meho_backplane.operations._dispatch.http_errors import _profile_expiry_statuses
 
     status_code = exc.response.status_code
     if not is_auth_failed_status(status_code, _profile_expiry_statuses(ctx.connector_instance)):
@@ -192,7 +192,7 @@ async def park_check_refusal(
     if not park_check_registered(descriptor.op_id):
         return None
     # Imported lazily: the dispatcher imports this module.
-    from meho_backplane.operations.dispatcher import _resolve_connector_instance
+    from meho_backplane.operations._dispatch.connector_step import _resolve_connector_instance
 
     try:
         connector_instance, resolution_error, _ = await _resolve_connector_instance(

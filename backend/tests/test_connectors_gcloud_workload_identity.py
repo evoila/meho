@@ -45,12 +45,12 @@ from meho_backplane.connectors.gcloud import workload_identity as wif
 from meho_backplane.connectors.gcloud.session import GcloudTargetLike
 from meho_backplane.connectors.gcloud.workload_identity import GcloudPolicyChangedError
 from meho_backplane.connectors.schemas import AuthModel
+from meho_backplane.operations._dispatch.approval_card import _preflight_denied_refusal
 from meho_backplane.operations._preview import (
     _PERMISSION_PREFLIGHTS,
     PreviewContext,
     build_permission_preflight,
 )
-from meho_backplane.operations.dispatcher import _preflight_denied_refusal
 from tests._gcloud_impersonation import allow_every_service_account
 
 

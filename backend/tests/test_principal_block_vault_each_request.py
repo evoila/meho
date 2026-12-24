@@ -70,7 +70,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog
 from meho_backplane.operations import _park_check as park_check_module
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
-from meho_backplane.operations import dispatcher as dispatcher_module
+from meho_backplane.operations._dispatch import approval_card, park_call
 from meho_backplane.settings import get_settings
 
 from ._principal_block_send_helpers import add_tenant, block_the_caller
@@ -375,13 +375,13 @@ async def test_block_during_the_login_of_the_approval_preparation_says_uncertain
 async def test_block_before_any_request_of_the_approval_preparation_says_not_started(
     vault: VaultStandIn, registered: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = dispatcher_module.park_check_refusal
+    real = park_call.park_check_refusal
 
     async def _block_then_check(**kwargs: Any) -> Any:
         await _block()
         return await real(**kwargs)
 
-    monkeypatch.setattr(dispatcher_module, "park_check_refusal", _block_then_check)
+    monkeypatch.setattr(park_call, "park_check_refusal", _block_then_check)
 
     result = await _dispatch("vault.kv.put", dict(_PUT), approved=False)
 
@@ -520,11 +520,11 @@ async def test_block_during_the_binding_preview_of_a_destructive_call_makes_no_a
     vault: VaultStandIn, registered: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     params = {"path": _ITEM}
-    preview = await dispatcher_module.preview_dispatch(
+    preview = await approval_card.preview_dispatch(
         operator=_caller(), connector_id="vault-1.x", op_id=_DELETE, target=None, params=params
     )
     assert preview["status"] == "ok", preview
-    real = dispatcher_module.preview_dispatch
+    real = approval_card.preview_dispatch
     previews: list[str] = []
 
     async def _block_then_preview(**kwargs: Any) -> Any:
@@ -532,7 +532,7 @@ async def test_block_during_the_binding_preview_of_a_destructive_call_makes_no_a
         await _block()
         return await real(**kwargs)
 
-    monkeypatch.setattr(dispatcher_module, "preview_dispatch", _block_then_preview)
+    monkeypatch.setattr(approval_card, "preview_dispatch", _block_then_preview)
 
     result = await dispatch(
         operator=_caller(),

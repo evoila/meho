@@ -44,8 +44,8 @@ from meho_backplane.connectors.keycloak.session import (
     KeycloakTargetLike,
 )
 from meho_backplane.flight_recorder import capture
+from meho_backplane.operations._dispatch.http_errors import _classify_http_status_error
 from meho_backplane.operations._errors import is_redirect_on_change, result_connector_error
-from meho_backplane.operations.dispatcher import _classify_http_status_error
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_OUTCOME
 from meho_backplane.settings import get_settings
 

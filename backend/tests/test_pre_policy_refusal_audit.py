@@ -343,7 +343,7 @@ async def test_blocked_principal_audit_row_invalid_and_approval_store_fault(
 
     # 2. audit_row_invalid via direct dispatch
     with patch(
-        "meho_backplane.operations.dispatcher.audit_row_problem",
+        "meho_backplane.operations._dispatch.call_checks.audit_row_problem",
         return_value=AuditRowProblem(field="op_id", reason="bad characters"),
     ):
         res = await dispatch(
@@ -729,7 +729,7 @@ async def test_approval_storage_failure_with_rate_limit_one_still_commits_refusa
             side_effect=_strict_limit,
         ),
         patch(
-            "meho_backplane.operations.dispatcher.check_dispatch_rate_limit",
+            "meho_backplane.operations._dispatch.call_checks.check_dispatch_rate_limit",
             side_effect=_strict_limit,
         ),
         patch(
@@ -777,7 +777,7 @@ async def test_nul_identifiers_rejected_before_sql_lookup_and_audited(
     op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
 
     with patch(
-        "meho_backplane.operations.dispatcher.lookup_descriptor",
+        "meho_backplane.operations._dispatch.find_operation.lookup_descriptor",
         new=AsyncMock(side_effect=AssertionError("SQL lookup must not run for NUL identifier")),
     ):
         res = await dispatch(

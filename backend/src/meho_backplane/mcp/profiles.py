@@ -253,7 +253,7 @@ async def target_connector_id(target: Any) -> str | None:
     """
     # Imported here: the dispatcher imports the policy gate, which imports this module.
     from meho_backplane.connectors import resolve_connector_or_label
-    from meho_backplane.operations.dispatcher import _restore_saved_ingest_profiles
+    from meho_backplane.operations._dispatch.connector_step import _restore_saved_ingest_profiles
 
     await _restore_saved_ingest_profiles(target)
     cls, _label, _message = resolve_connector_or_label(target)

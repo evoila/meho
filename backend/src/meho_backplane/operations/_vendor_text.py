@@ -12,7 +12,7 @@ onto the approval request (``resume_result``).
 
 So the dispatcher runs every error result through
 :func:`withhold_vendor_text` before it writes the audit row (one place,
-``dispatcher._audit_error_and_return``). For an operation that sends a
+``_dispatch.audit_rows._audit_error_and_return``). For an operation that sends a
 secret, each field that holds vendor text gets the fixed text
 :data:`VENDOR_TEXT_WITHHELD`. The fields MEHO writes itself stay:
 ``error_code``, ``exception_class``, ``http_status``, ``cause``,

@@ -2687,7 +2687,7 @@ behaviour is controlled by `Settings.topology_estate_graph`
   or its `before` state for a removal. A row where a connector or a link
   takes over a stitched edge shows, without its `before` state. A node
   row of a walk or a path returns its stored properties.
-- **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
+- **Passive harvesting (`operations/_dispatch/run_operation.py`, `topology/observe.py`):**
   Runs only when `TOPOLOGY_ESTATE_GRAPH=true`, `secret_view == "hidden"`,
   and `descriptor_op_class(descriptor)` is not a credential class, with
   `hide_secret_values(...)` applied before persisting properties. The

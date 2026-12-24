@@ -63,6 +63,7 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.mcp.tools.approvals import _outcome_to_dict
 from meho_backplane.operations import dispatch, reset_dispatcher_caches, set_default_reducer
+from meho_backplane.operations._dispatch import session_retry
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
 from meho_backplane.operations._redirect_outcome import (
     get_redirect_read_back,
@@ -1319,7 +1320,6 @@ async def test_303_op_sends_secret_withholds_path_and_audit_commit_failure_fails
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Secret-sending op withholds redirect path; AuditCommitError refuses ok return."""
-    from meho_backplane.operations import dispatcher as disp_mod
     from meho_backplane.operations._audit import AuditCommitError
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1358,7 +1358,7 @@ async def test_303_op_sends_secret_withholds_path_and_audit_commit_failure_fails
     assert "/jobs/42" not in res.extras["hint"]
 
     # Now fail audit_safe on the parent status="ok" path -> result_audit_commit_failed.
-    real_audit_safe = disp_mod.audit_safe
+    real_audit_safe = session_retry.audit_safe
 
     async def fail_parent_ok(*args: Any, **kwargs: Any) -> Any:
         desc = kwargs.get("descriptor")
@@ -1366,7 +1366,7 @@ async def test_303_op_sends_secret_withholds_path_and_audit_commit_failure_fails
             raise AuditCommitError("audit db down")
         return await real_audit_safe(*args, **kwargs)
 
-    monkeypatch.setattr(disp_mod, "audit_safe", fail_parent_ok)
+    monkeypatch.setattr(session_retry, "audit_safe", fail_parent_ok)
     with _approved_as(caller):
         audit_fail = await dispatch(
             operator=caller,

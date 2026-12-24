@@ -4,7 +4,7 @@
 """The line of the approval card that says why a risk level was raised.
 
 The card stores two levels (``stamp_card_levels`` in
-``operations/dispatcher.py``): ``safety_level`` is the level in force of the
+``operations/_dispatch/approval_card.py``): ``safety_level`` is the level in force of the
 call, and ``registered_level`` is the level of the operation's own row, with
 the higher level a tenant or the installation stored for the operation. The
 level was raised by the call when the first is above the second.

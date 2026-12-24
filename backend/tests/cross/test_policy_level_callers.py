@@ -85,7 +85,7 @@ _CELL_OF: dict[str, tuple[str, str]] = {
         "test_policy_switch_cells_callers.py",
         "test_the_step_gate_cell",
     ),
-    "operations/dispatcher.py": (
+    "operations/_dispatch/policy_step.py": (
         "test_policy_switch_cells_routes.py",
         "test_each_cell_over_rest_mcp_and_explain",
     ),

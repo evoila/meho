@@ -1323,7 +1323,7 @@ request.
   interval-tick sweeper moulds; `backend/src/meho_backplane/scheduler/loop.py`
   — the DB-bound trigger loop the runner deliberately does **not** use.
 - `backend/src/meho_backplane/operations/_handler_resolve.py`,
-  `operations/dispatcher.py` (`_maybe_bind_method`) — DB-free handler
+  `operations/_dispatch/run_handler.py` (`_maybe_bind_method`) — DB-free handler
   resolution + the rebinding the executor mirrors.
 - `backend/src/meho_backplane/connectors/net/ops.py`,
   `connectors/net/allowlist.py` — the `safe` targetless probe handlers

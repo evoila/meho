@@ -1189,7 +1189,7 @@ a real consumer incident was exactly this: the
 post-approval.
 
 To surface that **before** parking, `_handle_needs_approval`
-(`operations/dispatcher.py`) runs a permission preflight for the KV write
+(`operations/_dispatch/park_call.py`) runs a permission preflight for the KV write
 ops. The preflight is `vault_kv_write_capability_preflight` (`ops.py`):
 it logs in exactly as the real write does (through
 `vault_client_for_target`, under the **resolved per-target role** — the

@@ -24,6 +24,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -34,6 +35,14 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, PermissionVerdict
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._audit import audit_safe
+from meho_backplane.operations._dispatch import (
+    audit_rows,
+    call_checks,
+    find_operation,
+    policy_step,
+    reduce_answer,
+    session_retry,
+)
 from meho_backplane.settings import get_settings
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
@@ -60,6 +69,12 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
+def _use_audit_writer(monkeypatch: pytest.MonkeyPatch, writer: Any) -> None:
+    """Replace the audit writer in each phase that writes a row."""
+    for module in (audit_rows, policy_step, reduce_answer, session_retry):
+        monkeypatch.setattr(module, "audit_safe", writer)
+
+
 @pytest.fixture
 def stub_dispatch_seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     """Stub the dispatcher seams reached before + at the #3500 limit block."""
@@ -76,20 +91,20 @@ def stub_dispatch_seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]
         op_id="svc.read",
         safety_level="caution",
     )
-    monkeypatch.setattr(dispatcher, "lookup_descriptor", AsyncMock(return_value=descriptor))
-    monkeypatch.setattr(dispatcher, "validate_params", lambda schema, params, **_: [])
+    monkeypatch.setattr(find_operation, "lookup_descriptor", AsyncMock(return_value=descriptor))
+    monkeypatch.setattr(call_checks, "validate_params", lambda schema, params, **_: [])
     monkeypatch.setattr(
-        dispatcher,
+        call_checks,
         "get_settings",
         lambda: SimpleNamespace(dispatch_concurrency_slot_ttl_seconds=3600),
     )
     # Both writers answer with the id of the row they committed (#4669).
     audit = AsyncMock(return_value=_RECEIPT)
-    monkeypatch.setattr(dispatcher, "audit_safe", audit)
+    _use_audit_writer(monkeypatch, audit)
     reject = AsyncMock(return_value=_RECEIPT)
-    monkeypatch.setattr(dispatcher, "audit_rejection_safe", reject)
+    monkeypatch.setattr(call_checks, "audit_rejection_safe", reject)
     gate = AsyncMock()
-    monkeypatch.setattr(dispatcher, "policy_gate", gate)
+    monkeypatch.setattr(policy_step, "policy_gate", gate)
     release = AsyncMock()
     monkeypatch.setattr(dispatcher, "release_dispatch_slot", release)
     return {"audit": audit, "reject": reject, "gate": gate, "release": release}
@@ -99,8 +114,8 @@ def stub_dispatch_seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]
 async def test_rate_limit_rejection_is_audited_and_skips_execution(
     stub_dispatch_seams: dict[str, AsyncMock], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_rate_limit", lambda s, t: 5)
-    monkeypatch.setattr(dispatcher, "check_dispatch_rate_limit", AsyncMock(return_value=30))
+    monkeypatch.setattr(call_checks, "resolve_dispatch_rate_limit", lambda s, t: 5)
+    monkeypatch.setattr(call_checks, "check_dispatch_rate_limit", AsyncMock(return_value=30))
 
     result = await dispatch(
         operator=_operator(),
@@ -126,10 +141,10 @@ async def test_rate_limit_rejection_is_audited_and_skips_execution(
 async def test_concurrency_rejection_is_audited_and_skips_execution(
     stub_dispatch_seams: dict[str, AsyncMock], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_rate_limit", lambda s, t: 0)
-    monkeypatch.setattr(dispatcher, "check_dispatch_rate_limit", AsyncMock(return_value=None))
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_concurrency_cap", lambda s, t: 2)
-    monkeypatch.setattr(dispatcher, "acquire_dispatch_slot", AsyncMock(return_value=(1, None)))
+    monkeypatch.setattr(call_checks, "resolve_dispatch_rate_limit", lambda s, t: 0)
+    monkeypatch.setattr(call_checks, "check_dispatch_rate_limit", AsyncMock(return_value=None))
+    monkeypatch.setattr(call_checks, "resolve_dispatch_concurrency_cap", lambda s, t: 2)
+    monkeypatch.setattr(call_checks, "acquire_dispatch_slot", AsyncMock(return_value=(1, None)))
 
     result = await dispatch(
         operator=_operator(),
@@ -154,11 +169,11 @@ async def test_acquired_slot_released_even_on_early_return(
 ) -> None:
     # Both limits pass; a slot is acquired, then the policy gate denies and
     # dispatch returns early from inside the try — the finally must release.
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_rate_limit", lambda s, t: 0)
-    monkeypatch.setattr(dispatcher, "check_dispatch_rate_limit", AsyncMock(return_value=None))
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_concurrency_cap", lambda s, t: 2)
+    monkeypatch.setattr(call_checks, "resolve_dispatch_rate_limit", lambda s, t: 0)
+    monkeypatch.setattr(call_checks, "check_dispatch_rate_limit", AsyncMock(return_value=None))
+    monkeypatch.setattr(call_checks, "resolve_dispatch_concurrency_cap", lambda s, t: 2)
     monkeypatch.setattr(
-        dispatcher, "acquire_dispatch_slot", AsyncMock(return_value=(None, "slot-key-1"))
+        call_checks, "acquire_dispatch_slot", AsyncMock(return_value=(None, "slot-key-1"))
     )
     stub_dispatch_seams["gate"].return_value = (PermissionVerdict.DENY, "policy denied")
 
@@ -177,10 +192,10 @@ async def test_acquired_slot_released_even_on_early_return(
 
 
 def _no_limits(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_rate_limit", lambda s, t: 0)
-    monkeypatch.setattr(dispatcher, "check_dispatch_rate_limit", AsyncMock(return_value=None))
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_concurrency_cap", lambda s, t: 0)
-    monkeypatch.setattr(dispatcher, "acquire_dispatch_slot", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(call_checks, "resolve_dispatch_rate_limit", lambda s, t: 0)
+    monkeypatch.setattr(call_checks, "check_dispatch_rate_limit", AsyncMock(return_value=None))
+    monkeypatch.setattr(call_checks, "resolve_dispatch_concurrency_cap", lambda s, t: 0)
+    monkeypatch.setattr(call_checks, "acquire_dispatch_slot", AsyncMock(return_value=(None, None)))
 
 
 @pytest.mark.asyncio
@@ -194,7 +209,7 @@ async def test_unexpected_verdict_denial_stores_its_audit_row(
     table takes only the three known verdicts, so the row says ``deny``.
     """
     _no_limits(monkeypatch)
-    monkeypatch.setattr(dispatcher, "audit_safe", audit_safe)
+    _use_audit_writer(monkeypatch, audit_safe)
     stub_dispatch_seams["gate"].return_value = (SimpleNamespace(value="weird"), None)
 
     result = await dispatch(
@@ -224,7 +239,7 @@ async def test_announce_gate_refusal_returns_its_audit_id(
     _no_limits(monkeypatch)
     stub_dispatch_seams["gate"].return_value = (PermissionVerdict.AUTO_EXECUTE, None)
     monkeypatch.setattr(
-        dispatcher, "announce_gate_blocks", AsyncMock(return_value="announce first")
+        policy_step, "announce_gate_blocks", AsyncMock(return_value="announce first")
     )
 
     result = await dispatch(
@@ -249,8 +264,8 @@ async def test_refusal_keeps_audit_id_null_when_the_row_did_not_commit(
     """A failed audit write leaves ``audit_id: null``; the answer is otherwise unchanged (#4669)."""
     stub_dispatch_seams[writer].return_value = None
     if writer == "reject":
-        monkeypatch.setattr(dispatcher, "resolve_dispatch_rate_limit", lambda s, t: 5)
-        monkeypatch.setattr(dispatcher, "check_dispatch_rate_limit", AsyncMock(return_value=30))
+        monkeypatch.setattr(call_checks, "resolve_dispatch_rate_limit", lambda s, t: 5)
+        monkeypatch.setattr(call_checks, "check_dispatch_rate_limit", AsyncMock(return_value=30))
         expected_status, expected_code = "rate_limited", "rate_limited"
     else:
         _no_limits(monkeypatch)

@@ -84,7 +84,7 @@ async def refusal_after_gate(
     # Imported here: the dispatcher imports the policy modules.
     from meho_backplane.operations._after_gate import AfterGateCheck, checks_after_gate
     from meho_backplane.operations._audit import descriptor_op_class
-    from meho_backplane.operations.dispatcher import _ingested_ops_refusal
+    from meho_backplane.operations._dispatch.connector_step import _ingested_ops_refusal
 
     for check in checks_after_gate(_VERDICT[answer]):
         if check is AfterGateCheck.ANNOUNCE_RULE:

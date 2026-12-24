@@ -46,7 +46,7 @@ from meho_backplane.settings import get_settings
 #: (hand-coded) connector**. ``401`` is the load-bearing, connector-
 #: agnostic case. G0.29-T2 (#2067) wires invalidate-and-retry-once on an
 #: auth-class status into the generic-ingested dispatch path itself
-#: (:func:`~meho_backplane.operations.dispatcher._handle_http_status_error`):
+#: (:func:`~meho_backplane.operations._dispatch.session_retry._handle_http_status_error`):
 #: a session-stateful connector advertising ``invalidate_session(target)``
 #: has its cached token evicted and the op re-dispatched once, so an expired
 #: vCenter (401) / vRLI (440) session re-logs-in there. Only when that

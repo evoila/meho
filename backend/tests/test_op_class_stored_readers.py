@@ -36,6 +36,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatcher, reset_dispatcher_caches
+from meho_backplane.operations._dispatch import reduce_answer
 from meho_backplane.operations._preview import (
     PreviewContext,
     build_proposed_effect,
@@ -362,7 +363,7 @@ async def test_approved_call_of_a_stored_credential_read_gets_the_notes_of_its_m
         seen.append(op_class)
         return {}
 
-    monkeypatch.setattr(dispatcher, "build_target_activity_advisory", activity)
+    monkeypatch.setattr(reduce_answer, "build_target_activity_advisory", activity)
 
     result = await call(operator(), op_id, {}, approved=True)
 

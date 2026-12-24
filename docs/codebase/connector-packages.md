@@ -969,6 +969,19 @@ of an alert. Do not declare its id, name or time. See
 [untrusted-text-envelope.md](untrusted-text-envelope.md), "Declared free-text
 fields".
 
+From kit 1.24 the kit has `has_caller_address` (`operations/caller_address.py`)
+and the reader for a secret that an input names
+(`connectors/_shared/param_secret.py`):
+
+- `split_secret_ref` splits `<path>#<field>`. Any other shape is
+  `invalid_params`, and the message never repeats the input.
+- `read_param_secret` reads one or more fields through
+  `load_param_secret_data`, so the caller's identity and the tenant check of
+  the reference apply. A field with no text raises `SecretRefFieldError`, a
+  `SecretRefReadError`: the caller gets `vault_credentials_read_error`. It
+  does not check the target's TLS setting. A package calls
+  `require_authenticated_tls` first.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

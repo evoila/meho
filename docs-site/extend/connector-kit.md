@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.23**.
+The kit version this page describes: **1.24**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -81,6 +81,7 @@ part that starts with an underscore is private by its name too.
 | Register | `register_retired_operations` | List the operations a later version of your package removed, so MEHO deletes their stored rows at start. |
 | Register | `RetiredOp` | One entry of that list: product, version, implementation id and operation id. |
 | Register | `CALLER_ADDRESS_MARKER` | The schema keyword `x-meho-caller-address`. Put `CALLER_ADDRESS_MARKER: True` on each input that holds an address MEHO connects to. See "An input that holds an address" below. |
+| Register | `has_caller_address` | Check if an input schema carries that mark, at any depth. Needs kit 1.24 or higher. |
 | Register | `SWITCH_MARKER` | The schema keyword `x-meho-switch`. Put `SWITCH_MARKER: FILE_REF_PARAMS_SWITCH` on an input that stays hidden until a MEHO switch is on. While the switch is off, MEHO shows no trace of the input and refuses a call that gives it, like any unknown input. |
 | Register | `FILE_REF_PARAMS_SWITCH` | The name of the switch for the file inputs. It is the only switch name MEHO knows today. A keyword with another name stops the operation from registering. |
 | Register | `EmbeddingService` | The type of the `embedding_service` value that MEHO hands to your registering function. Pass it on unchanged. |
@@ -108,6 +109,8 @@ part that starts with an underscore is private by its name too.
 | Caller | `is_system_operator` | Check if the caller is MEHO's own caller. |
 | Secrets | `load_vault_secret_data` | Read the target's secret from Vault, as the caller. |
 | Secrets | `load_param_secret_data` | Read a secret that an operation input names, after MEHO checks that the caller may name it. |
+| Secrets | `split_secret_ref` | Split an input like `targets/db#password` into the path and the field. It refuses any other shape and never repeats the input. See "A secret that an input names" below. Needs kit 1.24 or higher. |
+| Secrets | `read_param_secret` | Read fields of a secret that an operation input names, each as clean text. See "A secret that an input names" below. Needs kit 1.24 or higher. |
 | Secrets | `strip_credential_value` | Clean a secret value, for example remove a new line at the end. |
 | Secrets | `is_acceptable_auth_model` | Check that the target uses the shared service account login. |
 | Secrets | `target_cache_key` | A cache key for one target that keeps tenants apart. |
@@ -406,6 +409,38 @@ async def auth_headers(self, target: kit.Target, operator: kit.Operator) -> dict
 ```
 
 Needs kit 1.19 or higher: `meho-connector-kit>=1.19,<2`.
+
+### A secret that an input names
+
+Never take a password or a key as an input. Take a reference to a stored
+secret, and read the secret when the call runs:
+
+```python
+async def set_password(operator, target, params):
+    kit.require_authenticated_tls(target)
+    path, field = kit.split_secret_ref(params["password_ref"], param="password_ref")
+    secret = await kit.read_param_secret(
+        target, operator, path, param="password_ref", fields=(field,)
+    )
+    password = secret[field]
+    ...
+```
+
+`split_secret_ref` takes `<path>#<field>`. For any other shape the caller
+gets `invalid_params`. The message names the input and never repeats it,
+because a caller may have sent the password itself by mistake.
+
+`read_param_secret` reads the secret as the caller, after MEHO checks that
+the caller may name it. Give the names of all `fields` you need: they come
+from one read. A field in `optional` is in the answer only when it is set.
+When your operation takes the KV mount as an input, pass it as `mount`.
+The caller gets `vault_credentials_read_error` when the secret cannot be
+read, or when a field holds no text. A number does not count as text. The
+target's own login is never read, also when the reference is empty.
+
+Read the secret before you change anything on the target.
+
+Needs kit 1.24 or higher: `meho-connector-kit>=1.24,<2`.
 
 ## 5. Add operations
 

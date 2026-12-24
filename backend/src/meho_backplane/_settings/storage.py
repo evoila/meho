@@ -339,10 +339,6 @@ class StorageSettings(BaseModel):
         (status and outcome) and says the answer was removed. The audit log
         is not touched. Default 30. ``0`` keeps stored answers for ever.
         Set via ``OPERATION_RESULT_RETENTION_DAYS``. Read once per run.
-    spaces_enabled:
-        Off by default. Turns on spaces (who owns which system inside a
-        tenant, :mod:`meho_backplane.spaces`). The tables always exist; with
-        this off, nothing in an install changes. Env ``SPACES_ENABLED``.
     """
 
     #: Test-only: when True, the start fails on purpose right after the
@@ -415,8 +411,6 @@ class StorageSettings(BaseModel):
     memory_expiry_enabled: bool = True
     # Weekly knowledge upkeep and its report (lessons/upkeep.py).
     knowledge_upkeep_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # Spaces (spaces/); see the docstring.
-    spaces_enabled: bool = False
     # G9.3-T6 #858 — topology history retention prune knobs. ``days=0`` is
     # the opt-out sentinel ("keep forever"); ``enabled=False`` skips the
     # background task entirely. The two flags are deliberately distinct
@@ -576,7 +570,6 @@ def storage_env() -> dict[str, Any]:
         knowledge_upkeep_enabled=parse_bool_env(
             os.environ.get("KNOWLEDGE_UPKEEP_ENABLED", "false"),
         ),
-        spaces_enabled=parse_bool_env(os.environ.get("SPACES_ENABLED", "false")),
         topology_history_retention_days=int(
             os.environ.get("TOPOLOGY_HISTORY_RETENTION_DAYS", "90"),
         ),

@@ -25,7 +25,6 @@ declared ``outputSchema``.
 from __future__ import annotations
 
 import json
-import types
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -38,6 +37,7 @@ from fastapi.testclient import TestClient
 import meho_backplane.mcp.tools._topology_answer as answer_module
 import meho_backplane.operations.jsonflux_reducer as reducer_module
 import meho_backplane.operations.result_query as result_query_core
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.result_handle_store import SpillResult
 from meho_backplane.jsonflux.query.result_catalog import AdmissionGuard
@@ -299,8 +299,7 @@ def test_unprofiled_rows_keep_the_schema_and_read_as_unavailable(
 
 
 def _ceiling(monkeypatch: pytest.MonkeyPatch, max_bytes: int) -> None:
-    settings = types.SimpleNamespace(result_complete_response_wire_max_bytes=max_bytes)
-    monkeypatch.setattr(answer_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", max_bytes)
 
 
 def test_delivery_cap_with_a_readable_handle_is_partial(

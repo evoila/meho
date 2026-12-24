@@ -467,6 +467,10 @@ image-revert plus forward-compatible schema discipline (`helm rollback`
 contract, Goal #11 DoD). The additive-only rule is what makes that safe: any
 older image can read any newer schema. See the rollback contract below.
 
+So a table that no code uses any more stays in the database. The tables
+`space`, `space_member` and `resource_assignment` (migration `0156`) are
+such tables: Spaces left the MEHO core, and their rows stay as they are.
+
 ### Index rebuilds are permitted
 
 `op.drop_index(...)` is **not** on the banned list, and rebuilding an index

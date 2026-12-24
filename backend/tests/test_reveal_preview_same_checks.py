@@ -44,6 +44,7 @@ from meho_backplane.connectors.vault.ops_kv_read_hidden import READ_HIDDEN_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, Tenant
 from meho_backplane.operations import (
+    answer_limits,
     dispatch_limits,
     register_typed_operation,
     reset_dispatcher_caches,
@@ -179,7 +180,7 @@ async def _prepare(
     elif case == "pod-stops":
         shutdown_drain.begin_drain()
     elif case == "answer-cannot-be-delivered":
-        _set_limits(monkeypatch, RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES=_SMALLEST_ANSWER_LIMIT)
+        monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", _SMALLEST_ANSWER_LIMIT)
     elif case == "audit-row-cannot-be-stored":
         operator = operator.model_copy(update={"sub": "t" * (INDEX_TEXT_MAX_BYTES + 1)})
     elif case.startswith("over-the"):

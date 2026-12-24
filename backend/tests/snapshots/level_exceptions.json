@@ -68,8 +68,6 @@
   {"connector_id": "rke2-ssh-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "rke2.token.rotate"},
   {"connector_id": "secret-broker-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "secret.handoff.import"},
   {"connector_id": "secret-broker-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "secret.move"},
-  {"connector_id": "spaces-records-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "spaces.import"},
-  {"connector_id": "spaces-records-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "spaces.member.disable"},
   {"connector_id": "targets-registry-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "targets.remove"},
   {"connector_id": "targets-registry-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "targets.update"},
   {"connector_id": "topology-graph-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "topology.annotate"},

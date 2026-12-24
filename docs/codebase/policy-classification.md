@@ -725,10 +725,6 @@ The older mark checks (`hard_to_undo` or `changes_rights` on a `safe`
 level, a delete with no `cannot_be_undone` answer) run on every operation.
 They read what the operation declares.
 
-One moved operation has the `hard_to_undo` mark its facts give:
-`spaces.member.disable` is `deletes` (it declares `deletes=True` and
-`cannot_be_undone=True`). The mark changes no level in force.
-
 16 operations got `requires_approval=True` in their code with their level
 move; before the move their code had no approval mark. Their agent preview
 opens like the preview of every other operation that needs approval, also

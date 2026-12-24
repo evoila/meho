@@ -83,8 +83,8 @@ store is read. A refused read makes no Valkey `GET`.
 MCP answers a refused read with the recoverable rate-limited error and a
 `retry_after_seconds`. REST answers `429` with `Retry-After`.
 
-**One deadline for the whole read.** `RESULT_QUERY_TIMEOUT_SECONDS`
-(default 10) covers the store `GET` and the whole worker job: decode,
+**One deadline for the whole read.** A limit of 10 seconds
+(`answer_limits.QUERY_SECONDS`) covers the store `GET` and the whole worker job: decode,
 shaping, and the wire check. When it passes, the caller gets a
 recoverable timeout error at once, and a running DuckDB query is
 interrupted.
@@ -102,13 +102,16 @@ in the benchmark table below.
 There are two kinds of size checks. Shaping budgets run before encoding
 and cut the work down. Wire ceilings run last, on the encoded response.
 
-| Check | Setting (default) | Applies to | When over |
+The sizes are fixed in the code (`answer_limits.py`), so an agent sees the
+same part of a large answer on every install.
+
+| Check | Value (constant in `answer_limits.py`) | Applies to | When over |
 |---|---|---|---|
-| Inline sample budget | `JSONFLUX_SAMPLE_BYTE_BUDGET` (4096) | Sample rows on a reduced response | Fewer sample rows |
-| Rows budget | `RESULT_QUERY_MAX_OUTPUT_ROWS` (500), `RESULT_QUERY_MAX_OUTPUT_BYTES` (256 KiB) | `rows` of a read | `output_too_large` error |
-| Completed-call wire ceiling | `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (256 KiB, at least 2048) | A finished `call_operation` (also the stored result of an async run); a `search_memory` response; a `query_topology` answer (it names `delivery_cap` in its `completeness`) | `delivery="partial"` or `"unavailable"` |
-| Knowledge search wire ceiling | `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (same value) | A `search_knowledge` response | lowest-ranked hits left out, `delivery="partial"`, `omitted_hits` |
-| Read wire ceiling | `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES` (2 MiB) | A `result_query` response; a Memory selected read (`meho://memory/id/{document_uuid}`) | `output_too_large` with `delivery=unavailable` |
+| Inline sample budget | 4096 bytes (`SAMPLE_BYTES`) | Sample rows on a reduced response | Fewer sample rows |
+| Rows budget | 500 rows (`QUERY_ROWS`), 256 KiB (`QUERY_BYTES`) | `rows` of a read | `output_too_large` error |
+| Completed-call wire ceiling | 256 KiB (`COMPLETE_ANSWER_WIRE_BYTES`) | A finished `call_operation` (also the stored result of an async run); a `search_memory` response; a `query_topology` answer (it names `delivery_cap` in its `completeness`) | `delivery="partial"` or `"unavailable"` |
+| Knowledge search wire ceiling | 256 KiB (`COMPLETE_ANSWER_WIRE_BYTES`) | A `search_knowledge` response | lowest-ranked hits left out, `delivery="partial"`, `omitted_hits` |
+| Read wire ceiling | 2 MiB (`QUERY_WIRE_BYTES`) | A `result_query` response; a Memory selected read (`meho://memory/id/{document_uuid}`) | `output_too_large` with `delivery=unavailable` |
 
 **Measured on the real encoder.** Both wire ceilings use
 `measure_delivered_wire_bytes` (`operations/delivery_budget.py`). An MCP
@@ -217,8 +220,8 @@ else `keep`. Decode time and heap depend on the machine.
 | `resultCache.maxmemory` | 805,306,368 | 687,865,856 | 738,197,504 | keep | 32 records at the cap (20971520 bytes each in Valkey) + baseline |
 | `RESULT_REDUCTION_MAX_DECODED_BYTES` | 67,108,864 | 27,700,166 | 50,331,648 | keep | payload that fills the 16777216-byte record cap x 1.25 |
 | `RESULT_REDUCTION_MAX_NODES` | 2,000,000 | 2,126,026 | 2,750,000 | raise | payload that fills the 16777216-byte record cap x 1.25 |
-| `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` | 262,144 | 22,687 | 65,536 | lower | largest completed response x 1.25 |
-| `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES` | 2,097,152 | 1,038,460 | 1,310,720 | keep | largest full read page x 1.25 |
+| `COMPLETE_ANSWER_WIRE_BYTES` | 262,144 | 22,687 | 65,536 | lower | largest completed response x 1.25 |
+| `QUERY_WIRE_BYTES` | 2,097,152 | 1,038,460 | 1,310,720 | keep | largest full read page x 1.25 |
 
 | Profile | Rows stored | Record bytes | Cache bytes | Nodes | Decoded bytes | Depth | Page rows | Page bytes | Page wire | Completed wire | Decode heap | Decode ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

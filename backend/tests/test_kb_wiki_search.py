@@ -46,6 +46,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane import answer_limits
 from meho_backplane.api.v1.read_docs import router as read_docs_router
 from meho_backplane.api.v1.retrieve import router as retrieve_router
 from meho_backplane.auth.corpus import (
@@ -643,7 +644,7 @@ async def test_the_size_limit_counts_the_wiki_status() -> None:
     without_wiki = {key: value for key, value in whole.items() if key != "wiki"}
     limit = measure_delivered_wire_bytes(without_wiki, structured=False)
 
-    with patch.object(get_settings(), "result_complete_response_wire_max_bytes", limit):
+    with patch.object(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", limit):
         response, _ = await _search(_operator())
 
     assert measure_delivered_wire_bytes(response, structured=False) <= limit
@@ -678,7 +679,7 @@ async def _ordered_search(
         if limit is None:
             response, _ = await _search(_operator(), store=store, corpus=corpus)
         else:
-            with patch.object(settings, "result_complete_response_wire_max_bytes", limit):
+            with patch.object(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", limit):
                 response, _ = await _search(_operator(), store=store, corpus=corpus)
     recorded = [slug for slug, _owner in record.await_args.args[1]]
     return response, recorded

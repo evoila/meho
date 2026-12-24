@@ -170,7 +170,7 @@ shared core:
 
 - **Paging** (`handle_id` + `offset` + `limit`) — `read_result_window`
   returns a row window. Since #3387 the window is bounded by the same
-  `RESULT_QUERY_MAX_OUTPUT_BYTES` ceiling the query path applies: a page that
+  256 KB ceiling (`answer_limits.QUERY_BYTES`) the query path applies: a page that
   serializes past the budget raises the recoverable over-budget error
   rather than returning a multi-MB window, so no agent ever sees an
   over-budget page. Rows that are large nested objects (one full
@@ -244,11 +244,11 @@ like this:
 ### Bounds and coverage
 
 Every query result is bounded: output rows are capped at
-`RESULT_QUERY_MAX_OUTPUT_ROWS` (default 500) with an explicit
+500 (`answer_limits.QUERY_ROWS`) with an explicit
 `truncated` flag (grouped results capped identically); the serialized
-output is capped at `RESULT_QUERY_MAX_OUTPUT_BYTES` (default 256 KB)
+output is capped at 256 KB (`answer_limits.QUERY_BYTES`)
 **after** the row cap, with an actionable over-budget error; and the whole
-read runs under a `RESULT_QUERY_TIMEOUT_SECONDS` (default 10) wall-time
+read runs under a 10-second (`answer_limits.QUERY_SECONDS`) wall-time
 budget. The budget covers the store fetch and the worker job (decode of
 the stored record, catalog, compile, register, `SELECT`, encode, and the
 wire-size check on the finished response). On
@@ -257,17 +257,17 @@ error at once. Paging and `path` reads run under the same budget; their
 timeout error names the way out for that surface (a smaller `limit`, or a
 smaller part of the document).
 
-`RESULT_QUERY_MAX_OUTPUT_BYTES` is the query-domain shaping budget: it
+`answer_limits.QUERY_BYTES` is the query-domain shaping budget: it
 checks the `rows` before encoding. A second, terminal check (#3641) runs on
 the finished response of all three read modes (query, paging and `path`
-reads): `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES`
-(default 2 MiB) against the size the MCP `tools/call` wire really carries
+reads): `answer_limits.QUERY_WIRE_BYTES`
+(2 MiB) against the size the MCP `tools/call` wire really carries
 (text block plus `structuredContent`, escaping included, measured by
 `operations/delivery_budget.py`). A response over it is refused with the same
 recoverable `output_too_large` error, now carrying `delivery=unavailable`
 (MCP `data`, REST `detail`). Nothing is cut; the caller narrows the read.
 
-Because the spill itself is capped at `RESULT_HANDLE_MAX_SPILL_ROWS`, and
+Because the spill itself is capped at 10000 rows (`answer_limits.STORED_ROWS`), and
 one stored record is capped at `RESULT_HANDLE_MAX_RECORD_BYTES` (default
 16 MiB, measured on the encoded record), a query may run over a subset of
 the true collection. Under the byte cap the store keeps the longest run of
@@ -499,7 +499,7 @@ string node is read as a window:
 - `offset` and `limit` count characters (Unicode code points), the
   same way they count items for an array node. `value` holds the part.
 - Without a `limit` the part is as much text as fits the output budget
-  (`RESULT_QUERY_MAX_OUTPUT_BYTES`), so a text that fits still comes
+  (256 KB, `answer_limits.QUERY_BYTES`), so a text that fits still comes
   back whole, as before. The budget measures JSON text, so a part full
   of escaped characters holds fewer characters than bytes.
 - A part is always inside the budget. When the asked window is too
@@ -605,7 +605,7 @@ is how to read the rows; the receipt is how to prove the call ran.
      `RESULT_HANDLE_MAX_RECORD_BYTES`, or the guard `ttl/max_rows <= 0` /
      empty rows) → skip, reason `result_store_unavailable`;
    - otherwise → `stored_rows` is the longest run of rows from the start
-     that fits both `RESULT_HANDLE_MAX_SPILL_ROWS` and
+     that fits both `answer_limits.STORED_ROWS` (10000) and
      `RESULT_HANDLE_MAX_RECORD_BYTES`.
 3. `_assemble()` builds the inline summary + handle; the drill-in
    branch carries the outcome (`available` + `reason` + rationale).
@@ -821,23 +821,22 @@ expected value on purpose and say why in the commit.
   `BROADCAST_REDIS_URL`) for legacy keys, and a dedicated client from
   `RESULT_CACHE_REDIS_URL` for `v2` keys (the same client when the URL is
   unset). Both use 5 s socket timeouts and fail fast.
-- `RESULT_HANDLE_MAX_SPILL_ROWS` (default 10000, validated `> 0`) caps
+- `answer_limits.STORED_ROWS` (10000, fixed) caps
   the stored rows, and `RESULT_HANDLE_MAX_RECORD_BYTES` (default 16 MiB)
   caps the size of one record; `ttl_seconds` (reducer default 3600) bounds
   lifetime server-side.
-- `RESULT_QUERY_MAX_OUTPUT_ROWS` (500) / `RESULT_QUERY_MAX_OUTPUT_BYTES`
-  (256 KB) / `RESULT_QUERY_TIMEOUT_SECONDS` (10) bound a single query's
-  output rows, serialized size, and wall time (#3366, #3640); all
-  validated `> 0`.
+- `answer_limits.QUERY_ROWS` (500) / `QUERY_BYTES` (256 KB) /
+  `QUERY_SECONDS` (10) bound a single query's output rows, serialized size,
+  and wall time. They are fixed in the code.
 - `RESULT_QUERY_EXECUTOR_WORKERS` (4) / `RESULT_QUERY_TENANT_CONCURRENCY`
   (4), validated `> 0`, and `RESULT_QUERY_RATE_PER_MINUTE` (0 = off),
   validated `>= 0`, bound how many result reads run at once and how often
   one principal may read (#3640).
-- `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES` (2 MiB) bounds a whole read-back
-  response on the wire (#3641); validated `> 0`.
-- `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (256 KiB) bounds a completed
-  `call_operation` response the same way (#3641); validated `>= 2048`
-  (`RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES`) so the receipt always fits.
+- `answer_limits.QUERY_WIRE_BYTES` (2 MiB, fixed) bounds a whole read-back
+  response on the wire.
+- `answer_limits.COMPLETE_ANSWER_WIRE_BYTES` (256 KiB, fixed) bounds a
+  completed `call_operation` response the same way. A test keeps it at or
+  above `COMPLETE_ANSWER_WIRE_FLOOR_BYTES` (2048), so the receipt always fits.
   A call whose receipt could not fit (an unusually long or non-ASCII
   `op_id`) is refused before it runs with `error_code="receipt_too_large"`.
   Over the ceiling, `delivery="partial"` keeps the handle only when its

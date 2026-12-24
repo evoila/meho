@@ -72,6 +72,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Final
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.docs_search import DocsChunk
 from meho_backplane.kb.schemas import (
@@ -259,7 +260,7 @@ async def _search_knowledge_handler(
     extra: dict[str, Any] = {"wiki": _wiki_status_payload(wiki)} if wiki is not None else {}
     response = _bounded_search_response(
         [payload for payload, _ in ordered],
-        get_settings().result_complete_response_wire_max_bytes,
+        answer_limits.COMPLETE_ANSWER_WIRE_BYTES,
         extra=with_data_notice({**extra, **word_hint_extra(hits)}),
         in_turns=get_settings().kb_wiki_interleave,
     )

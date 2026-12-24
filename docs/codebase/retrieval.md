@@ -353,7 +353,7 @@ readable by that exact read, but they are never searched.
 
 **Bounded delivery.** `search_knowledge` measures its response with
 the shared `measure_delivered_wire_bytes` (#3641) against
-`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`. When it is too large, the
+256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`). When it is too large, the
 lowest-ranked hits are left out, `delivery` is `partial` and
 `omitted_hits` says how many. A passage is never cut. Snippets,
 passage texts and heading titles are wrapped as untrusted text.

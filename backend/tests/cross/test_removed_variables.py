@@ -110,6 +110,14 @@ _REMOVED_FIELDS = (
     "agent_invoke_max_depth",
     "agent_max_output_tokens",
     "agent_sync_timeout_seconds",
+    "jsonflux_sample_byte_budget",
+    "result_complete_response_wire_max_bytes",
+    "result_handle_max_spill_rows",
+    "result_query_max_output_bytes",
+    "result_query_max_output_rows",
+    "result_query_response_wire_max_bytes",
+    "result_query_timeout_seconds",
+    "spaces_enabled",
 )
 
 #: The upgrade rows: together they name every removed variable.

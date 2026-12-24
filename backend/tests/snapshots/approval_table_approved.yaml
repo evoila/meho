@@ -442,14 +442,6 @@ approved:
     connector_id: secret-broker-1.x
     change: lost_never_custom_policy
     reason: the switch CUSTOM_POLICY is gone; no install can turn it on
-  - op_id: spaces.import
-    connector_id: spaces-records-1.x
-    change: lost_never_custom_policy
-    reason: the switch CUSTOM_POLICY is gone; no install can turn it on
-  - op_id: spaces.member.disable
-    connector_id: spaces-records-1.x
-    change: lost_never_custom_policy
-    reason: the switch CUSTOM_POLICY is gone; no install can turn it on
   - op_id: targets.mark_high_risk
     connector_id: targets-registry-1.x
     change: lost_never_custom_policy

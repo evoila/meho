@@ -437,7 +437,7 @@ content: `{"uri", "delivery": "omitted", "reason", "fallback"}`.
   give the same answer, as on MCP, so the reply does not show whether an
   entry exists.
 - `reason="output_too_large"` — the body is over the shared read limit
-  (`result_query_response_wire_max_bytes`, measured like a `resources/read`
+  (2 MiB, `answer_limits.QUERY_WIRE_BYTES`, measured like a `resources/read`
   text block). The body is never cut.
 - `fallback` tells the model to work from the search snippets and passages.
 

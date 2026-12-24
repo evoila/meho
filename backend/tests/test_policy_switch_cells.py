@@ -37,7 +37,7 @@ from meho_backplane.db.models import (
     ServicePrincipalGrant,
     Target,
 )
-from meho_backplane.operations import register_typed_operation
+from meho_backplane.operations import register_typed_operation, role_floors
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
@@ -104,7 +104,12 @@ async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _register(
-    op_id: str, level: str, *, parameter_schema: dict[str, Any] | None = None, **facts: Any
+    op_id: str,
+    level: str,
+    *,
+    parameter_schema: dict[str, Any] | None = None,
+    requires_approval: bool | None = None,
+    **facts: Any,
 ) -> None:
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
@@ -119,10 +124,24 @@ async def _register(
         parameter_schema=parameter_schema or {"type": "object"},
         when_to_use=None,
         safety_level=level,
-        requires_approval=level == "destructive",
+        requires_approval=(
+            level == "destructive" if requires_approval is None else requires_approval
+        ),
         embedding_service=embedding,
         **facts,
     )
+
+
+#: A made-up ``caution`` change that needs the Admin role. No built-in
+#: operation has that level and that role, so the tests of a login below the
+#: role use this one.
+ADMIN_CHANGE = "cellbox.owner.assign"
+
+
+async def register_admin_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Store :data:`ADMIN_CHANGE` and its role; the role ends with the test."""
+    monkeypatch.setitem(role_floors._FLOORS, ADMIN_CHANGE, TenantRole.TENANT_ADMIN)
+    await _register(ADMIN_CHANGE, "caution", requires_approval=True, **_FACTS["caution"])
 
 
 @pytest.fixture(autouse=True)

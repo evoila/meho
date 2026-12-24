@@ -26,6 +26,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from meho_backplane import answer_limits
 from meho_backplane.api.v1 import kb as kb_api
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.kb.schemas import (
@@ -774,7 +775,7 @@ def test_mcp_answer_with_long_texts_stays_small() -> None:
     )
     size = measure_delivered_wire_bytes(_similar_check_payload(check), structured=False)
     assert size < 32 * 1024
-    assert size < get_settings().result_complete_response_wire_max_bytes
+    assert size < answer_limits.COMPLETE_ANSWER_WIRE_BYTES
 
 
 # ---------------------------------------------------------------------------

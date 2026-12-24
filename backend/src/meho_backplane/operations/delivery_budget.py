@@ -34,9 +34,8 @@ The receipt of a completed operation (``status``, ``op_id``, ``audit_id``,
 checks make sure it can:
 
 * The ``call_operation`` ceiling has a floor,
-  :data:`~meho_backplane.settings.RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES`.
-  :class:`~meho_backplane.settings.Settings` rejects a smaller value at
-  startup, before any operation runs.
+  :data:`~meho_backplane.answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES`.
+  A test fails when the fixed ceiling is below it.
 * The receipt grows with the ``op_id``. :func:`refuse_undeliverable_receipt`
   runs before dispatch and measures the widest receipt the ``op_id`` can
   produce, escaping included. A call whose receipt cannot fit the ceiling
@@ -60,10 +59,8 @@ from meho_backplane.connectors.schemas import OperationResult, ResultHandle
 from meho_backplane.operations._errors import result_receipt_too_large
 from meho_backplane.operations.answer_ready import too_large_line
 from meho_backplane.operations.untrusted_fields import agent_answer
-from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
 
 __all__ = [
-    "RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES",
     "STRUCTURED_ONLY_TEXT",
     "bound_complete_response",
     "handle_is_readable",

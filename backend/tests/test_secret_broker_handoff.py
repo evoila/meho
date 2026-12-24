@@ -77,7 +77,12 @@ from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools._call_operation_run_approved import _PROPERTY
 from meho_backplane.mcp.tools.operations import _call_operation_handler
-from meho_backplane.operations import approval_queue, dispatch, reset_dispatcher_caches
+from meho_backplane.operations import (
+    answer_limits,
+    approval_queue,
+    dispatch,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations._preview import PreviewContext
 from meho_backplane.operations._secret_values import (
     CALLER_ONLY_VALUE_MARK,
@@ -1666,8 +1671,7 @@ async def test_an_answer_over_the_size_limit_is_not_sent_and_not_kept(
     token_length: int,
 ) -> None:
     _switches(monkeypatch, run=True)
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(_SIZE_LIMIT))
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", _SIZE_LIMIT)
     long_token = "wrap-" + "x" * token_length
 
     def long_wrap(self: _FakeStoreClient, payload: dict[str, Any], ttl: int) -> dict[str, Any]:

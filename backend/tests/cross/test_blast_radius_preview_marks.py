@@ -594,20 +594,6 @@ def _k8s_apply(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Conn
 Setup = Callable[[pytest.MonkeyPatch, dict[str, Any]], Connector | None]
 
 
-def _setting_on(name: str) -> Setup:
-    """The builder needs the switch *name* on, and no connector.
-
-    The loop that runs the builders clears the cached settings after each
-    one, so the switch is on for this builder only.
-    """
-
-    def setup(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
-        monkeypatch.setenv(name, "true")
-        get_settings.cache_clear()
-
-    return setup
-
-
 def _realm_user(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
     """The look-up of the person in MEHO's sign-in realm finds one person of the tenant."""
 
@@ -625,7 +611,6 @@ _STORED_TARGET_NAME: Final[str] = "stored-example"
 _OVERRIDDEN_CONNECTOR: Final[str] = "k8s-1.x"
 _OVERRIDDEN_OP: Final[str] = "k8s.cronjob.run"
 _REALM_USER_ID: Final[str] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-_ISSUER: Final[str] = "https://keycloak.test/realms/meho"
 
 
 async def _store_records() -> None:
@@ -779,24 +764,6 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
             "op_id": _OVERRIDDEN_OP,
             "override_tenant_id": str(_TENANT_ID),
             "reason": "the risk level of the table is right",
-        },
-    ),
-    "spaces.import": BuilderCase(
-        _setting_on("SPACES_ENABLED"),
-        _target("example"),
-        {
-            "manifest": {
-                "environments": [
-                    {
-                        "name": "lab-a",
-                        "targets": [_STORED_TARGET_NAME],
-                        "owner": {"issuer": _ISSUER, "subject": "owner-a"},
-                    }
-                ],
-                "people": [{"issuer": _ISSUER, "subject": "owner-a"}],
-            },
-            "only": ["lab-a"],
-            "reason": "first load",
         },
     ),
     "targets.remove": BuilderCase(

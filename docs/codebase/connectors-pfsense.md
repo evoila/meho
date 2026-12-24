@@ -656,7 +656,7 @@ fields the op names.
 - `pfsense.config.show` has no list. MEHO keeps no result handle for this
   answer, so it must fit one answer; an approved request keeps its answer.
   One answer is the delivery limit of one call
-  (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`, 262,144 bytes by default), less
+  (262,144 bytes, fixed), less
   the bytes kept free for the fields around the result: 8,192, and never
   more than half of the limit. The limit counts the answer as it is sent,
   once as text and once as structured content

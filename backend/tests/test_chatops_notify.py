@@ -5,7 +5,8 @@
 
 The database, the audit rows and the address check are real. Only the DNS
 answer and the connection to Slack are faked, and the fake connection asks
-the real address check first, like the real one.
+the real address check first, like the real one. The Teams and Mattermost
+notices are in ``test_chatops_notify_teams_mattermost.py``.
 
 The dispatcher keeps no memory of what it sent, so two calls with the same
 audit id are the same as two copies of MEHO.
@@ -128,7 +129,7 @@ async def slack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Slack]:
 
 
 async def _channel(
-    key: str = _KEY, *, tenant_id: uuid.UUID = _TENANT, **fields: Any
+    key: str = _KEY, *, tenant_id: uuid.UUID = _TENANT, url: str | None = None, **fields: Any
 ) -> ApprovalChatopsChannel:
     now = datetime.now(UTC)
     values: dict[str, Any] = {
@@ -146,7 +147,7 @@ async def _channel(
         updated_at=now,
         **values,
     )
-    seal_webhook_url(row, _url(key))
+    seal_webhook_url(row, url or _url(key))
     async with get_sessionmaker()() as session:
         session.add(row)
         await session.commit()
@@ -378,11 +379,8 @@ async def test_the_channel_level_filters(
     assert len(slack.requests) == int(sent)
 
 
-@pytest.mark.parametrize("fields", [{"enabled": False}, {"provider": "mattermost"}])
-async def test_a_channel_that_is_off_or_not_slack_gets_nothing(
-    slack: _Slack, fields: dict[str, Any]
-) -> None:
-    await _channel(**fields)
+async def test_a_channel_that_is_off_gets_nothing(slack: _Slack) -> None:
+    await _channel(enabled=False)
     await _step(await _request())
     await wait_for_sends_for_testing()
     assert slack.requests == []
@@ -753,8 +751,11 @@ async def test_claim_locks_channel_row_and_serializes_with_concurrent_update(
         assert await _audit() == []
 
 
-async def test_claim_refuses_non_slack_channel_directly(slack: _Slack) -> None:
-    """Even a direct ``_claim`` call enforces the Slack provider check."""
+async def test_claim_refuses_a_product_with_no_notice(
+    slack: _Slack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even a direct ``_claim`` call takes only a product that has a notice."""
+    monkeypatch.delitem(dispatcher._PAYLOADS, "mattermost")
     channel = await _channel(provider="mattermost")
     request = await _request()
     step = dispatcher._Step(
@@ -911,7 +912,10 @@ async def test_stalled_db_claim_for_one_tenant_times_out_without_starving_anothe
                     isinstance(stmt, Select)
                     and stmt._for_update_arg is not None
                     and not stmt._for_update_arg.read
-                    and any(param in tenant_a_ids for param in stmt.compile().params.values())
+                    and any(
+                        isinstance(param, uuid.UUID) and param in tenant_a_ids
+                        for param in stmt.compile().params.values()
+                    )
                 ):
                     await asyncio.Event().wait()
                 return await real_scalar(stmt, *args, **kwargs)

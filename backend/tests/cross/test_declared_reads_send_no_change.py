@@ -248,6 +248,11 @@ NOT_REACHED: Final[Mapping[ReadKey, str]] = {
                 "k8s.secret.list",
                 "k8s.service.list",
                 "k8s.storageclass.list",
+                "k8s.vks.cluster.info",
+                "k8s.vks.cluster.list",
+                "k8s.vks.cluster_class.list",
+                "k8s.vks.machine.list",
+                "k8s.vks.release.list",
                 "k8s.workload.list",
             )
         ),

@@ -1796,6 +1796,50 @@ map (`_PLURAL_TO_SINGULAR_KIND`, pre-wired) forwards
 `k8s.ls /<ns>/persistentvolumeclaims` to the new op instead of the
 `unknown_op` envelope.
 
+### VKS clusters on a Supervisor (`ops_vks.py`)
+
+Five safe reads in the `vks` group. The target is the vSphere Supervisor
+(see [the sign-in section](#vsphere-supervisor-wcp-sso-auth-mode-2905)) or a
+standalone TKG management cluster, not a VKS cluster. On any other cluster
+they stop with an error that says so.
+
+| Operation | What it returns | Vendor kinds | Versions |
+| --- | --- | --- | --- |
+| `k8s.vks.cluster.list` | One row per cluster: health, phase, version, control plane, workers wanted and ready, what fails | `Cluster`, `MachineDeployment`, `TanzuKubernetesCluster` | 8.0 U3, 9.x |
+| `k8s.vks.cluster.info` | One cluster: the row, plus conditions, node pools with VM and storage class, and up to 50 machines | the same, and `Machine` | 8.0 U3, 9.x |
+| `k8s.vks.machine.list` | One row per machine: role, node pool, phase, ready, address, provider id, why it fails | `Machine` | 8.0 U3, 9.x |
+| `k8s.vks.release.list` | One row per Kubernetes release: version, ready, compatible, legacy | `KubernetesRelease`, `TanzuKubernetesRelease` | 8.0 U3, 9.x |
+| `k8s.vks.cluster_class.list` | One row per class in the namespace and in `vmware-system-vks-public`: worker classes and variables | `ClusterClass` | 8.0 U3, 9.x |
+
+The Versions column comes from the vendor's documents. These reads are
+tested with hand-written objects, not yet against a real Supervisor.
+
+- **API versions.** `cluster.x-k8s.io` is read as `v1beta2` when it is
+  served, else as `v1beta1`. VKS 3.4 serves only `v1beta1`; newer releases
+  serve both, and `v1beta1` is deprecated. `run.tanzu.vmware.com` is read as
+  `v1alpha3` and `kubernetes.vmware.com` as `v1alpha1`.
+- **"Not served" is a fact, not a guess.** `_vks_api.py` first asks the API
+  server which kinds it serves. Only a good answer without the kind means
+  "not served". A 403, a 404 or a timeout is an error, never an empty list.
+- **Every page is read.** So `total` is the number of all objects.
+- **Ready means ready now.** `status.controlPlaneReady` is set once when the
+  cluster is built and never changes after that. The rows use the conditions
+  instead. A missing condition gives `null` or `unknown`.
+- **`health`** follows the vendor's summary condition (`Available` in
+  `v1beta2`, else `Ready`): `unhealthy` when it is false, `unknown` when it
+  is missing. It is `degraded` when the summary is true but another
+  condition fails or workers are missing. Conditions such as `Paused` or
+  `ScalingUp` are not faults.
+- **One cluster, one row.** When a `TanzuKubernetesCluster` and a `Cluster`
+  have the same name and namespace, there is one row, with `made_with` set
+  to `TanzuKubernetesCluster`.
+- **No secrets.** Cluster variables can hold a proxy login. Only `vmClass`
+  and `storageClass` are read from them. A class variable shows its name and
+  type, never its default value.
+- **Rights.** A user who may not list all namespaces must name one. A
+  Supervisor older than VKS 3.4 has no `vmware-system-vks-public`; if
+  reading it is refused, set `include_shared: false`.
+
 ### What a MEHO install runs -- `k8s.meho.release.info` (`ops_meho_release.py`)
 
 The op shows what a MEHO install on a Kubernetes target runs today. It

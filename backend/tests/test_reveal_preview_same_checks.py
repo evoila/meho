@@ -37,14 +37,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
-from meho_backplane import op_classes
+from meho_backplane import answer_limits, op_classes
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import block_principal, reset_block_cache
 from meho_backplane.connectors.vault.ops_kv_read_hidden import READ_HIDDEN_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, Tenant
 from meho_backplane.operations import (
-    answer_limits,
     dispatch_limits,
     register_typed_operation,
     reset_dispatcher_caches,

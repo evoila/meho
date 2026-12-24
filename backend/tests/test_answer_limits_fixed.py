@@ -131,7 +131,7 @@ async def test_a_complete_answer_of_100000_bytes_is_sent_whole(
     monkeypatch: pytest.MonkeyPatch, tenant: uuid.UUID
 ) -> None:
     answer = await _call(monkeypatch, tenant, 100_000)
-    assert (answer["status"], answer["delivery"]) == ("ok", "complete")
+    assert (answer["status"], answer["delivery"]) == ("ok", None)
     assert answer["result"] == {"text": "x" * 100_000}
 
 

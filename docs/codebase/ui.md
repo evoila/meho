@@ -4774,7 +4774,9 @@ on this page.
   `source` / `kind` text inputs, a `limit` selector over `(5, 10, 20, 50)`) and
   an empty `#retrieval-diagnostics-results` region. Mints a CSRF token + sets
   the `meho_csrf` cookie, passes `active_surface="retrieval"` for the sidebar
-  highlight.
+  highlight. The `source` / `kind` inputs suggest the values the operator can
+  see. See "Source / Kind suggestions" below for what happens when they cannot
+  be read.
 * `POST /ui/retrieval/diagnostics` — the HTMX fragment. Reconstructs the
   session operator, binds the privacy `audit_*` contextvars, runs the in-process
   `retrieve` service, and swaps `retrieval/_diagnostics_results.html` (one card
@@ -4783,6 +4785,21 @@ on this page.
 * `POST /ui/retrieval/usage` — runs `retrieval.usage.compute_usage` for the
   own tenant over a `since` window and swaps `retrieval/_usage_results.html`.
   A bad `since` renders an inline 400 card.
+
+### Source / Kind suggestions
+
+The page uses the soft operator lift (`ui.roles.resolve_ui_operator`) on
+purpose: the lift only feeds the suggestions, and the form works without them.
+
+| Case | Answer |
+|---|---|
+| The tenant has no visible documents | 200, empty lists, no note |
+| The token check cannot finish (key server down), or the query fails | 200, empty lists, and a note that the suggestions could not be loaded |
+| Session dead or gone, or the token is of another person or tenant | 401, no page |
+
+So empty lists without the note always mean "no visible documents". The two
+`POST` forms return tenant data, so they use the strict lift
+(`ui.roles.lift_ui_operator`) and never answer with a partial result.
 
 ### Mirroring the docs-corpus console
 
@@ -4860,7 +4877,8 @@ surface is read-only, so no confirm gates.
   reuse without rotation, 401 propagation on a dead session), and the route
   ordering (retrieval include before stubs; literal diagnostics before any param
   route) + dashboard tile, plus the Usage tab and a check that only the
-  Diagnostics and Usage tabs render.
+  Diagnostics and Usage tabs render. The suggestion cases in the table above
+  are tested too, with a second tenant's token through the real lift.
   `tests/test_ui_operator_read_floor.py` checks the `read_only` 403.
 
 ### Honesty-gap badge contrast (#2460)

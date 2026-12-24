@@ -23,7 +23,8 @@ and a call it allows still waits for approval as before.
 * **An approval keeps the restrictions it was asked under.** The request
   records them (:func:`record_narrowing`). When one of them ended while the
   request waited, the approved call does not run, also when the caller has a
-  new and wider restriction by then.
+  new and wider restriction by then. A call whose restriction ended before
+  its request was stored makes no request.
 * **What MEHO cannot tell is refused**: a call with no target under a target
   list, a list it cannot read, a run whose parent run it cannot find.
 """
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "NARROWING_KEY",
+    "NarrowingRefusedError",
     "narrowing_of",
     "narrowing_refusal",
     "record_narrowing",
@@ -72,11 +74,26 @@ __all__ = [
 #: No answer shows it.
 NARROWING_KEY: Final[str] = "narrowing"
 
+#: How many runs MEHO follows from a hosted run to the runs above it.
+_MOST_RUNS_ABOVE: Final[int] = 64
+
 _LEVELS: Final[tuple[str, ...]] = ("safe", "caution", "dangerous", "destructive")
 
 _NOT_KNOWN: Final[str] = (
     f"{PERMISSION_NARROWED}: MEHO cannot tell which permission restrictions hold for this call"
 )
+
+
+class NarrowingRefusedError(Exception):
+    """A restriction refuses the call when MEHO is about to store its approval request.
+
+    The policy decision allowed the call to wait, and a restriction ended
+    since. Nothing is stored: a request that does not name the ended
+    restriction could run under a later one.
+    """
+
+    #: The reason code of the refusal.
+    code = PERMISSION_NARROWED
 
 
 def narrowing_of(operator: Operator) -> NarrowingRecord:
@@ -105,18 +122,31 @@ def narrowing_of(operator: Operator) -> NarrowingRecord:
 
 
 def recorded_narrowing(subject: Mapping[str, Any] | None) -> NarrowingRecord:
-    """The record in *subject*, the record of who asked; ``UNRECORDED`` for none or a broken one."""
+    """The record in *subject*, the record of who asked.
+
+    ``UNRECORDED`` for none, a broken one, or one that leaves a field out: a
+    field that is not there must not read as "no restriction".
+    """
     try:
-        return NarrowingRecord.model_validate((subject or {})[NARROWING_KEY])
+        record = NarrowingRecord.model_validate((subject or {})[NARROWING_KEY])
     except (KeyError, ValidationError):
         return UNRECORDED
+    complete = record.model_fields_set == NarrowingRecord.model_fields.keys()
+    return record if complete else UNRECORDED
 
 
 async def record_narrowing(
     session: AsyncSession, tenant_id: UUID, record: NarrowingRecord
 ) -> NarrowingRecord:
-    """*record* with the ids of the restrictions that hold now, for a new approval request."""
+    """*record* with the ids of the restrictions that hold now, for a new approval request.
+
+    Raises:
+        NarrowingRefusedError: a restriction of *record* ended, or MEHO
+            cannot tell which ones hold.
+    """
     found = await _find(session, tenant_id, record)
+    if found.refusal is not None:
+        raise NarrowingRefusedError(found.refusal)
     return record.merged(NarrowingRecord(ids=tuple(row.id for row in found.live)))
 
 
@@ -206,11 +236,16 @@ async def _with_runs_above(
     """*keys* with the runs above each hosted run, and whether MEHO found all of them.
 
     A run that an agent run starts has its own id, so a restriction of the
-    first run would not hold for it without this.
+    first run would not hold for it without this. A chain longer than
+    :data:`_MOST_RUNS_ABOVE` counts as not found.
     """
     found = set(keys)
     pending = [value for kind, value in found if kind == AGENT_RUN]
+    asked = 0
     while pending:
+        asked += 1
+        if asked > _MOST_RUNS_ABOVE:
+            return found, False
         try:
             run_id = UUID(pending.pop())
         except ValueError:

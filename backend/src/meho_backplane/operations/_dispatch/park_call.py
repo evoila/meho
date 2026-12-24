@@ -154,6 +154,7 @@ async def _handle_needs_approval(
         rights_change_note,
         with_policy_wait_reason,
     )
+    from meho_backplane.operations.narrowing import NarrowingRefusedError
 
     run_id = current_agent_run_id_var.get()
 
@@ -332,7 +333,7 @@ async def _handle_needs_approval(
                 decision="pending",
                 audit_id=request._audit_id,  # type: ignore[attr-defined]
             )
-    except NoPersonWaitsError as exc:
+    except (NoPersonWaitsError, NarrowingRefusedError) as exc:
         return await _audit_denied_and_return(
             result_denied(op_id, str(exc), duration_ms, reason_code=exc.code),
             operator=operator,

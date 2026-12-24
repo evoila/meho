@@ -1239,6 +1239,7 @@ async def _gate_subop(
         approved_step_refusal_now,
     )
     from meho_backplane.operations.decide_call import machine_call
+    from meho_backplane.operations.narrowing import NarrowingRefusedError
     from meho_backplane.operations.run_step_rules import highest_level, run_step_wait_reason
     from meho_backplane.operations.secondary_target_policy import (
         act_binding,
@@ -1560,7 +1561,7 @@ async def _gate_subop(
                         op_class=descriptor_op_class(descriptor),
                     )
                     await session.commit()
-            except NoPersonWaitsError as exc:
+            except (NoPersonWaitsError, NarrowingRefusedError) as exc:
                 return await _audit_denied_and_return(
                     result_denied(op_id, str(exc), duration_ms, reason_code=exc.code),
                     operator=operator,

@@ -815,12 +815,18 @@ class _Asker:
     agent (``principal_act``, ``None`` for a call with none), *run_id*
     the agent run (``None`` for a call outside a run), *profile* the MCP
     profile of the session (``None`` for a session with none) and *narrowed*
-    the permission restrictions that hold for the caller. A waiting
-    request is given back to a call only when all seven are the same.
+    what the permission restrictions of the caller are looked up by, with the
+    ones that hold. A waiting request is given back to a call only when all
+    seven are the same.
 
     The run of a request looks at targets with the profile the request
     records. So two sessions of one login with different profiles never
     share a request (:func:`_records_profile`).
+
+    Its run also looks up the restrictions by the session, login client and
+    agent run the request records. So two sign-in sessions or two login
+    clients never share one: a restriction set later for the second would
+    not count. A request with no readable record is given back to no call.
     """
 
     kind: str | None
@@ -829,7 +835,7 @@ class _Asker:
     act: str | None
     run_id: uuid.UUID | None
     profile: str | None
-    narrowed: tuple[uuid.UUID, ...] = ()
+    narrowed: NarrowingRecord
 
     def asked(self, request: ApprovalRequest) -> bool:
         """True when *request* was asked the same way: all seven values are the same."""
@@ -840,7 +846,8 @@ class _Asker:
             and request.principal_act == self.act
             and request.run_id == self.run_id
             and _records_profile(request, self.profile)
-            and recorded_narrowing(requester_of(request).subject).ids == self.narrowed
+            and self.narrowed.recorded
+            and recorded_narrowing(requester_of(request).subject) == self.narrowed
         )
 
 
@@ -1950,6 +1957,8 @@ async def create_pending_request(
             request for a different call.
         NoPersonWaitsError: the stored policy cannot be read and no person
             or agent session waits for this call; nothing is stored.
+        NarrowingRefusedError: a permission restriction of the caller ended
+            since the policy decision; nothing is stored.
     """
     if _no_person_waits(operator):
         raise NoPersonWaitsError(NO_PERSON_WAITS_TEXT)
@@ -2005,7 +2014,7 @@ async def create_pending_request(
         principal_act,
         run_id,
         _session_profile(operator, requester),
-        narrowed.ids,
+        narrowed,
     )
 
     if idempotency_key is not None:

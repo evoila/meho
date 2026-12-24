@@ -12,6 +12,9 @@ is a stand-in that counts its runs; it waits for a person for every caller.
 * A restriction that ended while a request waited stops the approved call on
   every path: the approve route, the agent's own wait and the re-run.
 * Each step of a multi-step operation is asked about.
+* Two sign-ins or two login clients never share a waiting request.
+* A restriction that ends right before the request is stored stores none.
+* No secret and no raw session id is in an answer, a stored row or a log line.
 * A restriction of another tenant does not count.
 """
 
@@ -19,7 +22,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -31,21 +34,35 @@ from sqlalchemy.exc import IntegrityError
 from meho_backplane.agent.invoke import current_agent_run_id_var
 from meho_backplane.api.v1.approvals import get_approval_request
 from meho_backplane.auth.client_identity import sid_hash
-from meho_backplane.auth.narrowing_record import AGENT_RUN, CLIENT, SESSION
+from meho_backplane.auth.narrowing_record import (
+    AGENT_RUN,
+    CLIENT,
+    SESSION,
+    UNRECORDED,
+    NarrowingRecord,
+)
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentRun,
     AgentRunTrigger,
+    ApprovalRequest,
     AuditLog,
     PermissionNarrowing,
     Target,
 )
-from meho_backplane.operations import dispatch
+from meho_backplane.operations import approval_queue, dispatch
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_queue import resume_dispatch_after_approval
 from meho_backplane.operations.deny_reasons import PERMISSION_NARROWED
-from meho_backplane.operations.narrowing import NARROWING_KEY
+from meho_backplane.operations.narrowing import (
+    _MOST_RUNS_ABOVE,
+    NARROWING_KEY,
+    record_narrowing,
+    recorded_narrowing,
+)
+from meho_backplane.settings import get_settings
+from tests import _production_log_lines as log_lines
 from tests import test_approved_run_level_in_force as levelpack
 from tests import test_approved_run_saved_step_first as steprun
 from tests._people_behind_helpers import give_known_person
@@ -69,6 +86,7 @@ from tests.test_approved_run_rights import (
     _required_settings_env,
     _rerun,
     _reset_state,
+    _token,
     client,
     op,
     stub_embedding_service,
@@ -487,7 +505,38 @@ async def test_a_restriction_set_while_the_request_waits_counts_too(
     assert _RUNS == []
 
 
-@pytest.mark.parametrize("record", ["missing", "broken"])
+#: What a stored request can hold in place of a whole record. ``None``: no record at all.
+_BROKEN_RECORDS: dict[str, Any] = {
+    "missing": None,
+    "broken": {"keys": [["header", "x"]], "ids": "none", "recorded": True},
+    "empty": {},
+    "no_keys": {"ids": [], "recorded": True},
+    "no_ids": {"keys": [], "recorded": True},
+    "no_recorded": {"keys": [], "ids": []},
+}
+
+
+async def _store_record(request_id: uuid.UUID, record: str) -> None:
+    """Put one of :data:`_BROKEN_RECORDS` in the stored request."""
+    async with get_sessionmaker()() as session, session.begin():
+        request = await session.get(ApprovalRequest, request_id)
+        assert request is not None
+        effect = dict(request.proposed_effect or {})
+        who = {k: v for k, v in effect[REQUESTER_RECORD_KEY].items() if k != NARROWING_KEY}
+        if _BROKEN_RECORDS[record] is not None:
+            who[NARROWING_KEY] = _BROKEN_RECORDS[record]
+        request.proposed_effect = {**effect, REQUESTER_RECORD_KEY: who}
+
+
+@pytest.mark.parametrize("stored", [*_BROKEN_RECORDS.values(), [], "text", 7], ids=str)
+def test_a_stored_record_that_leaves_a_field_out_counts_as_no_record(stored: Any) -> None:
+    assert recorded_narrowing({NARROWING_KEY: stored}) == UNRECORDED
+    assert recorded_narrowing(None) == recorded_narrowing({}) == UNRECORDED
+    whole = NarrowingRecord(keys=((CLIENT, _GATEWAY),), ids=(uuid.uuid4(),))
+    assert recorded_narrowing({NARROWING_KEY: whole.model_dump(mode="json")}) == whole
+
+
+@pytest.mark.parametrize("record", _BROKEN_RECORDS)
 @pytest.mark.parametrize("restricted_tenant", [_TENANT, _OTHER_TENANT])
 @pytest.mark.usefixtures("op")
 async def test_a_request_that_does_not_say_what_it_was_asked_under(
@@ -495,14 +544,7 @@ async def test_a_request_that_does_not_say_what_it_was_asked_under(
 ) -> None:
     """Refused in a tenant that has any restriction; in every other tenant it runs as before."""
     request_id = await _park(_in_session(_person("person-1")))
-    async with get_sessionmaker()() as session, session.begin():
-        request = await session.get(type(await _request(request_id)), request_id)
-        assert request is not None
-        effect = dict(request.proposed_effect or {})
-        who = {k: v for k, v in effect[REQUESTER_RECORD_KEY].items() if k != NARROWING_KEY}
-        if record == "broken":
-            who[NARROWING_KEY] = {"keys": [["header", "x"]], "ids": "none"}
-        request.proposed_effect = {**effect, REQUESTER_RECORD_KEY: who}
+    await _store_record(request_id, record)
     await _restrict(CLIENT, "a-client-nobody-uses", tenant_id=restricted_tenant)
 
     response = await _approve_on_route(client, request_id)
@@ -510,6 +552,78 @@ async def test_a_request_that_does_not_say_what_it_was_asked_under(
     ran = restricted_tenant != _TENANT
     assert response.json()["dispatch_status"] == ("ok" if ran else "denied"), response.text
     assert len(_RUNS) == int(ran)
+
+
+# --- Who gets a waiting request back -------------------------------------------------
+
+
+async def _ask(operator: Operator, target: Any, key: str | None) -> uuid.UUID:
+    """The call waits. Returns its request, the waiting one or a new one."""
+    await give_known_person(operator)
+    result = await dispatch(
+        operator=operator,
+        connector_id=_CONNECTOR,
+        op_id=_OP,
+        target=target,
+        params=_PARAMS,
+        idempotency_key=key,
+    )
+    assert result.status == "awaiting_approval", result
+    return uuid.UUID(result.extras["approval_request_id"])
+
+
+@pytest.fixture
+def _same_call_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "true")
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("key", [None, "made-up-retry-key"])
+@pytest.mark.parametrize("bound_to", [SESSION, CLIENT])
+@pytest.mark.usefixtures("op", "_same_call_reuse")
+async def test_two_logins_of_one_person_never_share_a_waiting_request(
+    client: tuple[httpx.AsyncClient, Any], bound_to: str, key: str | None
+) -> None:
+    """A restriction set on the second one while it waits stops its call, and only its call."""
+    target = await _stored_target()
+    first = _in_session(_person("person-1"))
+    second = first.model_copy(
+        update={"sid": "a-second-sign-in"} if bound_to == SESSION else {"azp": "second-gateway"}
+    )
+
+    first_request = await _ask(first, target, key)
+    second_request = await _ask(second, target, key)
+
+    assert first_request != second_request
+    # The control: the same login asks again and gets its own waiting request back.
+    assert await _ask(first, target, key) == first_request
+    assert await _ask(second, target, key) == second_request
+    value = str(sid_hash("a-second-sign-in")) if bound_to == SESSION else "second-gateway"
+    await _restrict(bound_to, value, allowed_ops=[])
+    refused = await _approve_on_route(client, second_request)
+    assert refused.json()["dispatch_status"] == "denied", refused.text
+    assert PERMISSION_NARROWED in refused.text
+    assert _RUNS == []
+    ran = await _approve_on_route(client, first_request)
+    assert ran.json()["dispatch_status"] == "ok", ran.text
+
+
+@pytest.mark.parametrize("key", [None, "made-up-retry-key"])
+@pytest.mark.parametrize("record", _BROKEN_RECORDS)
+@pytest.mark.usefixtures("op", "_same_call_reuse")
+async def test_a_waiting_request_with_no_readable_record_is_given_back_to_no_call(
+    record: str, key: str | None
+) -> None:
+    target = await _stored_target()
+    # A login with no session and no login client: its own record is empty, and it is whole.
+    asker = _person("person-1")
+    old = await _ask(asker, target, key)
+    await _store_record(old, record)
+
+    new = await _ask(asker, target, key)
+
+    assert new != old
+    assert await _ask(asker, target, key) == new
 
 
 @pytest.mark.usefixtures("op")
@@ -522,6 +636,137 @@ async def test_a_waiting_request_is_not_given_to_a_session_with_another_restrict
 
     first, second = (r.extras["approval_request_id"] for r in (free, restricted))
     assert first != second
+
+
+def _right_before_the_request(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], Awaitable[None]]
+) -> None:
+    """Do *change* after the policy decision and before the request is stored."""
+
+    async def _changed_first(*args: Any) -> NarrowingRecord:
+        await change()
+        return await record_narrowing(*args)
+
+    monkeypatch.setattr(approval_queue, "record_narrowing", _changed_first)
+
+
+async def _assert_no_request_and_one_denied_row(op_id: str) -> None:
+    async with get_sessionmaker()() as session:
+        assert list(await session.scalars(select(ApprovalRequest))) == []
+        (row,) = await session.scalars(select(AuditLog).where(AuditLog.path == op_id))
+    assert row.payload["result_status"] == "denied"
+    assert PERMISSION_NARROWED in str(row.payload)
+
+
+@pytest.mark.parametrize("how", ["revoked", "ran_out"])
+@pytest.mark.usefixtures("op")
+async def test_a_restriction_that_ends_right_before_the_request_is_stored_stores_none(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Else the request would name no restriction, and a later, wider one would let it run."""
+    target = await _stored_target()
+    restriction = await _restrict()
+    _right_before_the_request(monkeypatch, lambda: _end(restriction, how))
+
+    result = await _call(_in_session(_person("person-1")), target)
+
+    _assert_refused(result)
+    assert str(restriction) in str(result.error)
+    await _assert_no_request_and_one_denied_row(_OP)
+
+
+@pytest.mark.usefixtures("op")
+async def test_a_parent_run_that_is_gone_right_before_the_request_is_stored_stores_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    above, run_id = uuid.uuid4(), uuid.uuid4()
+    await _store_run(above)
+    await _store_run(run_id, above)
+    await _restrict(AGENT_RUN, str(above))
+    target = await _stored_target()
+
+    async def _lose_the_parent() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                update(AgentRun).where(AgentRun.id == run_id).values(parent_run_id=uuid.uuid4())
+            )
+
+    _right_before_the_request(monkeypatch, _lose_the_parent)
+    token = current_agent_run_id_var.set(run_id)
+    try:
+        result = await _call(_person("person-1"), target)
+    finally:
+        current_agent_run_id_var.reset(token)
+
+    _assert_refused(result)
+    await _assert_no_request_and_one_denied_row(_OP)
+
+
+async def test_a_step_whose_restriction_ends_right_before_its_request_stores_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restriction = await _restrict(tenant_id=levelpack._TENANT)
+    _right_before_the_request(monkeypatch, lambda: _end(restriction, "revoked"))
+
+    result = await _call_the_run()
+
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == PERMISSION_NARROWED, result
+    assert steprun._SENT == [steprun._READ]
+    await _assert_no_request_and_one_denied_row(levelpack._STEP)
+
+
+# --- No secret and no session id in an answer, a row or a log line -------------------
+
+
+@pytest.mark.usefixtures("op")
+async def test_no_refusal_shows_a_secret_or_the_session_id(
+    client: tuple[httpx.AsyncClient, Any], capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A refused call, then a waiting one whose approved run is refused."""
+    secret, sid = "made-up-secret-" + uuid.uuid4().hex, "made-up-sid-" + uuid.uuid4().hex
+    ac, key = client
+    target = await _stored_target()
+    asker = _person("person-1").model_copy(update={"sid": sid})
+    await give_known_person(asker)
+    params = {**_PARAMS, "password": secret}
+
+    async def _send() -> Any:
+        return await dispatch(
+            operator=asker, connector_id=_CONNECTOR, op_id=_OP, target=target, params=params
+        )
+
+    with log_lines.production_logging():
+        narrow = await _restrict(value=str(sid_hash(sid)), allowed_ops=[])
+        refused = await _send()
+        await _change(narrow, allowed_ops=[_OP])
+        waiting = await _send()
+        assert waiting.status == "awaiting_approval", waiting
+        request_id = waiting.extras["approval_request_id"]
+        await _end(narrow, "revoked")
+        approved = await ac.post(
+            f"/api/v1/approvals/{request_id}/approve",
+            json={"params": params},
+            headers=_token(key, _REVIEWER_SUB, fresh=True),
+        )
+    captured = capfd.readouterr()
+    logged = captured.out + captured.err
+
+    _assert_refused(refused)
+    assert approved.json()["dispatch_status"] == "denied", approved.text
+    assert PERMISSION_NARROWED in approved.text
+    assert log_lines.json_lines(captured.out), "no log line was captured"
+    async with get_sessionmaker()() as session:
+        rows = [row.payload for row in await session.scalars(select(AuditLog))]
+        effects = [row.proposed_effect for row in await session.scalars(select(ApprovalRequest))]
+    assert len(effects) == 1
+    assert PERMISSION_NARROWED in str(rows)
+    # The request does hold the hash of the session: that is what a restriction names.
+    assert str(sid_hash(sid)) in str(effects)
+    answers = f"{refused.model_dump()}{waiting.model_dump()}{approved.text}"
+    for place in (answers, str(rows), str(effects), logged):
+        assert secret not in place
+        assert sid not in place
 
 
 @pytest.mark.usefixtures("op")
@@ -580,6 +825,26 @@ async def test_a_run_whose_parent_is_not_found(restricted: bool) -> None:
         current_agent_run_id_var.reset(token)
 
     assert result.status == ("denied" if restricted else "awaiting_approval"), result
+
+
+@pytest.mark.parametrize("above", [_MOST_RUNS_ABOVE - 1, _MOST_RUNS_ABOVE])
+@pytest.mark.usefixtures("op")
+async def test_a_chain_of_runs_that_is_too_long_is_refused(above: int) -> None:
+    """Any restricted run in the tenant refuses a run whose chain MEHO does not follow."""
+    runs = [uuid.uuid4() for _ in range(above + 1)]
+    for run_id, parent in zip(runs, [*runs[1:], None], strict=True):
+        await _store_run(run_id, parent)
+    await _restrict(AGENT_RUN, str(uuid.uuid4()))
+    target = await _stored_target()
+
+    token = current_agent_run_id_var.set(runs[0])
+    try:
+        result = await _call(_person("person-1"), target)
+    finally:
+        current_agent_run_id_var.reset(token)
+
+    followed = above < _MOST_RUNS_ABOVE
+    assert result.status == ("awaiting_approval" if followed else "denied"), result
 
 
 # --- Each step of a multi-step operation ---------------------------------------------

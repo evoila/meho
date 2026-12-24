@@ -819,7 +819,7 @@ def _declared_steps(descriptor: EndpointDescriptor) -> list[str]:
     """The operations of the declared steps of a multi-step operation, at every depth."""
     from meho_backplane.operations.approved_run_rights import card_steps_of
 
-    return [step for _, step in card_steps_of(descriptor.op_id, "")]
+    return list(dict.fromkeys(step for _, step in card_steps_of(descriptor.op_id, "")))
 
 
 async def decide_call(facts: CallFacts) -> CallDecision:

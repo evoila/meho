@@ -3750,14 +3750,17 @@ for approval.
   (`people_behind`, compared by the set of `sub` values, casefolded: the
   compare of the self-approval rule, `behind_subs`), the same
   `reveal_secret` choice, the same acting agent (`principal_act`, empty for
-  a direct call), the same agent run (`run_id`, empty outside a run) and
+  a direct call), the same agent run (`run_id`, empty outside a run),
   the same MCP profile of the session (`mcp_profile` in the request's
-  record of who asked, `_records_profile`).
+  record of who asked, `_records_profile`) and the same sign-in session,
+  login client and permission restrictions (`narrowing` in that record,
+  [permission-narrowing.md](permission-narrowing.md)).
   A call that the same person sends directly and a call that an agent
   sends for that person are asked differently, and so are the calls of two
   agent runs, and the calls of two sessions with different profiles: the
   run of a request looks at targets with the profile the request records.
-  A request whose record holds no profile is given back to no call.
+  A request whose record holds no profile is given back to no call, and
+  neither is one whose record does not say its session and login client.
   Both the compare and the stored row read the same values.
   A request asked another way is not returned, and
   the call gets its own request, which waits for a person. The first
@@ -3848,6 +3851,11 @@ of this is the same:
   who asked). A call from a session with no profile and the same call from
   a session with a limited profile get two requests, because each request
   runs with the view of its own session.
+- the sign-in session, the login client and the permission restrictions
+  (`narrowing` in the same record). A person who signs in again, or who asks
+  through another login client, gets a new request: a restriction that an
+  admin sets later for that session or client must stop its call
+  ([permission-narrowing.md](permission-narrowing.md)).
 - the connection settings of the target (`target_hash`, the hash the run
   after the approval compares). A request asked before the port, the host
   or another connection setting of the target changed would be refused at

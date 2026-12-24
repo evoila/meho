@@ -60,9 +60,18 @@ ended or was deleted, the call does not run, whoever approved it and
 whichever way it runs. A new and wider restriction does not bring the old
 request back: the caller asks again.
 
+When a restriction ends after the policy decision and before the request is
+stored, the call is refused with `permission_narrowed` and no request is
+stored.
+
+Two sign-in sessions or two login clients never share a waiting request, with
+or without a retry key. Else a restriction set later for the second one would
+not stop its call.
+
 A request that does not say what it was asked under (made before this
-release) runs as before, unless the tenant has any restriction. Then it is
-refused.
+release, or its record leaves a field out) runs as before, unless the tenant
+has any restriction. Then it is refused. No later call gets such a request
+back.
 
 ## Limits
 

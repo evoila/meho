@@ -174,12 +174,16 @@ _SINCE_OPTIONS: Final[tuple[str, ...]] = ("24h", "7d", "30d", "90d")
 _require_session = Depends(require_ui_operator_read)
 
 
-async def _load_retrieval_facets(operator: Operator | None) -> RetrievalFacets:
+async def _load_retrieval_facets(operator: Operator | None) -> RetrievalFacets | None:
     """Enumerate the tenant's distinct Source / Kind values for the datalists.
 
-    Fails **soft** to empty facets: a datalist is a discovery aid, not a gate,
-    so a DB hiccup (or an unresolved operator) must never 500 the read-only page
-    render. Delegates to
+    Returns ``None`` when the values could not be read: the operator could not
+    be resolved (:func:`~meho_backplane.ui.roles.resolve_ui_operator` gave
+    ``None``) or the query failed. The page still renders, because a datalist is
+    a discovery aid and not a gate, but it must say the suggestions are missing.
+    Empty facets mean only one thing: the tenant has no visible documents.
+
+    Delegates to
     :func:`~meho_backplane.retrieval.retriever.list_retrieval_facets`, own-tenant
     + own-principal scoped, so no cross-tenant source/kind leaks into the
     suggestions and a user-scoped memory kind another principal owns is excluded
@@ -187,7 +191,7 @@ async def _load_retrieval_facets(operator: Operator | None) -> RetrievalFacets:
     can actually match.
     """
     if operator is None:
-        return RetrievalFacets(sources=(), kinds=())
+        return None
     try:
         return await list_retrieval_facets(operator.tenant_id, principal_sub=operator.sub)
     except Exception as exc:
@@ -197,7 +201,7 @@ async def _load_retrieval_facets(operator: Operator | None) -> RetrievalFacets:
             tenant_id=str(operator.tenant_id),
             reason=type(exc).__name__,
         )
-        return RetrievalFacets(sources=(), kinds=())
+        return None
 
 
 def _compute_query_hash(query: str) -> str:
@@ -346,6 +350,12 @@ async def _render_retrieval_index(
     Renders the tabbed shell with the Diagnostics tab active and an empty
     results region. Mints a CSRF token and sets the ``meho_csrf`` cookie so the
     diagnostics form's ``hx-headers`` echo passes the double-submit check.
+
+    The operator lift here is the soft one, on purpose: it only feeds the Source
+    / Kind suggestions, and the form works without them. A dead, gone or swapped
+    session still answers 401. When only the token check cannot finish (key
+    server down), the page renders and says the suggestions could not be loaded.
+    Both ``POST`` forms use the strict lift, because they return tenant data.
     """
     csrf_token = mint_csrf_token(str(session.session_id))
     operator = await ui_roles.resolve_ui_operator(session)
@@ -363,8 +373,9 @@ async def _render_retrieval_index(
         # holds instead of guessing. Page-render only -- the POST diagnostics
         # fragment re-renders only the results region, not the form, so these
         # are not threaded through ``_diagnostics_form_context``.
-        "source_options": facets.sources,
-        "kind_options": facets.kinds,
+        "source_options": facets.sources if facets else (),
+        "kind_options": facets.kinds if facets else (),
+        "facets_unavailable": facets is None,
         "hits": [],
         "searched": False,
         "candidate_limit": CANDIDATE_LIMIT,

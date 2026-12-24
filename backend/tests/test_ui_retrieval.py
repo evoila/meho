@@ -45,6 +45,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, status
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -105,6 +106,16 @@ _RETRIEVE = "meho_backplane.ui.routes.retrieval.routes.retrieve"
 #: The route-module symbol the Usage tab calls; mocked to return a
 #: constructed :class:`UsageReport` without a live audit_log scan (#1889).
 _COMPUTE_USAGE = "meho_backplane.ui.routes.retrieval.routes.compute_usage"
+
+#: The token check inside the real lift. Patched where a test must run the
+#: lift's own identity check and error handling.
+_VERIFY_TOKEN = "meho_backplane.ui.roles.verify_access_token_with_refresh"
+
+#: The query behind the Source / Kind suggestions.
+_LIST_FACETS = "meho_backplane.ui.routes.retrieval.routes.list_retrieval_facets"
+
+#: Marks the note the page shows when the suggestions could not be loaded.
+_FACETS_NOTE = "data-retrieval-facets-unavailable"
 
 _TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 
@@ -505,6 +516,138 @@ def test_index_datalists_exclude_other_principals_user_scoped_memory() -> None:
     # The other principal's user-scoped memory row does not leak into either list.
     assert '<option value="memory"></option>' not in body
     assert '<option value="memory-user"></option>' not in body
+    assert _FACETS_NOTE not in body
+
+
+def test_index_empty_tenant_shows_no_unavailable_note() -> None:
+    """No visible documents is a real empty answer, also when a second tenant has some."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    _seed_document(tenant_id=_TENANT_B, source="kb", kind="kb-entry", source_id="b-1")
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(
+            _RESOLVE_OPERATOR,
+            new_callable=AsyncMock,
+            return_value=_operator(tenant_id=_TENANT_A),
+        ):
+            response = client.get("/ui/retrieval")
+
+    assert response.status_code == 200, response.text
+    assert '<option value="kb"></option>' not in response.text
+    assert _FACETS_NOTE not in response.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("key server down, token made-up-secret-token"),
+        HTTPException(status_code=503, detail="made-up-secret-token"),
+        HTTPException(status_code=401, detail="invalid_token"),
+    ],
+    ids=["key-server-down", "service-unavailable", "token-not-verified"],
+)
+def test_index_says_so_when_token_check_cannot_finish(error: Exception) -> None:
+    """The page renders without suggestions and says why, instead of looking empty."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    _seed_document(tenant_id=_TENANT_A, source="kb", kind="kb-entry", source_id="kb-1")
+
+    with respx.mock(assert_all_called=False), capture_logs() as logs:
+        client = _authenticated_client(session_id)
+        with (
+            patch(_VERIFY_TOKEN, new_callable=AsyncMock, side_effect=error),
+            patch(_LIST_FACETS, new_callable=AsyncMock) as list_facets,
+        ):
+            response = client.get("/ui/retrieval")
+
+    assert response.status_code == 200, response.text
+    assert _FACETS_NOTE in response.text
+    assert 'id="retrieval-diagnostics-form"' in response.text
+    assert '<option value="kb"></option>' not in response.text
+    # No verified operator, so no tenant data is read.
+    list_facets.assert_not_awaited()
+    assert "made-up-secret-token" not in response.text
+    assert "made-up-secret-token" not in str(logs)
+
+
+def test_index_says_so_when_suggestion_query_fails() -> None:
+    """A database error shows the note; its text stays out of the page and the logs."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False), capture_logs() as logs:
+        client = _authenticated_client(session_id)
+        with (
+            patch(
+                _RESOLVE_OPERATOR,
+                new_callable=AsyncMock,
+                return_value=_operator(tenant_id=_TENANT_A),
+            ),
+            patch(
+                _LIST_FACETS,
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("made-up-secret-password"),
+            ),
+        ):
+            response = client.get("/ui/retrieval")
+
+    assert response.status_code == 200, response.text
+    assert _FACETS_NOTE in response.text
+    assert "made-up-secret-password" not in response.text
+    assert "made-up-secret-password" not in str(logs)
+    assert any(entry["event"] == "ui_retrieval_facets_unavailable" for entry in logs)
+
+
+@pytest.mark.parametrize("detail", ["session_expired", "ui_session_required"])
+def test_index_dead_or_gone_session_is_401(detail: str) -> None:
+    """A session that ended is never shown as a page without suggestions."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with patch(
+            _RESOLVE_OPERATOR,
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=401, detail=detail),
+        ):
+            response = client.get("/ui/retrieval")
+
+    assert response.status_code == 401
+    assert _FACETS_NOTE not in response.text
+
+
+@pytest.mark.parametrize(
+    ("token_tenant", "token_sub"),
+    [(_TENANT_B, "op-42"), (_TENANT_A, "someone-else")],
+    ids=["second-tenant", "another-person"],
+)
+def test_index_token_of_another_tenant_or_person_is_401(
+    token_tenant: uuid.UUID, token_sub: str
+) -> None:
+    """The real lift refuses a token that is not the session's; nothing is read."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A, operator_sub="op-42")
+    _seed_document(
+        tenant_id=_TENANT_B, source="tenant-b-source", kind="tenant-b-kind", source_id="b-1"
+    )
+    swapped = _operator(tenant_id=token_tenant, sub=token_sub)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        with (
+            patch(_VERIFY_TOKEN, new_callable=AsyncMock, return_value=(None, swapped)),
+            patch(_LIST_FACETS, new_callable=AsyncMock) as list_facets,
+        ):
+            response = client.get("/ui/retrieval")
+
+    assert response.status_code == 401
+    assert "tenant-b-source" not in response.text
+    list_facets.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

@@ -186,11 +186,16 @@ class RealmGroup:
 
     *attributes* are the group's own ones; a missing one comes from the
     nearest parent group, as Keycloak fills the token.
+
+    *tenant_entries* are the ``meho_tenant`` values of the group and of all
+    its parent groups. The mapper of that claim joins the values of every
+    level (``aggregate.attrs``) and keeps an equal text once.
     """
 
     id: str
     path: str
     attributes: Mapping[str, Any]
+    tenant_entries: frozenset[str]
 
 
 def _values(attributes: Mapping[str, Any], key: str) -> list[str]:
@@ -270,20 +275,22 @@ async def read_list(kc: KeycloakAdminClient, path: str, **params: str) -> list[d
 async def read_groups(kc: KeycloakAdminClient) -> list[RealmGroup]:
     """Every group of the realm, at any level, with the attributes it gives its members."""
     found: list[RealmGroup] = []
-    todo: list[tuple[str, dict[str, Any]]] = [("/groups", {})]
+    todo: list[tuple[str, dict[str, Any], frozenset[str]]] = [("/groups", {}, frozenset())]
     while todo:
-        path, parent_attributes = todo.pop()
+        path, parent_attributes, parent_entries = todo.pop()
         for group in await read_list(kc, path, briefRepresentation="false"):
             if len(found) >= _MAX_GROUPS:
                 raise CannotReadError("the realm has too many groups")
             group_id = group.get("id")
             if not isinstance(group_id, str) or not group_id.strip():
                 raise CannotReadError("a group has no id")
-            attributes = _inherit(read_attributes(group, "group"), parent_attributes)
+            own = read_attributes(group, "group")
+            attributes = _inherit(own, parent_attributes)
+            entries = parent_entries.union(own.get("meho_tenant", []))
             name = group.get("path") or group.get("name")
-            found.append(RealmGroup(group_id, str(name or group_id), attributes))
+            found.append(RealmGroup(group_id, str(name or group_id), attributes, entries))
             if group.get("subGroupCount", 1) != 0:
-                todo.append((_group_path(group_id, "children"), attributes))
+                todo.append((_group_path(group_id, "children"), attributes, entries))
     return found
 
 

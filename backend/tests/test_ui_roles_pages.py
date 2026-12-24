@@ -187,6 +187,20 @@ def test_an_admin_sees_the_people_of_each_role(monkeypatch: pytest.MonkeyPatch) 
     assert "made-up-admin-secret" not in page.text and "made-up-token" not in page.text
 
 
+def test_two_entries_with_the_same_role_are_marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    lab = _realm_group("MEHO-Approvers", _TENANT_A, "Operators")
+    lab["attributes"] = {"meho_tenant": [f"{_TENANT_A}:lab:Operators"]}
+    page = _people(
+        monkeypatch,
+        groups=[_GROUPS[0], _GROUPS[1], lab],
+        more_members={"MEHO-Approvers": _MEMBERS["MEHO-Operators"]},
+    )
+    assert page.status_code == 200, page.text
+    rows = re.findall(r'<tr data-person="([^"]+)">(.*?)</tr>', page.text, re.S)
+    marked = [(person, 'data-note="several-groups"' in row) for person, row in rows]
+    assert sorted(marked) == [("u-adam", False), ("u-anna", False)] + [("u-olga", True)] * 2
+
+
 def test_an_admin_of_another_tenant_sees_only_their_own(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_tenant(_TENANT_B, "tenant-b")
     page = _people(monkeypatch, tenant_id=_TENANT_B)

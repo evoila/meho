@@ -16,10 +16,12 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from fastapi import HTTPException
 from structlog.testing import capture_logs
 
 from meho_backplane.auth import tenant_admins, tenant_people
-from meho_backplane.auth.operator import RoleGroup
+from meho_backplane.auth.jwt import _extract_tenants, _start_tenant
+from meho_backplane.auth.operator import PrincipalKind, RoleGroup
 from meho_backplane.auth.tenant_admins import RealmGroup
 from meho_backplane.auth.tenant_people import (
     NO_ACCESS,
@@ -210,6 +212,10 @@ _FLAT = {"tenant_id": [str(_TENANT)], "tenant_role": ["operator"]}
         ("/x", {"meho_tenant": [f"{_TENANT}:main:Readers"]}, RoleGroup.READERS),
         ("/x", {"meho_tenant": [f"{_TENANT}:main:readers"]}, NO_ACCESS),
         ("/x", {"meho_tenant": [f"{_TENANT}:main:Readers", f"{_TENANT}:main:Admins"]}, NO_ACCESS),
+        ("/x", {"meho_tenant": [f"{_TENANT}:main:Admins", f"{_TENANT}:lab:Admins"]}, NO_ACCESS),
+        # No good entry: sign-in reads the flat values, unless the entry is of an old group.
+        ("/x", {**_FLAT, "meho_tenant": [f"{_TENANT}:main:readers"]}, RoleGroup.OPERATORS),
+        ("/x", {**_FLAT, "meho_tenant": [f"{_TENANT}:main:Approvers"]}, NO_ACCESS),
         # A good entry of another tenant: sign-in does not read the flat values.
         ("/x", {**_FLAT, "meho_tenant": [f"{_OTHER_TENANT}:other:Admins"]}, None),
         ("/x", {}, None),
@@ -217,7 +223,95 @@ _FLAT = {"tenant_id": [str(_TENANT)], "tenant_role": ["operator"]}
     ],
 )
 def test_the_role_of_one_group(path: str, attributes: dict[str, Any], role: object) -> None:
-    assert role_of_group(RealmGroup("g", path, attributes), _TENANT) == role
+    entries = frozenset(attributes.get("meho_tenant") or [])
+    assert role_of_group(RealmGroup("g", path, attributes, entries), _TENANT) == role
+
+
+_MAIN = f"{_TENANT}:main:Operators"
+_LAB = f"{_TENANT}:lab:Operators"
+
+
+@pytest.mark.parametrize(
+    ("entries", "refused"),
+    [
+        ([_MAIN], False),
+        ([_MAIN, _MAIN], False),
+        ([_MAIN, _LAB], True),
+        ([_MAIN, _MAIN.replace(str(_TENANT), _TENANT.hex)], True),
+        ([_MAIN, f"{_TENANT}:main:Admins"], True),
+        ([_MAIN, f"{_TENANT}:main:operators"], True),
+        ([_MAIN, f"{_TENANT}:main:Approvers"], True),
+        ([_MAIN, "made up"], False),
+        ([_MAIN, f"{_OTHER_TENANT}:other:Operators"], False),
+    ],
+)
+async def test_the_page_marks_a_login_exactly_when_sign_in_refuses_it(
+    entries: list[str], refused: bool
+) -> None:
+    """In one group, in two groups, and with one entry on the login itself."""
+    # Keycloak joins the values in a set, so the token has an equal text once.
+    claims = {"meho_tenants": sorted(set(entries))}
+    try:
+        _start_tenant(claims, get_settings(), _extract_tenants(claims, PrincipalKind.USER))
+        sign_in_refuses = False
+    except HTTPException as exc:
+        sign_in_refuses = str(exc.detail).startswith("multiple_role_groups")
+    assert sign_in_refuses is refused
+
+    own = {**_user("eve"), "attributes": {"meho_tenant": entries[1:]}}
+    for groups, members in (
+        ([_group("g-one", {"meho_tenant": entries})], {"g-one": [_user("eve")]}),
+        (
+            [_group(f"g-{n}", {"meho_tenant": [entry]}) for n, entry in enumerate(entries)],
+            {f"g-{n}": [_user("eve"), _user(f"only-{n}")] for n in range(len(entries))},
+        ),
+        ([_group("g-one", {"meho_tenant": entries[:1]})], {"g-one": [own, _user("only-0")]}),
+    ):
+        people = await _read(groups, members)
+        shown = [g for role in people.by_role.values() for g in role] + list(people.no_access)
+        marks = {p.username: set[bool]() for g in shown for p in g.people}
+        for person in (p for g in shown for p in g.people):
+            marks[person.username].add(person.several_groups)
+        assert marks.pop("eve") == {refused}
+        assert all(mark == {False} for mark in marks.values())
+
+
+@pytest.mark.parametrize(
+    ("sub_entries", "refused"), [([], False), ([_MAIN], False), ([_LAB], True)]
+)
+async def test_the_entries_of_a_parent_group_count_too(
+    sub_entries: list[str], refused: bool
+) -> None:
+    night = _group("g-night", {"meho_tenant": sub_entries})
+    people = await _read(
+        [{**_operators_group(), "subGroupCount": 1}],
+        {"g-operators": [_user("both"), _user("olga")], "g-night": [_user("nina"), _user("both")]},
+        {"g-operators": [night]},
+    )
+    groups = [*people.by_role[RoleGroup.OPERATORS], *people.no_access]
+    marks = {(g.path, p.username): p.several_groups for g in groups for p in g.people}
+    assert marks == {
+        ("g-operators", "both"): refused,
+        ("g-operators", "olga"): False,
+        ("g-night", "both"): refused,
+        ("g-night", "nina"): refused,
+    }
+    assert [g.path for g in people.no_access] == (["g-night"] if refused else [])
+
+
+async def test_two_entries_of_another_tenant_or_of_a_service_login_are_not_marked() -> None:
+    """The page is about one tenant, and sign-in reads no tenant list of a machine login."""
+    other = {"meho_tenant": [f"{_OTHER_TENANT}:{name}:Readers" for name in ("one", "two")]}
+    people = await _read(
+        [_operators_group(), _group("g-lab", {"meho_tenant": [_LAB]})],
+        {
+            "g-operators": [{**_user("olga"), "attributes": other}, _user("service-account-demo")],
+            "g-lab": [_user("service-account-demo")],
+        },
+    )
+    everyone = [p for g in people.by_role[RoleGroup.OPERATORS] for p in g.people]
+    assert len(everyone) == 3
+    assert not any(person.several_groups for person in everyone)
 
 
 async def test_every_page_of_members_is_read() -> None:

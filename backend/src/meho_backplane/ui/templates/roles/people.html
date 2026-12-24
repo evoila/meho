@@ -29,7 +29,7 @@
             <td class="break-all">{{ person.username }}</td>
             <td>{{ person.name }}</td>
             <td class="text-xs">
-              {% if person.several_groups %}<p class="text-error" data-note="several-groups">In more than one role group of this tenant, so MEHO refuses the sign-in. Keep this login in one group.</p>{% endif %}
+              {% if person.several_groups %}<p class="text-error" data-note="several-groups">More than one role entry for this tenant, so MEHO refuses the sign-in, also when the role is the same. Keep this login in one role group with one entry.</p>{% endif %}
               {% if person.own_values %}<p data-note="own-values">This login has a role value of its own in Keycloak. It can win over the group.</p>{% endif %}
               {% if not person.enabled %}<p data-note="turned-off">Turned off in Keycloak.</p>{% endif %}
               {% if person.service_login %}<p data-note="service-login">A service login, not a person.</p>{% endif %}

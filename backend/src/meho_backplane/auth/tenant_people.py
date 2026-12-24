@@ -13,8 +13,11 @@ sign-in does not take, such as ``MEHO-SA-Operators``, shows as a group with
 no access and never as an Operator.
 
 The answer is the group a person is in. A value on the person's own login
-can win over the group, and a person in two role groups of the tenant
-cannot sign in: the page marks both (:class:`Person`).
+can win over the group, and a person with two role entries for the tenant
+cannot sign in, also when both give the same role: the page marks both
+(:class:`Person`). The entries are joined as Keycloak joins them for the
+token: those of the login, of its groups and of their parent groups, each
+text once. So two groups with the same text are one entry.
 
 Platform admins act in every tenant, and one can also be in a role group of
 the tenant. The caller says whether the viewer may see who they are
@@ -29,12 +32,13 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 import structlog
 
+from meho_backplane.auth.current_tenant import entries_of_doubled_tenants
 from meho_backplane.auth.jwt import (
     bad_entries_of_listed_tenants,
     parse_tenant_entry,
@@ -98,8 +102,9 @@ class PeopleNotReadError(Exception):
 class Person:
     """One member of a group.
 
-    * ``several_groups``: also in a group of the tenant that gives another
-      role or no access, so sign-in refuses this login.
+    * ``several_groups``: has more than one role entry for the tenant, also
+      with the same role, or is also in a group of the tenant that gives
+      another role or no access. Sign-in refuses this login.
     * ``own_values``: the login has a role value of its own, which can win
       over the value of the group.
     """
@@ -149,25 +154,40 @@ def _flat_role(group: RealmGroup, tenant_id: uuid.UUID) -> RoleGroup | Literal["
     if tenant_id not in tenants:
         return None
     roles = set(_texts(group.attributes, "tenant_role"))
-    retired = retired_role_groups([group.path], _texts(group.attributes, "meho_tenant"))
+    retired = retired_role_groups([group.path], group.tenant_entries)
     if retired or len(tenants) > 1 or len(roles) != 1:
         return NO_ACCESS
     return next((kind for kind in RoleGroup if group_grant(kind).role in roles), NO_ACCESS)
+
+
+def _refused_entries(raw: Set[str], tenant_id: uuid.UUID) -> bool:
+    """Whether sign-in refuses a login with the ``meho_tenant`` values *raw* for this tenant.
+
+    That is two good entries of the tenant, or a good one and one that MEHO
+    cannot read.
+    """
+    entries = [e for e in map(parse_tenant_entry, raw) if e and e.tenant_id == tenant_id]
+    return bool(entries) and bool(
+        entries_of_doubled_tenants(entries) or bad_entries_of_listed_tenants(raw, {tenant_id})
+    )
 
 
 def role_of_group(
     group: RealmGroup, tenant_id: uuid.UUID
 ) -> RoleGroup | Literal["no_access"] | None:
     """The role *group* gives in the tenant; ``None`` when it does not name the tenant."""
-    raw = _texts(group.attributes, "meho_tenant")
-    entries = [entry for entry in map(parse_tenant_entry, raw) if entry is not None]
-    kinds = {entry.group for entry in entries if entry.tenant_id == tenant_id}
-    if bad_entries_of_listed_tenants(raw, {tenant_id}) or len(kinds) > 1:
+    raw = group.tenant_entries
+    if _refused_entries(raw, tenant_id):
         return NO_ACCESS
-    if kinds:
-        return kinds.pop()
+    entries = [entry for entry in map(parse_tenant_entry, raw) if entry is not None]
+    for entry in entries:
+        if entry.tenant_id == tenant_id:
+            return entry.group
     # Sign-in reads the flat values only when no entry of the list is good.
-    return None if entries else _flat_role(group, tenant_id)
+    role = None if entries else _flat_role(group, tenant_id)
+    if role is None and bad_entries_of_listed_tenants(raw, {tenant_id}):
+        return NO_ACCESS
+    return role
 
 
 def _person(user: Mapping[str, Any], *, several_groups: bool) -> Person:
@@ -218,6 +238,7 @@ async def _people(
     platform: list[tuple[RealmGroup, list[dict[str, Any]]]] = []
     platform_ids: set[str] = set()
     roles_of: dict[str, set[str]] = defaultdict(set)
+    entries_of: dict[str, set[str]] = defaultdict(set)
     for group in await read_groups(kc):
         role = role_of_group(group, tenant_id)
         is_platform = gives_platform_admin(group.attributes)
@@ -236,6 +257,10 @@ async def _people(
             by_role[role].append((group, members))
             for user in members:
                 roles_of[_user_id(user)].add(role)
+                # Sign-in does not read the tenant list of a machine login.
+                if not is_service_account(user):
+                    own = read_attributes(user, "group member").get("meho_tenant", [])
+                    entries_of[_user_id(user)].update(group.tenant_entries, own)
     if not show_platform_admins:
         platform = []
         for groups in by_role.values():
@@ -243,7 +268,11 @@ async def _people(
                 (group, [user for user in members if _user_id(user) not in platform_ids])
                 for group, members in groups
             ]
-    several = frozenset(user_id for user_id, roles in roles_of.items() if len(roles) > 1)
+    several = frozenset(
+        user_id
+        for user_id, roles in roles_of.items()
+        if len(roles) > 1 or _refused_entries(entries_of[user_id], tenant_id)
+    )
     return TenantPeople(
         by_role={kind: _with_people(by_role[kind], several) for kind in RoleGroup},
         no_access=_with_people(by_role[NO_ACCESS], several),

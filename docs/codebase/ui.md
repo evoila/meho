@@ -5101,9 +5101,11 @@ name, so their stored JWT subject intentionally remains the fail-open label.
   the current tenant with its direct members, read from MEHO's own sign-in
   realm at each view (`auth/tenant_people.py`). The role of a group comes
   from the functions of the sign-in, so a group such as `MEHO-SA-Operators`
-  is in "Groups that give no access". A note marks a login in more than one
-  role group, a login with a role value of its own, a login that is turned
-  off, and a service login. Only a Platform Admin sees the names of the
+  is in "Groups that give no access". A note marks a login with more than one
+  role entry for the tenant (also with the same role, as sign-in refuses it),
+  a login with a role value of its own, a login that is turned off, and a
+  service login. The entries of the login, its groups and their parent groups
+  are joined as Keycloak joins them for the token: an equal text counts once. Only a Platform Admin sees the names of the
   platform admins, because they act in every tenant. For another Admin they
   are left out of every group on the page, also when they are in a role
   group of the tenant or have the rights from a value of their own. With

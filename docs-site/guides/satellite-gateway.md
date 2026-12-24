@@ -133,10 +133,12 @@ the clean-up job deletes none of them.
 
 ## Changes through a satellite (not built yet)
 
-A satellite cannot run a change today. Parts of a design exist in the code
-(a signed, single-use work item; a per-runner allowlist; a one-time
-credential), but nothing sends an approved change to a runner, the runner
-does not fetch changes, and the one-time credential step is not connected.
+A satellite cannot run a change today. The runner side is there: a runner
+with a verification key asks MEHO for signed commands, checks the signature
+and its own allowlist, runs each command once, and reports the result with
+audit records. Two parts are missing: the run after an approval does not send
+the change to a runner yet, and a runner cannot read a password for a change
+from a store at its site yet.
 Run changes from the central MEHO, through the normal approval flow.
 `dangerous` and `destructive` operations will never run on a satellite.
 
@@ -241,7 +243,9 @@ python -m meho_backplane.runner
 Fixed runner values: poll cadence is 60 seconds, the key folder is
 `/var/lib/meho/runner-key`, the retry spool folder is
 `/var/lib/meho/runner-spool` (at most 1000 files), and the Vault unwrap
-timeout is 10 seconds.
+timeout is 10 seconds. Put both folders on a kept volume. The spool folder
+also holds the ids of the commands the runner already ran, so it never runs
+one twice after a restart.
 
 There is no chart, package or installer for the runner yet; you write your
 own container setup.

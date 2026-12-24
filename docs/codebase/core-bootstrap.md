@@ -178,7 +178,7 @@ not a role group: it carries only `platform_admin: true` and no tenant or
 role, so it does not change which group gives the tenant. The realm file
 puts the `platform-admin` User Attribute mapper on the clients people
 log in with (`meho-cli`, `meho-mcp`, `meho-mcp-code`, `meho-mcp-desktop`,
-`meho-web`), the same way as the `approver` mapper. `meho-mcp-code` and
+`meho-web`), the same way as the `tenant-role` mapper. `meho-mcp-code` and
 `meho-mcp-desktop` (#6210) are copies of `meho-mcp` for the Claude Code
 plugin and the Claude Desktop extension; the realm stage adds them to a
 running realm like every other client of the realm file. The backplane reads the boolean claim `platform_admin`.

@@ -344,7 +344,7 @@ func userAttributeMapper(mapperName, name, jsonType string) protocolMapperRep {
 	}
 }
 
-// desiredMappers returns the eight protocol mappers the recipe pins on
+// desiredMappers returns the seven protocol mappers the recipe pins on
 // both public clients. Mappers are matched by name, so a re-run updates
 // them in place. The names `tenant-id` and `tenant-role` are kept from
 // the older fixed-value mappers: a run on an older realm turns those
@@ -382,7 +382,6 @@ func (o BootstrapOptions) desiredMappers() []protocolMapperRep {
 		},
 		userAttributeMapper("tenant-id", "tenant_id", "String"),
 		userAttributeMapper("tenant-role", "tenant_role", "String"),
-		userAttributeMapper("approver", "approver", "boolean"),
 		userAttributeMapper("platform-admin", "platform_admin", "boolean"),
 		tenantsMapper(),
 		{
@@ -695,8 +694,8 @@ type Result struct {
 // idempotently reconciles the realm against the recipe shape:
 //
 //  1. Public CLI device-code client (`meho-cli`)
-//  2. 8 protocol mappers: two audiences, the groups claim, four
-//     User Attribute mappers (tenant_id, tenant_role, approver,
+//  2. 7 protocol mappers: two audiences, the groups claim, three
+//     User Attribute mappers (tenant_id, tenant_role,
 //     platform_admin) and meho-tenants (the meho_tenants list)
 //  3. 4 default client scopes (basic / roles / web-origins / acr)
 //     3a. Public approval sign-in client (`meho-cli-approve`, #5515) with
@@ -710,7 +709,7 @@ type Result struct {
 //  4. Public MCP browser-flow client (`meho-mcp`), and the clients of
 //     the AI tool kinds (`meho-mcp-code`, `meho-mcp-desktop`, #6210)
 //     with the same settings as `meho-mcp` (steps 4 and 5)
-//  5. Same 8 mappers + 4 default scopes on the MCP client, **plus**
+//  5. Same 7 mappers + 4 default scopes on the MCP client, **plus**
 //     `offline_access`, `mcp:read`, `mcp:execute` and `mcp:admin` as
 //     *optional* client scopes (the three `mcp:*` scopes are created in
 //     the realm first if missing). The CLI

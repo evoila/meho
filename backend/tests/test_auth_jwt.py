@@ -1075,7 +1075,7 @@ def test_group_path_and_group_name_count_as_one_group() -> None:
 
 def test_two_role_groups_as_full_paths_are_refused() -> None:
     """The one-group rule also holds when the mapper sends full group paths."""
-    response = _whoami_with_groups(["/MEHO-Admins", "/MEHO-Approvers"])
+    response = _whoami_with_groups(["/MEHO-Admins", "/MEHO-Readers"])
 
     assert response.status_code == 401
     assert response.json()["detail"].startswith("multiple_role_groups: ")
@@ -1131,14 +1131,12 @@ def test_jwt_role_groups_env_override_replaces_the_default_list() -> None:
     assert default_names.status_code == 200
 
 
-def test_settings_jwt_role_groups_defaults_to_the_five_groups() -> None:
-    """The default list is the five groups of the login-group decision; blank keeps it."""
+def test_settings_jwt_role_groups_defaults_to_the_three_groups() -> None:
+    """The default list is the three groups of the login-group decision; blank keeps it."""
     expected = (
         "MEHO-Readers",
         "MEHO-Operators",
-        "MEHO-SA-Operators",
         "MEHO-Admins",
-        "MEHO-Approvers",
     )
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv("JWT_ROLE_GROUPS", raising=False)

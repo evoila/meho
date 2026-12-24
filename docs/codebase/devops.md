@@ -1137,15 +1137,15 @@ on a person directly: the claim always comes from the group.
 
 The three main clients people log in with (`meho-cli`, `meho-mcp`, `meho-web`)
 have the default scopes `basic`, `roles`, `web-origins`, `acr`,
-`profile`, `email` and the eight mappers `meho admin keycloak
-bootstrap-clients` sets: `tenant_id`, `tenant_role`, `approver` and
+`profile`, `email` and the seven mappers `meho admin keycloak
+bootstrap-clients` sets: `tenant_id`, `tenant_role` and
 `platform_admin` with the stock User Attribute mapper (`aggregate.attrs`
-and `multivalued` false; into the access token and userinfo; `approver`
-and `platform_admin` as booleans), `meho-tenants` (the `meho_tenant`
+and `multivalued` false; into the access token and userinfo;
+`platform_admin` as a boolean), `meho-tenants` (the `meho_tenant`
 values of all the person's groups as the list `meho_tenants`;
 `aggregate.attrs` and `multivalued` true), the audience mappers for
 `meho-backplane` and `https://<host>/mcp`, and the `groups` claim.
-`meho-cli-approve` has the same default scopes and seven of these
+`meho-cli-approve` has the same default scopes and six of these
 mappers: all but the `https://<host>/mcp` audience. No client has a fixed-value tenant or role mapper. The group model is
 the decision in `docs/decisions/login-role-groups.md`.
 

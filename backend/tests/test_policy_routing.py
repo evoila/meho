@@ -158,7 +158,7 @@ def test_a_file_without_routing_keeps_its_stored_form() -> None:
         {"match": {"category": "network"}, "approvers": ["Readers", "Admins"]},
         {"match": {"category": "network"}, "approvers": ["Operators"]},
         {"match": {"connector": "nsx-*", "risk": "destructive"}, "approvers": ["Readers"]},
-        {"match": {"risk": "dangerous"}, "approvers": ["SA-Operators", "Approvers"]},
+        {"match": {"risk": "dangerous"}, "approvers": ["Readers", "Operators"]},
     ],
 )
 def test_who_an_entry_asks_is_not_checked(entry: dict[str, Any]) -> None:

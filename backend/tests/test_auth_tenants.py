@@ -99,16 +99,8 @@ def _tenants(raw: Any) -> tuple[TenantMembership, ...]:
         (RoleGroup.READERS, GroupGrant(TenantRole.READ_ONLY, approver=False, self_approval=False)),
         (RoleGroup.OPERATORS, GroupGrant(TenantRole.OPERATOR, approver=False, self_approval=False)),
         (
-            RoleGroup.SA_OPERATORS,
-            GroupGrant(TenantRole.OPERATOR, approver=False, self_approval=False),
-        ),
-        (
             RoleGroup.ADMINS,
             GroupGrant(TenantRole.TENANT_ADMIN, approver=False, self_approval=False),
-        ),
-        (
-            RoleGroup.APPROVERS,
-            GroupGrant(TenantRole.READ_ONLY, approver=False, self_approval=False),
         ),
     ],
 )
@@ -147,14 +139,14 @@ def test_three_entries_keep_token_order() -> None:
     tenants = _tenants(
         [
             f"{_TENANT_B}:lab-b:Readers",
-            f"{_TENANT_A}:lab-a:SA-Operators",
-            f"{_TENANT_C}:team3:Approvers",
+            f"{_TENANT_A}:lab-a:Operators",
+            f"{_TENANT_C}:team3:Admins",
         ]
     )
     assert tenants == (
         TenantMembership(tenant_id=_TENANT_B, name="lab-b", group=RoleGroup.READERS),
-        TenantMembership(tenant_id=_TENANT_A, name="lab-a", group=RoleGroup.SA_OPERATORS),
-        TenantMembership(tenant_id=_TENANT_C, name="team3", group=RoleGroup.APPROVERS),
+        TenantMembership(tenant_id=_TENANT_A, name="lab-a", group=RoleGroup.OPERATORS),
+        TenantMembership(tenant_id=_TENANT_C, name="team3", group=RoleGroup.ADMINS),
     )
 
 
@@ -163,6 +155,8 @@ def test_three_entries_keep_token_order() -> None:
     [
         pytest.param("not-a-uuid:lab-b:Readers", id="bad-uuid"),
         pytest.param(f"{_TENANT_B}:lab-b:Owners", id="unknown-group-kind"),
+        pytest.param(f"{_TENANT_B}:lab-b:SA-Operators", id="retired-group-kind-sa-operators"),
+        pytest.param(f"{_TENANT_B}:lab-b:Approvers", id="retired-group-kind-approvers"),
         pytest.param(f"{_TENANT_B}:lab-b:readers", id="group-kind-wrong-case"),
         pytest.param(f"{_TENANT_B}:Lab_B:Readers", id="bad-tenant-name"),
         pytest.param(f"{_TENANT_B}::Readers", id="empty-tenant-name"),
@@ -333,7 +327,7 @@ def test_list_replaces_the_flat_claims() -> None:
     with_list = _operator(
         _claims(
             approver=True,
-            meho_tenants=[f"{_TENANT_B}:lab-b:Admins", f"{_TENANT_C}:team3:Approvers"],
+            meho_tenants=[f"{_TENANT_B}:lab-b:Admins", f"{_TENANT_C}:team3:Admins"],
         )
     )
     assert with_list.tenant_id == _TENANT_B

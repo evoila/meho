@@ -397,12 +397,14 @@ async def test_questions_that_cannot_be_asked(client: TestClient, embedding: Asy
         both = _ask(client, token, **_groups(_SAFE, "Operators", me=True))
         neither = _ask(client, token, connector_id=_CONNECTOR, op_id=_SAFE)
         unknown = _ask(client, token, **_groups(_SAFE, "Pilots"))
-        readers = _ask(client, token, **_groups(_SAFE, "Readers", "MEHO-Approvers"))
+        readers = _ask(client, token, **_groups(_SAFE, "Readers"))
+        retired = _ask(client, token, **_groups(_SAFE, "MEHO-SA-Operators"))
         principal_me = _ask(
             client, token, connector_id=_CONNECTOR, op_id=_SAFE, me=True, principal="agent"
         )
         extra = _ask(client, token, **_groups(_SAFE, "Operators", colour="red"))
-    for resp in (no_op, both, neither, unknown, readers, principal_me, extra):
+    for resp in (no_op, both, neither, unknown, readers, retired, principal_me, extra):
         assert resp.status_code == 422, resp.text
     assert "Pilots" in unknown.json()["detail"]
+    assert retired.json()["detail"].endswith("Use one of: Readers, Operators, Admins.")
     assert readers.json()["detail"] == READ_ONLY_CANNOT_CALL

@@ -87,7 +87,7 @@ func newExplainCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.BoolVar(&opts.Me, "me", false, "ask for yourself")
 	f.StringSliceVar(&opts.Groups, "groups", nil,
-		"ask for a login in these groups: Readers, Operators, SA-Operators, Admins, Approvers")
+		"ask for a login in these groups: Readers, Operators, Admins")
 	f.StringVar(&opts.Principal, "principal", "person", "with --groups: person, agent or service")
 	f.StringVar(&opts.Via, "via", "",
 		"for a person: web or token (default: as you call with --me, token with --groups)")

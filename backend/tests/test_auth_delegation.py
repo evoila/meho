@@ -266,7 +266,7 @@ def test_delegated_operator_clears_the_approval_and_platform_flags() -> None:
 def test_delegated_operator_clears_the_bound_kind_and_categories() -> None:
     """A binding of the policy file gave the caller a kind; the agent run has none."""
     caller = _caller(TenantRole.OPERATOR).model_copy(
-        update={"bound_kind": RoleGroup.SA_OPERATORS, "bound_categories": frozenset({"network"})}
+        update={"bound_kind": RoleGroup.OPERATORS, "bound_categories": frozenset({"network"})}
     )
     narrowed = delegated_operator(caller)
     assert narrowed.bound_kind is None

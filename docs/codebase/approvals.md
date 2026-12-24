@@ -7313,8 +7313,7 @@ database. So each subscription keeps the person's login facts in its tenant:
 were read (`facts_read_at`). MEHO reads them from the login when the person
 switches the messages on, at each console sign-in (also when they pick a
 tenant), and each time they open the account page. No default group sets
-`approver` or `self_approver`: a login in MEHO-Approvers or
-MEHO-SA-Operators stores both as false. MEHO does not read the `approver`
+`approver` or `self_approver`. MEHO does not read the `approver`
 claim of the token. No role gives the flag today; roles that customers
 define come later. Migration `0177` set
 both flags to false on the rows that existed at the upgrade; the next

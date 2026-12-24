@@ -339,8 +339,7 @@ meho approvals reject  <approval_request_id> --reason "wrong target"
 
 Members of the `MEHO-Admins` group may approve their own requests, on
 purpose. Everyone else needs another person to approve their request.
-MEHO reads the old group `MEHO-SA-Operators` as Operators: its members
-do not approve their own requests. The rules are in the
+The rules are in the
 [decision record on approval groups](https://github.com/evoila/meho/blob/main/docs/decisions/approval-groups-and-self-approval.md).
 Parked requests expire on a TTL. Approve
 in the web interface (the normal place), or on the command line after a

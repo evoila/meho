@@ -655,6 +655,46 @@ async def test_a_realm_with_tenant_id_and_tenant_role_gives_that_role(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "groups",
+    [
+        [_old_group("MEHO-SA-Operators", _TENANT_A, "operator")],
+        [_old_group("MEHO-Approvers", _TENANT_A, "read_only")],
+        # Only the ``meho_tenant`` value names the retired kind.
+        [
+            _group(
+                "Ops",
+                tenant_id=[str(_TENANT_A)],
+                tenant_role=["operator"],
+                meho_tenant=[f"{_TENANT_A}:lab-a:SA-Operators"],
+            )
+        ],
+        [_old_group("MEHO-SA-Operators", _TENANT_A, "operator"), _group("MEHO-Admins")],
+    ],
+    ids=["sa-operators", "approvers", "tenant-value", "next-to-a-role-group"],
+)
+async def test_a_retired_group_gives_no_role(
+    monkeypatch: pytest.MonkeyPatch, groups: list[dict[str, Any]]
+) -> None:
+    """As at sign-in: the role of a person in a retired group counts for no call."""
+    _keycloak_on(monkeypatch)
+    with _keycloak() as router:
+        _person(router, groups)
+        assert await _role_at_call() == approver_role_now.RoleAtCall(None, "realm")
+
+
+@pytest.mark.asyncio
+async def test_a_retired_group_of_another_tenant_keeps_the_role_in_this_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _keycloak_on(monkeypatch)
+    other = _group("MEHO-lab-b-SA-Operators", meho_tenant=[f"{_TENANT_B}:lab-b:SA-Operators"])
+    with _keycloak() as router:
+        _person(router, [_role_group("Operators"), other])
+        assert await _role_at_call() == approver_role_now.RoleAtCall("Operator", "realm")
+
+
+@pytest.mark.asyncio
 async def test_two_role_groups_by_name_give_no_role(monkeypatch: pytest.MonkeyPatch) -> None:
     """Own values give one tenant and one role, but sign-in refuses two role groups."""
     _keycloak_on(monkeypatch)

@@ -250,7 +250,7 @@ def window_clock(monkeypatch: pytest.MonkeyPatch) -> _WindowClock:
 #: The login facts a subscription keeps, by the kind of person.
 _LOGINS: dict[str, dict[str, Any]] = {
     "admin": {"tenant_role": "tenant_admin"},
-    # A person of MEHO-SA-Operators: an Operator, no stored flags.
+    # A second Operator, no stored flags.
     "sa": {"tenant_role": "operator"},
     # A login with the approver claim of a customer role.
     "approver": {"tenant_role": "read_only", "approver": True},

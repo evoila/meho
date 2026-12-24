@@ -19,7 +19,7 @@ Copyright (c) 2026 evoila Group
 
 **Built-in Keycloak.** With the built-in Keycloak
 (`coreKeycloak.enabled: true`, the chart default since 0.45.0), the realm
-file already has the five groups, the `MEHO-Platform-Admins` group and
+file already has the three groups, the `MEHO-Platform-Admins` group and
 every mapper on this page, on the clients `meho-cli`, `meho-cli-approve`,
 `meho-mcp` and `meho-web`. The groups carry `coreKeycloak.firstTenantId`.
 You only do [Step 3](#step-3--put-each-person-in-one-group): put each
@@ -67,7 +67,7 @@ specifies what the realm must produce.
   protocol mappers (no scripts). The Admin Console labels below match
   Keycloak 22 through 26.x.
 
-## The recipe: five groups give the tenant and the role
+## The recipe: three groups give the tenant and the role
 
 A person gets their tenant and their role from their Keycloak group.
 The full decision is in
@@ -76,22 +76,20 @@ In short:
 
 - The realm has five top-level groups. Each group carries `tenant_id`
   and `tenant_role` as **group attributes** (key-value settings on the
-  group). `MEHO-Approvers` also carries `approver` = `true`.
+  group).
 - Each human login client (`meho-cli`, `meho-cli-approve`, `meho-mcp`,
-  and `meho-web` when you use the web console) has three stock
-  **User Attribute** mappers. They copy `tenant_id`, `tenant_role` and
-  `approver` into the access token.
-- Each person is in **exactly one** of the five groups.
+  and `meho-web` when you use the web console) has two stock
+  **User Attribute** mappers. They copy `tenant_id` and `tenant_role`
+  into the access token.
+- Each person is in **exactly one** of the three groups.
 
-| Group | `tenant_role` | `approver` |
-| --- | --- | --- |
-| `MEHO-Readers` | `read_only` | – |
-| `MEHO-Operators` | `operator` | – |
-| `MEHO-SA-Operators` | `operator` | – |
-| `MEHO-Admins` | `tenant_admin` | – |
-| `MEHO-Approvers` | `read_only` | `true` |
+| Group | `tenant_role` |
+| --- | --- |
+| `MEHO-Readers` | `read_only` |
+| `MEHO-Operators` | `operator` |
+| `MEHO-Admins` | `tenant_admin` |
 
-All five groups carry the same `tenant_id`.
+All three groups carry the same `tenant_id`.
 
 **Why a User Attribute mapper can read a group attribute.** The stock
 User Attribute mapper first looks at the person. When the person has no
@@ -135,9 +133,9 @@ company account (AD / LDAP, Entra ID, authentik), see the
 [company login recipes](../../docs-site/install/login/index.md). The steps below are the manual path,
 and they explain what the command does.
 
-### Step 1 — Create the five groups
+### Step 1 — Create the three groups
 
-For each of the five groups in the table above:
+For each of the three groups in the table above:
 
 1. **Groups** → **Create group** → **Name:** the group name, exactly
    as written (for example `MEHO-Operators`). Create it at the top
@@ -145,8 +143,7 @@ For each of the five groups in the table above:
 2. Open the group → **Attributes** → add:
    - `tenant_id` = your tenant UUID;
    - `tenant_role` = the value from the table (`read_only`, `operator`
-     or `tenant_admin` — with an underscore, never a hyphen);
-   - on `MEHO-Approvers` only: `approver` = `true`.
+     or `tenant_admin` — with an underscore, never a hyphen).
 3. **Save.**
 
 The same with `kcadm.sh` (the Keycloak admin command line). Run it
@@ -157,13 +154,8 @@ kcadm.sh create groups -r "$REALM" -s name=MEHO-Readers \
   -s "attributes.tenant_id=[\"$TENANT_ID\"]" -s 'attributes.tenant_role=["read_only"]'
 kcadm.sh create groups -r "$REALM" -s name=MEHO-Operators \
   -s "attributes.tenant_id=[\"$TENANT_ID\"]" -s 'attributes.tenant_role=["operator"]'
-kcadm.sh create groups -r "$REALM" -s name=MEHO-SA-Operators \
-  -s "attributes.tenant_id=[\"$TENANT_ID\"]" -s 'attributes.tenant_role=["operator"]'
 kcadm.sh create groups -r "$REALM" -s name=MEHO-Admins \
   -s "attributes.tenant_id=[\"$TENANT_ID\"]" -s 'attributes.tenant_role=["tenant_admin"]'
-kcadm.sh create groups -r "$REALM" -s name=MEHO-Approvers \
-  -s "attributes.tenant_id=[\"$TENANT_ID\"]" -s 'attributes.tenant_role=["read_only"]' \
-  -s 'attributes.approver=["true"]'
 ```
 
 The `tenant_id` on the groups is the source of truth for the tenant.
@@ -171,25 +163,25 @@ Renaming a group is safe (but the next login then needs the new name).
 **Changing `tenant_id` is a breaking change:** every audit row keyed on
 the old UUID becomes unreachable.
 
-### Step 2 — Add the three User Attribute mappers
+### Step 2 — Add the two User Attribute mappers
 
-Add three mappers to **each** human login client (`meho-cli`,
+Add two mappers to **each** human login client (`meho-cli`,
 `meho-cli-approve`, `meho-mcp`, and `meho-web` when you use the web
 console). In the Admin Console: **Clients** → the client →
 **Client scopes** → its **dedicated** scope → **Mappers** →
 **Add mapper** → **By configuration** → **User Attribute**.
 
-| Setting | `tenant_id` mapper | `tenant_role` mapper | `approver` mapper |
-| --- | --- | --- | --- |
-| Name | `tenant-id` | `tenant-role` | `approver` |
-| User Attribute | `tenant_id` | `tenant_role` | `approver` |
-| Token Claim Name | `tenant_id` | `tenant_role` | `approver` |
-| Claim JSON Type | `String` | `String` | `boolean` |
-| Add to ID token | off | off | off |
-| Add to access token | **on** | **on** | **on** |
-| Add to userinfo | on | on | on |
-| Multivalued | off | off | off |
-| Aggregate attribute values | off | off | off |
+| Setting | `tenant_id` mapper | `tenant_role` mapper |
+| --- | --- | --- |
+| Name | `tenant-id` | `tenant-role` |
+| User Attribute | `tenant_id` | `tenant_role` |
+| Token Claim Name | `tenant_id` | `tenant_role` |
+| Claim JSON Type | `String` | `String` |
+| Add to ID token | off | off |
+| Add to access token | **on** | **on** |
+| Add to userinfo | on | on |
+| Multivalued | off | off |
+| Aggregate attribute values | off | off |
 
 **Add to access token** must be on: the backplane reads the access
 token. **Add to userinfo** on makes [Check 1](#verification) below
@@ -197,8 +189,8 @@ work. Keep **Multivalued** and **Aggregate attribute values** off, so
 each claim is one value and not a list (a list is rejected).
 
 The same with `kcadm.sh` for one client (repeat for each client and
-each of the three mappers; change `name`, `user.attribute`,
-`claim.name` and `jsonType.label`):
+each of the two mappers; change `name`, `user.attribute` and
+`claim.name`):
 
 ```bash
 CID=$(kcadm.sh get clients -r "$REALM" -q clientId=meho-cli \
@@ -230,7 +222,7 @@ their own claims on their own confidential clients.
 ### Step 3 — Put each person in one group
 
 For each person who should use MEHO: **Users** → the person →
-**Groups** → **Join group** → pick **one** of the five groups. Or with
+**Groups** → **Join group** → pick **one** of the three groups. Or with
 `kcadm.sh`:
 
 ```bash
@@ -246,13 +238,13 @@ zsh.)
 
 The rules:
 
-- **Exactly one group.** A person in two of the five groups is
+- **Exactly one group.** A person in two of the three groups is
   refused: the backplane answers `401 multiple_role_groups` and names
   the groups (#4594). Without that check, Keycloak would copy the role
   of whichever group it finds first.
-- **No group, no access.** A person in none of the five groups gets no
+- **No group, no access.** A person in none of the three groups gets no
   `tenant_id`, and the backplane answers `401 missing_tenant_claim`.
-- **Leave the person's own `tenant_id` / `tenant_role` / `approver` /
+- **Leave the person's own `tenant_id` / `tenant_role` /
   `meho_tenant` attributes empty.** A value on the person wins over the
   group, and a `meho_tenant` value on the person is added to their
   tenant list.
@@ -270,7 +262,7 @@ The rules:
 
 A company directory (Active Directory, LDAP) or a login system in front
 of Keycloak (Entra ID) can fill the groups for you: map the directory
-group to one of the five Keycloak groups. The recipes for that are in
+group to one of the three Keycloak groups. The recipes for that are in
 the [company login recipes](../../docs-site/install/login/index.md).
 
 ### Several tenants: the `meho_tenants` list
@@ -283,11 +275,11 @@ The realm side:
 - **The attribute.** Every role group carries `meho_tenant` =
   `<tenant-uuid>:<tenant>:<Role>`, for example
   `3f0c…:main:Operators`. `<tenant>` is a short name (lowercase letters,
-  digits, dashes). `<Role>` is `Readers`, `Operators`, `SA-Operators`,
-  `Admins` or `Approvers`. The five groups of the first tenant keep
-  `tenant_id`, `tenant_role` and `approver` as well.
-- **Extra tenants.** Each one gets five groups
-  `MEHO-<tenant>-Readers|Operators|SA-Operators|Admins|Approvers` that
+  digits, dashes). `<Role>` is `Readers`, `Operators` or
+  `Admins`. The three groups of the first tenant keep
+  `tenant_id` and `tenant_role` as well.
+- **Extra tenants.** Each one gets three groups
+  `MEHO-<tenant>-Readers|Operators|Admins` that
   carry **only** `meho_tenant`. No `tenant_id`, no `tenant_role`: an
   older MEHO refuses a person who is only in these groups.
 - **The mapper** `meho-tenants`, on the clients people log in with:
@@ -299,7 +291,7 @@ The realm side:
 - **The standard setups make all of this, safe to run twice.**
   `meho admin keycloak bootstrap-clients --tenant-name <name>` names the
   first tenant (default `main`), and `--add-tenant <name>
-  [--add-tenant-id <uuid>]` adds one tenant's five groups. The built-in
+  [--add-tenant-id <uuid>]` adds one tenant's three groups. The built-in
   Keycloak reads `coreKeycloak.tenantName` and the list
   `coreKeycloak.tenants` (`{name, id}` each).
 - **A site with one tenant** gets a list with one entry. Every other
@@ -346,24 +338,24 @@ them:
   with `--dry-run` first. It reads the realm and prints each change,
   with the old and the new value. A real run also rewrites the
   redirect URIs, web origins and flow switches of `meho-cli`,
-  `meho-cli-approve` and `meho-mcp`, and all eight mappers. It turns
+  `meho-cli-approve` and `meho-mcp`, and all seven mappers. It turns
   the fixed-value `tenant-id` and `tenant-role` mappers it made earlier
-  into User Attribute mappers, adds the `approver` mapper, creates the
-  five groups, and puts the first admin user in `MEHO-Admins`. It
+  into User Attribute mappers, creates the
+  three groups, and puts the first admin user in `MEHO-Admins`. It
   prints `[updated] mapper tenant-id (replaced
   oidc-hardcoded-claim-mapper with oidc-usermodel-attribute-mapper)`.
   It does not delete old groups (for example `meho-admins`) or move
   other people. The first admin user stays in the old group too; take
   them out of it once nothing uses it.
 - **Pass the same `--tenant-id` as before.** Without it the command
-  writes the all-zero UUID to the five groups, which moves everyone to
+  writes the all-zero UUID to the three groups, which moves everyone to
   another tenant.
 - **Or by hand:** delete every Hardcoded claim mapper for `tenant_id`
   or `tenant_role` on the client and on its client scopes, then do
   Steps 1–3.
 
 Before you remove the fixed values, put every person in one of the
-five groups. Otherwise they lose access at their next login.
+three groups. Otherwise they lose access at their next login.
 
 ## Verification
 
@@ -403,7 +395,7 @@ adds):
 ```
 
 If `tenant_id` or `tenant_role` is missing, either the person is in
-none of the five groups, or the mapper for that claim is misconfigured
+none of the three groups, or the mapper for that claim is misconfigured
 (most likely **Add to access token / userinfo** is off).
 
 ### Check 2 — Decoded access token carries the claims
@@ -459,7 +451,7 @@ Failure modes:
   causes: a typo in the group's `tenant_role` attribute (for example
   `read-only` with a hyphen), or a leftover **User Realm Role** mapper
   that forwards realm-role names such as `meho-operator`. Fix the
-  attribute ([Step 1](#step-1--create-the-five-groups)) or delete the
+  attribute ([Step 1](#step-1--create-the-three-groups)) or delete the
   role mapper.
 
 ## The `tenant` row is seeded just-in-time — no manual step
@@ -506,11 +498,12 @@ Practical consequences for an operator standing up a v0.2 deploy:
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `401 missing_tenant_claim` on every request | Mapper not on the access token | On the mapper screen, toggle **Add to access token** on |
-| `401 missing_tenant_claim` for one person only | The person is in none of the five groups | Put the person in one group ([Step 3](#step-3--put-each-person-in-one-group)) |
+| `401 missing_tenant_claim` for one person only | The person is in none of the three groups | Put the person in one group ([Step 3](#step-3--put-each-person-in-one-group)) |
 | `401 malformed_tenant_claim` | The `tenant_id` mapper has **Aggregate attribute values** or **Multivalued** on (emits a JSON array instead of a single string), or **Claim JSON Type** `int` / `JSON` instead of `String` | Set both toggles off and the type to `String`, then log in again |
-| `401 unknown_tenant_role` | The group's `tenant_role` attribute is not exactly `tenant_admin` / `operator` / `read_only` (for example `read-only` with a hyphen), or a leftover **User Realm Role** mapper forwards realm-role names like `meho-operator` | Fix the group attribute ([Step 1](#step-1--create-the-five-groups)); delete the User Realm Role mapper |
-| `401 multiple_role_groups` for one person only | The person is in two or more of the five groups (the message names them) | Keep the person in exactly one group, then log in again |
-| A person gets the wrong role, or a different role from one login to the next | The person has their own `tenant_role` attribute (which wins over the group) | Clear the person's own `tenant_id` / `tenant_role` / `approver` attributes |
+| `401 unknown_tenant_role` | The group's `tenant_role` attribute is not exactly `tenant_admin` / `operator` / `read_only` (for example `read-only` with a hyphen), or a leftover **User Realm Role** mapper forwards realm-role names like `meho-operator` | Fix the group attribute ([Step 1](#step-1--create-the-three-groups)); delete the User Realm Role mapper |
+| `401 retired_role_group` for one person only | The person's role comes from `MEHO-SA-Operators` or `MEHO-Approvers` (the message names the group) | Move the person to one of the three groups, then log in again |
+| `401 multiple_role_groups` for one person only | The person is in two or more of the three groups (the message names them) | Keep the person in exactly one group, then log in again |
+| A person gets the wrong role, or a different role from one login to the next | The person has their own `tenant_role` attribute (which wins over the group) | Clear the person's own `tenant_id` / `tenant_role` attributes |
 | Every person gets the same role, whatever their group | A **Hardcoded claim** mapper for `tenant_role` or `tenant_id` is still on the client or one of its client scopes | Delete it and add the User Attribute mapper by hand ([upgrading](#upgrading-a-realm-that-still-has-fixed-values)). Use `meho admin keycloak bootstrap-clients` for this only on a new realm. |
 | `403 Forbidden` on a route that worked before | The person's `tenant_role` is now below what the route requires (for example they moved to `MEHO-Readers`) | Move the person to the right group. Tokens already issued keep the old role until they expire (or the person runs `meho login` again). |
 | Claims appear on userinfo but not on the access token | Mapper has **Add to userinfo: on** but **Add to access token: off** | Toggle both on |
@@ -537,7 +530,7 @@ login client copies it into the token (`User Attribute: platform_admin`,
 *Add to access token: on*, *Add to userinfo: on*, *Add to ID token:
 off*, Multivalued and Aggregate attribute values off). Only members of
 that group carry `"platform_admin": true`. The group gives no tenant and
-no role, so a platform admin is also in one of the five groups.
+no role, so a platform admin is also in one of the three groups.
 The built-in realm creates both the group and the mapper. Never set
 `platform_admin` on a person: a value on the person wins over the
 group. The backplane also accepts the
@@ -567,169 +560,27 @@ malformed shape is logged under `malformed_platform_admin_realm_access`.
 > the group: the built-in Keycloak since #4043, and
 > `meho admin keycloak bootstrap-clients` since #5237.
 
-## The `approver` approve-only capability — group-based recipe (#3243)
+## The retired groups `MEHO-SA-Operators` and `MEHO-Approvers`
 
-> **MEHO does not read the `approver` claim of the token, and no default
-> login group gives the approver flag.** The group `MEHO-Approvers` is read
-> as Readers and gives no approval right. The mapper below is not needed
-> for approval. The text that follows describes the older claim and is
-> kept only for a realm that still has it.
+A realm that an older MEHO version set up can still have these two groups
+and an `approver` mapper. MEHO does not remove them from the realm.
 
-`tenant_role` gates *dispatch* (who may run operations). A separate,
-**optional** boolean claim — `approver` — gates the *approvals plane*
-(list / show / approve / reject / decide) **without** granting dispatch.
-[#3243](https://github.com/evoila/meho/issues/3243) (backplane side
-[#3270](https://github.com/evoila/meho/issues/3270)) lifts it onto
-`Operator.approver` so a **dedicated approver** can be provisioned as
-`read_only` role **+** `approver=true`: it clears a four-eyes gate yet is
-denied `POST /api/v1/operations/call` (dispatch stays
-`require_role(operator)`, and `read_only` ranks below `operator`). This
-recipe is the realm-side provisioning path — without it the capability is
-code that reads a claim nothing mints.
+- **The groups give no access.** A person whose tenant and role come from
+  one of them is refused with `401 retired_role_group`, and the message
+  names the group. In a login with several tenants, only the tenant of
+  the retired group is lost.
+- **Sub-groups.** A sub-group of a retired group counts too when the token
+  shows it: with the `meho_tenants` list, or with **Full group path** on.
+  A token with short group names and no list does not name the parent
+  group, so move the members of sub-groups by hand.
+- **Move each person** to one of the three role groups
+  ([Step 3](#step-3--put-each-person-in-one-group)), and take them out of
+  the old group. Then delete the empty group.
+- **The `approver` mapper gives nothing.** MEHO does not read the
+  `approver` claim. You can delete the mapper from each client.
 
-### What the backplane reads
-
-- **Claim name:** `approver`. MEHO no longer reads it.
-- **Accepted shapes** (`auth/jwt._extract_approver`): a JSON boolean
-  `true` / `false` (the canonical mapper output for
-  **Claim JSON Type: boolean**) **or** the strings `"true"` / `"false"`
-  (case-insensitive) for realms whose mapper emits the claim as a string.
-- **Fail-closed:** an **absent** claim, `null`, a number, an object, or
-  any unrecognised string resolves to **`False`** — so every existing
-  token, and every principal whose token does not carry the claim, is a
-  non-approver unless the realm explicitly grants it. A
-  present-but-malformed value is logged `malformed_approver_claim` and
-  still fails closed.
-- **Gate:** `auth/rbac.require_approvals_access` admits a principal that
-  is `operator`-or-higher **or** carries `approver=true`. Dispatch
-  (`POST /api/v1/operations/call`) is untouched — it stays
-  `require_role(operator)`, and the `sub`-keyed self-approval refusal
-  (#1401) still applies (an approver cannot approve a request it parked).
-
-### Recipe — put the person in `MEHO-Approvers`
-
-The `approver` claim comes from the same group model as the tenant and
-the role ([the recipe](#the-recipe-five-groups-give-the-tenant-and-the-role)):
-
-- The `MEHO-Approvers` group carries `approver` = `true`, plus
-  `tenant_id` and `tenant_role` = `read_only`
-  ([Step 1](#step-1--create-the-five-groups)).
-- The `approver` User Attribute mapper on each human login client
-  copies it into the token, with **Claim JSON Type** `boolean`
-  ([Step 2](#step-2--add-the-three-user-attribute-mappers)). Keycloak
-  turns the string `"true"` into the JSON boolean `true`.
-- To make a person an approver, put them in `MEHO-Approvers`
-  ([Step 3](#step-3--put-each-person-in-one-group)), and in no other
-  of the five groups.
-
-```bash
-USER_ID=$(kcadm.sh get users -r "$REALM" -q username=approver-bob \
-  --fields id --format csv --noquotes)
-GROUP_ID=$(kcadm.sh get groups -r "$REALM" -q search=MEHO-Approvers \
-  --fields id,name --format csv --noquotes | grep ',MEHO-Approvers$' | cut -d, -f1)
-kcadm.sh update "users/$USER_ID/groups/$GROUP_ID" -r "$REALM" -n
-```
-
-The other four groups carry no `approver` attribute, so their members
-get no `approver` claim and are not approvers. Operators and admins do
-not need it: `operator` and higher already pass the approvals gate.
-`meho admin keycloak bootstrap-clients` creates the group and the
-mapper.
-
-### Verification
-
-Two operator checks against a live realm, plus a code-side proof that
-runs without one.
-
-**Check A — decoded access token carries the claim.** Mint a token for a
-member and decode its body (reuse the base64url decoder from
-[Check 2](#check-2--decoded-access-token-carries-the-claims) above):
-
-```bash
-echo "$TOKEN" | cut -d. -f2 | python3 -c '
-import base64, json, sys
-p = sys.stdin.read().strip(); p += "=" * (-len(p) % 4)
-print(json.loads(base64.urlsafe_b64decode(p)).get("approver"))
-'
-# Member  → True ;  non-member → None (claim absent → backplane reads false)
-```
-
-**Check B — the decouple #3243 promises (operator execution step).**
-Requires a deployed backplane and a parked `requires_approval` request.
-MEHO does not read the `approver` claim, so a `read_only` **+**
-`approver=true` token is a Reader's token. A Reader decides no request,
-and dispatch stays refused.
-The decide route checks the role first. So a Reader gets 403
-`insufficient_role` with a normal login token and with a token of
-the approval client, and the request stays pending. Signing in
-again does not help a Reader. The answer 401
-`approval_sign_in_required` is for a caller who passes the role
-check (an Operator or higher) and sends a normal login token: an
-approval on the command line or REST needs a person's token of the
-approval client (the `meho-cli-approve` client, as
-`meho approvals approve` gets it).
-
-For a Reader's token:
-
-```bash
-# Refused (HTTP 403 insufficient_role); the request stays pending:
-curl -sS -X POST -H "Authorization: Bearer $APPROVER_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"decision":"approved"}' \
-  "$BASE/api/v1/approvals/$REQUEST_ID/decide"
-
-# Refused before the dispatcher runs (HTTP 403 insufficient_role — the
-# require_role(operator) dependency rejects read_only):
-curl -sS -o /dev/null -w '%{http_code}\n' -X POST \
-  -H "Authorization: Bearer $APPROVER_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"connector_id":"...","op_id":"...","params":{}}' \
-  "$BASE/api/v1/operations/call"
-# → 403
-```
-
-**Code-side proof (no live realm — runs in CI).** The claim-extraction
-and decouple behaviour the two live checks confirm is pinned by the
-#3270 unit suite; run it to prove the semantics the mapper feeds into:
-
-```bash
-cd backend && uv run pytest \
-  tests/test_auth_approver.py \
-  tests/test_auth_rbac.py \
-  tests/test_api_v1_approvals.py -q
-```
-
-`test_auth_approver.py` pins the accepted shapes (JSON `true`/`false`,
-string `"true"`/`"false"`, **absent → false**, malformed → false);
-`test_auth_rbac.py::test_approvals_access_read_only_with_approver_passes`
-and `::test_approver_flag_does_not_grant_dispatch` pin the gate decouple;
-`test_api_v1_approvals.py` pins `read_only + approver` → **403
-`insufficient_role`** on `POST /api/v1/operations/call`.
-
-### The web console gives a Reader no decide right
-
-The web console asks the same checks as REST. A `read_only` login with
-`approver=true` decides no request there: the one approve rule lets no
-Reader approve or reject, also with the flag. The console refuses the
-approve and the reject, and the request stays pending.
-`test_approver_read_only_cannot_reject_via_bff` in
-`backend/tests/test_ui_approvals.py` checks this.
-
-### Rollback / removal
-
-Remove the person from `MEHO-Approvers`
-(`kcadm.sh delete "users/$USER_ID/groups/$GROUP_ID" -r "$REALM"`), and,
-if they still need access, put them in another of the five groups.
-
-This takes effect on the **next** token mint. An **already-minted**
-access token keeps `approver: true` until it expires — the capability
-rides the token, not a per-request DB lookup, so removal is not
-retroactive. For immediate revocation, end the user's SSO sessions
-(`kcadm.sh create "users/$USER_ID/logout" -r "$REALM"`) so the next request
-must re-authenticate (`USER_ID` resolved as in the recipe above), and/or
-keep the realm's access-token lifespan short (the Keycloak default is 5
-minutes). Same in-flight-token caveat as the `tenant_role`
-[troubleshooting](#troubleshooting) rows.
+`Operator.approver` stays in the code for roles that customers define
+later. No login sets it today.
 
 ## Status
 
@@ -739,18 +590,15 @@ minutes). Same in-flight-token caveat as the `tenant_role`
 | Backplane reads `tenant_id` from JWT | producer | landed ([#222](https://github.com/evoila/meho/issues/222), T2 / T3) |
 | `require_role(min_role)` enforces `tenant_role` | producer | landed ([#222](https://github.com/evoila/meho/issues/222), T4) |
 | Per-tenant audit-row isolation test | producer | landed ([#222](https://github.com/evoila/meho/issues/222), T6) |
-| Five role groups + User Attribute mappers | producer | `meho admin keycloak bootstrap-clients` creates them ([#4590](https://github.com/evoila/meho/issues/4590)); decision in [`../decisions/login-role-groups.md`](../decisions/login-role-groups.md) |
+| Three role groups + User Attribute mappers | producer | `meho admin keycloak bootstrap-clients` creates them ([#4590](https://github.com/evoila/meho/issues/4590)); decision in [`../decisions/login-role-groups.md`](../decisions/login-role-groups.md) |
 | End-to-end `meho status` returns 200 | consumer | [Check 3](#check-3--meho-status-succeeds-against-the-v02-backplane), per install |
-| Backplane reads `approver` from JWT + `require_approvals_access` decouple | producer | landed — [#3270](https://github.com/evoila/meho/issues/3270) (`auth/jwt._extract_approver`, `auth/rbac.require_approvals_access`); console parity [#3282](https://github.com/evoila/meho/issues/3282) |
-| `MEHO-Approvers` group + `approver` mapper | producer | `meho admin keycloak bootstrap-clients` creates them ([#4590](https://github.com/evoila/meho/issues/4590)); a realm admin puts each approver in the group |
 
 ## References
 
 - Parent Initiative: [#222 — G0.1 Tenant model](https://github.com/evoila/meho/issues/222) — JWT `tenant_id` claim extraction, tenant table, audit_log scoping, role-enum RBAC primitive
 - Parent Goal: [#221 — G0 Foundational substrate](https://github.com/evoila/meho/issues/221)
-- Decision: [`../decisions/login-role-groups.md`](../decisions/login-role-groups.md) — the five login groups ([#4590](https://github.com/evoila/meho/issues/4590))
+- Decision: [`../decisions/login-role-groups.md`](../decisions/login-role-groups.md) — the login groups ([#4590](https://github.com/evoila/meho/issues/4590))
 - Sibling handshake: [`./targets-yaml.md`](./targets-yaml.md) — the `targets.yaml` entry for the MEHO backplane itself
 - Backend codebase walkthrough: [`../codebase/backend.md`](../codebase/backend.md) — `Settings`, `verify_jwt`, `Operator` model
-- Approve-only capability: [#3243](https://github.com/evoila/meho/issues/3243) / [#3270](https://github.com/evoila/meho/issues/3270) — `auth/jwt._extract_approver`, `auth/rbac.require_approvals_access`; approvals surface in [`../codebase/approvals.md`](../codebase/approvals.md)
 - Keycloak Server Admin Guide — [Protocol Mappers](https://www.keycloak.org/docs/latest/server_admin/index.html#protocol-mappers)
 - Keycloak OIDC layers — [UserInfo endpoint](https://www.keycloak.org/securing-apps/oidc-layers)

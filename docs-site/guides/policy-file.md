@@ -185,7 +185,8 @@ routing:
 - `match` names a `category`, a `connector` (`*` is any text) and a
   `risk` level, or some of them.
 - `approvers` lists login group kinds: `Readers`, `Operators`, `Admins`.
-  A file may still use the old kinds `SA-Operators` and `Approvers`.
+  MEHO refuses a file that names another kind, also the older
+  `SA-Operators` and `Approvers`.
 - MEHO refuses an entry that names a group that may approve none of the
   changes it fits, and an entry that leaves a risk level with no group
   that may approve it.
@@ -211,9 +212,9 @@ categories name the kind of system of each connector and decide nothing.
 
 A tenant's file can say which login group is which team, in `bindings`.
 A binding gives a group one of the three group kinds (`Readers`,
-`Operators`, `Admins`) and a set of categories. A file may still use the
-old kinds `SA-Operators` and `Approvers`: MEHO reads them as `Operators`
-and `Readers`.
+`Operators`, `Admins`) and a set of categories. MEHO refuses a file that
+names another kind. In a file from an older MEHO version, write
+`Operators` for `SA-Operators` and `Readers` for `Approvers`.
 
 ```yaml
 bindings:

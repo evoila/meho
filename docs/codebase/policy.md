@@ -119,10 +119,9 @@ routing:
   characters). A mistake names the entry.
 - Each `routing` entry has a `match` (at least one of `category`,
   `connector`, `risk`; `connector` is a pattern, the other two are exact)
-  and `approvers`: one to five of the login group kinds `Readers`,
-  `Operators`, `Admins`; the old kinds `SA-Operators` and `Approvers`
-  stay as written and match only the members of that old login group
-  (`Operator.old_group`, read from the token), never the whole new role.
+  and `approvers`: one to three of the login group kinds `Readers`,
+  `Operators`, `Admins`. The import refuses any other kind, also the
+  retired `SA-Operators` and `Approvers`.
   Two entries with the same `match` are a mistake. The section is stored
   as data and limits nobody: who may approve comes from the one approve
   rule and the `approvals` part ([approvals.md](approvals.md)). The

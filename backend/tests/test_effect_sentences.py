@@ -18,9 +18,8 @@ each of them:
   no other undo sentence;
 * a default the call uses is in the request, with its value, also when a
   tenant rule hides the param it is built from;
-* with ``PREVIEW_TYPED_WRITES`` off, an agent that reads the approval request
-  (REST and MCP) gets the answer of an op with no text, and a person reads
-  the text.
+* an agent that reads the approval request (REST and MCP) reads the sentence
+  alongside the card, matching the person's view.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.mcp.tools.approvals import _effect_for
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
-from meho_backplane.operations import _preview, dispatch, effect_sentence, reset_dispatcher_caches
+from meho_backplane.operations import dispatch, effect_sentence, reset_dispatcher_caches
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.dispatcher import _build_proposed_effect
 from meho_backplane.operations.effect_sentence import SENTENCE_KEY
@@ -666,25 +665,14 @@ def _agent_reads(row: ApprovalRequest) -> tuple[Any, Any]:
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_an_agent_reads_the_request_as_without_the_text() -> None:
+async def test_an_agent_reads_the_request_with_the_effect_sentence() -> None:
     await _rows()
     await seed_topology_cases(_TENANT)
-    op_id = "topology.delete_node"
-    without_text = {
-        "builders": patch.dict(_preview._PREVIEW_BUILDERS),
-        "switches": patch.dict(_preview._PREVIEW_BUILDER_SWITCHES),
-        "ops": patch.object(effect_sentence, "_OPS", set()),
-    }
-    with without_text["builders"], without_text["switches"], without_text["ops"]:
-        del _preview._PREVIEW_BUILDERS[op_id]
-        del _preview._PREVIEW_BUILDER_SWITCHES[op_id]
-        released = await _park_delete_node()
-        released_reads = _agent_reads(released)
     with_text = await _park_delete_node()
 
-    assert SENTENCE_KEY not in json.dumps(released.proposed_effect)
-    assert _agent_reads(with_text) == released_reads
-    assert SENTENCE_KEY not in json.dumps(released_reads)
+    rest_read, mcp_read = _agent_reads(with_text)
+    assert "no live link still uses it" in rest_read["preview"][SENTENCE_KEY]
+    assert "no live link still uses it" in mcp_read["preview"][SENTENCE_KEY]
     person = _proposed_effect_for(_operator(PrincipalKind.USER), with_text)
     assert "no live link still uses it" in person["preview"][SENTENCE_KEY]
 

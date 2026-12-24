@@ -731,8 +731,7 @@ One moved operation has the `hard_to_undo` mark its facts give:
 
 16 operations got `requires_approval=True` in their code with their level
 move; before the move their code had no approval mark. Their agent preview
-opens like the preview of every other operation that needs approval, also
-while the switch `PREVIEW_TYPED_WRITES` is off (the default). The preview
+opens like the preview of every other operation that needs approval. The preview
 sends nothing to the target and shows the params through the secret rule.
 
 The preview answer itself names the row in force. Before release 0.50 a

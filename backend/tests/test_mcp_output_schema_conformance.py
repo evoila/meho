@@ -834,9 +834,8 @@ def test_call_operation_rate_limited_envelope_conforms(
 def test_preview_operation_unavailable_envelope_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
-    """A typed op with no preview: ``status="unavailable"``.
+    """A safe typed op with no preview: ``status="unavailable"``.
 
-    ``targets.register`` previews only while ``PREVIEW_TYPED_WRITES`` is on.
     A first-class non-ok envelope — exactly the kind of result shape a
     client-side validator rejects when the schema only imagined the
     happy path.
@@ -847,7 +846,7 @@ def test_preview_operation_unavailable_envelope_conforms(
         _call(
             client,
             "preview_operation",
-            {"connector_id": "targets-registry-1.x", "op_id": "targets.register"},
+            {"connector_id": "vault-1.x", "op_id": "vault.sys.health"},
         ),
     )
     assert payload["status"] == "unavailable"

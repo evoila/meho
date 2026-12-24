@@ -42,11 +42,8 @@ under `target`: name, product, host, `fqdn`, port, `secret_ref` and each
 the call leaves `secret_ref` out, the card shows the default path MEHO
 will store (`tenants/<tenant_id>/<name>`) and `secret_ref_derived` is
 true. `result_if_run`
-says `fails` when a live target of the tenant has the name already. The
-agent's own `preview_operation` gets this card only with
-`PREVIEW_TYPED_WRITES` on; off, its preview is `unavailable`, as for a
-typed write that needs no approval
-(`operations/preview_needs_switch.py`). A
+says `fails` when a live target of the tenant has the name already. Both
+the approval card and `preview_operation` show this card. A
 settings file that adds or changes a target is applied only in the web
 console ([settings.md](settings.md)). The tests in
 `tests/test_targets_register_and_update_approval.py` pin the cover:
@@ -1503,10 +1500,8 @@ with a token becomes a call of this op.
   each sent field with its stored value and its new value
   (`{"host": {"from": "<stored>", "to": "<new>"}}`), so the approver sees
   what the call changes. Secret-shaped values are hidden the same way as
-  in the generic parameter echo; `secret_ref` is a path and shows. The
-  approval request always holds `changes`. The agent's own
-  `preview_operation` holds it only with the `PREVIEW_TYPED_WRITES`
-  switch on (off by default).
+  in the generic parameter echo; `secret_ref` is a path and shows. Both
+  the approval request and `preview_operation` always hold `changes`.
 - **Change one extra.** `extras_changes` is the merge form of `extras`: a
   map from a key to a value. A value sets or replaces that key and keeps
   its JSON type (text, number, `true` or `false`, list, map). `null`

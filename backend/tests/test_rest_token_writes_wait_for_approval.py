@@ -346,62 +346,32 @@ async def _agent_preview(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
         )
 
 
-async def test_the_agent_preview_of_a_change_shows_the_values_only_with_the_switch_on(
+async def test_the_agent_preview_of_a_change_always_shows_the_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     row = await _insert_target(name=_EXISTING, host=_EXISTING_HOST)
     params = {"target_id": str(row.id), "host": "other.example"}
 
     _set_preview_typed_writes(monkeypatch, False)
-    off = (await _agent_preview("targets.update", params))["proposed_effect"]["preview"]
-    _set_preview_typed_writes(monkeypatch, True)
-    on = (await _agent_preview("targets.update", params))["proposed_effect"]["preview"]
+    preview = (await _agent_preview("targets.update", params))["proposed_effect"]["preview"]
 
-    assert "changes" not in off
-    assert off["fields"] == ["host"]
-    assert on["changes"] == {"host": {"from": _EXISTING_HOST, "to": "other.example"}}
-    assert {key: value for key, value in on.items() if key != "changes"} == off
+    assert preview["fields"] == ["host"]
+    assert preview["changes"] == {"host": {"from": _EXISTING_HOST, "to": "other.example"}}
 
 
 @pytest.mark.parametrize("capture", [None, True], ids=["plain", "capture-set"])
-@pytest.mark.parametrize("switch", [False, True], ids=["switch-off", "switch-on"])
-async def test_a_field_that_makes_a_create_wait_does_not_open_the_agent_preview(
-    monkeypatch: pytest.MonkeyPatch, capture: bool | None, switch: bool
+async def test_the_agent_preview_of_a_create_always_shows_the_card(
+    monkeypatch: pytest.MonkeyPatch, capture: bool | None
 ) -> None:
-    _set_preview_typed_writes(monkeypatch, switch)
+    _set_preview_typed_writes(monkeypatch, False)
     params: dict[str, Any] = {"name": "new-system", "product": "ssh", "host": "new.example"}
     if capture is not None:
         params["flight_recorder_capture"] = capture
 
     envelope = await _agent_preview("targets.register", params)
 
-    assert envelope["status"] == ("ok" if switch else "unavailable"), envelope
-    assert envelope["requires_approval"] is True
-
-
-async def test_the_agent_preview_of_a_create_stays_unavailable_with_the_switch_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_preview_typed_writes(monkeypatch, False)
-    params = {"name": "new-system", "product": "ssh", "host": "new.example", "extras": {"a": "b"}}
-
-    envelope = await _agent_preview("targets.register", params)
-
-    assert envelope["status"] == "unavailable", envelope
-    assert envelope["requires_approval"] is True
-    assert "proposed_effect" not in envelope, envelope
-    assert "new.example" not in repr(envelope)
-
-
-async def test_the_agent_preview_of_a_create_shows_the_card_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_preview_typed_writes(monkeypatch, True)
-    params = {"name": "new-system", "product": "ssh", "host": "new.example"}
-
-    envelope = await _agent_preview("targets.register", params)
-
     assert envelope["status"] == "ok", envelope
+    assert envelope["requires_approval"] is True
     assert envelope["proposed_effect"]["preview"]["target"]["host"] == "new.example"
 
 

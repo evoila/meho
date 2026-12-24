@@ -620,10 +620,9 @@ level depend on a parameter, so the old `use_sudo` parameter is gone:
   children, `irreversibility: "permanent"`. The script can change anything
   on the host, so the card names the whole host.
 - A call needs the `preview_hash` of a preview of the same call, as every
-  `destructive` call does. With the `PREVIEW_TYPED_WRITES` switch off or on,
-  that preview comes from the card only: `redacted_body` is `null`, so the
-  script text is never copied into it, and a caller whom the policy refuses
-  gets no preview.
+  `destructive` call does. That preview comes from the card only:
+  `redacted_body` is `null`, so the script text is never copied into it,
+  and a caller whom the policy refuses gets no preview.
 - A grant names one op id, so it can allow one and refuse the other.
 - `linux.script.run` refuses a set `use_sudo` (a request that waited from
   before the split) before it reads Vault or opens SSH. The message names
@@ -989,10 +988,9 @@ the approver reads it. `linux/script_preview.py` builds these preview fields:
 | `script_check` | `matches` or `does not match`, when the caller sent the optional `expected_sha256` param. |
 
 The hiding pass runs in a worker thread (`asyncio.to_thread`), so the backend
-keeps answering other requests while it works. In `preview_operation`
-with the `PREVIEW_TYPED_WRITES` switch on, the preview builder of a credential
-write runs only for a caller whom the policy does not refuse. For the
-destructive `linux.script.run_as_root` this holds with the switch off too.
+keeps answering other requests while it works. In `preview_operation`,
+the preview builder of a credential write runs only for a caller whom
+the policy does not refuse.
 
 Next to the script fields, `ops_write.py` (`_script_preview`, for both script ops) adds:
 
@@ -1038,9 +1036,8 @@ keys: an agent gets `env_var_names` only, also for a request another
 principal sent. The REST approval list and detail follow the same rule
 for `linux.script.run`: a person's login gets the values, and a read by an
 agent or a token (an agent, service or runner login) shows the names only.
-The agent's own `preview_operation` answer (with `PREVIEW_TYPED_WRITES` on)
-has `env_var_names` only too: the builder adds `env` and `env_note` only
-when `ctx.agent_preview` is false.
+The agent's own `preview_operation` answer has `env_var_names` only too:
+the builder adds `env` and `env_note` only when `ctx.agent_preview` is false.
 
 **The script gets the card's value.** The wrapper
 (`build_script_run_wrapper`) decodes each `env` and `secret_env` value with

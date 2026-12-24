@@ -46,11 +46,8 @@ than the harmless keys.
 
 Outside the login realm none of this applies, and MEHO reads nothing for it.
 
-The approval request a person reads always holds the ``grant`` block. A
-caller (``preview_operation``, ``meho_approvals_get`` and
-``meho_approvals_list``) reads it only while ``KEYCLOAK_RIGHTS_CHANGE_CARDS``
-(``Settings.keycloak_rights_change_cards``) is on
-(:func:`hide_grant_from_agent`).
+The approval request, ``preview_operation``, ``meho_approvals_get``, and
+``meho_approvals_list`` always hold the ``grant`` block.
 """
 
 from __future__ import annotations
@@ -74,9 +71,7 @@ from meho_backplane.connectors.keycloak.ops_write_grant_platform import (
     under_platform_group,
 )
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
-from meho_backplane.operations._preview import register_person_only_preview_keys
 from meho_backplane.operations.grant_approval import register_grant_op
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.keycloak.connector import KeycloakConnector
@@ -95,7 +90,6 @@ __all__ = [
     "REASON_SECRET_MOVE",
     "REASON_UNREAD",
     "SCOPE_MAPPER_UPDATE",
-    "agent_cards_on",
     "group_paths_give_platform_admin",
     "hide_grant_from_agent",
     "login_has_platform_admin",
@@ -179,14 +173,9 @@ def platform_fields(
     return fields
 
 
-def agent_cards_on() -> bool:
-    """Whether a caller reads the ``grant`` block (``KEYCLOAK_RIGHTS_CHANGE_CARDS``)."""
-    return get_settings().keycloak_rights_change_cards
-
-
 def hide_grant_from_agent(op_id: str) -> None:
-    """A caller reads the stored request of *op_id* without ``grant`` while the switch is off."""
-    register_person_only_preview_keys(op_id, agent_cards_on, frozenset({"grant"}))
+    """No-op kept for caller compatibility; callers always read ``grant``."""
+    del op_id
 
 
 # ---------------------------------------------------------------------------
@@ -449,22 +438,22 @@ def with_platform_facts(
     builder: PreviewBuilder,
     fact: tuple[PlatformFact, str] | None = None,
     *,
-    agent_switch: Callable[[], bool] | None = None,
+    include_in_agent_preview: bool = False,
 ) -> PreviewBuilder:
     """Wrap *builder* so the approval card carries the ``grant`` block of *op_id*.
 
     *fact* is what decides whether the write can give platform admin rights,
     with the reason the card shows; it defaults to the one in
     :data:`PLATFORM_OPS`. It runs only in MEHO's own login realm. The
-    agent's own ``preview_operation`` gets the block only while
-    *agent_switch* is on; without a switch it never does, so it makes no
-    extra Keycloak read.
+    agent's own ``preview_operation`` gets the block only when
+    *include_in_agent_preview* is True; otherwise it makes no extra
+    Keycloak read.
     """
     decide, reason = PLATFORM_OPS[op_id] if fact is None else fact
 
     async def _wrapped(ctx: PreviewContext) -> dict[str, Any] | None:
         preview = await builder(ctx)
-        if preview is None or (ctx.agent_preview and not (agent_switch and agent_switch())):
+        if preview is None or (ctx.agent_preview and not include_in_agent_preview):
             return preview
         login_realm, realm = await _realm_of(op_id, ctx)
         platform: bool | None = False

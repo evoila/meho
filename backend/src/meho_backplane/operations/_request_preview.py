@@ -127,7 +127,6 @@ from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.param_text_rule import are_nul_character_errors
-from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.reveal_console_only import (
     may_return_secret_values,
     reveal_refusal,
@@ -137,7 +136,6 @@ from meho_backplane.operations.target_param import declared_target, declared_tar
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.stamp import final_rule, keep_preview_rule, take_rule
 from meho_backplane.redaction import apply_connector_boundary_redaction
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.operations.decide_call import PolicyDocuments
@@ -312,15 +310,10 @@ def is_credential_builder_op(descriptor: EndpointDescriptor) -> bool:
     """True for a credential-class op that has its own preview builder (#5074).
 
     Such an op previews from its builder only. The params are never copied
-    into the preview, because a secret can ride in them. A ``destructive``
-    op always previews (:func:`_is_previewable`), so for it this holds with
-    the ``PREVIEW_TYPED_WRITES`` switch off too; any other op only while
-    the switch is on.
+    into the preview, because a secret can ride in them.
     """
-    return (
-        (get_settings().preview_typed_writes or descriptor.safety_level == "destructive")
-        and descriptor_op_class(descriptor) in _SENSITIVE_CLASSES
-        and has_preview_builder(descriptor.op_id)
+    return descriptor_op_class(descriptor) in _SENSITIVE_CLASSES and has_preview_builder(
+        descriptor.op_id
     )
 
 
@@ -346,24 +339,12 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     A credential-class op with no builder of its own stays ``unavailable``:
     its secret rides in the params, and the generic safe view cannot be
     trusted to hide a connector-specific secret shape.
-
-    The last two rules hold only while the ``PREVIEW_TYPED_WRITES`` switch
-    is on. Off (the default), a typed op previews as before: when it is
-    destructive, or when it carries ``requires_approval``, is not a
-    credential-class op and is not listed in
-    :mod:`~meho_backplane.operations.preview_needs_switch`.
     """
 
     if descriptor.source_kind == "ingested":
         return True
     if descriptor.safety_level == "destructive":
         return True
-    if not get_settings().preview_typed_writes:
-        return (
-            descriptor.requires_approval
-            and descriptor_op_class(descriptor) not in _SENSITIVE_CLASSES
-            and not preview_needs_switch(descriptor.op_id)
-        )
     if descriptor_op_class(descriptor) in _SENSITIVE_CLASSES:
         return has_preview_builder(descriptor.op_id)
     return descriptor.requires_approval or _is_mutating(descriptor)
@@ -1340,7 +1321,7 @@ async def _preview_with_governance(
 ) -> dict[str, Any]:
     """The preview of a resolved op, with the governance fields."""
     # A param that makes the call wait does not open the preview: whether
-    # the agent sees one follows the op and PREVIEW_TYPED_WRITES alone.
+    # the agent sees one follows the op alone.
     previewable = _is_previewable(descriptor)
     raise_descriptor_for_params(descriptor, params)
     envelope = await _park_check_envelope(

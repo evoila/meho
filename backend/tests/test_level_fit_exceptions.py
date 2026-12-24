@@ -379,22 +379,12 @@ async def _store_overrides(
             )
 
 
-#: The agent preview of ``msad.ou.move``, called with its params, for each
-#: value of ``PREVIEW_TYPED_WRITES`` and no stored override. With
-#: ``PREVIEW_TYPED_WRITES`` on, it opens. With it off, it is ``unavailable``.
-_AD_MOVE_PREVIEW_OPENS = [
-    ("false", False),
-    ("true", True),
-]
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("switch", "opens"), _AD_MOVE_PREVIEW_OPENS)
-async def test_the_ad_move_preview_opens_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, switch: str, opens: bool
+async def test_the_ad_move_preview_always_opens(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await register_all_descriptors()
-    monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", "false")
     get_settings.cache_clear()
     reset_dispatcher_caches()
     agent = _make_operator(
@@ -410,9 +400,5 @@ async def test_the_ad_move_preview_opens_with_the_switch_on(
             params=params,
         )
     assert router.calls.call_count == 0
-    if opens:
-        assert answer["status"] == "ok", (answer.get("error"), answer.get("extras"))
-        assert answer["preview_hash"]
-        return
-    assert answer["status"] == "unavailable", answer
-    assert answer["extras"]["error_code"] == "preview_unavailable"
+    assert answer["status"] == "ok", (answer.get("error"), answer.get("extras"))
+    assert answer["preview_hash"]

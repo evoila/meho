@@ -3,11 +3,9 @@
 
 """What a caller reads of the platform admin facts, and the ``secret.move`` sides.
 
-* The approval request a person reads always holds the ``grant`` block
-  with its facts and reason. With ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` off, the
-  agent's own ``preview_operation`` and the MCP approval reads
-  (``proposed_effect_for_agent``) give the caller the same output as an
-  op without these facts: no ``grant`` block where there was none, and no
+* The approval request a person reads, the agent's own ``preview_operation``,
+  and the MCP approval reads (``proposed_effect_for_agent``) all hold the
+  ``grant`` block with its platform admin facts and reason.
   reason and no fact read from the login in the ``grant`` block of the
   other writes of one login or group. With the switch on, the caller reads
   them too.
@@ -110,60 +108,27 @@ async def _agent_read(state: _Keycloak, op_id: str, params: dict[str, Any]) -> d
 
 
 @pytest.mark.asyncio
-async def test_switch_off_the_agent_preview_of_a_password_reset_has_no_grant(
+async def test_the_agent_preview_always_carries_the_login_and_group_facts(
     keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _cards(monkeypatch, on=False)
     _login(keycloak, platform=True)
-    params = {"id": _OTHER_USER, "password_secret_ref": _VAULT_REF}
-
-    preview = await _agent_preview(keycloak, _RESET, params)
-
-    assert "grant" not in preview
-
-
-@pytest.mark.asyncio
-async def test_switch_off_the_agent_preview_of_a_login_change_reads_no_login(
-    keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _cards(monkeypatch, on=False)
-    _login(keycloak, platform=True)
-    keycloak.failing = ("/users",)
-    params = {"id": _OTHER_USER, "changes": {"email": "a@b.example"}}
-
-    grant = (await _agent_preview(keycloak, _UPDATE, params))["grant"]
-
-    assert grant["platform_admin"] is False
-    assert "platform_admin_reason" not in grant
-
-
-@pytest.mark.asyncio
-async def test_switch_off_the_agent_preview_of_a_group_change_has_no_reason(
-    keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _cards(monkeypatch, on=False)
     _ops_group(keycloak, platform=True)
     keycloak.lists[f"/groups/{_GROUP_ID}/members"] = []
-    params = {"group_id": _GROUP_ID, "user_id": _OTHER_USER}
 
-    grant = (await _agent_preview(keycloak, _MEMBER_ADD, params))["grant"]
+    reset_grant = (
+        await _agent_preview(
+            keycloak, _RESET, {"id": _OTHER_USER, "password_secret_ref": _VAULT_REF}
+        )
+    )["grant"]
+    assert reset_grant["platform_admin"] is True
+    assert reset_grant["platform_admin_reason"] == REASON_LOGIN
 
-    assert grant["platform_admin"] is True
-    assert "platform_admin_reason" not in grant
-
-
-@pytest.mark.asyncio
-async def test_switch_on_the_agent_preview_carries_the_login_facts(
-    keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _cards(monkeypatch, on=True)
-    _login(keycloak, platform=True)
-    params = {"id": _OTHER_USER, "password_secret_ref": _VAULT_REF}
-
-    grant = (await _agent_preview(keycloak, _RESET, params))["grant"]
-
-    assert grant["platform_admin"] is True
-    assert grant["platform_admin_reason"] == REASON_LOGIN
+    group_grant = (
+        await _agent_preview(keycloak, _MEMBER_ADD, {"group_id": _GROUP_ID, "user_id": _OTHER_USER})
+    )["grant"]
+    assert group_grant["platform_admin"] is True
+    assert "platform_admin_reason" in group_grant
 
 
 # ---------------------------------------------------------------------------
@@ -172,64 +137,10 @@ async def test_switch_on_the_agent_preview_carries_the_login_facts(
 
 
 @pytest.mark.asyncio
-async def test_switch_off_an_approval_read_hides_the_new_grant_blocks(
+async def test_an_approval_read_always_shows_the_grant_blocks(
     keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _cards(monkeypatch, on=False)
-    _ops_group(keycloak, platform=True)
-    _login(keycloak, platform=True)
-    _scope_mapper(keycloak, claim="platform_admin")
-    cases: list[tuple[str, dict[str, Any]]] = [
-        ("keycloak.user.create", copy.deepcopy(_CREATE_PARAMS)),
-        (_RESET, {"id": _OTHER_USER, "password_secret_ref": _VAULT_REF}),
-        (_SCOPE_MAPPER, _scope_mapper_params()),
-        ("secret.move", dict(_MOVE_TO_LOGIN)),
-    ]
-
-    for op_id, params in cases:
-        assert "grant" not in await _agent_read(keycloak, op_id, params), op_id
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("unread", [False, True], ids=["platform-login", "unread-login"])
-async def test_switch_off_an_approval_read_of_a_login_change_shows_the_old_fact(
-    keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch, unread: bool
-) -> None:
-    _cards(monkeypatch, on=False)
-    _login(keycloak, platform=not unread)
-    if unread:
-        keycloak.failing = ("/groups",)
-    params = {"id": _OTHER_USER, "changes": {"email": "a@b.example"}}
-    stored = (await _effect(keycloak, _UPDATE, params))["preview"]["grant"]
-    assert stored["platform_admin"] is (None if unread else True)
-    assert stored["platform_admin_reason"] == (REASON_LOGIN_UNREAD if unread else REASON_LOGIN)
-
-    grant = (await _agent_read(keycloak, _UPDATE, params))["grant"]
-
-    assert grant["platform_admin"] is False
-    assert "platform_admin_reason" not in grant
-
-
-@pytest.mark.asyncio
-async def test_switch_off_an_approval_read_of_a_group_change_has_no_reason(
-    keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _cards(monkeypatch, on=False)
-    _ops_group(keycloak, platform=True)
-    keycloak.lists[f"/groups/{_GROUP_ID}/members"] = []
-    params = {"group_id": _GROUP_ID, "user_id": _OTHER_USER}
-
-    grant = (await _agent_read(keycloak, _MEMBER_ADD, params))["grant"]
-
-    assert grant["platform_admin"] is True
-    assert "platform_admin_reason" not in grant
-
-
-@pytest.mark.asyncio
-async def test_switch_on_an_approval_read_shows_the_grant_blocks(
-    keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _cards(monkeypatch, on=True)
     _ops_group(keycloak, platform=True)
     _login(keycloak, platform=True)
     _scope_mapper(keycloak, claim="platform_admin")
@@ -245,6 +156,21 @@ async def test_switch_on_an_approval_read_shows_the_grant_blocks(
         grant = (await _agent_read(keycloak, op_id, params))["grant"]
         assert grant["platform_admin"] is True, op_id
         assert grant["platform_admin_reason"] == reason, op_id
+
+
+@pytest.mark.asyncio
+async def test_an_approval_read_of_unread_login_change_preserves_unknown_fact(
+    keycloak: _Keycloak, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cards(monkeypatch, on=False)
+    _login(keycloak, platform=False)
+    keycloak.failing = ("/groups",)
+    params = {"id": _OTHER_USER, "changes": {"email": "a@b.example"}}
+
+    grant = (await _agent_read(keycloak, _UPDATE, params))["grant"]
+
+    assert grant["platform_admin"] is None
+    assert grant["platform_admin_reason"] == REASON_LOGIN_UNREAD
 
 
 # ---------------------------------------------------------------------------

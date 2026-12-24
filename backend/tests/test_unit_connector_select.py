@@ -187,6 +187,9 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
     "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",
+    "tests/test_operations_preview_typed_writes.py": (
+        "the backend source for retired preview and card switches"
+    ),
     "tests/test_search_hit_call_hints.py": (
         "the backend source for retired search hints, guidance, and group listing switches"
     ),

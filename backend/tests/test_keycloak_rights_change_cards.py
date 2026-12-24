@@ -8,10 +8,8 @@
 and show it next to the new values. Secrets are hidden on both sides, and
 a failed read says so instead of showing an empty "now" side.
 
-The approval request a person reads always shows these cards. What the
-caller gets back from ``preview_operation`` is behind the switch
-``KEYCLOAK_RIGHTS_CHANGE_CARDS``. The tests turn it on, except the tests
-that check a default install, with the switch off.
+The approval request a person reads and what the caller gets back from
+``preview_operation`` both always show these cards.
 
 Fixture values are made up.
 """
@@ -31,7 +29,6 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.keycloak import (  # loading the package registers the ops
     KeycloakConnector,
 )
-from meho_backplane.connectors.keycloak.ops_write_realm_smtp import _realm_update_preview
 from meho_backplane.operations._preview import (
     PreviewContext,
     build_proposed_effect,
@@ -285,15 +282,9 @@ async def test_protocol_mapper_create_says_when_the_client_cannot_be_read() -> N
     assert card["new_mapper"] == {"name": "role"}
 
 
-def test_the_switch_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch_off(monkeypatch)
-
-    assert get_settings().keycloak_rights_change_cards is False
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op_id", ["keycloak.client.update", "keycloak.protocol_mapper.create"])
-async def test_switch_off_the_agent_preview_of_client_update_and_mapper_create_echoes_the_params(
+async def test_the_agent_preview_of_client_update_and_mapper_create_always_builds_the_card(
     op_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch_off(monkeypatch)
@@ -302,28 +293,23 @@ async def test_switch_off_the_agent_preview_of_client_update_and_mapper_create_e
 
     effect = await build_proposed_effect(_ctx(op_id, params, connector, for_agent=True))
 
-    assert not has_preview_builder(op_id)
+    assert has_preview_builder(op_id)
     assert effect is not None
-    assert "preview" not in effect
-    assert effect["params_echo"]["representation"] == {"name": "example"}
-    connector._get_admin_json.assert_not_awaited()  # type: ignore[attr-defined]
+    assert "preview" in effect
 
 
 @pytest.mark.asyncio
-async def test_switch_off_the_agent_preview_of_realm_update_has_no_values_now(
+async def test_the_agent_preview_of_realm_update_always_includes_values_now(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switch_off(monkeypatch)
     connector = _connector({"realm": "example", "registrationAllowed": False})
     params = {"representation": {"registrationAllowed": True}}
-    ctx = _ctx("keycloak.realm.update", params, connector, for_agent=True)
 
     card = await _card("keycloak.realm.update", params, connector, for_agent=True)
 
-    assert card == await _realm_update_preview(ctx)
-    assert "current_values" not in card
-    assert "current_values_available" not in card
-    connector._get_admin_json.assert_not_awaited()  # type: ignore[attr-defined]
+    assert card["current_values"] == {"registrationAllowed": False}
+    assert card["current_values_available"] is True
 
 
 # -- a default install: the person who approves always sees the values -------

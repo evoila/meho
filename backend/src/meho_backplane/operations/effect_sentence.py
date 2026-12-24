@@ -20,10 +20,7 @@ The defaults are built from that result, and the rules run again over the
 params with the defaults, so a hidden value shows in neither key. The card
 reads nothing from the target.
 
-The agent gets the card only while ``PREVIEW_TYPED_WRITES`` is on. While it
-is off, the agent's preview and its read of the approval request are the
-generic params echo (:func:`~meho_backplane.operations._preview.proposed_effect_for_agent`);
-the approval request a person reads always holds the card.
+Both the agent's preview and the approval request always hold the card.
 """
 
 from __future__ import annotations
@@ -35,9 +32,7 @@ from meho_backplane.operations._preview import (
     PreviewContext,
     _redact_echoed_params,
     register_preview_builder,
-    register_preview_builder_switch,
 )
-from meho_backplane.settings import get_settings
 
 __all__ = ["SENTENCE_KEY", "has_effect_sentence", "register_effect_sentence"]
 
@@ -55,10 +50,6 @@ Defaults = Callable[[Mapping[str, Any]], Mapping[str, Any]]
 
 def _no_defaults(_params: Mapping[str, Any]) -> Mapping[str, Any]:
     return {}
-
-
-def _agent_card_on() -> bool:
-    return get_settings().preview_typed_writes
 
 
 def has_effect_sentence(op_id: str) -> bool:
@@ -90,4 +81,3 @@ def register_effect_sentence(
 
     _OPS.add(op_id)
     register_preview_builder(op_id, _card)
-    register_preview_builder_switch(op_id, _agent_card_on)

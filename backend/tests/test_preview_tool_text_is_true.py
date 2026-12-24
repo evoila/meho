@@ -3,18 +3,16 @@
 
 """The ``preview_operation`` tool text is true for every built-in operation.
 
-The tests read the tool text an agent gets (full and short), with
-``PREVIEW_TYPED_WRITES`` off and on. They then ask the agent preview of every
-built-in typed or multi-step operation, and check the answer against what
-the text says:
+The tests read the tool text an agent gets (full and short). They then ask the
+agent preview of every built-in typed or multi-step operation, and check the
+answer against what the text says:
 
 * a destructive operation previews;
-* one that writes, makes, reads or uses a credential previews only with the
-  switch on and its own safe preview;
-* one that needs approval previews, except ``targets.register`` at its
-  built-in risk level with the switch off;
-* one that needs no approval previews only with the switch on, and only when
-  it is not marked ``safe``. A write marked ``safe`` gets no preview.
+* one that writes, makes, reads or uses a credential previews when it has its
+  own safe preview;
+* one that needs approval previews;
+* one that needs no approval previews when it is not marked ``safe``. A write
+  marked ``safe`` gets no preview.
 
 A preview is an answer with ``status="ok"`` and a ``preview_hash``. An
 operation the text promises a preview for is called with a valid input: the
@@ -23,11 +21,11 @@ the operation's own parameter schema. An operation with no valid input from
 these two places is checked by its own test, which names each error it
 accepts and why.
 
-One more case: ``targets.register`` previews when an admin raises its risk
-level to ``destructive``.
+One more case: ``targets.register`` previews at its built-in risk level and
+when an admin raises its risk level to ``destructive``.
 
 The kinds come from where the preview decides: the credential classes of
-``operations/_preview.py`` and ``operations/preview_needs_switch.py``.
+``operations/_preview.py``.
 """
 
 from __future__ import annotations
@@ -56,7 +54,6 @@ from meho_backplane.operations._request_preview import _is_previewable, preview_
 from meho_backplane.operations.ingest import ReviewService
 from meho_backplane.operations.level_fit import is_built_in
 from meho_backplane.operations.op_class_of import descriptor_op_class
-from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.target_param import declared_target_param
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.store import connector_id_of
@@ -81,21 +78,9 @@ _CLASS_WORDS = {
 }
 _CREDENTIAL_KIND = "writes, makes, reads or uses a credential"
 
-#: What the text says, by switch value and text: each sentence must be in it.
-_TEXT_SAYS: dict[tuple[bool, bool], tuple[str, ...]] = {
-    (False, False): (
-        '`status="unavailable"` (no single literal HTTP request), except a destructive or '
-        'approval-gated one: it returns `status="ok"`',
-        f"An approval-gated typed/composite op that {_CREDENTIAL_KIND} and is not "
-        "destructive (for example `vault.kv.put`) is NOT previewable",
-    ),
-    (False, True): (
-        'A typed operation gives `status="unavailable"`, except a destructive or '
-        "approval-gated one:",
-        f'A typed one that {_CREDENTIAL_KIND} stays `status="unavailable"`, unless it is '
-        "destructive",
-    ),
-    (True, False): (
+#: What the text says, by short flag: each sentence must be in it.
+_TEXT_SAYS: dict[bool, tuple[str, ...]] = {
+    False: (
         '`status="unavailable"` (no single literal HTTP request), except a write or an '
         'approval-gated one: it returns `status="ok"`',
         f"A typed/composite op that {_CREDENTIAL_KIND} (for example "
@@ -105,7 +90,7 @@ _TEXT_SAYS: dict[tuple[bool, bool], tuple[str, ...]] = {
         'A typed op marked `safe` that needs no approval stays `status="unavailable"`, also '
         "when it writes.",
     ),
-    (True, True): (
+    True: (
         'A typed operation gives `status="unavailable"`, except a write or an approval-gated one:',
         'A write marked `safe` that needs no approval stays `status="unavailable"`.',
         f"A typed one that {_CREDENTIAL_KIND} and has its own safe preview shows a `preview_hash`",
@@ -172,15 +157,15 @@ def _tool_text(monkeypatch: pytest.MonkeyPatch, *, short: bool) -> str:
     return text
 
 
-def _text_says_it_previews(row: EndpointDescriptor, *, switch_on: bool) -> bool:
+def _text_says_it_previews(row: EndpointDescriptor) -> bool:
     """Whether the text promises a preview for *row*."""
     if row.safety_level == "destructive":
         return True
     if descriptor_op_class(row) in _SENSITIVE_CLASSES:
-        return switch_on and has_preview_builder(row.op_id)
+        return has_preview_builder(row.op_id)
     if row.requires_approval:
-        return switch_on or not preview_needs_switch(row.op_id)
-    return switch_on and row.safety_level != "safe"
+        return True
+    return row.safety_level != "safe"
 
 
 def _valid_params(row: EndpointDescriptor) -> dict[str, Any] | None:
@@ -254,26 +239,13 @@ async def _rows_in_force() -> list[EndpointDescriptor]:
     return rows
 
 
-async def _rows_and_texts(
-    monkeypatch: pytest.MonkeyPatch, *, switch_on: bool
-) -> list[EndpointDescriptor]:
-    """Set the switch, check the texts, and return every built-in operation."""
-    monkeypatch.setenv("PREVIEW_TYPED_WRITES", "true" if switch_on else "false")
+async def _rows_and_texts(monkeypatch: pytest.MonkeyPatch) -> list[EndpointDescriptor]:
+    """Check the texts and return every built-in operation."""
     texts = {short: _tool_text(monkeypatch, short=short) for short in (False, True)}
     for short, text in texts.items():
-        for sentence in _TEXT_SAYS[(switch_on, short)]:
-            assert sentence in text, (switch_on, short, sentence)
-    rows = await _rows_in_force()
-    for row in rows:
-        if preview_needs_switch(row.op_id):
-            # The text names each such operation exactly while the switch is off.
-            named = f'`{row.op_id}` at its built-in risk level stays `status="unavailable"` too.'
-            for text in texts.values():
-                assert (named in text) is not switch_on, (row.op_id, switch_on)
-    return rows
-
-
-_SWITCH = pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
+        for sentence in _TEXT_SAYS[short]:
+            assert sentence in text, (short, sentence)
+    return await _rows_in_force()
 
 
 def test_the_text_names_every_credential_class_without_a_preview() -> None:
@@ -283,25 +255,22 @@ def test_the_text_names_every_credential_class_without_a_preview() -> None:
 
 
 @pytest.mark.asyncio
-@_SWITCH
 async def test_an_operation_the_text_promises_a_preview_for_previews_its_valid_input(
-    monkeypatch: pytest.MonkeyPatch, switch_on: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rows = await _rows_and_texts(monkeypatch, switch_on=switch_on)
+    rows = await _rows_and_texts(monkeypatch)
     # A topology write is checked against the stored graph before it waits.
     await seed_topology_cases(_TENANT)
     checked = []
     for row in rows:
         params = _valid_params(row)
-        if params is None or not _text_says_it_previews(row, switch_on=switch_on):
+        if params is None or not _text_says_it_previews(row):
             continue
         answer = await _preview(row, params)
         assert answer["status"] == "ok", (row.op_id, answer.get("error"))
         assert answer.get("preview_hash"), row.op_id
         checked.append(row.op_id)
-    # The text promises an agent preview of a credential operation only with the switch on.
-    credential = {row.op_id for row in rows if descriptor_op_class(row) in _SENSITIVE_CLASSES}
-    assert set(_EFFECT_CASES) - (set() if switch_on else credential) <= set(checked)
+    assert set(_EFFECT_CASES) <= set(checked)
     # Two that name their target in a param: each previews a stored target.
     assert {TARGETS_MARK_HIGH_RISK_OP_ID, TARGETS_UNMARK_HIGH_RISK_OP_ID} <= set(checked)
     assert len(checked) >= 100
@@ -320,15 +289,14 @@ _ERRORS_WITHOUT_A_VALID_INPUT = {
 
 
 @pytest.mark.asyncio
-@_SWITCH
 async def test_an_operation_with_no_valid_input_here_previews_or_names_an_error(
-    monkeypatch: pytest.MonkeyPatch, switch_on: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A preview, or an error of ``_ERRORS_WITHOUT_A_VALID_INPUT``; nothing else."""
-    rows = await _rows_and_texts(monkeypatch, switch_on=switch_on)
+    rows = await _rows_and_texts(monkeypatch)
     errors: dict[str, int] = {}
     for row in rows:
-        if _valid_params(row) is not None or not _text_says_it_previews(row, switch_on=switch_on):
+        if _valid_params(row) is not None or not _text_says_it_previews(row):
             continue
         examples = (row.parameter_schema or {}).get("examples")
         params = dict(examples[0]) if row.op_id in _EXAMPLE_IS_NOT_A_VALID_INPUT else {}
@@ -347,14 +315,13 @@ async def test_an_operation_with_no_valid_input_here_previews_or_names_an_error(
 
 
 @pytest.mark.asyncio
-@_SWITCH
 async def test_an_operation_the_text_promises_no_preview_for_answers_unavailable(
-    monkeypatch: pytest.MonkeyPatch, switch_on: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rows = await _rows_and_texts(monkeypatch, switch_on=switch_on)
+    rows = await _rows_and_texts(monkeypatch)
     checked: set[str] = set()
     for row in rows:
-        if _text_says_it_previews(row, switch_on=switch_on):
+        if _text_says_it_previews(row):
             continue
         answer = await _preview(row, _valid_params(row) or {})
         assert answer["status"] == "unavailable", row.op_id
@@ -364,14 +331,16 @@ async def test_an_operation_the_text_promises_no_preview_for_answers_unavailable
 
 
 @pytest.mark.asyncio
-async def test_targets_register_previews_at_a_risk_level_an_admin_raises(
+async def test_targets_register_previews_at_built_in_and_raised_risk_levels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PREVIEW_TYPED_WRITES", "false")
     rows = {row.op_id: row for row in await _rows_in_force()}
     built_in = rows[TARGETS_REGISTER_OP_ID]
     assert built_in.safety_level != "destructive"
-    assert (await _preview(built_in, dict(_REGISTER_PARAMS)))["status"] == "unavailable"
+    built_in_answer = await _preview(built_in, dict(_REGISTER_PARAMS))
+    assert built_in_answer["status"] == "ok", built_in_answer.get("error")
+    assert built_in_answer.get("preview_hash")
 
     admin = Operator(
         sub="admin:preview",

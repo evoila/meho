@@ -793,23 +793,8 @@ When MEHO cannot read what decides, a platform admin must approve. The
 card says why in `platform_admin_reason`, and the console shows it in the
 row "Platform admin must approve".
 
-The approval request a person reads always holds these facts. A caller
-(the agent's own `preview_operation`, and `meho_approvals_get` /
-`meho_approvals_list`) reads them only while `KEYCLOAK_RIGHTS_CHANGE_CARDS`
-is on. Off, a caller gets what it gets for a write without them: no
-`grant` block for `user.create`, `user.reset_password`,
-`client_scope.protocol_mapper.update`, `secret.move` and the writes that
-get their `grant` block from the last step; and in the `grant` block of
-the other writes of one login or one group, no `platform_admin_reason`,
-no `harmless_keys_only`, and the `platform_admin` fact of the call only
-(not the one read from the login, and not the one of the harmless keys
-rule). The agent's own `preview_operation` with the switch off reads
-nothing more from Keycloak for it. A write in `master` or in the target's
-`admin_realm` (when that realm is not one of MEHO's own login) reads, for
-the caller, like a write in another realm: `login_realm` is `false`,
-`members` is `null` and `effective_roles` is empty. The stored request
-keeps these caller facts under `grant.agent_view`. The approval checks use
-the request a person reads, so the switch does not change who must approve.
+The approval request, `preview_operation`, `meho_approvals_get`, and
+`meho_approvals_list` always hold these facts.
 
 **The approval card.** `connectors/keycloak/ops_write_rights_card.py`
 shows the object as it is now next to the new values:
@@ -827,23 +812,10 @@ the card says `current_values_available: false` (or
 writes that make a new object show the new values; there is nothing to
 read yet.
 
-The approval request a person reads (the approval card in the console
-and the approvals API) always shows these cards, on a default install.
-What the caller gets back from `preview_operation` is behind the switch
-`KEYCLOAK_RIGHTS_CHANGE_CARDS` (`Settings.keycloak_rights_change_cards`,
-off by default), because an agent reads it. Off, that preview of
-`client.update` and `protocol_mapper.create` is the generic params echo,
-and the one of `realm.update` is the realm card of
-`ops_write_realm_smtp.py` without `current_values`. The card builders of
-`client.update` and `protocol_mapper.create` get the switch with
-`register_preview_builder_switch`; it applies only when
-`PreviewContext.agent_preview` is true. A call that waits for approval gives
-the caller no card, only the request id. The MCP tools
-`meho_approvals_get` and `meho_approvals_list` follow the same switch:
-off, they show the params echo for `client.update` and
-`protocol_mapper.create`, and the realm card without `current_values` and
-`current_values_available` for `realm.update`
-(`register_person_only_preview_keys`).
+The approval request, `preview_operation`, `meho_approvals_get`, and
+`meho_approvals_list` always show these cards (including `current_values`
+and `current_values_available` for `realm.update`). A call that waits for
+approval gives the caller no card, only the request id.
 
 A client attribute with a secret in it is hidden like the client secret:
 `client.secret.rotated` (the old secret during a rotation) is on the
@@ -892,13 +864,9 @@ roles; who else is in the group does not change that. So a group with
 more than 1,000 members runs, and a member who joined or left while the
 request waited does not refuse the run.
 
-The person who approves always sees the state. What the caller gets back
-from `preview_operation` and from `meho_approvals_get` and
-`meho_approvals_list` follows the same switch `KEYCLOAK_RIGHTS_CHANGE_CARDS`:
-off, these keys (`<key>`, `<key>_available`, `<key>_note`) are left out
-(`register_person_only_preview_keys`). The run check is always on: the
-switch decides only which callers get these card keys. The REST read
-`GET /api/v1/approvals/{id}` returns the keys whatever the switch says.
+The person who approves, `preview_operation`, `meho_approvals_get`,
+`meho_approvals_list`, and the REST read `GET /api/v1/approvals/{id}`
+always show these state keys (`<key>`, `<key>_available`, `<key>_note`).
 
 **Guard.** `rights_changes.py` lists, for each change of rights, the card
 key that shows the object as it is now (`CURRENT_STATE_ON_CARD`), or why

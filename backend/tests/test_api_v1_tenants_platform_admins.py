@@ -62,6 +62,7 @@ _HEALTH_FIELDS = {
     "mcp_session_id_capture",
     "operation_catalog",
     "operator",
+    "otel_export",
     "pairings",
     "readiness",
     "sensor_runner",

@@ -54,8 +54,8 @@ Behaviour:
 
   | Caller | Status code | Body |
   |---|---|---|
-  | Matching bearer token | 200 ready / 503 not ready | `status`, `checks`, `features` |
-  | No header, wrong token, or another scheme | 200 ready / 503 not ready | `status`, `checks` (no `features`) |
+  | Matching bearer token | 200 ready / 503 not ready | `status`, `checks`, `features`, `otel_export` |
+  | No header, wrong token, or another scheme | 200 ready / 503 not ready | `status`, `checks` only |
 
   The readiness verdict is not secret, and the kubelet already relies on it.
   The `features` block shows the deploy's feature and approval settings, so
@@ -73,8 +73,9 @@ ready backend. The only fix would be to copy the token as plain text into the
 probe config, and keep that copy in sync by hand on every token change.
 
 So `/ready` serves the verdict to every caller and leaves out only the
-`features` block. The readiness probe keeps pointing at `/ready` with no
-header. A wrong or old token also gets the verdict (not a 401), so a probe that
+`features` block and the `otel_export` block (the state of the
+[audit export](otel-export.md), which has no part in the verdict). The
+readiness probe keeps pointing at `/ready` with no header. A wrong or old token also gets the verdict (not a 401), so a probe that
 still carries an old header from earlier guidance keeps working after a token
 change.
 

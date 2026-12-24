@@ -1068,8 +1068,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     refactor when adding a fourth background loop.
     """
     # Outermost, so it also copies the audit rows of the start and of the
-    # drain. A wrong OTEL_EXPORTER_OTLP_ENDPOINT stops the start here.
-    async with otel_export(get_settings().otel_exporter_otlp_endpoint):
+    # drain. A wrong OTEL_EXPORTER_OTLP_ENDPOINT or token stops the start here.
+    settings = get_settings()
+    async with otel_export(
+        settings.otel_exporter_otlp_endpoint,
+        settings.otel_export_bearer_token.get_secret_value(),
+    ):
         await _run_lifespan_startup()
         reset_drain_state()
         undo_stop_hook = install_stop_signal_hook()

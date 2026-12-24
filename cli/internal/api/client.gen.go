@@ -8015,6 +8015,11 @@ type HealthCounts struct {
 // (:class:`OperationCatalogStatus`). The “None“ default keeps older
 // response decoders working; the handler always fills it.
 //
+// “otel_export“ is the state of the export of audit events to an
+// OpenTelemetry collector (:class:`OtelExportStatus`). The “None“
+// default keeps older response decoders working; the handler always
+// fills it.
+//
 // “agent_model_spend“ (#5771) says whether the spend limits count the
 // cost of runs on the default agent model (:class:`AgentModelSpend`).
 // The “None“ default keeps older response decoders working; the
@@ -8139,7 +8144,18 @@ type HealthResponse struct {
 	// role of the run that every check uses (#5773). The person's own
 	// login groups may give a higher role, but the agent never gets it.
 	Operator OperatorIdentity `json:"operator"`
-	Pairings *[]PairingHealth `json:"pairings,omitempty"`
+
+	// OtelExport The state of the copy of audit events to an OpenTelemetry collector.
+	//
+	// ``state`` is ``off``, ``starting`` (no answer of the collector yet),
+	// ``ok`` or ``failing``. ``problems`` names the kind of the last failure by
+	// signal, for example ``{"logs": "http_401"}``; never the address, the
+	// token or text of the collector. The counts of waiting and lost events
+	// cover all tenants, so they are only on ``/ready`` and ``/metrics``,
+	// behind the metrics token. A failing export changes no readiness verdict
+	// and loses no audit row.
+	OtelExport *OtelExportStatus `json:"otel_export,omitempty"`
+	Pairings   *[]PairingHealth  `json:"pairings,omitempty"`
 
 	// Readiness The ``/ready`` verdict and its checks (#4830).
 	//
@@ -9890,6 +9906,20 @@ type OrderBy struct {
 
 // OrderByDirection Sort direction.
 type OrderByDirection string
+
+// OtelExportStatus The state of the copy of audit events to an OpenTelemetry collector.
+//
+// “state“ is “off“, “starting“ (no answer of the collector yet),
+// “ok“ or “failing“. “problems“ names the kind of the last failure by
+// signal, for example “{"logs": "http_401"}“; never the address, the
+// token or text of the collector. The counts of waiting and lost events
+// cover all tenants, so they are only on “/ready“ and “/metrics“,
+// behind the metrics token. A failing export changes no readiness verdict
+// and loses no audit row.
+type OtelExportStatus struct {
+	Problems *map[string]string `json:"problems,omitempty"`
+	State    string             `json:"state"`
+}
 
 // OtherNode The end of a listed edge that is not on this page.
 type OtherNode struct {

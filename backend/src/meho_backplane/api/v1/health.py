@@ -125,6 +125,7 @@ from meho_backplane.operations.addon_pairing import AddonPairingService
 from meho_backplane.operations.addon_pairing_contract import is_contract_compatible
 from meho_backplane.operations.catalog_release import catalog_release_status
 from meho_backplane.operations.unpriced_model import is_model_priced
+from meho_backplane.otel_export import export_status
 from meho_backplane.settings import get_settings
 from meho_backplane.version import build_git_sha
 from meho_backplane.yolo_mode import yolo_mode_active, yolo_mode_label
@@ -403,6 +404,24 @@ class FeatureStatus(BaseModel):
     missing_env: list[str] = []
 
 
+class OtelExportStatus(BaseModel):
+    """The state of the copy of audit events to an OpenTelemetry collector.
+
+    ``state`` is ``off``, ``starting`` (no answer of the collector yet),
+    ``ok`` or ``failing``. ``problems`` names the kind of the last failure by
+    signal, for example ``{"logs": "http_401"}``; never the address, the
+    token or text of the collector. The counts of waiting and lost events
+    cover all tenants, so they are only on ``/ready`` and ``/metrics``,
+    behind the metrics token. A failing export changes no readiness verdict
+    and loses no audit row.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    state: str
+    problems: dict[str, str] = {}
+
+
 class OperationCatalogStatus(BaseModel):
     """Which release wrote the shared operation rows (#5019).
 
@@ -590,6 +609,11 @@ class HealthResponse(BaseModel):
     (:class:`OperationCatalogStatus`). The ``None`` default keeps older
     response decoders working; the handler always fills it.
 
+    ``otel_export`` is the state of the export of audit events to an
+    OpenTelemetry collector (:class:`OtelExportStatus`). The ``None``
+    default keeps older response decoders working; the handler always
+    fills it.
+
     ``agent_model_spend`` (#5771) says whether the spend limits count the
     cost of runs on the default agent model (:class:`AgentModelSpend`).
     The ``None`` default keeps older response decoders working; the
@@ -619,6 +643,7 @@ class HealthResponse(BaseModel):
     features: list[FeatureStatus] = []
     connector_packages: list[ConnectorPackage] = []
     operation_catalog: OperationCatalogStatus | None = None
+    otel_export: OtelExportStatus | None = None
     agent_model_spend: AgentModelSpend | None = None
     server_time: datetime | None = None
     unsafe_target_names_count: int | None = None
@@ -1076,6 +1101,7 @@ async def build_health_response(operator: Operator) -> HealthResponse:
         features=features,
         connector_packages=list(installed_connector_packages()),
         operation_catalog=await _operation_catalog_status(),
+        otel_export=_otel_export_status(),
         agent_model_spend=_agent_model_spend(),
         server_time=_server_time(),
         unsafe_target_names_count=await _unsafe_target_names_count(operator),
@@ -1123,6 +1149,12 @@ async def _unsafe_target_names_count(operator: Operator) -> int | None:
         for name, aliases, secret_ref in rows
         if target_has_unsafe_names(name, aliases, None if hide_secret_ref else secret_ref)
     )
+
+
+def _otel_export_status() -> OtelExportStatus:
+    """The state of the export, without the counts: those cover all tenants."""
+    status = export_status()
+    return OtelExportStatus(state=status.state, problems=status.problems)
 
 
 def _agent_model_spend() -> AgentModelSpend:

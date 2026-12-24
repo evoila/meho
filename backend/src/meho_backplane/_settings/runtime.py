@@ -219,6 +219,10 @@ class RuntimeSettings(BaseModel):
         empty (the default) it sends nothing. Checked at start by
         :func:`meho_backplane.otel_export.otel_export`, not here, so the
         error cannot repeat the value. Env ``OTEL_EXPORTER_OTLP_ENDPOINT``.
+    otel_export_bearer_token:
+        Token MEHO sends to that collector as ``Authorization: Bearer``.
+        Empty (the default) sends no login. Needs an ``https://`` address.
+        Env ``OTEL_EXPORT_BEARER_TOKEN``.
     """
 
     # Checks per-tick evidence retention (#2756, Initiative #2780) -- the
@@ -498,6 +502,7 @@ class RuntimeSettings(BaseModel):
     )
 
     otel_exporter_otlp_endpoint: str = Field(default="", repr=False)
+    otel_export_bearer_token: SecretStr = SecretStr("")
 
     @field_validator("agent_model_backend")
     @classmethod
@@ -713,4 +718,5 @@ def runtime_env() -> dict[str, Any]:
             "secret/data/agents/{tenant_id}_{client_id}/credentials",
         ),
         otel_exporter_otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip(),
+        otel_export_bearer_token=SecretStr(os.environ.get("OTEL_EXPORT_BEARER_TOKEN", "").strip()),
     )

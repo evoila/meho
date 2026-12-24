@@ -201,6 +201,16 @@ spec:
             - name: METRICS_ALLOW_UNAUTHENTICATED
               value: "true"
             {{- end }}
+            {{- $otelToken := (.Values.otelExport | default dict).bearerToken | default dict }}
+            {{- if $otelToken.secretName }}
+            # The login to the OpenTelemetry collector (`otelExport`).
+            # `secretKeyRef` only, never plaintext.
+            - name: OTEL_EXPORT_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $otelToken.secretName | quote }}
+                  key: {{ $otelToken.secretKey | default "token" | quote }}
+            {{- end }}
             {{- if .Values.broadcast.enabled }}
             # BROADCAST_REDIS_URL points the backplane at the in-cluster
             # broadcast store. The name must match the env var the

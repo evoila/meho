@@ -5,7 +5,7 @@ subscription. The connector logs in to Microsoft Entra ID with a login (a
 service principal) from Vault, keeps the access token in its own cache, and
 calls Azure Resource Manager (Azure's management API) with it.
 
-The connector has 92 operations in 14 groups. The group `account` holds
+The connector has 92 operations in 15 groups. The group `account` holds
 `azure.about`, `azure.location.list` and `azure.operation.status`. The other
 groups are the families (inventory, compute, network, storage, cost and
 more), each with its own section at the end of this page. Every family builds
@@ -36,7 +36,7 @@ Package: `backend/src/meho_backplane/connectors/azure/`. Shared login code:
 | Connector ID | `azure-arm-2026.10` (implementation `azure-arm`, version `2026.10`) |
 | Registration | the versioned row plus the wildcard row `("azure", "", "")` |
 | Kind | typed operations only; nothing is ingested from a spec |
-| Operations | 92 in 14 groups: `account`, `aks`, `arc`, `automation`, `avs`, `compute`, `cost`, `dns`, `inventory`, `migrate`, `monitor`, `network`, `security`, `storage` |
+| Operations | 92 in 15 groups: `account`, `aks`, `arc`, `automation`, `avs`, `compute`, `cost`, `dns`, `inventory`, `migrate`, `migrate_assessment`, `monitor`, `network`, `security`, `storage` |
 | Spec path check | `backend/tests/test_connectors_azure_spec_reconcile.py` against the shelf folder `azure-arm-2026.10` |
 | Onboarding | [`docs/cross-repo/azure-onboarding.md`](../cross-repo/azure-onboarding.md) |
 
@@ -239,8 +239,9 @@ and for a system call that read fails on purpose.
   cached secret. When Azure answers 401 again, the call fails with
   `AzureUnauthorizedError` (a `ConnectorAuthError`, stage `after_relogin`),
   and the dispatcher returns `connector_auth_failed`. The error keeps Azure's
-  code and message as data; the caller sees them in `upstream_message`. No `HTTPStatusError` 401 leaves the connector, so
-  the dispatcher's own retry after a 401 does not run on top.
+  code and message as data; the caller sees them in `upstream_message`. No
+  `HTTPStatusError` 401 leaves the connector, so the dispatcher's own retry
+  after a 401 does not run on top.
 - **Microsoft refuses the login**: the dispatcher gets `ConnectorAuthError`,
   calls `invalidate_credentials(target)`, which drops the target's secret and
   tokens, and returns `connector_auth_failed` with the hint. It does not retry.
@@ -1937,12 +1938,13 @@ meho targets import subscriptions.yaml
 ## migrate
 
 The `migrate` group reads what Azure Migrate knows about the servers a team
-plans to move to Azure, and can add servers and plan their move. It has 17
-operations. Ten are reads (`safe`, no approval). Seven change something in
-Azure: `azure.migrate.import.start`, `azure.migrate.group.create` and
-`azure.migrate.group.update` are `dangerous`; the four that make an assessment
-(`azure.migrate.assessment.create` and the same for `avs_assessment`,
-`sql_assessment` and `aks_assessment`) are `caution`. For each of
+plans to move to Azure, and can add servers and plan their move. It has 11
+operations. The `migrate_assessment` group has six more, for the other kinds of
+assessment. Ten of the 17 are reads (`safe`, no approval). Seven change
+something in Azure: `azure.migrate.import.start`, `azure.migrate.group.create`
+and `azure.migrate.group.update` are `dangerous`; the four that make an
+assessment (`azure.migrate.assessment.create` and the same for
+`avs_assessment`, `sql_assessment` and `aks_assessment`) are `caution`. For each of
 them: The call waits for a person's approval. A service login runs it at once when a
 standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
@@ -2265,7 +2267,9 @@ SHA-256, size and row count.
 ### Azure VMware Solution, SQL and AKS assessments
 
 `azure.migrate.assessment.create` prices Azure VMs. Three more kinds have
-their own pair of operations, on the same API version (`2024-01-15`):
+their own pair of operations, on the same API version (`2024-01-15`). They are
+in the group `migrate_assessment`: in one group, the 17 operations would not fit
+whole into the answer of `list_operation_groups` (4 KB per group):
 
 | Operation | Parameters | Sends or reads |
 |---|---|---|

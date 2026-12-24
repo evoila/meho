@@ -75,8 +75,8 @@ WHEN_TO_USE: dict[str, str] = {
         "files). Every machine row says its source, appliance or import; keep the two "
         "apart. The reads need the Reader role on the project's resource group. "
         + WRITE_WHEN_TO_USE
-        + ASSESSMENT_WHEN_TO_USE
     ),
+    **ASSESSMENT_WHEN_TO_USE,
 }
 
 _READ_TAGS: Final[tuple[str, ...]] = ("read-only", "azure", "migrate", "migration")

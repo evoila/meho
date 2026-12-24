@@ -21,7 +21,7 @@ The Azure connector has typed (hand-written) operations only. There is
 nothing to ingest and nothing to review: the operations are stored when
 MEHO starts.
 
-The connector has operations in 14 groups. These three in the group
+The connector has operations in 15 groups. These three in the group
 `account` are the ones to try first:
 
 | Group | Operation | What it does |
@@ -31,8 +31,8 @@ The connector has operations in 14 groups. These three in the group
 | `account` | `azure.operation.status` | Reads the state of a long-running Azure operation once |
 
 The other groups are `inventory`, `compute`, `network`, `dns`, `storage`,
-`aks`, `arc`, `automation`, `avs`, `cost`, `migrate`, `monitor` and
-`security`. To see their
+`aks`, `arc`, `automation`, `avs`, `cost`, `migrate`,
+`migrate_assessment`, `monitor` and `security`. To see their
 operations, run `meho operation groups azure-arm-2026.10` and
 `meho operation search azure-arm-2026.10 "<what you need>"`. The engineering
 page describes every operation.

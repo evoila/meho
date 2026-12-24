@@ -3,7 +3,7 @@
 
 """Azure VMware Solution, SQL and AKS assessments: the operation table.
 
-These operations belong to the ``migrate`` group.
+These operations have their own group, ``migrate_assessment``.
 :mod:`meho_backplane.connectors.azure.migrate` adds :data:`ASSESSMENT_OPS` to
 its table and :class:`MigrateAssessmentOps` to its mixin. Each kind has a
 ``create`` (``caution``, waits for a person's approval) and a ``show`` (a
@@ -39,18 +39,27 @@ from meho_backplane.connectors.azure.session import AzureTargetLike
 if TYPE_CHECKING:
     from meho_backplane.connectors.azure.connector import AzureConnector
 
-__all__ = ["ASSESSMENT_OPS", "ASSESSMENT_WHEN_TO_USE", "MigrateAssessmentOps"]
+__all__ = ["ASSESSMENT_OPS", "ASSESSMENT_WHEN_TO_USE", "GROUP_ASSESSMENT", "MigrateAssessmentOps"]
 
-#: The sentences the ``migrate`` group text gets for these operations.
-ASSESSMENT_WHEN_TO_USE: Final[str] = (
-    " Other kinds of assessment, each made after approval and read with its show operation: "
-    "azure.migrate.avs_assessment.create and azure.migrate.avs_assessment.show (Azure VMware "
-    "Solution: node type, node count, monthly cost), azure.migrate.sql_assessment.create and "
-    "azure.migrate.sql_assessment.show (SQL Server on Azure SQL or on VMs), "
-    "azure.migrate.aks_assessment.create and azure.migrate.aks_assessment.show (web apps on "
-    "AKS). SQL and AKS assessments need data that only the Azure Migrate appliance collects; "
-    "a CSV import is not enough."
-)
+#: These operations have their own group: with them, the ``migrate`` group would not
+#: fit whole into the answer of ``list_operation_groups``.
+GROUP_ASSESSMENT: Final[str] = "migrate_assessment"
+
+#: The text of the group.
+ASSESSMENT_WHEN_TO_USE: Final[dict[str, str]] = {
+    GROUP_ASSESSMENT: (
+        "Azure Migrate assessments for a target other than an Azure VM: Azure VMware Solution "
+        "(avs: node type, node count, monthly cost), SQL Server on Azure SQL or on VMs (sql) "
+        "and web apps on Azure Kubernetes Service (aks). Find the project, its resource group "
+        "and the group of machines with azure.migrate.project.list and "
+        "azure.migrate.group.list; Azure VM assessments are in the migrate group. Each create "
+        "waits for approval as its preconditions say and is safe to run twice; read the "
+        "result with the show operation of the same kind. SQL and AKS assessments need data "
+        "that only the Azure Migrate appliance collects; a CSV import is not enough. The "
+        "reads need the Reader role on the project's resource group, the creates the Azure "
+        "Migrate Decide and Plan Expert role."
+    ),
+}
 
 _APPLIANCE_ONLY: Final[str] = (
     "The servers must have been found by the Azure Migrate appliance: a CSV import has no "
@@ -363,7 +372,7 @@ def _show(
         description=description,
         parameter_schema=parameters,
         response_schema=response,
-        group_key="migrate",
+        group_key=GROUP_ASSESSMENT,
         tags=(*_READ_TAGS, "assessment", "cost", tag),
         safety_level="safe",
         requires_approval=False,
@@ -413,6 +422,7 @@ def _create(
         credential="none",
         changes_rights=False,
         caller_address=False,
+        group_key=GROUP_ASSESSMENT,
     )
 
 

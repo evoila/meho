@@ -926,11 +926,10 @@ def test_creates_wait_for_approval_and_shows_are_safe_reads() -> None:
     }
 
 
-def test_the_group_text_names_every_operation_and_the_appliance() -> None:
-    text = WHEN_TO_USE["migrate"]
+def test_the_operations_have_their_own_group_and_its_text_names_the_appliance() -> None:
+    text = WHEN_TO_USE["migrate_assessment"]
     for op in ASSESSMENT_OPS:
-        assert op.group_key == "migrate"
-        assert op.op_id in text
+        assert op.group_key == "migrate_assessment"
         assert getattr(MigrateOps, op.handler_attr) is getattr(AzureConnector, op.handler_attr)
     assert "appliance" in text
 
@@ -987,6 +986,8 @@ async def test_the_result_has_exactly_the_described_fields(kind: str) -> None:
 
     described = _op(kind, "show").response_schema["properties"]
     assert set(result) == set(described)
+    hinted = _op(kind, "show").llm_instructions["result_objects"]["objects"]
+    assert all(set(fields) <= set(result[block]) for block, fields in hinted.items())
     assert set(result["assessment"]) == set(described["assessment"]["properties"])
     assert set(result["value"][0]) == set(described["value"]["items"]["properties"])
     if "summary" in result:

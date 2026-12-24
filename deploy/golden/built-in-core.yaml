@@ -2363,7 +2363,6 @@ data:
   KB_SEARCH_WORD_HINT: "true"
   KB_WIKI_FILTERED_SEARCH: "true"
   KB_WIKI_INTERLEAVE: "true"
-  FILE_REF_PARAMS: "false"
   MCP_SHORT_TOOL_TEXTS: "false"
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"
@@ -3002,7 +3001,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 6c58b85493744df33f7ed15a28c530064401d2299dffae2489828ebf938ebf48
+        checksum/config: 3cece995584aa3bd26e480a96d2dc6b549c6c2642e03a82d936faa8f2e7f8c34
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -4286,7 +4285,6 @@ data:
   KB_SEARCH_WORD_HINT: "true"
   KB_WIKI_FILTERED_SEARCH: "true"
   KB_WIKI_INTERLEAVE: "true"
-  FILE_REF_PARAMS: "false"
   MCP_SHORT_TOOL_TEXTS: "false"
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"

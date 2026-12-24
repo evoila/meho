@@ -226,11 +226,17 @@ async def test_the_preview_sentence_follows_the_preview_dry_run_switch(
 async def test_with_the_switch_off_the_start_stores_the_written_texts(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
+    from meho_backplane.connectors.kubernetes._node_resources import (
+        NODE_LIST_OP_ID,
+        with_node_resources,
+    )
+
     monkeypatch.setenv("K8S_APPLY_ONE_APPROVAL_HINT", value)
     stored = await _stored_ops(monkeypatch)
     for op in KUBERNETES_OPS:
-        assert stored[op.op_id]["summary"] == op.summary
-        assert stored[op.op_id]["llm_instructions"] == op.llm_instructions
+        expected = with_node_resources(op) if op.op_id == NODE_LIST_OP_ID else op
+        assert stored[op.op_id]["summary"] == expected.summary
+        assert stored[op.op_id]["llm_instructions"] == expected.llm_instructions
 
 
 @pytest.mark.asyncio

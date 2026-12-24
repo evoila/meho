@@ -180,6 +180,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_capture_secret_scan.py": "the saved test captures",
     "tests/test_connectors_vmware_rest_8_0_spec_reconcile.py": "the vmware_rest folder",
     "tests/test_docs_site_links.py": "the docs site links in the backend and CLI source",
+    "tests/test_embedding_model_health_check.py": "backend source for retired connector switches",
     "tests/test_install_guides_zsh_safe.py": "the install guides under docs-site/install",
     "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
     "tests/test_kb_write_secret_check.py": "the kb package source files",

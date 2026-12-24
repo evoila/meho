@@ -182,14 +182,6 @@ class AgentSurfaceSettings(BaseModel):
     #: The stored probe result and the "Test connection" card hold the
     #: reason in both cases. Set via ``TARGETS_PROBE_REASON``.
     targets_probe_reason: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: Node size and reserved room in ``k8s.node.list`` (#4652), behind a
-    #: switch that is off by default. When on, each node row also has
-    #: ``capacity``, ``allocatable``, ``requested`` and ``requests_error``,
-    #: and the op's description, ``llm_instructions`` and response schema
-    #: name them (:mod:`meho_backplane.connectors.kubernetes._node_resources`).
-    #: The node list then also reads the pods of all namespaces. Off: the op
-    #: is as before. Set via ``K8S_NODE_LIST_RESOURCES``.
-    k8s_node_list_resources: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: The agent texts of ``k8s.apply``, behind a switch that is on by
     #: default. When on, the summary line "Server-side apply one or more
     #: manifests in order, in one call; one approval covers the whole call."
@@ -208,12 +200,6 @@ class AgentSurfaceSettings(BaseModel):
     #: ``k8s.apply`` keeps the texts written in ``ops_write_meta.py``. Set via
     #: ``K8S_APPLY_ONE_APPROVAL_HINT``.
     k8s_apply_one_approval_hint: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    #: The realm in every Keycloak answer, behind a switch that is off by
-    #: default. When on, each dict answer of a Keycloak operation starts with
-    #: ``managed_realm``: the realm the call acted on
-    #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
-    #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
-    keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: The high risk mark of a target in what an agent reads, behind a switch
     #: that is off by default. When on, each row of ``list_targets`` and each
     #: near-miss row of a ``no_target`` / ``ambiguous_target`` answer has
@@ -262,12 +248,6 @@ class AgentSurfaceSettings(BaseModel):
     #: (the default), they give back the same answers as before. Set via
     #: ``SECRET_MOVE_LINUX_TARGET_CARD``.
     secret_move_linux_target_card: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: File parameters on operations, behind a switch that is off by default.
-    #: A parameter whose schema has ``x-meho-switch: "file_ref_params"`` is
-    #: left out of every place that shows the schema, and a call that gives
-    #: it is refused like any unknown parameter, until this is on. See
-    #: ``operations/switch_params.py``. Set via ``FILE_REF_PARAMS``.
-    file_ref_params: bool = Field(default=False, json_schema_extra=AGENT_FACING)
 
     @property
     def kb_shared_tenant_set(self) -> frozenset[UUID]:
@@ -333,14 +313,8 @@ def agent_surface_env() -> dict[str, Any]:
         targets_probe_reason=parse_bool_env(
             os.environ.get("TARGETS_PROBE_REASON"),
         ),
-        k8s_node_list_resources=parse_bool_env(
-            os.environ.get("K8S_NODE_LIST_RESOURCES"),
-        ),
         k8s_apply_one_approval_hint=parse_bool_env(
             os.environ.get("K8S_APPLY_ONE_APPROVAL_HINT", "true"),
-        ),
-        keycloak_answer_realm=parse_bool_env(
-            os.environ.get("KEYCLOAK_ANSWER_REALM"),
         ),
         agent_target_high_risk=parse_bool_env(
             os.environ.get("AGENT_TARGET_HIGH_RISK"),
@@ -357,5 +331,4 @@ def agent_surface_env() -> dict[str, Any]:
         secret_move_linux_target_card=parse_bool_env(
             os.environ.get("SECRET_MOVE_LINUX_TARGET_CARD"),
         ),
-        file_ref_params=parse_bool_env(os.environ.get("FILE_REF_PARAMS")),
     )

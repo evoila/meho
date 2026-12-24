@@ -297,8 +297,7 @@ pair (see the WCP section); that way is not declared. See
   instances without booting an event loop.
 - **Node size and reserved room** (`_node_resources.py`) -- `capacity` and
   `allocatable` of a node (cpu, memory, pods, as the API writes them) and
-  the `requested` sum of the pods on it, added to each `k8s.node.list` row
-  when the switch `K8S_NODE_LIST_RESOURCES` is on (off by default).
+  the `requested` sum of the pods on it, added to each `k8s.node.list` row.
   It answers "how much more fits on this node?". Details in "Node capacity
   and reserved requests".
 - **Workload helpers** (`ops_workload.py`) -- pure row mappers
@@ -2357,16 +2356,12 @@ The `total` key in the response envelope is the full row count
 
 ## Node capacity and reserved requests
 
-These fields are behind the switch `K8S_NODE_LIST_RESOURCES`
-(`Settings.k8s_node_list_resources`). It is off by default, because it
-changes what the AI reads. With it off, `k8s.node.list` answers as before,
-and its description, `llm_instructions` and response schema are as before.
-With it on, `register_operations()` stores the op with the longer text and
-schema (`with_node_resources()`), and the handler adds the fields below.
-The topology rows of a node never get these fields. The switch goes on by
-default only in a later pull request, after a measured run shows it helps.
+`register_operations()` stores `k8s.node.list` with the resource fields in
+its description, `llm_instructions`, and response schema
+(`with_node_resources()`), and the handler always adds the fields below.
+The topology rows of a node never get these fields.
 
-With the switch on, `k8s.node.list` rows carry, besides status, roles and version:
+`k8s.node.list` rows carry, besides status, roles and version:
 
 - `capacity` and `allocatable`: `{cpu, memory, pods}` as the API writes
   them (for example `"4"`, `"16393216Ki"`, `"110"`). Other resources such as

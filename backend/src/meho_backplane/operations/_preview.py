@@ -823,16 +823,12 @@ PREVIEW_FAILURE_ECHO_KEYS: Final[frozenset[str]] = frozenset(
 )
 
 #: Top-level keys of a stored ``proposed_effect`` that a caller reads only
-#: while a switch is on, each with its env name. A person always reads them:
-#: the realm a Keycloak target works on.
-SWITCHED_EFFECT_KEYS: Final[dict[str, str]] = {"target_realm": "KEYCLOAK_ANSWER_REALM"}
+#: while a switch is on, each with its env name. Currently empty.
+SWITCHED_EFFECT_KEYS: Final[dict[str, str]] = {}
 
 #: ``op_id`` -> (a field of the card's ``blast_radius.object`` that a caller
-#: reads only while a switch is on, the env name of the switch). MEHO compares
-#: the stored field before an approved run, and a person always reads it.
-SWITCHED_OBJECT_FIELDS: Final[dict[str, tuple[str, str]]] = {
-    "keycloak.realm.delete": ("id", "KEYCLOAK_ANSWER_REALM")
-}
+#: reads only while a switch is on, the env name of the switch). Currently empty.
+SWITCHED_OBJECT_FIELDS: Final[dict[str, tuple[str, str]]] = {}
 
 #: The key of the record of the agent that asked, which an approvals surface
 #: rebuilds the agent from to check its rights when the call runs

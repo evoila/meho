@@ -301,7 +301,12 @@ async def test_realm_delete_reports_deleted_only_after_404(kc: KeycloakConnector
         del_route = mock.delete(_REALM_PATH).respond(204)
         result = await _run({"realm": _REALM})
     assert result["status"] == "ok", result
-    assert result["result"] == {"realm": _REALM, "deleted": True, "already_absent": False}
+    assert result["result"] == {
+        "managed_realm": _REALM,
+        "realm": _REALM,
+        "deleted": True,
+        "already_absent": False,
+    }
     assert del_route.call_count == 1
     assert get_route.call_count == 2  # the read before, then the 404 check
 
@@ -314,7 +319,12 @@ async def test_realm_delete_already_gone_is_success(kc: KeycloakConnector) -> No
         del_route = mock.delete(_REALM_PATH).respond(204)
         result = await _run({"realm": _REALM})
     assert result["status"] == "ok", result
-    assert result["result"] == {"realm": _REALM, "deleted": False, "already_absent": True}
+    assert result["result"] == {
+        "managed_realm": _REALM,
+        "realm": _REALM,
+        "deleted": False,
+        "already_absent": True,
+    }
     assert not del_route.called
 
 
@@ -325,7 +335,12 @@ async def test_realm_delete_404_on_delete_is_already_absent(kc: KeycloakConnecto
         mock.delete(_REALM_PATH).respond(404)
         result = await _run({"realm": _REALM})
     assert result["status"] == "ok", result
-    assert result["result"] == {"realm": _REALM, "deleted": False, "already_absent": True}
+    assert result["result"] == {
+        "managed_realm": _REALM,
+        "realm": _REALM,
+        "deleted": False,
+        "already_absent": True,
+    }
 
 
 async def test_realm_still_readable_after_delete_is_an_error(kc: KeycloakConnector) -> None:
@@ -792,7 +807,12 @@ async def test_realm_delete_waits_for_a_second_person_then_runs(kc: KeycloakConn
                 operator=approver, request=row, params=None
             )
     assert resumed.status == "ok", resumed
-    assert resumed.result == {"realm": _REALM, "deleted": True, "already_absent": False}
+    assert resumed.result == {
+        "managed_realm": _REALM,
+        "realm": _REALM,
+        "deleted": True,
+        "already_absent": False,
+    }
     assert del_route.call_count == 1
 
 
@@ -917,11 +937,10 @@ async def test_an_approved_run_that_reads_no_realm_id_sends_no_delete(
     assert not del_route.called
 
 
-@pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
-async def test_an_agent_reads_the_realm_id_only_with_the_switch_on(
-    kc: KeycloakConnector, monkeypatch: pytest.MonkeyPatch, on: bool
+async def test_an_agent_always_reads_the_realm_id_even_with_removed_env_false(
+    kc: KeycloakConnector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "true" if on else "false")
+    monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "false")
     get_settings.cache_clear()
     requester = _operator()
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
@@ -933,17 +952,17 @@ async def test_an_agent_reads_the_realm_id_only_with_the_switch_on(
         got = await _get_handler(requester, {"approval_request_id": str(request_id)})
         listed = await _list_handler(requester, {"status": "pending"})
 
-    # The agent's preview never contacts Keycloak, so it has no id in both states.
+    # The agent's preview never contacts Keycloak, so it has no id.
     assert _REALM_ID not in json.dumps(preview)
     for answer in (got, listed):
-        assert (_REALM_ID in json.dumps(answer)) is on
+        assert _REALM_ID in json.dumps(answer)
     agent = requester.model_copy(update={"principal_kind": PrincipalKind.AGENT})
-    for reader, sees_id in ((agent, on), (requester, True)):
+    for reader in (agent, requester):
         view = await get_approval_request(request_id, operator=reader)
         assert view.reviewer_context is not None
-        assert (_REALM_ID in json.dumps(view.proposed_effect)) is sees_id
-        assert (_REALM_ID in json.dumps(view.reviewer_context.blast_radius)) is sees_id
-        assert (_REALM_ID in view.model_dump_json()) is sees_id
+        assert _REALM_ID in json.dumps(view.proposed_effect)
+        assert _REALM_ID in json.dumps(view.reviewer_context.blast_radius)
+        assert _REALM_ID in view.model_dump_json()
 
     # The stored card keeps the id: MEHO compares it before the approved run.
     async with get_sessionmaker()() as session:
@@ -953,7 +972,7 @@ async def test_an_agent_reads_the_realm_id_only_with_the_switch_on(
         assert row.proposed_effect["preview"]["blast_radius"]["object"]["id"] == _REALM_ID
         shown = got["proposed_effect"]["blast_radius"]["object"]
         stored = row.proposed_effect["blast_radius"]["object"]
-        assert shown == {k: v for k, v in stored.items() if on or k != "id"}
+        assert shown == stored
 
 
 async def test_a_realm_made_again_under_the_same_name_is_not_deleted(
@@ -1052,7 +1071,12 @@ async def test_the_handler_compares_its_realm_id_with_the_approved_id(
 
     if same_id:
         assert resumed.status == "ok", resumed
-        assert resumed.result == {"realm": _REALM, "deleted": True, "already_absent": False}
+        assert resumed.result == {
+            "managed_realm": _REALM,
+            "realm": _REALM,
+            "deleted": True,
+            "already_absent": False,
+        }
         assert del_route.call_count == 1
         return
     assert handler_reads == [other_id], resumed

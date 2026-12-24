@@ -254,14 +254,10 @@ See [connector-target-form.md](connector-target-form.md).
   (`systemInfo.version`); a 404 there leaves `version=None` but keeps
   `reachable=True`. A `None` operator falls back to the synthesised
   system operator, which fails closed at the live Vault read (surfaced as
-  `reachable=False`). With `KEYCLOAK_ANSWER_REALM` on and a nonempty
-  answered `realm` that is not the managed realm, `extras` also has
-  `realm_name_differs`. A target read (`meho targets describe`, the target
-  list) leaves that line out of a saved Keycloak probe while the switch is
-  off (`shown_fingerprint` in `targets/keycloak_realm_warnings.py`). The
-  saved probe's own `product` decides this, not the target's current
-  product. A probe of another product keeps its `extras` as they are. The
-  measurement of this probe field and its switch is tracked in #6639.
+  `reachable=False`). When a nonempty answered `realm` is not the managed
+  realm, `extras` also has `realm_name_differs`. A target read (`meho
+  targets describe`, the target list) returns saved probe `extras` as
+  stored.
 - `probe(target)` — delegates to `fingerprint`; one admin round-trip
   covers reachability + admin-auth validity.
 - `register_operations()` — walks `READ_OPS`, `WRITE_OPS`,
@@ -1848,11 +1844,9 @@ use `keycloak.realm.update` with `enabled: false`.
   the realm. Before an approved call runs, MEHO builds the card again and
   compares the id (`approval_object_check.py`). A realm that was deleted and
   made again under the same name has a new id, so the run is refused with
-  `object_changed_since_approval` and nothing is deleted. The stored card and
-  the card a person reads always have the id. `meho_approvals_get`,
-  `meho_approvals_list` and the REST reads of an agent login return it only
-  while `KEYCLOAK_ANSWER_REALM` is on (`SWITCHED_OBJECT_FIELDS` in
-  `operations/_preview.py`). `preview_operation` never contacts Keycloak, so
+  `object_changed_since_approval` and nothing is deleted. The stored card,
+  the card a person reads, `meho_approvals_get`, `meho_approvals_list`, and
+  the REST reads of an agent login all include the id. `preview_operation` never contacts Keycloak, so
   it has no id. The counts come from
   `GET .../users/count`, `GET .../groups/count` (all groups, not only the
   top level) and the length of `GET .../clients`. The client read must
@@ -2407,27 +2401,21 @@ the realm again before the source is read, and the sink and the source
 refuse it again before any call to Keycloak.
 
 **Every answer names the realm.** `answer_realm.py` (`name_the_realm`,
-applied to `KeycloakConnector`) wraps each op handler. With the switch
-`KEYCLOAK_ANSWER_REALM` on (`Settings.keycloak_answer_realm`, off by
-default), a dict answer gets the field `managed_realm` first, set to the
-realm the call acted on. A read answer and a write answer show the same
-field. With the switch off, no answer has the field. The summary of a long
+applied to `KeycloakConnector`) wraps each op handler so every dict answer
+gets the field `managed_realm` first, set to the realm the call acted on.
+A read answer and a write answer show the same field. The summary of a long
 answer (a list or one large object) keeps the field whole, also when a long
 realm name is over the size limit of the other plain values. The dispatcher
 passes the field name to the reducer directly
 (`operations/required_fields.py`). It is not part of an operation's
 instructions: the operation detail does not show it, and an admin's edit of
-the instructions does not remove it. With the switch off nothing is passed.
-The field changes what
-an AI agent reads, so it stays off until it is measured. The `meho keycloak`
-commands print it as `managed realm:` when the answer has it.
+the instructions does not remove it. The `meho keycloak` commands print it
+as `managed realm:` when the answer has it.
 The approval card of a Keycloak write shows the realm in its opening
 summary: the dispatcher stamps `target_realm` on `proposed_effect`
 (`target_managed_realm` in `targets/keycloak_realm_warnings.py`) and the
-console renders it in the "What this request does" box. A person always sees
-it. `meho_approvals_get`, `meho_approvals_list` and the REST reads of an
-agent login return it only while the switch is on (`SWITCHED_EFFECT_KEYS` in
-`operations/_preview.py`). `meho targets describe` shows a `realms:` line
+console renders it in the "What this request does" box. Both people and
+agent/REST approval reads see `target_realm`. `meho targets describe` shows a `realms:` line
 with the admin realm and the managed realm of a Keycloak target; `meho
 targets probe` shows both in its `extras` line, also next to the error when
 the probe fails. The `targets.probe` operation returns no extras.

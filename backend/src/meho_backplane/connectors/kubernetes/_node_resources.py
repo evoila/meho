@@ -12,16 +12,11 @@ same rule the scheduler uses.
 When the pod list cannot be read to the end, or a quantity cannot be read,
 ``requested`` is ``None`` (unknown). It is never a smaller sum that looks
 like the whole one.
-
-All of this is behind the switch ``K8S_NODE_LIST_RESOURCES``
-(:attr:`~meho_backplane.settings.Settings.k8s_node_list_resources`, off by
-default). Off: ``k8s.node.list`` answers, and is described, as before.
 """
 
 from __future__ import annotations
 
 import copy
-import os
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
@@ -31,8 +26,6 @@ from typing import TYPE_CHECKING, Any
 
 from kubernetes_asyncio.client.exceptions import ApiException
 
-from meho_backplane.settings import parse_bool_env
-
 if TYPE_CHECKING:
     from meho_backplane.connectors.kubernetes.ops import KubernetesOp
 
@@ -41,7 +34,6 @@ __all__ = [
     "NODE_RESOURCE_PROPERTIES",
     "add_node_resources",
     "add_requested",
-    "node_list_resources_on",
     "node_resources",
     "pod_requests_by_node",
     "with_node_resources",
@@ -127,16 +119,6 @@ _OUTPUT_SHAPE_MORE = (
     "bytes). ``requested`` is null when the pod list could not be read to "
     "the end: then ``requests_error`` says why. Never treat null as zero."
 )
-
-
-def node_list_resources_on() -> bool:
-    """Return the state of the ``K8S_NODE_LIST_RESOURCES`` switch.
-
-    Read from the env name, with the same parser as
-    :attr:`~meho_backplane.settings.Settings.k8s_node_list_resources`, so
-    operation registration does not need the rest of the settings.
-    """
-    return parse_bool_env(os.environ.get("K8S_NODE_LIST_RESOURCES"))
 
 
 def with_node_resources(op: KubernetesOp) -> KubernetesOp:

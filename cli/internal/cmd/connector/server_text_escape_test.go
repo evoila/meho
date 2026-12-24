@@ -41,6 +41,16 @@ var serverTextRenderers = map[string]func(s string) string{
 		})
 		return b.String()
 	},
+	"setup file import": func(s string) string {
+		var b bytes.Buffer
+		printSetupFileOutcome(&b, &api.SetupFileOutcome{
+			AuthSchemeAtSource:    &s,
+			RaisedOps:             []api.SetupFileRaisedOp{{OpId: s, SafetyLevel: s}},
+			WithoutProposal:       []api.SetupFileSkippedOp{{Operation: s, Reason: s}},
+			ApprovalOffNotApplied: []string{s},
+		})
+		return b.String()
+	},
 	"review kind only": func(s string) string {
 		var b bytes.Buffer
 		kind := api.ConnectorReviewPayloadKind(s)

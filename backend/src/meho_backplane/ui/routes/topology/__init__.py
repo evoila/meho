@@ -44,10 +44,13 @@ Module layout:
   a group or a node, a page at a time.
 * :mod:`~meho_backplane.ui.routes.topology.focus` -- the
   ``GET /ui/topology/api/focus`` JSON route: what one node depends on and
-  what depends on it, a few hops far.
+  what depends on it, how two nodes are connected, or only what fails.
 * :mod:`~meho_backplane.ui.routes.topology.overview` -- the
   ``GET /ui/topology/api/overview`` JSON route: exact totals of the whole
   estate and the links between targets.
+* :mod:`~meho_backplane.ui.routes.topology.search` -- the JSON routes
+  ``GET /ui/topology/api/search`` (find a node in the whole estate) and
+  ``GET /ui/topology/api/branch`` (the branch down to one node).
 * :mod:`~meho_backplane.ui.routes.topology.status` -- the
   ``GET /ui/topology/api/status`` JSON route a view polls for the health
   and freshness of the nodes and groups it shows.
@@ -72,6 +75,7 @@ from meho_backplane.ui.routes.topology.edges import build_edges_router
 from meho_backplane.ui.routes.topology.expand import build_expand_router
 from meho_backplane.ui.routes.topology.focus import build_focus_router
 from meho_backplane.ui.routes.topology.overview import build_overview_router
+from meho_backplane.ui.routes.topology.search import build_search_router
 from meho_backplane.ui.routes.topology.status import build_status_router
 from meho_backplane.ui.routes.topology.table import build_table_router
 from meho_backplane.ui.routes.topology.temporal import build_temporal_router
@@ -93,6 +97,7 @@ def build_router() -> APIRouter:
     router.include_router(build_expand_router())
     router.include_router(build_focus_router())
     router.include_router(build_overview_router())
+    router.include_router(build_search_router())
     router.include_router(build_status_router())
     # Edge-write routes BEFORE the detail router: the literal
     # ``/ui/topology/edges/annotate`` must win the first-match-wins lookup

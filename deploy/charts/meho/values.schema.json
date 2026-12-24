@@ -1113,6 +1113,7 @@
           "description": "The company login (an OpenID Connect login system such as authentik, Entra ID, Okta or ADFS) in front of the built-in Keycloak. Off by default. When on, the bootstrap Job sets up Keycloak's identity broker on every install and upgrade: the provider from `discoveryUrl`, one group rule per `groupMap` line, and the auto-redirect. See docs/codebase/core-bootstrap.md.",
           "properties": {
             "enabled": { "type": "boolean" },
+            "allowLater": { "type": "boolean", "description": "Give the Job's Keycloak account `manage-identity-providers` at the first start, also while `enabled` is off, so that the company login can be turned on later." },
             "alias": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Short name of the login in Keycloak; part of the redirect address `https://<hostname>/auth/realms/meho/broker/<alias>/endpoint`." },
             "displayName": { "type": "string", "minLength": 1, "description": "Name of the button on the Keycloak login page." },
             "discoveryUrl": { "type": "string", "pattern": "^(https://\\S+)?$", "description": "The company login's discovery address (https). Required when `enabled` is true." },

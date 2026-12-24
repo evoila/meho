@@ -295,3 +295,39 @@ func TestUnblockHasAReasonFlag(t *testing.T) {
 		t.Fatal("unblock has no --reason flag")
 	}
 }
+
+func TestUnblockWithAUsedSignInSaysToSignInAgain(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fresh-token" {
+			challenge(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_user_authentication", max_age=300`)
+		w.WriteHeader(statusTokenRejected)
+		_, _ = w.Write([]byte(`{"detail":"fresh_sign_in_already_used: sign in again"}`))
+	}))
+	defer srv.Close()
+	calls := stubFreshSignIn(t, func(context.Context, *api.AuthedClient) (oauth2.TokenSource, error) {
+		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fresh-token"}), nil
+	})
+
+	why := "the block was a mistake"
+	out, errOut, err := runTestUnblock(t, srv, &why)
+
+	if err == nil {
+		t.Fatal("expected an error for a used sign-in")
+	}
+	if *calls != 1 {
+		t.Errorf("fresh sign-ins = %d, want 1", *calls)
+	}
+	if !strings.Contains(errOut, "Sign in again for this step: run the same command again") {
+		t.Errorf("stderr = %q", errOut)
+	}
+	if strings.Contains(errOut, "rejected the stored token") {
+		t.Errorf("stderr blames the stored token: %q", errOut)
+	}
+	if strings.Contains(out, "unblocked") {
+		t.Errorf("stdout = %q", out)
+	}
+}

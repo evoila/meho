@@ -49,7 +49,8 @@ Source: `backend/src/meho_backplane/connectors/argocd/`.
 - **`ARGOCD_TOKEN_FIELD`** (`session.py`) — the single KV-v2 secret field name
   (`"token"`) an operator stores under `target.secret_ref`. Shared by the
   connector, the loader, and the tests.
-- **`ArgoCdOp`** + **`ARGOCD_OPS`** (`ops.py`) — the typed-op metadata dataclass
+- **`ArgoCdOp`** + **`ARGOCD_OPS`** (`ops.py`) — the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name
   and the seven-entry registration tuple (the curated read core). Mirrors the
   bind9 `Bind9Op` / `BIND9_OPS` shape: one frozen dataclass per op carrying the
   `register_typed_operation` kwargs plus a `handler_attr` naming the bound

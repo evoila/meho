@@ -21,6 +21,7 @@ middleware chain is exercised via :class:`fastapi.testclient.TestClient`.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -33,9 +34,10 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.checks.repository import record_sensor_result
 from meho_backplane.checks.schemas import SensorCreate
+from meho_backplane.checks.sensor_delete import delete_sensor
 from meho_backplane.checks.service import (
     SensorAdminService,
     SensorIdentitySubForbiddenError,
@@ -44,7 +46,7 @@ from meho_backplane.checks.service import (
     SensorRequiresSafeOperationError,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, Sensor, Tenant
+from meho_backplane.db.models import AuditLog, EndpointDescriptor, Sensor, Tenant
 from meho_backplane.main import app
 from meho_backplane.settings import get_settings
 
@@ -65,10 +67,21 @@ _SAFE_CONNECTOR = "vmware-rest-9.0"
 _SAFE_OP = "vmware.vm.list"
 _DANGEROUS_OP = "vmware.vm.delete"
 
+_DELETE_ROUTE = ("DELETE", "/api/v1/sensors/test")
+
 _ASSERTION: dict[str, Any] = {
     "select": {"path": "$.count"},
     "compare": {"type": "threshold", "op": "lt", "critical": 10},
 }
+
+
+def _person(tenant_id: UUID) -> Operator:
+    return Operator(
+        sub="op-admin",
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.TENANT_ADMIN,
+    )
 
 
 def _naive(dt: datetime | None) -> datetime | None:
@@ -398,7 +411,7 @@ async def test_service_delete_is_hard_delete() -> None:
     entry = await service.create(
         tenant_id=_TENANT_A, created_by_sub="op-admin", payload=_create_payload()
     )
-    assert await service.delete(_TENANT_A, entry.id) is True
+    assert await delete_sensor(_person(_TENANT_A), _TENANT_A, entry.id, route=_DELETE_ROUTE) is True
     # No tombstone row -- a direct row count is zero.
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -409,7 +422,9 @@ async def test_service_delete_is_hard_delete() -> None:
         ).scalar_one()
     assert count == 0
     # Repeat delete is a no-op (row gone).
-    assert await service.delete(_TENANT_A, entry.id) is False
+    assert (
+        await delete_sensor(_person(_TENANT_A), _TENANT_A, entry.id, route=_DELETE_ROUTE) is False
+    )
     assert await service.get(_TENANT_A, entry.id) is None
 
 
@@ -425,7 +440,9 @@ async def test_service_tenant_boundary() -> None:
     assert await service.get(_TENANT_B, entry_a.id) is None
     assert [s.id for s in await service.list_(_TENANT_B)] == []
     # Tenant B's delete of A's id is a no-op; A's row survives.
-    assert await service.delete(_TENANT_B, entry_a.id) is False
+    assert (
+        await delete_sensor(_person(_TENANT_B), _TENANT_B, entry_a.id, route=_DELETE_ROUTE) is False
+    )
     assert await service.get(_TENANT_A, entry_a.id) is not None
 
 
@@ -615,6 +632,207 @@ async def test_rest_create_list_delete_round_trip(client: TestClient) -> None:
         # Hard delete: repeat returns 404 and the list is empty.
         assert client.delete(f"/api/v1/sensors/{sensor_id}", headers=headers).status_code == 404
         assert client.get("/api/v1/sensors", headers=headers).json()["items"] == []
+
+
+async def _deleted_copies() -> list[AuditLog]:
+    """The audit rows that hold the settings of a deleted sensor."""
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    return [row for row in rows if "deleted_sensor" in (row.payload or {})]
+
+
+async def _seed_sensor_with_a_result(*, params: dict[str, Any] | None = None) -> UUID:
+    await _seed_tenant_and_safe_op()
+    entry = await SensorAdminService().create(
+        tenant_id=_TENANT_A,
+        created_by_sub="op-admin",
+        payload=SensorCreate.model_validate(
+            {
+                "name": "disk-space",
+                "connector_id": _SAFE_CONNECTOR,
+                "op_id": _SAFE_OP,
+                "params": params or {"folder": "group-a"},
+                "assertion": _ASSERTION,
+                "cadence_kind": "interval",
+                "interval_seconds": 60,
+                "severity": "degraded",
+            }
+        ),
+    )
+    async with get_sessionmaker()() as session:
+        await record_sensor_result(
+            session,
+            sensor_id=entry.id,
+            state="critical",
+            value="measured-value-of-the-target",
+            evidence={"observed": "measured-value-of-the-target"},
+            evaluated_at=datetime.now(UTC),
+        )
+        await session.commit()
+    return entry.id
+
+
+@pytest.mark.asyncio
+async def test_rest_delete_keeps_the_settings_in_the_audit_log(client: TestClient) -> None:
+    sensor_id = await _seed_sensor_with_a_result()
+    session_id = uuid4()
+    key = make_rsa_keypair("kid-delete-copy")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {
+            "Authorization": f"Bearer {_token(key)}",
+            "Meho-Session-Id": str(session_id),
+        }
+        assert client.delete(f"/api/v1/sensors/{sensor_id}", headers=headers).status_code == 204
+        # A second delete finds nothing and writes no second copy.
+        assert client.delete(f"/api/v1/sensors/{sensor_id}", headers=headers).status_code == 404
+
+    (row,) = await _deleted_copies()
+    assert row.tenant_id == _TENANT_A
+    assert row.operator_sub == "op-admin"
+    assert (row.method, row.path) == ("DELETE", f"/api/v1/sensors/{sensor_id}")
+    assert row.agent_session_id == session_id
+    assert row.payload["op_id"] == "sensor.delete"
+    assert row.payload["sensor_id"] == str(sensor_id)
+    copy = row.payload["deleted_sensor"]
+    assert copy["name"] == "disk-space"
+    assert copy["params"] == {"folder": "group-a"}
+    assert "measured-value-of-the-target" not in str(row.payload)
+    # The copy is enough to create the same check again.
+    fields = set(SensorCreate.model_fields) & set(copy)
+    again = SensorCreate.model_validate({k: copy[k] for k in fields if copy[k] is not None})
+    assert again.severity.value == "degraded"
+    assert again.interval_seconds == 60
+    assert again.assertion.model_dump(mode="json") == copy["assertion"]
+
+
+@pytest.mark.asyncio
+async def test_the_copy_of_a_deleted_sensor_hides_a_secret_value(client: TestClient) -> None:
+    secret = "made-up-secret-4711"
+    numeric_password = 471199
+    nested_pin = 883321
+    dsn_secret = "dsn-secret-998877"
+    bearer_secret = "made-up-bearer-4711"
+    sensor_id = await _seed_sensor_with_a_result(
+        params={
+            "password": secret,
+            "api_key": numeric_password,
+            "nested": {"pin": nested_pin},
+            "url": f"https://admin:{dsn_secret}@db.example.com:5432/app",
+            "note": f"Bearer {bearer_secret}",
+            "folder": "a",
+        }
+    )
+    key = make_rsa_keypair("kid-delete-secret")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {"Authorization": f"Bearer {_token(key)}"}
+        assert client.delete(f"/api/v1/sensors/{sensor_id}", headers=headers).status_code == 204
+
+    (row,) = await _deleted_copies()
+    assert row.payload["deleted_sensor"]["params"]["folder"] == "a"
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    forbidden = (
+        secret,
+        str(numeric_password),
+        str(nested_pin),
+        dsn_secret,
+        bearer_secret,
+    )
+    for audit in rows:
+        serialized = json.dumps(audit.payload)
+        for leak in forbidden:
+            assert leak not in serialized, f"leaked {leak!r} in {serialized}"
+
+
+@pytest.mark.asyncio
+async def test_a_sensor_stays_when_its_copy_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sensor_id = await _seed_sensor_with_a_result()
+
+    def _fails(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("the audit row cannot be written")
+
+    monkeypatch.setattr("meho_backplane.checks.sensor_delete.add_audit_row", _fails)
+
+    with pytest.raises(RuntimeError, match="cannot be written"):
+        await delete_sensor(_person(_TENANT_A), _TENANT_A, sensor_id, route=_DELETE_ROUTE)
+
+    assert await SensorAdminService().get(_TENANT_A, sensor_id) is not None
+    assert await _deleted_copies() == []
+
+
+@pytest.mark.asyncio
+async def test_a_sensor_stays_when_the_delete_commit_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sensor_id = await _seed_sensor_with_a_result()
+    real_sessionmaker = get_sessionmaker()
+    executed_delete = False
+
+    class _FailingCommitSession:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        async def __aenter__(self) -> _FailingCommitSession:
+            await self._inner.__aenter__()
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+            return await self._inner.__aexit__(exc_type, exc, tb)
+
+        def add(self, instance: Any) -> None:
+            self._inner.add(instance)
+
+        async def scalar(self, statement: Any) -> Any:
+            return await self._inner.scalar(statement)
+
+        async def execute(self, statement: Any) -> Any:
+            nonlocal executed_delete
+            executed_delete = True
+            return await self._inner.execute(statement)
+
+        async def commit(self) -> None:
+            raise RuntimeError("commit failed after delete")
+
+    monkeypatch.setattr(
+        "meho_backplane.checks.sensor_delete.get_sessionmaker",
+        lambda: lambda: _FailingCommitSession(real_sessionmaker()),
+    )
+
+    with pytest.raises(RuntimeError, match="commit failed after delete"):
+        await delete_sensor(_person(_TENANT_A), _TENANT_A, sensor_id, route=_DELETE_ROUTE)
+
+    assert executed_delete
+    assert await SensorAdminService().get(_TENANT_A, sensor_id) is not None
+    assert await _deleted_copies() == []
+
+
+@pytest.mark.asyncio
+async def test_the_copy_lies_in_the_tenant_of_the_sensor(client: TestClient) -> None:
+    """Another tenant's admin deletes nothing; a platform admin of it leaves the copy there."""
+    sensor_id = await _seed_sensor_with_a_result()
+    await _seed_tenant(_TENANT_B, "tenant-b")
+    key = make_rsa_keypair("kid-delete-tenant")
+    url = f"/api/v1/sensors/{sensor_id}"
+    in_a = {"tenant_filter": str(_TENANT_A)}
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        admin_b = {"Authorization": f"Bearer {_token(key, sub='b-admin', tenant_id=_TENANT_B)}"}
+        platform = {
+            "Authorization": "Bearer "
+            + _token(key, sub="b-platform", tenant_id=_TENANT_B, platform_admin=True)
+        }
+        assert client.delete(url, headers=admin_b).status_code == 404
+        assert client.delete(url, headers=admin_b, params=in_a).status_code == 403
+        assert await _deleted_copies() == []
+        assert client.delete(url, headers=platform, params=in_a).status_code == 204
+
+    (row,) = await _deleted_copies()
+    assert row.tenant_id == _TENANT_A
+    assert row.operator_sub == "b-platform"
 
 
 @pytest.mark.asyncio

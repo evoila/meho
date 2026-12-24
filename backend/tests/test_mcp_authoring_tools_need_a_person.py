@@ -30,7 +30,7 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import RunbookTemplate, Sensor, Tenant
+from meho_backplane.db.models import AuditLog, RunbookTemplate, Sensor, Tenant
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE, get_tool
@@ -144,6 +144,13 @@ async def _seed_sensor() -> uuid.UUID:
     return sensor_id
 
 
+async def _deleted_copies() -> list[AuditLog]:
+    """The audit rows that hold the settings of a deleted sensor."""
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    return [row for row in rows if "deleted_sensor" in (row.payload or {})]
+
+
 async def _state() -> tuple[list[tuple[str, str]], list[tuple[str, int]]]:
     async with get_sessionmaker()() as session:
         sensors = (await session.execute(select(Sensor))).scalars().all()
@@ -207,6 +214,28 @@ async def test_a_person_with_tenant_admin_passes_the_check() -> None:
 
     assert "error" in body, body
     assert "sensor_not_found" in body["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_only_a_person_deletes_a_sensor_and_its_settings_stay_in_the_audit_log() -> None:
+    sensor_id = await _seed_sensor()
+    before = await _state()
+    for client in _client_for(_operator(PrincipalKind.AGENT)):
+        refused = _call(client, "meho_sensor_delete", {"sensor_id": str(sensor_id)})
+    assert "error" in refused, refused
+    assert await _state() == before
+    assert await _deleted_copies() == []
+
+    for client in _client_for(_operator(PrincipalKind.USER)):
+        deleted = _call(client, "meho_sensor_delete", {"sensor_id": str(sensor_id)})
+    assert "error" not in deleted, deleted
+
+    (row,) = await _deleted_copies()
+    assert (row.method, row.path) == ("MCP", "meho_sensor_delete")
+    assert row.tenant_id == OPERATOR_TENANT_ID
+    assert row.payload["sensor_id"] == str(sensor_id)
+    assert row.payload["deleted_sensor"]["name"] == "disk-full"
+    assert row.payload["deleted_sensor"]["target"] == {"name": "host-1"}
 
 
 @pytest.mark.asyncio

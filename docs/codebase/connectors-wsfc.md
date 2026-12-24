@@ -132,7 +132,8 @@ call or an agent call run at once.
   Per-connector wire variation rides three class-level seams:
   `POWERSHELL_EXECUTABLE` (`powershell` here), `POWERSHELL_SCRIPT_PREFIX` (the
   `$ProgressPreference` guard), `POWERSHELL_LOG_EVENT` (`wsfc_pwsh_executed`).
-- **Op metadata** (`ops.py`) — `WsfcOp` frozen dataclass (mirrors `WinsrvOp`),
+- **Op metadata** (`ops.py`) — `WsfcOp` (the shared row type
+  `TypedOpSpec` (`connectors/_shared/typed_ops.py`) under a local name),
   `WSFC_OPS` (`about` + the five per-domain tuples),
   `WSFC_WHEN_TO_USE_BY_GROUP` (curated per-group blurbs, imported into the
   connector — the rke2 / winsrv precedent), and `normalise_json_rows` (collapses

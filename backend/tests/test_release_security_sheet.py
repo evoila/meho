@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -746,3 +747,125 @@ def test_write_step_without_a_previous_sheet_says_not_measured(tmp_path: Path) -
     assert step.returncode == 0, step.stderr
     sheet = tmp_path / "runner-temp" / "assets" / "meho-security-sheet-v1.0.0.md"
     assert sheet.read_text(encoding="utf-8").count("Not measured for this release yet.") == 3
+
+
+# --- The image list for an install with no internet (scripts/release/image_list.py) ---
+
+_IMAGE_LIST = _repo_root() / "scripts" / "release" / "image_list.py"
+_CHART_IMAGES = _repo_root() / "deploy" / "charts" / "meho" / "images.txt"
+_LIST_STEP = "Write the image list for an install with no internet"
+_LIST_LINE = f"example.com/a/b@{_PG_DIGEST} a/b:1.0"
+
+
+def _image_list(
+    tmp_path: Path, chart_images: str, tag: str = "v1.0.0", digest: str = _IMAGE_DIGEST
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    source = tmp_path / "images.txt"
+    source.write_text(chart_images, encoding="utf-8")
+    out = tmp_path / "out.txt"
+    args = ["--chart-images", str(source), "--tag", tag, "--digest", digest, "--out", str(out)]
+    proc = subprocess.run(
+        [sys.executable, str(_IMAGE_LIST), *args], capture_output=True, text=True, check=False
+    )
+    return proc, out
+
+
+@pytest.mark.parametrize("end", ["\n", ""], ids=["newline", "no-newline"])
+def test_image_list_is_the_chart_list_and_the_meho_image(tmp_path: Path, end: str) -> None:
+    chart_images = _CHART_IMAGES.read_text(encoding="utf-8").rstrip("\n")
+    proc, out = _image_list(tmp_path, chart_images + end, tag="v1.0.0-rc.1")
+    assert proc.returncode == 0, proc.stderr
+    text = out.read_text(encoding="utf-8")
+    meho = f"{_MEHO_REF} evoila/meho:v1.0.0-rc.1"
+    assert text.splitlines() == sorted([*chart_images.splitlines(), meho])
+    # `while read` in the install guide skips a last line without a line end.
+    assert text.endswith("\n")
+
+
+@pytest.mark.parametrize(
+    ("chart_images", "message"),
+    [
+        ("", "lists no image"),
+        ("\n", "line 1 is not"),
+        (f"{_LIST_LINE}\n\n", "line 2 is not"),
+        ("example.com/a/b:1.0 a/b:1.0\n", "line 1 is not"),
+        ("example.com/a/b@sha256:abc a/b:1.0\n", "line 1 is not"),
+        (f"example.com/a/b@{_PG_DIGEST}\n", "line 1 is not"),
+        (f"example.com/a/b@{_PG_DIGEST} a/b\n", "line 1 is not"),
+        (f"{_LIST_LINE} extra\n", "line 1 is not"),
+        (f"--flag@{_PG_DIGEST} a/b:1.0\n", "line 1 is not"),
+        # Two images for one place: the second copy would replace the first.
+        (f"{_LIST_LINE}\nexample.com/a/b@{_CHART_DIGEST} a/b:1.0\n", "same place"),
+        # The chart already lists a MEHO image under the tag of the release.
+        (f"ghcr.io/evoila/meho@{_PG_DIGEST} evoila/meho:v1.0.0\n", "same place"),
+    ],
+)
+def test_image_list_stops_on_a_bad_chart_list(
+    tmp_path: Path, chart_images: str, message: str
+) -> None:
+    proc, out = _image_list(tmp_path, chart_images)
+    assert proc.returncode == 2
+    assert message in proc.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("tag", "digest", "message"),
+    [
+        ("", _IMAGE_DIGEST, "the tag"),
+        ("main", _IMAGE_DIGEST, "the tag"),
+        ("v1.0.0\n", _IMAGE_DIGEST, "the tag"),
+        ("v1.0.0", "", "sha256 digest"),
+        ("v1.0.0", "sha256:short", "sha256 digest"),
+        ("v1.0.0", f"{_IMAGE_DIGEST}\n", "sha256 digest"),
+    ],
+)
+def test_image_list_stops_on_a_bad_tag_or_digest(
+    tmp_path: Path, tag: str, digest: str, message: str
+) -> None:
+    proc, out = _image_list(tmp_path, f"{_LIST_LINE}\n", tag=tag, digest=digest)
+    assert proc.returncode == 2
+    assert message in proc.stderr
+    assert not out.exists()
+
+
+def test_image_list_stops_without_the_chart_list(tmp_path: Path) -> None:
+    out = tmp_path / "out.txt"
+    args = ["--chart-images", str(tmp_path / "none.txt"), "--tag", "v1.0.0"]
+    proc = subprocess.run(
+        [sys.executable, str(_IMAGE_LIST), *args, "--digest", _IMAGE_DIGEST, "--out", str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "none.txt" in proc.stderr
+    assert not out.exists()
+
+
+def _chart_archive(tmp_path: Path, member: str) -> None:
+    folder = tmp_path / "runner-temp" / "images" / "chart"
+    folder.mkdir(parents=True)
+    with tarfile.open(folder / "meho-chart-1.0.0.tgz", "w:gz") as archive:
+        archive.add(_CHART_IMAGES, arcname=member)
+
+
+def test_list_step_writes_the_file_the_upload_step_attaches(tmp_path: Path) -> None:
+    _tool_checkout(tmp_path)
+    _chart_archive(tmp_path, "meho-chart/images.txt")
+    step = _run_step(tmp_path, _LIST_STEP, tmp_path, {"IMAGE_DIGEST": _IMAGE_DIGEST})
+    assert step.returncode == 0, step.stderr
+    out = tmp_path / "runner-temp" / "assets" / "meho-images-v1.0.0.txt"
+    assert f"{_MEHO_REF} evoila/meho:v1.0.0\n" in out.read_text(encoding="utf-8")
+    upload = _step_script(
+        "Attach the sheet, the SBOM, the scan report and the image list to the release"
+    )
+    assert '"${RUNNER_TEMP}/assets/meho-images-${TAG}.txt"' in upload
+
+
+def test_list_step_stops_when_the_chart_has_no_list(tmp_path: Path) -> None:
+    _tool_checkout(tmp_path)
+    _chart_archive(tmp_path, "meho-chart/other.txt")
+    step = _run_step(tmp_path, _LIST_STEP, tmp_path, {"IMAGE_DIGEST": _IMAGE_DIGEST})
+    assert step.returncode != 0
+    assert not list((tmp_path / "runner-temp" / "assets").iterdir())

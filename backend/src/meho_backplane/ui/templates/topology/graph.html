@@ -136,8 +136,14 @@
           to <span class="font-mono">{{ overlay_to_name }}</span>:
           {% if overlay_path_found %}
             {{ overlay_total_hops }} hop{% if overlay_total_hops != 1 %}s{% endif %}.
+          {% elif overlay_path_limit == "hop_limit" %}
+            <strong>no path found</strong> within the hop ceiling. There may be a longer one.
+          {% elif overlay_path_limit %}
+            <strong>search stopped</strong> because
+            {% if overlay_path_limit == "time_limit" %}it took too long{% else %}too many nodes are connected to both{% endif %}.
+            There may be a path.
           {% else %}
-            <strong>no path found</strong> within the hop ceiling.
+            <strong>no path found</strong>. The two are not connected.
           {% endif %}
         </span>
       {% endif %}

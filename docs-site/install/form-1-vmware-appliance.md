@@ -1,10 +1,9 @@
 # Form 1: the VMware appliance
 
-!!! note "In testing, not released"
+!!! note "Available, in testing"
 
-    The appliance has no public download yet. Ask evoila for a test
-    appliance. Until the first release, some steps of this chapter can
-    still change.
+    Use this form for tests and pilots. Talk to evoila before you run
+    it in production.
 
 The appliance is one OVA file: a ready-made virtual machine for VMware
 vSphere and VMware Cloud Foundation (VCF). You import it into vCenter,
@@ -75,8 +74,21 @@ A release of the appliance has four files:
 - `SHA256SUMS`: the checksums of both files;
 - `SHA256SUMS.cosign.bundle`: the signature of the checksum file.
 
-The OVA is too big for a GitHub release. evoila tells you where the files
-of a release are.
+The OVA is too big for a GitHub release, so the files are in a public
+Google Cloud Storage bucket, one folder per release:
+`https://storage.googleapis.com/meho-appliance-releases/<version>/`. The
+version has no `v`. The notes of each
+[GitHub release](https://github.com/evoila/meho/releases) that has an
+appliance list the links to its four files. The appliance is built and
+tested after the release, so its links come some hours later.
+
+```bash
+VERSION=0.50.1
+BASE=https://storage.googleapis.com/meho-appliance-releases/$VERSION
+curl -fLO "$BASE/meho-appliance-$VERSION.ova"
+curl -fLO "$BASE/SHA256SUMS"
+curl -fLO "$BASE/SHA256SUMS.cosign.bundle"
+```
 
 Check the signature of the checksum file first, then the files. You need
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
@@ -461,6 +473,7 @@ All commands run as `admin` with `sudo`.
 | `sudo meho-host reset-second-factor <user>` | For a person who lost the one-time code app and the recovery codes. See [A person lost the one-time code app](form-2-linux-server.md#a-person-lost-the-one-time-code-app). |
 | `sudo meho-host keycloak-console on` | Opens the Keycloak admin console, where you add people. See [Add more people](#add-more-people). From v0.52.0. |
 | `sudo meho-host keycloak-console off` | Closes the Keycloak admin console again. From v0.52.0. |
+| `sudo meho-host company-login on` | Lets people log in with Entra ID or authentik. `status` shows the settings, and `off` turns it off. See [Connect Entra ID or authentik](#connect-entra-id-or-authentik). From v0.53.0. |
 | `sudo meho doctor` | Shows the same check list, after its own checks. |
 
 **The password of `admin`** expires after 365 days. When the VM starts in
@@ -481,6 +494,15 @@ Linux server: see
 [Add more people](form-2-linux-server.md#add-more-people) in the form-2
 chapter. An appliance with a MEHO version before v0.52.0 has no
 `meho-host keycloak-console`: update it first.
+
+### Connect Entra ID or authentik
+
+People can log in with the login of your company. The command is
+`sudo meho-host company-login on`, and the steps are the same as on a Linux
+server: see
+[Connect Entra ID or authentik](form-2-linux-server.md#connect-entra-id-or-authentik)
+in the form-2 chapter. An appliance with a MEHO version before v0.53.0 has
+no `meho-host company-login`: update it first.
 
 ### Send the logs to your log server
 

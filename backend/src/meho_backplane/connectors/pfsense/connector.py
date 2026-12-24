@@ -66,6 +66,7 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.execute_shim import run_without_dispatcher
+from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
     strip_credential_value,
@@ -1323,65 +1324,12 @@ class PfSenseConnector(SshConnector):
         Idempotent across pod restarts -- mirrors the
         :meth:`Bind9Connector.register_operations` shape.
         """
-        from meho_backplane.operations.typed_register import register_typed_operation
-
-        bindings: list[tuple[Any, Any]] = []
-        for op in PFSENSE_OPS:
-            handler = getattr(cls, op.handler_attr, None)
-            if handler is None:
-                raise AttributeError(
-                    f"PfSenseConnector op {op.op_id!r} declares "
-                    f"handler_attr={op.handler_attr!r} but the class has no such attribute"
-                )
-            bindings.append((op, handler))
-
-        for op, handler in bindings:
-            when_to_use: str | None
-            if op.group_key is None:
-                when_to_use = None
-            else:
-                when_to_use = _WHEN_TO_USE_BY_GROUP.get(op.group_key)
-                if when_to_use is None:
-                    raise ValueError(
-                        f"PfSenseConnector op {op.op_id!r} declares "
-                        f"group_key={op.group_key!r} but no curated "
-                        f"when_to_use exists for that key. Add an entry "
-                        f"to _WHEN_TO_USE_BY_GROUP in "
-                        f"meho_backplane.connectors.pfsense.connector so "
-                        f"list_operation_groups surfaces a real "
-                        f"selection signal instead of the auto-derive "
-                        f"template."
-                    )
-            await register_typed_operation(
-                product=cls.product,
-                version=cls.version,
-                impl_id=cls.impl_id,
-                op_id=op.op_id,
-                handler=handler,
-                summary=op.summary,
-                description=op.description,
-                parameter_schema=op.parameter_schema,
-                response_schema=op.response_schema,
-                group_key=op.group_key,
-                when_to_use=when_to_use,
-                tags=list(op.tags),
-                safety_level=op.safety_level,
-                requires_approval=op.requires_approval,
-                hard_to_undo=op.hard_to_undo,
-                changes_rights=op.changes_rights,
-                effect=op.effect,
-                deletes=op.deletes,
-                cannot_be_undone=op.cannot_be_undone,
-                runs_caller_code=op.runs_caller_code,
-                turns_off_safeguard=op.turns_off_safeguard,
-                interrupts_service=op.interrupts_service,
-                credential=op.credential,
-                caller_address=op.caller_address,
-                llm_instructions=op.llm_instructions,
-            )
+        registered = await register_typed_op_specs(
+            cls, PFSENSE_OPS, when_to_use_by_group=_WHEN_TO_USE_BY_GROUP
+        )
         _log.info(
             "pfsense_operations_registered",
-            count=len(bindings),
+            count=registered,
             product=cls.product,
             version=cls.version,
             impl_id=cls.impl_id,

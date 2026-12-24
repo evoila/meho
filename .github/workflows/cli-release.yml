@@ -604,6 +604,6 @@ jobs:
     uses: ./.github/workflows/security-sheet.yml
     with:
       tag: ${{ github.ref_name }}
-    # Only to attach the three files to the release.
+    # Only to attach the four files to the release.
     permissions:
       contents: write

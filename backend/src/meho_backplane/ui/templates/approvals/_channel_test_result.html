@@ -1,0 +1,9 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The result of a test message, swapped into the row of its channel.
+  Context: ``error`` -- one plain sentence, or None when the message arrived.
+-#}
+{% if error %}<span class="text-error" data-channel-test="failed">The test failed. {{ error }}</span>
+{% else %}<span class="text-success" data-channel-test="sent">Test message sent.</span>{% endif %}

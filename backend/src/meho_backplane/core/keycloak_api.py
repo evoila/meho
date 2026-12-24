@@ -8,6 +8,10 @@
 :mod:`meho_backplane.core.keycloak` uses, so tests run it against a fake.
 Errors are :class:`RealmStageError` with one plain sentence that names the
 status and Keycloak's own message, never a request body or a token.
+:class:`WithoutErrorText` leaves Keycloak's own message out: the company login
+uses it, because its requests hold a client secret that a message could repeat.
+:func:`json_object` and :func:`json_objects` stop on a reply in another form,
+so an odd reply never counts as "there is nothing".
 """
 
 from __future__ import annotations
@@ -24,8 +28,11 @@ __all__ = [
     "HttpAdmin",
     "RealmStageError",
     "Reply",
+    "WithoutErrorText",
     "expect",
     "id_from",
+    "json_object",
+    "json_objects",
 ]
 
 REALM = "meho"
@@ -86,6 +93,58 @@ def id_from(reply: Reply) -> str:
     return new_id
 
 
+def _odd(what: str, problem: str) -> RealmStageError:
+    # Names the field, never what the reply holds.
+    return RealmStageError(f"{what}: Keycloak sent a reply in another form ({problem})")
+
+
+def json_object(data: Any, *, what: str) -> dict[str, Any]:
+    """*data* when it is a JSON object, else an error."""
+    if not isinstance(data, dict):
+        raise _odd(what, "not a JSON object")
+    return data
+
+
+def json_objects(data: Any, *texts: str, what: str) -> list[dict[str, Any]]:
+    """*data* when it is a list of JSON objects that all have the fields *texts*."""
+    if not isinstance(data, list):
+        raise _odd(what, "not a list")
+    for item in data:
+        if not isinstance(item, dict):
+            raise _odd(what, "an entry is not a JSON object")
+        for field in texts:
+            if not isinstance(item.get(field), str) or not item[field]:
+                raise _odd(what, f"an entry has no {field}")
+    return data
+
+
+class WithoutErrorText:
+    """An :class:`Admin` whose error replies hold the HTTP status alone."""
+
+    def __init__(self, admin: Admin) -> None:
+        self._admin = admin
+
+    async def realm_ready(self) -> bool:
+        return await self._admin.realm_ready()
+
+    async def login(self, realm: str, client_id: str, client_secret: str) -> bool:
+        return await self._admin.login(realm, client_id, client_secret)
+
+    async def check_login(self, realm: str, client_id: str, client_secret: str) -> bool:
+        return await self._admin.check_login(realm, client_id, client_secret)
+
+    async def call(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any = None,
+        params: Mapping[str, str] | None = None,
+    ) -> Reply:
+        reply = await self._admin.call(method, path, json=json, params=params)
+        return reply if reply.status < 400 else Reply(reply.status, None)
+
+
 class HttpAdmin:
     """:class:`Admin` over ``httpx`` against the Keycloak Service."""
 
@@ -116,7 +175,13 @@ class HttpAdmin:
             return ""
         if not reply.is_success:
             raise RealmStageError(f"Keycloak token request failed: HTTP {reply.status_code}")
-        token = str(reply.json().get("access_token") or "")
+        try:
+            data = reply.json()
+        except ValueError:
+            data = None
+        token = str(
+            json_object(data, what="Keycloak token request failed").get("access_token") or ""
+        )
         if not token:
             raise RealmStageError("Keycloak token request returned no access token")
         return token
@@ -150,5 +215,10 @@ class HttpAdmin:
             raise RealmStageError(f"Keycloak request failed: {type(exc).__name__}") from None
         data: Any = None
         if reply.content and "json" in reply.headers.get("content-type", ""):
-            data = reply.json()
+            try:
+                data = reply.json()
+            except ValueError:
+                # An error reply still has its status; without a body it is enough.
+                if reply.is_success:
+                    raise RealmStageError("Keycloak sent a reply that is not valid JSON") from None
         return Reply(reply.status_code, data, reply.headers.get("location", ""))

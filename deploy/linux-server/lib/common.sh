@@ -24,6 +24,9 @@ readonly MEHO_HOST_PATH=/usr/local/sbin/meho-host
 readonly MEHO_HOST_LIB_DIR=/usr/local/lib/meho-host
 readonly MEHO_PLACE_VALUES=/etc/meho/values-place.yaml
 readonly MEHO_INSTALL_RECORD=/etc/meho/install.json
+# The Helm values of the company login. Only meho-host company-login writes
+# this file, and it exists only while the login is on.
+readonly MEHO_COMPANY_LOGIN_VALUES=/etc/meho/values-company-login.json
 readonly MEHO_FIRST_LOGIN_FILE=/var/lib/meho/first-login-passwords
 readonly MEHO_UNSEAL_KEY_FILE=/var/lib/meho/unseal-key
 # The CA of the console certificate. It is not secret: browsers and laptops

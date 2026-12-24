@@ -74,6 +74,8 @@ Route inventory
   (#3596) is the oldest/newest toggle; empty means oldest first on the
   Pending tab when a change ticket has two or more pending requests, else
   newest first.
+* ``GET /ui/approvals/notifications`` -- the chat channels of the tenant,
+  for a person with ``tenant_admin`` (:mod:`.notifications`).
 * ``GET /ui/approvals/{id}`` -- the request-detail modal fragment
   (op_id / connector_id / proposed_effect / requester principal_sub /
   created_at) with Approve + Deny buttons. A **decided** row (#1827)
@@ -237,6 +239,7 @@ from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
+from meho_backplane.ui.routes.approvals.notifications import build_notifications_router
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
@@ -680,6 +683,9 @@ def build_approvals_router() -> APIRouter:
             request, session, tab, work_ref, offset, order, open_request=open_request
         )
 
+    # Before ``{request_id}``, so ``notifications`` is never read as an id.
+    router.include_router(build_notifications_router())
+
     @router.get("/ui/approvals/{request_id}", response_class=HTMLResponse)
     async def approval_detail(
         request: Request,
@@ -1029,6 +1035,7 @@ async def _render_index(
     context["active_surface"] = "approvals"
     context["page_title"] = "Approvals"
     context["open_request"] = open_request
+    context["show_channels_link"] = await ui_roles.is_ui_tenant_admin(session)
     return _history_response(
         get_templates().TemplateResponse(request, "approvals/index.html", context), context
     )

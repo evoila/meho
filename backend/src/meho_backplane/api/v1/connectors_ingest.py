@@ -315,6 +315,10 @@ from meho_backplane.operations.ingest.setup_file import (
     NoImportedOperationsError,
     setup_file_name,
 )
+from meho_backplane.operations.ingest.setup_file_format import (
+    SetupFileRefusedError,
+    parse_setup_file,
+)
 from meho_backplane.operations.ingest.source_replacement import (
     ConflictingReplacesError,
     ensure_one_decision_per_source,
@@ -583,6 +587,7 @@ async def ingest_endpoint(
     await _refuse_tenant_import_or_422(resolved)
     resolved = resolved.model_copy(update={"specs": await _stored_specs_or_400(resolved.specs)})
     _authorize_source_replacement_or_403(operator, resolved.specs)
+    await _refuse_bad_setup_file_or_422(resolved)
     if body.dry_run or not body.async_:
         return await _run_sync_ingest(
             service=service,
@@ -679,6 +684,22 @@ def _authorize_source_replacement_or_403(operator: Operator, specs: list[SpecSou
         raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
     except ConflictingReplacesError as exc:
         raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+async def _refuse_bad_setup_file_or_422(resolved: IngestRequest) -> None:
+    """Refuse a setup file MEHO cannot read, or of another connector, before the job row exists.
+
+    The service reads the file again. It checks the SHA-256 of the API files
+    only after it has them, so that refusal of a background import is in the
+    job's answer.
+    """
+    if resolved.setup_file is None or resolved.product is None or resolved.version is None:
+        return
+    try:
+        parsed = await asyncio.to_thread(parse_setup_file, resolved.setup_file)
+        parsed.refuse_other_connector(product=resolved.product, version=resolved.version)
+    except SetupFileRefusedError as exc:
+        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_CONTENT, exc.detail()) from exc
 
 
 async def _stored_specs_or_400(specs: list[SpecSource]) -> list[SpecSource]:
@@ -794,6 +815,7 @@ async def _spawn_async_ingest(
                 if resolved.auth_secret_fields is not None
                 else None
             ),
+            setup_file=resolved.setup_file,
         )
 
     # ``asyncio.create_task`` (not ``BackgroundTasks``) so the work
@@ -1289,6 +1311,7 @@ async def _run_ingest_with_http_mapping(
             auth_secret_fields=(
                 tuple(body.auth_secret_fields) if body.auth_secret_fields is not None else None
             ),
+            setup_file=body.setup_file,
         )
     except IngestedOperationsNotAccepted as exc:
         raise HTTPException(
@@ -1362,6 +1385,8 @@ def _raise_ingest_http_error(
         ) from exc
     if isinstance(exc, UpstreamNotSpecError):
         raise _upstream_not_spec_http_exception(exc, catalog_entry=catalog_entry) from exc
+    if isinstance(exc, SetupFileRefusedError):
+        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_CONTENT, exc.detail()) from exc
     if isinstance(exc, AttributesNotConfirmableError):
         # A pack's attributes overlay that differs from the floors. The
         # import wrote nothing; the body names the op id.

@@ -16,48 +16,15 @@ imported it back would make an import cycle.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Final
 
-from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 
 __all__ = ["NO_PARAMS", "TEXT_OR_NULL", "AzureTypedOp"]
 
 
-@dataclass(frozen=True)
-class AzureTypedOp:
-    """One Azure typed operation, as the registrar passes it on.
-
-    The fields match the keyword arguments of
-    :func:`~meho_backplane.operations.typed_register.register_typed_operation`.
-    ``handler_attr`` names the method on ``AzureConnector`` that runs it.
-    """
-
-    op_id: str
-    handler_attr: str
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any] | None
-    group_key: str
-    tags: tuple[str, ...]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None
-    #: What a call can do for good (``register_typed_operation``): delete,
-    #: stop or overwrite something, and whether it gives or takes rights.
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool | None = None
-    #: The six facts of what a call does (``register_typed_operation``). None means
-    #: "not declared"; every operation here declares all six.
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
-    credential: Credential | None = None
-    caller_address: bool | None = None
+#: The row type of the operation tables of this connector.
+AzureTypedOp = TypedOpSpec
 
 
 #: The parameter schema of an operation that takes no parameters.

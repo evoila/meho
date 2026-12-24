@@ -18,13 +18,20 @@ Two more files go next to it on the release: the SBOM
 (`meho-sbom-<tag>.spdx.json`) and the full scan reports of every image,
 as one JSON list (`meho-vulnerability-scan-<tag>.json`).
 
+The same job attaches a fourth file, `meho-images-<tag>.txt`: the images a
+customer copies for an install with no internet
+([deploying.md](../deploying.md#install-with-no-internet)). It is not the
+list the sheet scans: it has the `images.txt` of the chart and the MEHO
+image, not the storage helper's images of the form-2 download.
+
 ## Key files
 
 | File | What it holds |
 | --- | --- |
 | `docs/security/security-sheet-template.md` | The text of the sheet, with `{{ name }}` places for the measured parts. |
 | `scripts/release/security_sheet.py` | Fills the template from a data folder. Plain Python, no packages. |
-| `.github/workflows/security-sheet.yml` | Collects the data of a tag, writes the sheet and attaches the three files to the release. |
+| `scripts/release/image_list.py` | Writes `meho-images-<tag>.txt` from the chart's `images.txt` and the digest of the MEHO image. |
+| `.github/workflows/security-sheet.yml` | Collects the data of a tag, writes the sheet and the image list, and attaches the four files to the release. |
 | `.github/workflows/cli-release.yml` | Calls `security-sheet.yml` on every `v*` tag, in the job `security-sheet`, after `linux-download`. |
 | `backend/tests/test_release_security_sheet.py` | Tests of the script with the real template. |
 
@@ -53,7 +60,9 @@ when the sheet job starts. The job:
    and locks each image to a digest with `lock_images`. These functions
    come from `deploy/linux-server/packaging/` of the tag, with the Helm
    version pinned there. So the list holds the MEHO image, PostgreSQL,
-   Keycloak, OpenBao, Valkey and the storage helper's images;
+   Keycloak, OpenBao, Valkey and the storage helper's images. From the
+   same chart archive, `image_list.py` writes `meho-images-<tag>.txt`. A
+   chart without `images.txt`, or a line without a digest, stops the job;
 5. scans each image once, by digest, with Trivy: every severity, the scan
    exception file `.trivyignore` of the tag, and it never fails on a
    finding. Two tags of one image (the download also names a digest-pinned
@@ -66,7 +75,8 @@ when the sheet job starts. The job:
    `.trivyignore` and `deploy/appliance/cis/exceptions.md` of the tag;
 7. runs `security_sheet.py`, keeps the data folder as the workflow
    artifact `security-sheet-data` (90 days), and attaches the sheet, the
-   SBOM and the scan report with `gh release upload --clobber`.
+   SBOM, the scan report and the image list with
+   `gh release upload --clobber`.
 
 The job checks out the workflow's own commit for the script and the
 template, and the tag for the data. So `workflow_dispatch` with an older
@@ -151,6 +161,11 @@ fails, it exits non-zero and the scan step stops before the script runs.
 
 ## Known issues
 
+- `meho-images-<tag>.txt` has no signature of its own. The reader checks
+  the MEHO image's signature by the digest in it, and the pods pull the
+  other images by the digests in the signed chart.
+- The scan does not cover the UBI version of the OpenBao image, which only
+  an OpenShift install uses.
 - Trivy scans the linux/amd64 image of each multi-arch image.
 - The SBOM covers only the MEHO image. The other images are listed with
   their digests and scanned, but the sheet has no SBOM of them.

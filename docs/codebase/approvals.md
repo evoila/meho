@@ -4833,11 +4833,14 @@ got one in #4850. `k8s.secret.update` and `secret.handoff.import` came
 later, each with its own builder
 (`connectors/kubernetes/ops_secret_write_preview.py`,
 `connectors/secret/handoff_preview.py`). So did `keycloak.realm.update`
-(`connectors/keycloak/ops_write_realm_smtp.py`):
+(`connectors/keycloak/ops_write_realm_smtp.py`). The two Keycloak client
+writes are in the table because they can set a stored client secret
+(`connectors/keycloak/ops_write_rights_card.py`):
 
 | Op | Who waits for approval | The approver sees | Never shown |
 |---|---|---|---|
 | `keycloak.user.reset_password` | every call | user (`username` / `id`), realm, Vault path of the new password (`password_secret_ref`, mount, field), `temporary` | the password |
+| `keycloak.client.create`, `keycloak.client.update` | every call | realm, the new values (for an update also the values now), where the client secret is stored (`client_secret_ref`, `client_secret_mount`) | the client secret |
 | `keycloak.realm.update` | every call | realm, the requested realm fields (`representation`), the reference of the SMTP password (`smtp_password_secret_ref`) | any secret-named value; an SMTP password given inline is refused before the wait |
 | `vault.auth.userpass.update_password` | every call | mount, username, `sets_password` | the password |
 | `vault.auth.userpass.write` | every call | mount, username, `sets_password`, `token_policies` and whether they are replaced or kept | the password |

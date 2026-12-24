@@ -1129,6 +1129,46 @@ Example params:
 }
 ```
 
+### Set a client secret from a stored secret
+
+`keycloak.client.create` and `keycloak.client.update` take the client
+secret as a reference (`ops_write_client_secret.py`), so the value never
+passes through the caller:
+
+- `client_secret_ref` is `<path>#<field>` or `<kind>:<path>#<field>`, for
+  example `vault:<path>#<field>`. Without `#<field>` MEHO reads the field
+  `client_secret`. The optional `client_secret_mount` is the Vault KV-v2
+  mount (default `secret`). The path must be one the caller's tenant may
+  name (see `connectors-vault-tenant-scope.md`).
+- MEHO reads the value under the caller's identity when the approved call
+  runs, and sets it as `secret` only in the body it sends to Keycloak. A
+  read that fails, or a field without usable text, stops the call before
+  the write.
+- A call with the reference waits for a person on every call
+  (`x-meho-secret-ref`). The waiting request and the approval card show
+  `client_secret_ref` and `client_secret_mount`. The audit row holds a
+  hash of the params.
+- A reference with no path or no field name, or one next to
+  `representation.secret`, is refused before it waits for approval, and
+  again when it runs. `representation.secret` alone still works, but then
+  the value passes through the caller.
+- On a client MEHO itself signs in with, `client.update` counts the
+  reference as a change of `secret` and refuses it.
+- A create that finds the client already there (`conflict: true`) does not
+  change its secret. Use `client.update` for that.
+- Both ops carry the tag `credential-write`: the flight recorder keeps no
+  request or answer body of their calls, and an error answer of Keycloak
+  comes back without Keycloak's text, which could repeat the secret.
+
+Example params of `keycloak.client.create`:
+
+```json
+{
+  "representation": {"clientId": "<client-id>", "publicClient": false},
+  "client_secret_ref": "vault:<path>#<field>"
+}
+```
+
 ### User logout (#3851)
 
 `keycloak.user.logout` ends every live session of one user. Keycloak then

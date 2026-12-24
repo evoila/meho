@@ -31,7 +31,8 @@ write can give platform admin rights, so a platform admin must approve it.
 Secret values are hidden on both sides: first by the Keycloak list of
 secret fields (a client ``secret``, an SMTP ``password``), then by the same
 two passes as the generic params echo (secret-named keys and
-secret-shaped text).
+secret-shaped text). When a client's secret comes from a reference, the
+card shows the reference (``client_secret_ref``, ``client_secret_mount``).
 
 When MEHO cannot read the object (no live connection, an unknown client,
 an error), the card says ``current_values_available: false`` (or
@@ -61,6 +62,7 @@ from meho_backplane.connectors.keycloak._paths import (
     _CLIENT_PATH,
     fill_path,
 )
+from meho_backplane.connectors.keycloak.ops_write_client_secret import client_secret_card_fields
 from meho_backplane.connectors.keycloak.ops_write_platform_reach import with_platform_facts
 from meho_backplane.connectors.keycloak.ops_write_realm_smtp import (
     REALM_UPDATE_OP_ID,
@@ -232,6 +234,7 @@ async def _client_update_card(ctx: PreviewContext) -> dict[str, Any] | None:
         "client_id": _stored_client_id(current),
         "realm": _managed_realm(ctx),
         "new_values": _hide(ctx, requested),
+        **client_secret_card_fields(ctx.params),
     }
     return _add_current_values(card, ctx, current, requested)
 
@@ -280,6 +283,7 @@ def _new_object_card(resource: str) -> PreviewBuilder:
             "resource": resource,
             "realm": _managed_realm(ctx),
             "new_values": _hide(ctx, _representation(ctx)),
+            **client_secret_card_fields(ctx.params),
         }
 
     return _card

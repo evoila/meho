@@ -264,6 +264,11 @@ _MARKED_TYPES = {
     "PathOutsideFoldersError",
     # DNS zone-name check: fixed sentence naming zone boundary; no secret value.
     "NameOutsideZoneError",
+    # Keycloak client writes: fixed sentences that name the parameter; no value of the call.
+    "KeycloakClientCallError",
+    # Keycloak guard of MEHO's own sign-in: fixed sentences, the op id and the names of the
+    # settings the call changes; no value and no client or user name.
+    "MehoAccessRefusedError",
 }
 
 

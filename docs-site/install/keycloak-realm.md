@@ -342,6 +342,11 @@ it binds an existing `meho-web-approve` to `meho approval sign-in level`.
 It does not create the client, because the client needs the console's
 secret.
 
+When the secret of `meho-web` is in Vault, you can create the client
+through MEHO: call `keycloak.client.create` with
+`client_secret_ref: "vault:<path>#<field>"`. MEHO reads the secret itself,
+so nobody has to copy it.
+
 #### Add the approval flow to a running realm through MEHO
 
 The operation `keycloak.authflow.ensure_approval_flow` adds the flow

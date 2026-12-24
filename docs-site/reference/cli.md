@@ -3346,6 +3346,8 @@ meho keycloak client create [flags]
 ```
 
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
+- `--client-secret-mount` — Vault KV-v2 mount point of the client secret (default 'secret')
+- `--client-secret-ref` — where the client secret is stored, for example vault:<path>#<field>; MEHO reads it (the secret is never passed inline)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--representation-file`, `-f` — path to a JSON file with the ClientRepresentation body (required)
 - `--target` — target slug to dispatch against (required)
@@ -3402,6 +3404,8 @@ meho keycloak client update [flags]
 
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
 - `--client-id` — the human clientId (resolved to UUID when --id is absent)
+- `--client-secret-mount` — Vault KV-v2 mount point of the client secret (default 'secret')
+- `--client-secret-ref` — where the client secret is stored, for example vault:<path>#<field>; MEHO reads it (the secret is never passed inline)
 - `--id` — the client's internal UUID (skips name→UUID resolution)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--representation-file`, `-f` — path to a JSON file with the partial ClientRepresentation body (required)

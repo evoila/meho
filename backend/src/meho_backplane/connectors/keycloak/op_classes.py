@@ -49,6 +49,8 @@ declare_per_call_approval(("keycloak.role_mapping.client.remove",))
 # secret, so the card keeps them (meho_backplane.operations.secret_ref).
 declare_card_reads_no_secret_ref(
     (
+        "keycloak.client.create",
+        "keycloak.client.update",
         "keycloak.realm.update",
         "keycloak.user.check_login",
         "keycloak.user.create",

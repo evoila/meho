@@ -94,6 +94,7 @@ from meho_backplane.ui.routes.agents import build_agents_router
 from meho_backplane.ui.routes.agents.grants import build_agent_grants_router
 from meho_backplane.ui.routes.agents.runs import build_runs_router
 from meho_backplane.ui.routes.approvals import (
+    build_approval_list_router,
     build_approvals_router,
     build_in_order_router,
     build_outcome_check_router,
@@ -264,6 +265,8 @@ def build_router() -> APIRouter:
     # The literal ``/ui/approvals/in-order`` (#3597) goes before the
     # approvals router's ``/ui/approvals/{request_id}`` slug route.
     router.include_router(build_in_order_router())
+    # One touch for a shown list: ``/ui/approvals/lists``.
+    router.include_router(build_approval_list_router())
     router.include_router(build_approvals_router())
     # The value page of an approved secret reveal: ``/ui/secret-values/{id}``.
     router.include_router(build_secret_values_router())

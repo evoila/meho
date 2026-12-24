@@ -13915,6 +13915,114 @@
         }
       }
     },
+    "/api/v1/approvals/lists": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Make Approval List Link",
+        "description": "The console link of one passkey touch for the steps of one change.\n\nThe link approves nothing. The person opens it, checks the steps and the\nmatch code, and touches the passkey. MEHO then approves and runs the\nsteps one after the other, and stops at the first that does not end OK.\n\nHTTP status codes:\n\n* 200: the link, the match code and the steps of the list.\n* 403: not a person, or a role that may not decide approvals.\n* 404: a request of ``ids`` or ``exclude`` is not a request of this\n  tenant, or an ``exclude`` id does not wait in this change.\n* 409: no list. ``detail.detail`` is ``touch_not_required`` (the setting\n  is not ``required``, or no step is ``dangerous`` or ``destructive``:\n  approve as before), ``list_no_passkey``, ``list_empty``,\n  ``list_too_long``, ``list_not_one_change`` or ``list_refused``.\n  ``detail.message`` says why, ``detail.left_out`` names the steps.\n* 429: too many touch links in a short time. See ``Retry-After``.\n* 503: MEHO could not check something, so it made no link.",
+        "operationId": "make_approval_list_link_api_v1_approvals_lists_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalListBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListLinkView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/lists/{list_id}": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Show Approval List",
+        "description": "How the list goes, step by step.\n\nWhen the person took steps out on the console page, the answer is about\nthe new list: ``list_id`` and ``lines`` are those of the new one.\n\n404 when there is no such list, or another person made it.",
+        "operationId": "show_approval_list_api_v1_approvals_lists__list_id__get",
+        "parameters": [
+          {
+            "name": "list_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "List Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListRunView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "tags": [
@@ -31189,6 +31297,277 @@
         ],
         "title": "ApprovalExpiredReason",
         "description": "Why an ``expired`` request expired (#5030).\n\nRead off the row, never stored, like :class:`ApprovalResultState`.\n\n* :attr:`DEADLINE_PASSED` -- the request waited past ``expires_at``\n  without a decision.\n* :attr:`RELEASE_CHANGED` -- MEHO started with a different release\n  while the request waited (:func:`expire_older_release_requests`).\n  Only this path expires a request before its deadline, so an\n  ``expired`` row with ``decided_at < expires_at`` is this case."
+      },
+      "ApprovalListBody": {
+        "properties": {
+          "work_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Work Ref",
+            "description": "The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES."
+          },
+          "ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "nullable": true,
+            "title": "Ids",
+            "description": "The requests of the list. All must belong to one change ticket."
+          },
+          "exclude": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Exclude",
+            "description": "Waiting requests of the change to leave out. Only with work_ref."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ApprovalListBody",
+        "description": "POST body: the steps of the list, as a change ticket or as request ids."
+      },
+      "ApprovalListGroupView": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "target": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target"
+          },
+          "risk_level": {
+            "type": "string",
+            "title": "Risk Level"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "removes": {
+            "type": "string",
+            "nullable": true,
+            "title": "Removes",
+            "description": "What the previews say is removed, for example vm."
+          }
+        },
+        "type": "object",
+        "required": [
+          "op_id",
+          "connector_id",
+          "risk_level",
+          "count"
+        ],
+        "title": "ApprovalListGroupView",
+        "description": "The steps with the same operation, target, risk level and kind of removed object."
+      },
+      "ApprovalListLineView": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "approval_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Approval Request Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "target": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target"
+          },
+          "risk_level": {
+            "type": "string",
+            "title": "Risk Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "approval_request_id",
+          "op_id",
+          "connector_id",
+          "risk_level"
+        ],
+        "title": "ApprovalListLineView",
+        "description": "One step of the list."
+      },
+      "ApprovalListLinkView": {
+        "properties": {
+          "list_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "List Id"
+          },
+          "touch_url": {
+            "type": "string",
+            "title": "Touch Url",
+            "description": "The path of the console page of the list, on the same server."
+          },
+          "match_code": {
+            "type": "string",
+            "title": "Match Code",
+            "description": "The 6 characters the console page shows for this list."
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds",
+            "description": "How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS)."
+          },
+          "list_hash": {
+            "type": "string",
+            "title": "List Hash",
+            "description": "SHA-256 over the steps and the summary."
+          },
+          "work_ref": {
+            "type": "string",
+            "title": "Work Ref"
+          },
+          "destructive": {
+            "type": "integer",
+            "title": "Destructive",
+            "description": "How many steps delete something. With any, only a phone can approve the list."
+          },
+          "more_waiting": {
+            "type": "integer",
+            "title": "More Waiting",
+            "description": "Waiting steps of the change that did not fit into this list."
+          },
+          "summary": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListGroupView"
+            },
+            "type": "array",
+            "title": "Summary"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListLineView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "list_id",
+          "touch_url",
+          "match_code",
+          "expires_in_seconds",
+          "list_hash",
+          "work_ref",
+          "destructive",
+          "more_waiting",
+          "summary",
+          "lines"
+        ],
+        "title": "ApprovalListLinkView",
+        "description": "Response for ``POST /api/v1/approvals/lists``."
+      },
+      "ApprovalListRunView": {
+        "properties": {
+          "list_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "List Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "ended",
+              "running",
+              "done",
+              "stopped"
+            ],
+            "title": "State",
+            "description": "waiting: no touch yet. ended: the link was not used in time. running, done: the steps run, or all ran OK. stopped: see stopped_at and detail; the steps after it were not approved."
+          },
+          "stopped_at": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Stopped At"
+          },
+          "detail": {
+            "type": "string",
+            "nullable": true,
+            "title": "Detail"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListStepView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "list_id",
+          "state",
+          "lines"
+        ],
+        "title": "ApprovalListRunView",
+        "description": "Response for ``GET /api/v1/approvals/lists/{list_id}``."
+      },
+      "ApprovalListStepView": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "approval_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Approval Request Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "result_state": {
+            "type": "string",
+            "nullable": true,
+            "title": "Result State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "approval_request_id",
+          "op_id",
+          "status"
+        ],
+        "title": "ApprovalListStepView",
+        "description": "How one step of the list stands now."
       },
       "ApprovalRequestStatus": {
         "type": "string",
@@ -53906,6 +54285,11 @@
             "type": "boolean",
             "title": "Can Switch Tenant",
             "default": false
+          },
+          "session_kind": {
+            "type": "string",
+            "title": "Session Kind",
+            "default": "browser"
           },
           "client": {
             "additionalProperties": true,

@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy import (
@@ -805,6 +806,11 @@ class ApprovalPresenceChallenge(Base):
       once.
     * ``channel`` -- ``web``, ``cli_link`` or ``rest_link``.
     * ``session_kind`` -- what kind of session started the touch.
+    * ``list_progress`` -- set only on the touch of a shown list
+      (:mod:`meho_backplane.operations.approval_lists`): a hash per line
+      until the touch is used, then where the run of the list is (the step,
+      the state, one sentence and the time of the note). NULL on every
+      other touch. Added by migration ``0220``.
 
     A daily clean-up deletes rows that were never used and are older than
     14 days. Added by migration ``0157``.
@@ -829,6 +835,11 @@ class ApprovalPresenceChallenge(Base):
     )
     channel: Mapped[str] = mapped_column(Text, nullable=False)
     session_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    list_progress: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"),
+        nullable=True,
+        default=None,
+    )
 
     __table_args__ = (
         Index("approval_presence_challenge_created_at_idx", "created_at"),

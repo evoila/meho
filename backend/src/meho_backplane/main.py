@@ -78,6 +78,7 @@ from meho_backplane.api.v1.agents import router as api_v1_agents_router
 from meho_backplane.api.v1.approval_chatops_channels import (
     router as api_v1_approval_chatops_channels_router,
 )
+from meho_backplane.api.v1.approval_lists import router as api_v1_approval_lists_router
 from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
@@ -1600,6 +1601,8 @@ app.include_router(api_v1_approval_chatops_channels_router)
 # the result. Each create / approve / reject publishes a broadcast event
 # (T5) so a ``broadcast_watch`` operator session learns of pending
 # requests without polling. Operator-level; tenant-scoped via the JWT.
+# One passkey touch for a list. Before the router with ``/approvals/{request_id}``.
+app.include_router(api_v1_approval_lists_router)
 app.include_router(api_v1_approvals_router)
 # #3151 -- operator-managed standing scoped auto-approval grants for
 # service principals (the persistent form of an approve decision).

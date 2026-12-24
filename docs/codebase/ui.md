@@ -1655,6 +1655,8 @@ A person with a MEHO passkey touches it right in the approval window
 (`passkey_touch.py`), with none of the routes below. The full description
 is in [`approvals.md`](approvals.md), "Passkey touch in the console",
 "Passkey touch right on the approvals page" and "Passkey touch required".
+One touch for the steps of a change (`/ui/approvals/lists`,
+`approval_list.py`) is in the same file, "One touch for a list".
 
 The console counts each click on Approve, Deny and "Approve group in
 order" for the person, whatever the setting says, and each touch start

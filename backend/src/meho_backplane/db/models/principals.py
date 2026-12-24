@@ -111,6 +111,12 @@ class WebSession(Base):
       refresh keeps it; a renamed person sees the new name after the
       next sign-in.
 
+    * ``session_kind`` -- ``installed_app`` when the sign-in started from
+      the start page of the installed MEHO app, else ``browser`` (migration
+      ``0220``). ``NULL`` on older rows, read as ``browser``. It says how
+      the sign-in started; it does not prove a device
+      (:mod:`meho_backplane.ui.auth.session_kind`).
+
     * ``created_at`` / ``expires_at`` -- timestamptz. ``created_at``
       gets a PG ``now()`` server default + ORM
       ``datetime.now(UTC)`` for SQLite; ``expires_at`` is supplied
@@ -193,6 +199,7 @@ class WebSession(Base):
     # (migration 0192). NULL = the token had no name; the console then
     # shows a neutral label, never the ``sub``.
     display_name: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, default=None)
+    session_kind: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
 
     __table_args__ = (
         Index(

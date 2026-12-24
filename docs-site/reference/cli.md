@@ -510,6 +510,7 @@ meho approvals approve <id> [<id>...] | --filter-work-ref REF --in-order [flags]
 ```
 
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--exclude` — with --in-order: the id of a waiting request to leave out (can be given more than once)
 - `--filter-work-ref` — with --in-order: the change ticket whose pending requests to approve, oldest first
 - `--in-order` — approve every pending request of --filter-work-ref oldest first; stop at the first failure
 - `--json` — emit raw JSON response instead of summary

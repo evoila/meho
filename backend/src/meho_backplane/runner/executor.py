@@ -22,7 +22,7 @@ owned by #2500):
   signature verified offline (integrity + freshness + target scope, #3189)
   and is then re-screened through the per-runner allowlist gate (#3190)
   against the runner's **own** provisioning config
-  (``satellite_write_allowlist``) — not the mint's, so an item allowlisted
+  (``SATELLITE_WRITE_ALLOWLIST``) — not the mint's, so an item allowlisted
   centrally is still refused if the edge config disagrees — failing closed at
   every step until the runner is authorised for the tier; only a ``SAFE``
   item proceeds. An item delivered as a gateway command (with a command id)

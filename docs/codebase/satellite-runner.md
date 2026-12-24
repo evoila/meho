@@ -379,7 +379,7 @@ allowlist — and fail-closed when either is absent.
   `MintRefusalCode.REMOTE_WRITE_NOT_ALLOWLISTED`, before the single-use latch
   (a refusal writes one audit row, no command row, and uses up no approval).
 - **At the edge** — `_screen_item` re-runs the same matcher against the
-  runner's **own** provisioning-config mirror (`satellite_write_allowlist`,
+  runner's **own** provisioning-config mirror (`SATELLITE_WRITE_ALLOWLIST`,
   parsed by `parse_runner_allowlist`), never the mint's and never a field on
   the work item. So an item allowlisted centrally is still refused if the edge
   config disagrees — defence in depth, fail-closed when unprovisioned.

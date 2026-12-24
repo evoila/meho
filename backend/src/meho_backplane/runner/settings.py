@@ -123,6 +123,10 @@ def write_allowlist() -> str:
     """This runner's own list of changes it may run, or ``""`` (none).
 
     Read straight from ``SATELLITE_WRITE_ALLOWLIST``, like :func:`write_verify_key`.
+    The runner checks a change against this list too, not only MEHO at the
+    mint. A comma-separated list of ``op_pattern`` or
+    ``op_pattern@target_scope`` entries; without ``@`` an entry holds for every
+    target.
     """
     return _optional_env("SATELLITE_WRITE_ALLOWLIST") or ""
 

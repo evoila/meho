@@ -3,9 +3,8 @@
 
 """``/api/v1/gateway/*`` — outbound long-poll command plane (runner-facing).
 
-Initiative #2415 (Remote execution gateway), Task #2498. Two routes a
-satellite runner dials outbound to receive and report centrally-authorized
-operations, over the durable ``gateway_command`` queue
+Three routes a satellite runner dials outbound to receive and report
+centrally-authorized operations, over the durable ``gateway_command`` queue
 (:mod:`meho_backplane.gateway.queue`):
 
 * ``GET /api/v1/gateway/{runner}/next?wait=N`` — the blocking long-poll.
@@ -16,6 +15,9 @@ operations, over the durable ``gateway_command`` queue
 * ``POST /api/v1/gateway/{runner}/result`` — the runner reports an
   outcome. ``200`` on success, ``404`` for an unknown/foreign command,
   ``409`` for a non-``delivered`` row (duplicate report / never claimed).
+* ``POST /api/v1/gateway/{runner}/effects`` — the runner sends effect audit
+  records that no result report carried. ``200`` on success, also when MEHO
+  already has them; ``409`` when they do not continue the runner's chain.
 
 There is **no** HTTP enqueue endpoint: an enqueue surface not fronted by
 the policy gate would bypass the initiative's "all authorization stays
@@ -26,7 +28,7 @@ central" principle. Central code enqueues via
 Auth (binding decision #2498-5)
 -------------------------------
 
-Both routes gate on the runner principal shipped by #2502 — **not** an
+All routes gate on the runner principal — **not** an
 operator JWT. :func:`~meho_backplane.auth.runner_guard.require_runner`
 admits only ``principal_kind=runner`` tokens; then
 :func:`~meho_backplane.auth.runner_guard.assert_runner_scope` binds the
@@ -75,6 +77,7 @@ from meho_backplane.gateway.deadman import clear_runner_stale
 from meho_backplane.gateway.effect_ingest import (
     EffectChainTamperError,
     ingest_effect_records,
+    ingest_other_effect_records,
     quarantine_effect_chain,
 )
 from meho_backplane.gateway.queue import (
@@ -93,6 +96,8 @@ from meho_backplane.runner.effect_audit import EffectAuditRecord
 from meho_backplane.runner.wire import (
     GatewayCommandDispatch,
     GatewayCommandEnvelope,
+    GatewayEffectsAck,
+    GatewayEffectsBody,
     GatewayResultAck,
     GatewayResultBody,
 )
@@ -123,6 +128,18 @@ _CLAIM_POLL_INTERVAL_SECONDS: Final[float] = 1.0
 # ---------------------------------------------------------------------------
 
 
+async def _refuse_tampered_chain(
+    session: Any, *, operator: Operator, runner: str, tamper: EffectChainTamperError
+) -> HTTPException:
+    """Undo the submission, record the broken chain, and return the 409 to raise."""
+    await session.rollback()
+    await quarantine_effect_chain(tenant_id=operator.tenant_id, runner_id=runner, error=tamper)
+    return HTTPException(
+        status_code=http_status.HTTP_409_CONFLICT,
+        detail=f"effect_chain_tamper: {tamper.reason}",
+    )
+
+
 async def _ingest_effect_or_quarantine(
     session: Any,
     *,
@@ -144,11 +161,8 @@ async def _ingest_effect_or_quarantine(
     try:
         await ingest_effect_records(session, operator=operator, runner_id=runner, records=records)
     except EffectChainTamperError as tamper:
-        await session.rollback()
-        await quarantine_effect_chain(tenant_id=operator.tenant_id, runner_id=runner, error=tamper)
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT,
-            detail=f"effect_chain_tamper: {tamper.reason}",
+        raise await _refuse_tampered_chain(
+            session, operator=operator, runner=runner, tamper=tamper
         ) from tamper
 
 
@@ -341,3 +355,39 @@ async def report_command_result(
             detail=f"gateway_command_not_delivered: {exc.status}",
         ) from exc
     return ack
+
+
+@router.post("/{runner}/effects", response_model=GatewayEffectsAck)
+async def report_effect_records(
+    runner: str,
+    body: GatewayEffectsBody,
+    operator: Operator = _require_runner,
+    wire_version: str = _runner_wire_version,
+    package_set: str = _runner_package_set,
+) -> GatewayEffectsAck:
+    """Take effect audit records of ``{runner}`` that no result report carried.
+
+    Authenticated as the runner principal for ``{runner}``. The records must
+    continue the runner's chain. Records MEHO already has are not stored
+    again, so a runner that did not get the answer sends the same records
+    again. Returns ``200`` with the number of the last record MEHO has;
+    ``409`` when the records do not continue the chain (nothing is stored).
+    """
+    async with get_sessionmaker()() as session:
+        await assert_runner_scope(
+            operator,
+            runner_name=runner,
+            session=session,
+            wire_version=wire_version,
+            package_set=package_set,
+        )
+        try:
+            last_seq = await ingest_other_effect_records(
+                session, operator=operator, runner_id=runner, records=body.effect_records
+            )
+        except EffectChainTamperError as tamper:
+            raise await _refuse_tampered_chain(
+                session, operator=operator, runner=runner, tamper=tamper
+            ) from tamper
+        await session.commit()
+    return GatewayEffectsAck(last_seq=last_seq)

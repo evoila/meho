@@ -653,20 +653,39 @@ could only refuse them (`open_command_worker`, log line
   after the next tick or after a restart. The runner counts a result as sent
   only on HTTP 200 with an answer that names the same command id
   (`wire.GatewayResultAck`), or on HTTP 409 `gateway_command_already_consumed`.
-  Every other answer keeps the result and its effect records. One report
-  carries at most 1,000 effect records; the rest go out with the next reports.
+  Every other answer keeps the result and its effect records, also HTTP 404
+  `gateway_command_not_found`.
+- **Which records a report carries.** At most 1,000, the oldest first. The
+  runner writes the number of the last one to
+  `<spool folder>/commands/<command id>.records` before the first try, so
+  every try sends the same records. MEHO takes a result and its records in one
+  transaction. So when it answers that it already has the result, it has
+  exactly these records, and the runner deletes only these.
+- **The other records.** Effect records that no report carried go to
+  `POST /gateway/{runner}/effects`, right after the report, at most 1,000 at a
+  time. MEHO answers with the number of the last record it has, and the runner
+  deletes a part only when that number fits. When the answer was lost, the
+  runner sends the same records again. MEHO skips the ones it has
+  (`gateway/effect_ingest.py::ingest_other_effect_records`). Records that do
+  not fit its chain get HTTP 409 `effect_chain_tamper`.
 - **Unreadable effect records.** When the runner cannot read the folder, the
   head or any record of its effect chain, it sends no result and takes no
   command (log line `runner_effect_chain_unreadable`), and tries again after
-  the next tick.
+  the next tick. The same holds for the folder of the commands (log line
+  `runner_command_store_unreadable`).
 - **Runner name.** The name is part of the address of both calls. The runner
   sends nothing when the name holds anything but letters, digits, `-`, `_` and
   `.`, or is `.` or `..`.
-- **No new command while a result waits.** So no change runs while the record
-  of the last one is missing. When MEHO answers `effect_chain_tamper`, the
-  runner takes no more commands until it is restarted. When MEHO does not know
-  the command (`gateway_command_not_found`), the runner closes it and sends
-  its effect records with the next report.
+- **No new command while a result or an effect record waits.** So no change
+  runs while the record of the last one is missing. When MEHO answers
+  `effect_chain_tamper`, the runner takes no more commands until it is
+  restarted.
+- **A command MEHO does not know.** The runner keeps the result and takes no
+  more commands. The log line `runner_command_report_failed` names the command
+  id. A person first saves the result in `<spool folder>/commands/<id>.json`,
+  then adds an empty file `<id>.reported` next to it. The runner then sends the
+  effect records and takes commands again. Do not delete `<id>.json`: it stops
+  a second run.
 - **A runner that stopped during a command** reports it as failed with the
   text `interrupted: ...`. It cannot know whether the change took effect, and
   it does not run it again.

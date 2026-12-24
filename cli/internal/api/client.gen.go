@@ -7809,6 +7809,18 @@ type GatewayCommandEnvelope struct {
 	TargetDescriptor *map[string]interface{} `json:"target_descriptor"`
 }
 
+// GatewayEffectsAck Response for a successful “.../effects“ report (200).
+type GatewayEffectsAck struct {
+	// LastSeq The number of the last effect record MEHO has.
+	LastSeq int `json:"last_seq"`
+}
+
+// GatewayEffectsBody POST body for “.../effects“: effect records that no result report carried.
+type GatewayEffectsBody struct {
+	// EffectRecords The oldest effect records MEHO does not have yet, in order.
+	EffectRecords []EffectAuditRecord `json:"effect_records"`
+}
+
 // GatewayResultAck Response for a successful “.../result“ report (200).
 type GatewayResultAck struct {
 	CommandId   openapi_types.UUID `json:"command_id"`
@@ -15764,6 +15776,13 @@ type FirstStartSignedInApiV1FirstStartGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams defines parameters for ReportEffectRecordsApiV1GatewayRunnerEffectsPost.
+type ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams struct {
+	Authorization          *string `json:"authorization,omitempty"`
+	XMEHORunnerWireVersion *string `json:"X-MEHO-Runner-Wire-Version,omitempty"`
+	XMEHORunnerPackageSet  *string `json:"X-MEHO-Runner-Package-Set,omitempty"`
+}
+
 // PollNextCommandApiV1GatewayRunnerNextGetParams defines parameters for PollNextCommandApiV1GatewayRunnerNextGet.
 type PollNextCommandApiV1GatewayRunnerNextGetParams struct {
 	// Wait Long-poll hold in seconds. 0 = a single immediate claim attempt (no hold). Values above the ceiling (30s) are clamped down, not rejected — the runner asking for a longer hold gets a bounded one.
@@ -17395,6 +17414,9 @@ type CreateEventSourceApiV1EventSourcesPostJSONRequestBody = EventSourceCreate
 
 // UpdateEventSourceApiV1EventSourcesSlugPatchJSONRequestBody defines body for UpdateEventSourceApiV1EventSourcesSlugPatch for application/json ContentType.
 type UpdateEventSourceApiV1EventSourcesSlugPatchJSONRequestBody = EventSourceUpdate
+
+// ReportEffectRecordsApiV1GatewayRunnerEffectsPostJSONRequestBody defines body for ReportEffectRecordsApiV1GatewayRunnerEffectsPost for application/json ContentType.
+type ReportEffectRecordsApiV1GatewayRunnerEffectsPostJSONRequestBody = GatewayEffectsBody
 
 // ReportCommandResultApiV1GatewayRunnerResultPostJSONRequestBody defines body for ReportCommandResultApiV1GatewayRunnerResultPost for application/json ContentType.
 type ReportCommandResultApiV1GatewayRunnerResultPostJSONRequestBody = GatewayResultBody
@@ -21183,6 +21205,11 @@ type ClientInterface interface {
 	// FirstStartSignedInApiV1FirstStartGet request
 	FirstStartSignedInApiV1FirstStartGet(ctx context.Context, params *FirstStartSignedInApiV1FirstStartGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBody request with any body
+	ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBody(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ReportEffectRecordsApiV1GatewayRunnerEffectsPost(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, body ReportEffectRecordsApiV1GatewayRunnerEffectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// PollNextCommandApiV1GatewayRunnerNextGet request
 	PollNextCommandApiV1GatewayRunnerNextGet(ctx context.Context, runner string, params *PollNextCommandApiV1GatewayRunnerNextGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -24710,6 +24737,30 @@ func (c *Client) FeedEndpointApiV1FeedGet(ctx context.Context, params *FeedEndpo
 
 func (c *Client) FirstStartSignedInApiV1FirstStartGet(ctx context.Context, params *FirstStartSignedInApiV1FirstStartGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewFirstStartSignedInApiV1FirstStartGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBody(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReportEffectRecordsApiV1GatewayRunnerEffectsPostRequestWithBody(c.Server, runner, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ReportEffectRecordsApiV1GatewayRunnerEffectsPost(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, body ReportEffectRecordsApiV1GatewayRunnerEffectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReportEffectRecordsApiV1GatewayRunnerEffectsPostRequest(c.Server, runner, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -39613,6 +39664,90 @@ func NewFirstStartSignedInApiV1FirstStartGetRequest(server string, params *First
 			}
 
 			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewReportEffectRecordsApiV1GatewayRunnerEffectsPostRequest calls the generic ReportEffectRecordsApiV1GatewayRunnerEffectsPost builder with application/json body
+func NewReportEffectRecordsApiV1GatewayRunnerEffectsPostRequest(server string, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, body ReportEffectRecordsApiV1GatewayRunnerEffectsPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReportEffectRecordsApiV1GatewayRunnerEffectsPostRequestWithBody(server, runner, params, "application/json", bodyReader)
+}
+
+// NewReportEffectRecordsApiV1GatewayRunnerEffectsPostRequestWithBody generates requests for ReportEffectRecordsApiV1GatewayRunnerEffectsPost with any type of body
+func NewReportEffectRecordsApiV1GatewayRunnerEffectsPostRequestWithBody(server string, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "runner", runtime.ParamLocationPath, runner)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/gateway/%s/effects", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+		if params.XMEHORunnerWireVersion != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithLocation("simple", false, "X-MEHO-Runner-Wire-Version", runtime.ParamLocationHeader, *params.XMEHORunnerWireVersion)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-MEHO-Runner-Wire-Version", headerParam1)
+		}
+
+		if params.XMEHORunnerPackageSet != nil {
+			var headerParam2 string
+
+			headerParam2, err = runtime.StyleParamWithLocation("simple", false, "X-MEHO-Runner-Package-Set", runtime.ParamLocationHeader, *params.XMEHORunnerPackageSet)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-MEHO-Runner-Package-Set", headerParam2)
 		}
 
 	}
@@ -62659,6 +62794,11 @@ type ClientWithResponsesInterface interface {
 	// FirstStartSignedInApiV1FirstStartGetWithResponse request
 	FirstStartSignedInApiV1FirstStartGetWithResponse(ctx context.Context, params *FirstStartSignedInApiV1FirstStartGetParams, reqEditors ...RequestEditorFn) (*FirstStartSignedInApiV1FirstStartGetResponse, error)
 
+	// ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBodyWithResponse request with any body
+	ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBodyWithResponse(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse, error)
+
+	ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithResponse(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, body ReportEffectRecordsApiV1GatewayRunnerEffectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse, error)
+
 	// PollNextCommandApiV1GatewayRunnerNextGetWithResponse request
 	PollNextCommandApiV1GatewayRunnerNextGetWithResponse(ctx context.Context, runner string, params *PollNextCommandApiV1GatewayRunnerNextGetParams, reqEditors ...RequestEditorFn) (*PollNextCommandApiV1GatewayRunnerNextGetResponse, error)
 
@@ -67013,6 +67153,29 @@ func (r FirstStartSignedInApiV1FirstStartGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r FirstStartSignedInApiV1FirstStartGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *GatewayEffectsAck
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -77486,6 +77649,23 @@ func (c *ClientWithResponses) FirstStartSignedInApiV1FirstStartGetWithResponse(c
 	return ParseFirstStartSignedInApiV1FirstStartGetResponse(rsp)
 }
 
+// ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBodyWithResponse request with arbitrary body returning *ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse
+func (c *ClientWithResponses) ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBodyWithResponse(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse, error) {
+	rsp, err := c.ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithBody(ctx, runner, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithResponse(ctx context.Context, runner string, params *ReportEffectRecordsApiV1GatewayRunnerEffectsPostParams, body ReportEffectRecordsApiV1GatewayRunnerEffectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse, error) {
+	rsp, err := c.ReportEffectRecordsApiV1GatewayRunnerEffectsPost(ctx, runner, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse(rsp)
+}
+
 // PollNextCommandApiV1GatewayRunnerNextGetWithResponse request returning *PollNextCommandApiV1GatewayRunnerNextGetResponse
 func (c *ClientWithResponses) PollNextCommandApiV1GatewayRunnerNextGetWithResponse(ctx context.Context, runner string, params *PollNextCommandApiV1GatewayRunnerNextGetParams, reqEditors ...RequestEditorFn) (*PollNextCommandApiV1GatewayRunnerNextGetResponse, error) {
 	rsp, err := c.PollNextCommandApiV1GatewayRunnerNextGet(ctx, runner, params, reqEditors...)
@@ -86450,6 +86630,39 @@ func ParseFirstStartSignedInApiV1FirstStartGetResponse(rsp *http.Response) (*Fir
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest FirstStartResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse parses an HTTP response from a ReportEffectRecordsApiV1GatewayRunnerEffectsPostWithResponse call
+func ParseReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse(rsp *http.Response) (*ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReportEffectRecordsApiV1GatewayRunnerEffectsPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest GatewayEffectsAck
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

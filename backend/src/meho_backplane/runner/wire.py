@@ -370,6 +370,26 @@ class GatewayResultAck(BaseModel):
     completed_at: str
 
 
+class GatewayEffectsBody(BaseModel):
+    """POST body for ``.../effects``: effect records that no result report carried."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    effect_records: list[EffectAuditRecord] = Field(
+        min_length=1,
+        max_length=EFFECT_RECORDS_PER_REPORT_MAX,
+        description="The oldest effect records MEHO does not have yet, in order.",
+    )
+
+
+class GatewayEffectsAck(BaseModel):
+    """Response for a successful ``.../effects`` report (200)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    last_seq: int = Field(description="The number of the last effect record MEHO has.")
+
+
 class RunnerAssignment(BaseModel):
     """The runner's current work assignment, fetched each tick.
 

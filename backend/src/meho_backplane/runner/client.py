@@ -12,12 +12,14 @@ The runner never listens; it dials central. This wraps an
   :data:`ASSIGNMENT_UNCHANGED` sentinel — the loop keeps its cache).
 * :meth:`RunnerClient.post_results` — ``POST`` a batch of results.
 
-Between two ticks a runner that checks signatures makes two more calls
+Between two ticks a runner that checks signatures makes three more calls
 (:mod:`meho_backplane.runner.commands`):
 
 * :meth:`RunnerClient.fetch_next_command` — ``GET`` the next gateway command;
   MEHO holds the call until one is ready or the wait is over.
 * :meth:`RunnerClient.post_command_result` — ``POST`` the result of one command.
+* :meth:`RunnerClient.post_effect_records` — ``POST`` the effect records that did
+  not fit in the report of a command.
 
 All raise a single :class:`RunnerClientError` on any transport or
 non-success status; the loop treats that uniformly as "reuse the cached
@@ -49,6 +51,7 @@ import structlog
 
 from meho_backplane.input_refusal import error_text
 from meho_backplane.runner import wire
+from meho_backplane.runner.effect_audit import EffectAuditRecord
 from meho_backplane.runner.login import (
     RunnerLoginError,
     SignedJwtTokenProvider,
@@ -57,6 +60,8 @@ from meho_backplane.runner.login import (
 from meho_backplane.runner.package_set import PACKAGE_SET_HEADER, local_package_set
 from meho_backplane.runner.wire import (
     GatewayCommandEnvelope,
+    GatewayEffectsAck,
+    GatewayEffectsBody,
     GatewayResultAck,
     GatewayResultBody,
     RefusedResult,
@@ -66,7 +71,6 @@ from meho_backplane.runner.wire import (
 
 __all__ = [
     "ASSIGNMENT_UNCHANGED",
-    "COMMAND_UNKNOWN",
     "EFFECT_CHAIN_TAMPER",
     "RunnerClient",
     "RunnerClientError",
@@ -78,6 +82,7 @@ _log = structlog.get_logger(__name__)
 _ASSIGNMENT_PATH: Final[str] = "/api/v1/checks/assignment"
 _RESULTS_PATH: Final[str] = "/api/v1/checks/results"
 _COMMAND_ALREADY_CONSUMED: Final[str] = "gateway_command_already_consumed"
+_COMMAND_UNKNOWN: Final[str] = "gateway_command_not_found"
 _DEFAULT_TIMEOUT_SECONDS: Final[float] = 10.0
 _RETRYABLE_CLIENT_STATUSES: Final[frozenset[int]] = frozenset({401, 403, 408, 429})
 _CODE_PATTERN: Final = re.compile(r"[a-z0-9_]{1,64}")
@@ -87,16 +92,13 @@ _HTTP_401: Final[int] = 401
 #: address; ``.`` and ``..`` match too, and are refused on their own.
 _RUNNER_NAME_PATTERN: Final = re.compile(r"[A-Za-z0-9_.-]+")
 
-#: :attr:`RunnerClientError.code` when MEHO does not know the reported command.
-COMMAND_UNKNOWN: Final[str] = "gateway_command_not_found"
-
 #: :attr:`RunnerClientError.code` when the effect records do not continue the
 #: chain MEHO has for this runner.
 EFFECT_CHAIN_TAMPER: Final[str] = "effect_chain_tamper"
 
 #: The refusal codes of a command report, by the HTTP status MEHO sends them with.
 _COMMAND_REFUSALS: Final[dict[int, frozenset[str]]] = {
-    404: frozenset({COMMAND_UNKNOWN}),
+    404: frozenset({_COMMAND_UNKNOWN}),
     409: frozenset({_COMMAND_ALREADY_CONSUMED, EFFECT_CHAIN_TAMPER}),
 }
 
@@ -327,6 +329,38 @@ class RunnerClient:
             status_code=resp.status_code,
             code=code,
         )
+
+    async def post_effect_records(self, records: list[EffectAuditRecord]) -> None:
+        """Send effect records that no result report carried. Returns when MEHO has them all.
+
+        Only a 200 that names the last of *records* counts. Any other answer
+        raises, so the caller keeps them.
+        """
+        body = GatewayEffectsBody(effect_records=records)
+        try:
+            resp = await self._client.post(
+                self._gateway_path("effects"), json=body.model_dump(mode="json")
+            )
+        except (httpx.HTTPError, RunnerLoginError) as exc:
+            raise RunnerClientError(f"effect record post failed: {exc!r}") from exc
+        _raise_for_wire_version_mismatch(resp)
+        if resp.status_code != httpx.codes.OK:
+            code = _command_refusal_code(resp)
+            raise RunnerClientError(
+                f"effect record post returned status {resp.status_code} ({code or 'no code'})",
+                status_code=resp.status_code,
+                code=code,
+            )
+        try:
+            ack = GatewayEffectsAck.model_validate(resp.json())
+        except ValueError as exc:
+            raise RunnerClientError(
+                "effect record post got an unreadable answer", status_code=resp.status_code
+            ) from exc
+        if ack.last_seq != records[-1].seq:
+            raise RunnerClientError(
+                "effect record post got the answer of other records", status_code=resp.status_code
+            )
 
     def _gateway_path(self, call: str) -> str:
         """The address of a gateway call. Raises when the runner name could change the path."""

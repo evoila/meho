@@ -371,6 +371,49 @@ async def test_the_same_command_from_the_queue_again_does_not_run(
     assert len(await _audit("gateway.command.result")) == 2
 
 
+def _add_effects(runner: _Site, command_id: uuid.UUID, pairs: int) -> None:
+    fields: dict[str, Any] = {
+        "command_id": str(command_id),
+        "op_id": _OP_ID,
+        "params_hash": "0" * 64,
+        "signature": None,
+        "target_scope": "",
+    }
+    for _ in range(pairs):
+        runner.chain.record_intent(**fields)
+        runner.chain.record_outcome(**fields, outcome="ok")
+
+
+async def test_1002_records_of_one_command_reach_the_audit_log_after_a_stop_half_way(
+    site: Callable[..., _Site], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner stops after it deleted the 1,000 records of the report, before it noted it."""
+    command_id = await _approved_command()
+    await _change_row(command_id, status="delivered", delivered_at=datetime.now(UTC))
+    runner = site()
+    assert runner.store.record(str(command_id))
+    _add_effects(runner, command_id, 501)
+
+    def stop(*_args: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(ExecutedCommandStore, "mark_reported", stop)
+        with pytest.raises(KeyboardInterrupt):
+            await runner.serve()
+    assert len(await _audit("gateway.command.effect")) == 1000
+    assert len(runner.chain.unforwarded()) == 2
+
+    await runner.serve()
+
+    effects = await _audit("gateway.command.effect")
+    assert sorted(int(r.payload["seq"]) for r in effects) == list(range(1002))
+    assert all(r.payload["linked"] and r.tenant_id == _TENANT_A for r in effects)
+    assert await _audit("gateway.command.effect.quarantine") == []
+    assert len(await _audit("gateway.command.result")) == 1
+    assert runner.store.unreported() == [] and runner.chain.unforwarded() == []
+
+
 async def test_a_command_for_one_runner_does_not_run_on_another(
     site: Callable[..., _Site], calls: list[dict[str, Any]]
 ) -> None:

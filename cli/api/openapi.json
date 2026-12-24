@@ -12140,6 +12140,89 @@
         }
       }
     },
+    "/api/v1/gateway/{runner}/effects": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Report Effect Records",
+        "description": "Take effect audit records of ``{runner}`` that no result report carried.\n\nAuthenticated as the runner principal for ``{runner}``. The records must\ncontinue the runner's chain. Records MEHO already has are not stored\nagain, so a runner that did not get the answer sends the same records\nagain. Returns ``200`` with the number of the last record MEHO has;\n``409`` when the records do not continue the chain (nothing is stored).",
+        "operationId": "report_effect_records_api_v1_gateway__runner__effects_post",
+        "parameters": [
+          {
+            "name": "runner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Runner"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Wire-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Wire-Version"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Package-Set",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Package-Set"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayEffectsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayEffectsAck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/checks/assignment/{runner}": {
       "put": {
         "tags": [
@@ -41502,6 +41585,42 @@
         ],
         "title": "GatewayCommandEnvelope",
         "description": "The claimed command that ``GET /api/v1/gateway/{runner}/next`` returns."
+      },
+      "GatewayEffectsAck": {
+        "properties": {
+          "last_seq": {
+            "type": "integer",
+            "title": "Last Seq",
+            "description": "The number of the last effect record MEHO has."
+          }
+        },
+        "type": "object",
+        "required": [
+          "last_seq"
+        ],
+        "title": "GatewayEffectsAck",
+        "description": "Response for a successful ``.../effects`` report (200)."
+      },
+      "GatewayEffectsBody": {
+        "properties": {
+          "effect_records": {
+            "items": {
+              "$ref": "#/components/schemas/EffectAuditRecord"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Effect Records",
+            "description": "The oldest effect records MEHO does not have yet, in order."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "effect_records"
+        ],
+        "title": "GatewayEffectsBody",
+        "description": "POST body for ``.../effects``: effect records that no result report carried."
       },
       "GatewayResultAck": {
         "properties": {

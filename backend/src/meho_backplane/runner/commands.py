@@ -19,12 +19,13 @@ Order of one command:
    id never runs again, also after a restart.
 2. The result is written to disk, then sent with the effect records of the
    change.
-3. The next command is taken only when MEHO has the result: a new change must
-   not run while the record of the last one is missing. The runner sends a
-   waiting result again after each tick. When MEHO answers that the effect
-   records do not continue its chain, the runner takes no more commands until
-   it is restarted. While it cannot read its own effect records, it sends no
-   result and takes no command.
+3. The next command is taken only when MEHO has the result and every effect
+   record: a new change must not run while the record of the last one is
+   missing. Records that do not fit in the report go out right after it. The
+   runner sends a waiting result again after each tick, always with the same
+   records. When MEHO answers that the effect records do not continue its
+   chain, the runner takes no more commands until it is restarted. While it
+   cannot read its own files, it sends no result and takes no command.
 
 A runner that stopped in the middle of a command reports it as failed with
 :data:`INTERRUPTED`, because it cannot know whether the change was made.
@@ -42,12 +43,7 @@ from typing import Final
 import structlog
 from pydantic import ValidationError
 
-from meho_backplane.runner.client import (
-    COMMAND_UNKNOWN,
-    EFFECT_CHAIN_TAMPER,
-    RunnerClient,
-    RunnerClientError,
-)
+from meho_backplane.runner.client import EFFECT_CHAIN_TAMPER, RunnerClient, RunnerClientError
 from meho_backplane.runner.effect_audit import (
     EFFECT_RECORDS_PER_REPORT_MAX,
     EffectAuditChain,
@@ -56,7 +52,7 @@ from meho_backplane.runner.effect_audit import (
 )
 from meho_backplane.runner.executor import execute_command_once
 from meho_backplane.runner.settings import RunnerSettings, write_verify_key
-from meho_backplane.runner.spool import ExecutedCommandStore
+from meho_backplane.runner.spool import CommandStoreStateError, ExecutedCommandStore
 from meho_backplane.runner.wire import (
     COMMAND_ANSWER_MAX_BYTES,
     GatewayCommandEnvelope,
@@ -242,48 +238,63 @@ class CommandWorker:
         )
 
     async def report_waiting(self) -> bool:
-        """Send every result MEHO does not have yet. True when the next command may be taken.
+        """Send every result and effect record MEHO does not have yet.
 
-        A command MEHO does not know has nobody to report to, so it is closed;
-        its effect records stay and go out with the next report. After any
-        other failure the result stays and is sent again later. It also stays
-        while the effect records cannot be read: a report without them would
-        look complete. One report carries a limited number of records; the
-        rest go out with the next reports.
+        True when the next command may be taken: MEHO has everything. After any
+        failure, also when MEHO does not know the command, the result and its
+        records stay and are sent again later. They also stay while the runner
+        cannot read its files: a report without them would look complete.
         """
         if self._stopped:
             return False
+        command_id: str | None = None
         try:
-            records = self._chain.unforwarded()
+            for command_id in self._store.unreported():
+                await self._report(command_id)
+            command_id = None
+            await self._send_other_records()
         except EffectChainStateError as exc:
             _log().error("runner_effect_chain_unreadable", error=str(exc))
             return False
-        for command_id in self._store.unreported():
-            batch = records[:EFFECT_RECORDS_PER_REPORT_MAX]
-            body = _report_of(command_id, self._store.load_result(command_id), batch)
-            try:
-                await self._client.post_command_result(body)
-            except RunnerClientError as exc:
-                if exc.code == COMMAND_UNKNOWN:
-                    _log().error("runner_command_unknown_to_central", command_id=command_id)
-                    self._store.mark_reported(command_id)
-                    continue
-                self._stopped = exc.code == EFFECT_CHAIN_TAMPER
-                log = _log().error if self._stopped else _log().warning
-                log(
-                    "runner_command_report_failed",
-                    command_id=command_id,
-                    error=str(exc),
-                    takes_commands=not self._stopped,
-                )
-                return False
-            # The records first: a crash between the two sends the report
-            # again, and MEHO answers that it already has it.
-            if batch:
-                self._chain.mark_forwarded(batch[-1].seq)
-                records = records[len(batch) :]
-            self._store.mark_reported(command_id)
+        except CommandStoreStateError as exc:
+            _log().error("runner_command_store_unreadable", error=str(exc))
+            return False
+        except RunnerClientError as exc:
+            self._stopped = exc.code == EFFECT_CHAIN_TAMPER
+            log = _log().error if self._stopped else _log().warning
+            log(
+                "runner_command_report_failed",
+                command_id=command_id,
+                error=str(exc),
+                takes_commands=not self._stopped,
+            )
+            return False
         return True
+
+    async def _report(self, command_id: str) -> None:
+        """Send the result of one command with the oldest waiting effect records.
+
+        The last record of the report is fixed on disk before the first try.
+        MEHO takes a result and its records together, once. So when it answers
+        that it already has the result, it has exactly these records.
+        """
+        records = self._chain.unforwarded()
+        oldest = records[:EFFECT_RECORDS_PER_REPORT_MAX]
+        last = self._store.last_record_of_report(command_id, oldest[-1].seq if oldest else -1)
+        batch = [record for record in records if record.seq <= last]
+        await self._client.post_command_result(
+            _report_of(command_id, self._store.load_result(command_id), batch)
+        )
+        # The records first: a crash between the two sends the report again,
+        # and MEHO answers that it already has it.
+        self._chain.mark_forwarded(last)
+        self._store.mark_reported(command_id)
+
+    async def _send_other_records(self) -> None:
+        """Send the effect records that no result report carried, in parts."""
+        while batch := self._chain.unforwarded()[:EFFECT_RECORDS_PER_REPORT_MAX]:
+            await self._client.post_effect_records(batch)
+            self._chain.mark_forwarded(batch[-1].seq)
 
 
 def open_command_worker(settings: RunnerSettings, client: RunnerClient) -> CommandWorker | None:

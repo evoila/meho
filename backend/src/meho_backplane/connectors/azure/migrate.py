@@ -9,7 +9,9 @@ assessments and the per-machine results of an assessment (readiness,
 recommended size, monthly cost). Every operation defined in this module is a
 ``safe`` read and changes nothing in Azure. The writes (CSV import, groups,
 assessments) and the import job list are in
-:mod:`meho_backplane.connectors.azure.migrate_write_ops`; :data:`OPS` and
+:mod:`meho_backplane.connectors.azure.migrate_write_ops`; the Azure VMware
+Solution, SQL and AKS assessments are in
+:mod:`meho_backplane.connectors.azure.migrate_assessment_ops`. :data:`OPS` and
 :class:`MigrateOps` include them.
 
 This module holds the group text (:data:`WHEN_TO_USE`), the guidance for the
@@ -26,6 +28,11 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.azure._model import NO_PARAMS, AzureTypedOp
+from meho_backplane.connectors.azure.migrate_assessment_ops import (
+    ASSESSMENT_OPS,
+    ASSESSMENT_WHEN_TO_USE,
+    MigrateAssessmentOps,
+)
 from meho_backplane.connectors.azure.migrate_rows import SOURCES
 from meho_backplane.connectors.azure.migrate_schemas import (
     ASSESSED_MACHINE_LIST_RESPONSE,
@@ -68,6 +75,7 @@ WHEN_TO_USE: dict[str, str] = {
         "files). Every machine row says its source, appliance or import; keep the two "
         "apart. The reads need the Reader role on the project's resource group. "
         + WRITE_WHEN_TO_USE
+        + ASSESSMENT_WHEN_TO_USE
     ),
 }
 
@@ -272,7 +280,8 @@ def _read(
 
 
 #: Every Azure Migrate operation: the reads here, then the writes and the import job
-#: list of :mod:`meho_backplane.connectors.azure.migrate_write_ops`.
+#: list of :mod:`meho_backplane.connectors.azure.migrate_write_ops`, then the other kinds
+#: of assessment of :mod:`meho_backplane.connectors.azure.migrate_assessment_ops`.
 OPS: tuple[AzureTypedOp, ...] = (
     _read(
         "azure.migrate.project.list",
@@ -353,6 +362,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         "readiness",
     ),
     *WRITE_OPS,
+    *ASSESSMENT_OPS,
 )
 
 
@@ -366,7 +376,7 @@ def _connector(ops: MigrateOps) -> AzureConnector:
     return cast("AzureConnector", ops)
 
 
-class MigrateOps(MigrateWriteOps):
+class MigrateOps(MigrateWriteOps, MigrateAssessmentOps):
     """The Azure Migrate operations as methods of ``AzureConnector``.
 
     ``AzureConnector`` lists this class among its base classes, so it takes

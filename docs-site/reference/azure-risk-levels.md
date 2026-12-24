@@ -6,7 +6,7 @@
 
 # Azure and Entra ID risk levels
 
-MEHO has 92 operations for the Microsoft cloud: 86 for Azure (`azure-arm-2026.10`) and 6 for Entra ID (`entra-graph-1.0`). 81 of them only read. The other 11 change something.
+MEHO has 98 operations for the Microsoft cloud: 92 for Azure (`azure-arm-2026.10`) and 6 for Entra ID (`entra-graph-1.0`). 84 of them only read. The other 14 change something.
 
 ## How to read the tables
 
@@ -29,10 +29,13 @@ On a target that is [marked as high risk](../guides/targets-and-secrets.md#mark-
 | `azure.network.dns.recordset.delete` | `destructive` | `destructive` | yes, on every call |
 | `azure.network.dns.recordset.upsert` | `dangerous` | `dangerous` | yes, on every call |
 | `azure.tag.update` | `dangerous` | `dangerous` | yes |
+| `azure.migrate.aks_assessment.create` | `caution` | `caution` | yes, except in the web console |
 | `azure.migrate.assessment.create` | `caution` | `caution` | yes, except in the web console |
+| `azure.migrate.avs_assessment.create` | `caution` | `caution` | yes, except in the web console |
 | `azure.migrate.group.create` | `dangerous` | `dangerous` | yes |
 | `azure.migrate.group.update` | `dangerous` | `dangerous` | yes |
 | `azure.migrate.import.start` | `dangerous` | `dangerous` | yes, on every call |
+| `azure.migrate.sql_assessment.create` | `caution` | `caution` | yes, except in the web console |
 | `azure.role.assignment.create` | `dangerous` | `destructive` | yes |
 | `azure.role.assignment.delete` | `dangerous` | `destructive` | yes, on every call |
 | `azure.storage.blob.link.create` | `dangerous` | `destructive` | yes, on every call |
@@ -88,9 +91,13 @@ On a target that is [marked as high risk](../guides/targets-and-secrets.md#mark-
 | `inventory` | `azure.subscription.list` | `safe` | no |
 | `inventory` | `azure.tag.list` | `safe` | no |
 | `inventory` | `azure.tag.update` | `dangerous` | yes |
+| `migrate` | `azure.migrate.aks_assessment.create` | `caution` | yes, except in the web console |
+| `migrate` | `azure.migrate.aks_assessment.show` | `safe` | no |
 | `migrate` | `azure.migrate.assessment.create` | `caution` | yes, except in the web console |
 | `migrate` | `azure.migrate.assessment.list` | `safe` | no |
 | `migrate` | `azure.migrate.assessment.machine.list` | `safe` | no |
+| `migrate` | `azure.migrate.avs_assessment.create` | `caution` | yes, except in the web console |
+| `migrate` | `azure.migrate.avs_assessment.show` | `safe` | no |
 | `migrate` | `azure.migrate.group.create` | `dangerous` | yes |
 | `migrate` | `azure.migrate.group.list` | `safe` | no |
 | `migrate` | `azure.migrate.group.update` | `dangerous` | yes |
@@ -99,6 +106,8 @@ On a target that is [marked as high risk](../guides/targets-and-secrets.md#mark-
 | `migrate` | `azure.migrate.machine.list` | `safe` | no |
 | `migrate` | `azure.migrate.project.list` | `safe` | no |
 | `migrate` | `azure.migrate.site.list` | `safe` | no |
+| `migrate` | `azure.migrate.sql_assessment.create` | `caution` | yes, except in the web console |
+| `migrate` | `azure.migrate.sql_assessment.show` | `safe` | no |
 | `monitor` | `azure.vm.metric.list` | `safe` | no |
 | `monitor` | `azure.vm.utilization.summary` | `safe` | no |
 | `network` | `azure.network.expressroute.list` | `safe` | no |

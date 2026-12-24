@@ -39,6 +39,7 @@ from meho_backplane.connectors.azure._errors import (
     AzureForbiddenError,
     AzureRequestError,
     AzureThrottledError,
+    AzureUnauthorizedError,
     AzureUrlRefusedError,
 )
 from meho_backplane.connectors.azure._paging import PageLimits
@@ -457,6 +458,35 @@ async def test_a_401_on_a_cost_read_names_the_billing_settings() -> None:
     assert "'Azure charges'" in str(error)
     assert error.remediation is not None and "Cost Management Reader" in error.remediation
     assert login_token() not in str(error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "words", "not_words"),
+    [
+        ("AccountCostDisabled", "Account owners can view charges", "Cost Management Reader"),
+        ("DepartmentCostDisabled", "Department admins can view charges", "Account owners"),
+        ("InvalidAuthenticationToken", "after a new login", "view charges"),
+        ("SomethingNew", "Cost Management Reader", "Department admins"),
+        (None, "Cost Management Reader", "error code"),
+    ],
+)
+async def test_a_401_on_a_cost_read_names_the_one_cause_azure_gives(
+    code: str | None, words: str, not_words: str
+) -> None:
+    body = {"error": {"code": code, "message": "Example."}} if code else {}
+    with respx.mock() as mock:
+        _login(mock)
+        mock.post(QUERY_URL).respond(401, json=body)
+        with pytest.raises(AzureUnauthorizedError) as caught:
+            await _connector().cost_query(operator(), AzureTargetStub(), {})
+
+    error = caught.value
+    assert error.azure_error_code == code
+    assert error.azure_message == ("Example." if code else None)
+    assert words in str(error)
+    assert not_words not in str(error)
+    assert (code or "HTTP 401") in str(error)
 
 
 @pytest.mark.asyncio

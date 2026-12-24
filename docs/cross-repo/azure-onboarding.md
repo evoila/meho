@@ -50,6 +50,9 @@ and when it waits, is on
 | `azure.migrate.group.create` | Makes a group of machines in a project and can add machines | makes no second group: the name is yours |
 | `azure.migrate.group.update` | Adds machines to a group or takes them out | adding a machine that is in the group, or removing one that is not, changes nothing |
 | `azure.migrate.assessment.create` | Makes an Azure VM assessment of a group | makes no second assessment: a same-named one with the same settings is followed, one with other settings is refused |
+| `azure.migrate.avs_assessment.create` | Makes an Azure VMware Solution assessment of a group | the same |
+| `azure.migrate.sql_assessment.create` | Makes an Azure SQL assessment of a group (needs data from the Azure Migrate appliance) | the same |
+| `azure.migrate.aks_assessment.create` | Makes an AKS assessment of the web apps of a group (needs data from the Azure Migrate appliance) | the same |
 | `azure.network.dns.recordset.upsert` | Creates or changes a record set of a public DNS zone | without `etag` it only creates, so Azure refuses the second call; with an old `etag` it changes nothing |
 | `azure.network.dns.recordset.delete` | Deletes one record set. Azure keeps no copy | deletes nothing and says `already_absent` |
 | `azure.storage.blob.link.create` | Makes a download link for one file and stores it in Vault | makes a second link; the first one works until it expires |
@@ -58,7 +61,8 @@ and when it waits, is on
 
 If a step did not finish, the answer says so. Read the state first
 (`azure.migrate.job.list`, `azure.migrate.group.list`,
-`azure.migrate.assessment.list` or `azure.operation.status`) before you send
+`azure.migrate.assessment.list`, the `show` operation of the other assessment
+kinds or `azure.operation.status`) before you send
 the call again.
 
 Each file of `azure.migrate.import.start` keeps one tag on the import site.
@@ -113,7 +117,7 @@ same display name. Pick a name that is not used yet.
 | the DNS writes (`azure.network.dns.recordset.upsert`, `azure.network.dns.recordset.delete`; only if you use them) | `DNS Zone Contributor` | the resource group of the DNS zone |
 | `azure.storage.blob.link.create` (only if you use it) | `Storage Blob Data Reader` or `Storage Blob Delegator` | the storage account |
 | the role writes (`azure.role.assignment.create`, `azure.role.assignment.delete`; only if you use them) | `User Access Administrator` or `Role Based Access Control Administrator` | the storage account or the container |
-| the Migrate writes (`azure.migrate.import.start`, `azure.migrate.group.create`, `azure.migrate.group.update`, `azure.migrate.assessment.create`; only if you use them) | `Azure Migrate Decide and Plan Expert`; the import also needs the right to make an import site and write its tags | the resource group of the Migrate project |
+| the Migrate writes (`azure.migrate.import.start`, `azure.migrate.group.create`, `azure.migrate.group.update` and the four operations that make an assessment; only if you use them) | `Azure Migrate Decide and Plan Expert`; the import also needs the right to make an import site and write its tags | the resource group of the Migrate project |
 
 The command in step 1 already gives `Reader` on the subscription. Never
 give the login `Contributor` or `Owner` for reads. The engineering page

@@ -237,8 +237,10 @@ def test_a_policy_file_with_an_old_kind_is_refused(kind: str) -> None:
     assert parsed.model is None
     assert sorted(parsed.mistakes) == [
         "`bindings[0].kind` is not a group kind; use Readers, Operators, Admins.",
-        "`routing[0].approvers`: names a group kind that does not exist; use Readers, "
-        "Operators, Admins.",
+        (
+            "`routing[0].approvers`: names a group kind that does not exist; use Readers, "
+            "Operators, Admins."
+        ),
     ]
 
 

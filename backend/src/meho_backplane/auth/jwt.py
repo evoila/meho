@@ -935,7 +935,7 @@ def _extract_tenants(claims: Any, principal_kind: PrincipalKind) -> tuple[Tenant
 
 
 #: Claim the Keycloak group-membership mapper writes (the ``groups-claim``
-#: mapper of the shipped realm). The five-group login recipe fixes the name.
+#: mapper of the shipped realm). The login-by-groups recipe fixes the name.
 _GROUPS_CLAIM_NAME: str = "groups"
 
 

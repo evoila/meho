@@ -52,7 +52,7 @@ another case.
   claim that is not a text or a list of texts, matches no binding at all,
   the same rule as for self-approval today: anything unclear gives no
   kind. MEHO logs `policy_bindings_malformed_groups_claim`.
-- `kind` is one of the five group kinds.
+- `kind` is `Readers`, `Operators` or `Admins`.
 - `categories` is a list of categories of the taxonomy, or `["*"]` for
   every category.
 - `principal` is `person` (the default), `agent`, `service` or `runner`.

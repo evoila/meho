@@ -940,22 +940,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -1074,22 +1058,6 @@ data:
                 "user.attribute": "tenant_role",
                 "claim.name": "tenant_role",
                 "jsonType.label": "String",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
                 "aggregate.attrs": "false",
                 "multivalued": "false",
                 "id.token.claim": "false",
@@ -1243,22 +1211,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -1394,22 +1346,6 @@ data:
                 "user.attribute": "tenant_role",
                 "claim.name": "tenant_role",
                 "jsonType.label": "String",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
                 "aggregate.attrs": "false",
                 "multivalued": "false",
                 "id.token.claim": "false",
@@ -1563,22 +1499,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -1722,22 +1642,6 @@ data:
               }
             },
             {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
               "name": "platform-admin",
               "protocol": "openid-connect",
               "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -1869,22 +1773,6 @@ data:
                 "user.attribute": "tenant_role",
                 "claim.name": "tenant_role",
                 "jsonType.label": "String",
-                "aggregate.attrs": "false",
-                "multivalued": "false",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "introspection.token.claim": "true",
-                "userinfo.token.claim": "true"
-              }
-            },
-            {
-              "name": "approver",
-              "protocol": "openid-connect",
-              "protocolMapper": "oidc-usermodel-attribute-mapper",
-              "config": {
-                "user.attribute": "approver",
-                "claim.name": "approver",
-                "jsonType.label": "boolean",
                 "aggregate.attrs": "false",
                 "multivalued": "false",
                 "id.token.claim": "false",

@@ -838,7 +838,9 @@ echo, and the one of `realm.update` is the realm card of
 `client.create` and `client.update` is the card without `current_values`
 and `grant`: these ops can send a secret (class `credential_write`), and
 MEHO never shows the params echo of such an op. MEHO reads nothing from
-Keycloak for it. The card builders of
+Keycloak for it. As for every credential write, they have this preview only
+while `PREVIEW_TYPED_WRITES` is on; off, it is `unavailable`. The card
+builders of
 `protocol_mapper.create` and `client_scope.create` get the switch with
 `register_preview_builder_switch`; it applies only when
 `PreviewContext.agent_preview` is true. A call that waits for approval gives

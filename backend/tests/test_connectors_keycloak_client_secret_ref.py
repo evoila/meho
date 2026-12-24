@@ -326,7 +326,8 @@ async def test_the_stored_value_reaches_keycloak_and_nothing_else(
     assert "client_secret_ref" not in body
     assert _VALUE not in result.model_dump_json()
     # The recorder is on, so the call left a trace to search.
-    assert [span for span in await _rows(DispatchTraceSpan) if span.span_kind == "vendor_call"]
+    spans = await _rows(DispatchTraceSpan)
+    assert "vendor_call" in {span.span_kind for span in spans}
     await _assert_stored_nowhere(_VALUE, _OLD_VALUE)
     _assert_not_logged(events, meho_logs)
 

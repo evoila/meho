@@ -21,7 +21,7 @@ The Azure connector has typed (hand-written) operations only. There is
 nothing to ingest and nothing to review: the operations are stored when
 MEHO starts.
 
-The connector has operations in 12 groups. These three in the group
+The connector has operations in 14 groups. These three in the group
 `account` are the ones to try first:
 
 | Group | Operation | What it does |
@@ -30,16 +30,17 @@ The connector has operations in 12 groups. These three in the group
 | `account` | `azure.location.list` | Lists the Azure regions of the subscription (a link to the stored result) |
 | `account` | `azure.operation.status` | Reads the state of a long-running Azure operation once |
 
-The other groups are `inventory`, `compute`, `network`, `storage`, `aks`,
-`arc`, `automation`, `avs`, `cost`, `migrate` and `security`. To see their
+The other groups are `inventory`, `compute`, `network`, `dns`, `storage`,
+`aks`, `arc`, `automation`, `avs`, `cost`, `migrate`, `monitor` and
+`security`. To see their
 operations, run `meho operation groups azure-arm-2026.10` and
 `meho operation search azure-arm-2026.10 "<what you need>"`. The engineering
-page lists every operation.
+page describes every operation.
 
 Most operations are reads (`safe`) and need no approval. The operations
-below change something in Azure. `azure.patching.assessment.start` and
-`azure.migrate.assessment.create` are `caution`, the others are `dangerous`,
-and each one waits for approval:
+below change something in Azure and need approval. The risk level of each one,
+and when it waits, is on
+[Azure and Entra ID risk levels](../../docs-site/reference/azure-risk-levels.md).
 
 | Operation | What it does | What a repeated call does |
 | --- | --- | --- |
@@ -49,6 +50,11 @@ and each one waits for approval:
 | `azure.migrate.group.create` | Makes a group of machines in a project and can add machines | makes no second group: the name is yours |
 | `azure.migrate.group.update` | Adds machines to a group or takes them out | adding a machine that is in the group, or removing one that is not, changes nothing |
 | `azure.migrate.assessment.create` | Makes an Azure VM assessment of a group | makes no second assessment: a same-named one with the same settings is followed, one with other settings is refused |
+| `azure.network.dns.recordset.upsert` | Creates or changes a record set of a public DNS zone | without `etag` it only creates, so Azure refuses the second call; with an old `etag` it changes nothing |
+| `azure.network.dns.recordset.delete` | Deletes one record set. Azure keeps no copy | deletes nothing and says `already_absent` |
+| `azure.storage.blob.link.create` | Makes a download link for one file and stores it in Vault | makes a second link; the first one works until it expires |
+| `azure.role.assignment.create` | Gives a login a blob data role on a storage account or container | makes no second assignment |
+| `azure.role.assignment.delete` | Takes that role away | finds nothing to take away and changes nothing |
 
 If a step did not finish, the answer says so. Read the state first
 (`azure.migrate.job.list`, `azure.migrate.group.list`,
@@ -104,6 +110,9 @@ same display name. Pick a name that is not used yet.
 | blob list and file read (`azure.storage.blob.list`, `azure.storage.blob.read`) | `Storage Blob Data Reader` (`Reader` alone gives no access to files) | the storage account or the container |
 | `azure.tag.update` (only if you use it) | a role that may write tags, for example `Tag Contributor` | the resources to tag |
 | `azure.patching.assessment.start` (only if you use it) | a role that may check a machine for updates, for example `Virtual Machine Contributor` for a VM | the machines |
+| the DNS writes (`azure.network.dns.recordset.upsert`, `azure.network.dns.recordset.delete`; only if you use them) | `DNS Zone Contributor` | the resource group of the DNS zone |
+| `azure.storage.blob.link.create` (only if you use it) | `Storage Blob Data Reader` or `Storage Blob Delegator` | the storage account |
+| the role writes (`azure.role.assignment.create`, `azure.role.assignment.delete`; only if you use them) | `User Access Administrator` or `Role Based Access Control Administrator` | the storage account or the container |
 | the Migrate writes (`azure.migrate.import.start`, `azure.migrate.group.create`, `azure.migrate.group.update`, `azure.migrate.assessment.create`; only if you use them) | `Azure Migrate Decide and Plan Expert`; the import also needs the right to make an import site and write its tags | the resource group of the Migrate project |
 
 The command in step 1 already gives `Reader` on the subscription. Never

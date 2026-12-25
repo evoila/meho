@@ -75,7 +75,7 @@ def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
     assert "error" not in body, body
     result = body["result"]
     assert result["isError"] is is_error, result
-    structured: dict[str, Any] = result["structuredContent"]
+    structured: dict[str, Any] = json.loads(result["content"][0]["text"])
     assert structured == json.loads(result["content"][0]["text"])
     entry = mcp_registry.get_tool("call_operation")
     assert entry is not None

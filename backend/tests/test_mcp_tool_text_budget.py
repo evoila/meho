@@ -13,14 +13,12 @@ its input schema as compact JSON, taken from
 :meth:`~meho_backplane.mcp.registry.ToolDefinition.to_wire` (what
 ``tools/list`` sends). Output schemas are not counted.
 
-With the ``MCP_SHORT_TOOL_TEXTS`` switch on, the biggest tools send a
-short text (:mod:`meho_backplane.mcp.short_texts`), and the whole list
-must stay under the lower limit :data:`MAX_CHARS_TOTAL_SHORT`.
+The biggest tools send a short text (:mod:`meho_backplane.mcp.short_texts`).
 
-A session that asks for a tool profile (#4172) with the short texts
-(#4714) gets a lean list. Here the whole ``tools/list`` entry counts, as
+A session that asks for a tool profile (#4172) gets a lean list (#4714).
+Here the whole ``tools/list`` entry counts, as
 UTF-8 bytes of compact JSON: name, description, input schema and output
-schema (the short texts send none), so the limit holds for every client,
+schema (MEHO sends none), so the limit holds for every client,
 also one that shows the output schema to the model. Each lean profile
 must stay under :data:`MAX_TOKENS_LEAN_PROFILE` tokens, counted with the
 test model's tokenizer, and under :data:`MAX_BYTES_LEAN_PROFILE` bytes
@@ -54,8 +52,7 @@ from tokenizers import Tokenizer
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.profiles import TOOL_PROFILES
-from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, all_tools_for
-from meho_backplane.settings import get_settings
+from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, all_tools_for, get_tool
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
@@ -63,28 +60,19 @@ from tests.mcp_test_fixtures import (
 )
 
 #: Most characters one default-list tool may use. The largest tool,
-#: ``query_topology``, used 5,537 when this limit was set.
+#: ``query_topology``, used 3,191 with its short text.
 MAX_CHARS_PER_TOOL = 6_000
 
-#: Most characters the whole default tool list may use (about 17,500
-#: tokens at 4 characters per token). The list used 66,092 when this limit
-#: was set, down from 96,804.
-MAX_CHARS_TOTAL = 70_000
+#: Most characters the whole default tool list may use. The list used
+#: 46,067 when this limit was set, against 67,865 with the full texts.
+MAX_CHARS_TOTAL = 47_000
 
-#: Most characters the whole default tool list may use with the
-#: ``MCP_SHORT_TOOL_TEXTS`` switch on. The list used 46,067 when this limit
-#: was set, against 67,865 with the switch off (32% less).
-MAX_CHARS_TOTAL_SHORT = 47_000
-
-#: With the switch on, the list must be at least this much smaller.
-MIN_SHORT_SAVING = 0.30
-
-#: Most bytes a tool profile's whole list may use with the short texts:
+#: Most bytes a tool profile's whole list may use:
 #: 6,000 tokens at 4 bytes per token. When this limit was set, ``investigate``
 #: used 14,340 bytes and ``operate`` 21,243 (down from 34,494 and 49,620).
 MAX_BYTES_LEAN_PROFILE = 24_000
 
-#: Most tokens a tool profile's whole list may use with the short texts,
+#: Most tokens a tool profile's whole list may use,
 #: counted with the test model's tokenizer. When this limit was set,
 #: ``investigate`` used 3,503 tokens and ``operate`` 5,199.
 MAX_TOKENS_LEAN_PROFILE = 6_000
@@ -95,7 +83,7 @@ TEST_MODEL_REPO = "Qwen/Qwen2.5-7B-Instruct"
 TEST_MODEL_REVISION = "a09a35458c702b33eeacc393d103063234e8bc28"
 TEST_MODEL_FILE_SHA256 = "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"
 
-#: Most bytes the ``query_topology`` entry may use with the short texts.
+#: Most bytes the ``query_topology`` entry may use.
 #: It used 3,272 when this limit was set, down from 13,034.
 MAX_BYTES_QUERY_TOPOLOGY = 6_000
 
@@ -203,24 +191,6 @@ def test_whole_default_list_stays_under_the_limit() -> None:
     )
 
 
-def test_short_texts_make_the_default_list_at_least_30_percent_smaller(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "false")
-    get_settings.cache_clear()
-    full = sum(tool_text_size(d) for d in _default_session_tools())
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true")
-    get_settings.cache_clear()
-    short_tools = _default_session_tools()
-    short = sum(tool_text_size(d) for d in short_tools)
-    assert short <= MAX_CHARS_TOTAL_SHORT, (
-        f"default tool list with short texts uses {short} characters, "
-        f"limit {MAX_CHARS_TOTAL_SHORT}. Shorten the largest tools."
-    )
-    assert short <= full * (1 - MIN_SHORT_SAVING), (full, short)
-    assert not tools_over_limit(short_tools, MAX_CHARS_PER_TOOL)
-
-
 @pytest.mark.parametrize("extra", [1, 500])
 def test_check_fails_when_a_description_grows_past_the_limit(extra: int) -> None:
     """The check flags a tool as soon as it is longer than the limit."""
@@ -234,44 +204,34 @@ def test_check_fails_when_a_description_grows_past_the_limit(extra: int) -> None
     assert tools_over_limit([base], MAX_CHARS_PER_TOOL) == {}
 
 
-def _short_texts(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if on else "false")
-    get_settings.cache_clear()
-
-
 @pytest.mark.parametrize("profile", sorted(TOOL_PROFILES))
-def test_lean_profile_stays_under_24000_bytes(
-    monkeypatch: pytest.MonkeyPatch, profile: str
-) -> None:
-    _short_texts(monkeypatch, on=True)
+def test_lean_profile_stays_under_24000_bytes(profile: str) -> None:
     tools = _default_session_tools(profile)
     assert {d.name for d in tools} == TOOL_PROFILES[profile]
     total = sum(tool_wire_bytes(d) for d in tools)
     assert total <= MAX_BYTES_LEAN_PROFILE, (
-        f"profile {profile!r} with short texts uses {total} bytes, "
+        f"profile {profile!r} uses {total} bytes, "
         f"limit {MAX_BYTES_LEAN_PROFILE} (6,000 tokens). Shorten the largest tools."
     )
 
 
 @pytest.mark.parametrize("profile", sorted(TOOL_PROFILES))
 def test_lean_profile_stays_under_6000_tokens_of_the_test_model(
-    monkeypatch: pytest.MonkeyPatch, test_model_tokenizer: Tokenizer, profile: str
+    test_model_tokenizer: Tokenizer, profile: str
 ) -> None:
-    _short_texts(monkeypatch, on=True)
     tools = _default_session_tools(profile)
     assert {d.name for d in tools} == TOOL_PROFILES[profile]
     tokens = len(test_model_tokenizer.encode(tool_list_text(tools)).ids)
     assert tokens <= MAX_TOKENS_LEAN_PROFILE, (
-        f"profile {profile!r} with short texts uses {tokens} tokens of the test model, "
+        f"profile {profile!r} uses {tokens} tokens of the test model, "
         f"limit {MAX_TOKENS_LEAN_PROFILE}. Shorten the largest tools."
     )
 
 
 def test_token_check_fails_when_a_profile_grows_past_the_limit(
-    monkeypatch: pytest.MonkeyPatch, test_model_tokenizer: Tokenizer
+    test_model_tokenizer: Tokenizer,
 ) -> None:
     """The token count covers the whole list, so a longer description raises it."""
-    _short_texts(monkeypatch, on=True)
     tools = _default_session_tools("operate")
     before = len(test_model_tokenizer.encode(tool_list_text(tools)).ids)
     extra = MAX_TOKENS_LEAN_PROFILE - before + 1
@@ -285,19 +245,19 @@ def test_token_check_fails_when_a_profile_grows_past_the_limit(
     assert after > MAX_TOKENS_LEAN_PROFILE
 
 
-def test_short_query_topology_stays_under_6000_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
-    _short_texts(monkeypatch, on=True)
+def test_query_topology_stays_under_6000_bytes() -> None:
     topology = next(d for d in _default_session_tools() if d.name == "query_topology")
     size = tool_wire_bytes(topology)
     assert size <= MAX_BYTES_QUERY_TOPOLOGY, (
-        f"query_topology with short texts uses {size} bytes, limit {MAX_BYTES_QUERY_TOPOLOGY}."
+        f"query_topology uses {size} bytes, limit {MAX_BYTES_QUERY_TOPOLOGY}."
     )
 
 
-def test_wire_bytes_count_the_output_schema(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch off, the output schema is sent and counted, so the check catches it."""
-    _short_texts(monkeypatch, on=False)
-    topology = next(d for d in _default_session_tools() if d.name == "query_topology")
+def test_wire_bytes_count_the_output_schema() -> None:
+    """The check would catch an output schema on the list: it counts the schema's bytes."""
+    entry = get_tool("query_topology")
+    assert entry is not None
+    topology = entry[0]
     assert topology.outputSchema is not None
     without = topology.model_copy(update={"outputSchema": None})
     schema = json.dumps(topology.outputSchema, separators=(",", ":"), ensure_ascii=False)

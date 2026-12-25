@@ -436,16 +436,14 @@ What each front sends for the same search:
   * `snippet_max_chars`: the snippet bound (240);
   * `remediation`: present only when `partial`.
 
-  The tool declares an `outputSchema`, so the response goes on the wire
-  twice: as `content[0].text` and as `structuredContent`. Both are the
-  same object.
+  The response goes on the wire once, as `content[0].text`.
 
 The two fronts agree on every hit field once the envelope is removed;
 they are not byte-identical. `test_rest_and_mcp_return_the_same_eligible_hits`
 pins this.
 
 **Size limit.** The MCP response is measured with
-`measure_delivered_wire_bytes` (text block plus `structuredContent`)
+`measure_delivered_wire_bytes` (it counts the result twice, to be safe)
 against the shared completed-call limit
 `answer_limits.COMPLETE_ANSWER_WIRE_BYTES` (256 KiB, fixed).
 While it is over, the lowest-ranked hit is dropped. Fifty hits

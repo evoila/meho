@@ -1,27 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Dispatcher-level guards for MCP ``structuredContent`` emission (#2774).
+"""Guards for the declared output schemas and what ``tools/call`` sends (#2774, #4714).
 
-MCP 2025-06-18 §Tools/Output Schema: a tool that declares an
-``outputSchema`` **MUST** return structured results that conform to it,
-and SHOULD keep the serialised JSON in a ``TextContent`` block for
-backwards compatibility. Claude's frontend enforces the MUST client-side
-— before #2774 every declaring tool hard-failed in Claude Desktop with
-"Tool execution failed" while the backplane logged 200 and wrote its
-audit row (the third Anthropic-conformance class after #2644's
-schema-shape 400s and #2745's tool-name-pattern rejection).
+MCP 2025-06-18 §Tools/Output Schema: a tool that lists an ``outputSchema``
+**MUST** return ``structuredContent`` that conforms to it, or Claude's
+frontend fails the call. MEHO lists no ``outputSchema`` in any session, so
+it sends each result once, as JSON text.
 
 Three guard families live here:
 
-* **Emission** — ``handle_tools_call`` packs the handler's dict as
-  ``structuredContent`` alongside the text block for a declaring tool,
-  with the two byte-identical; a tool without an ``outputSchema`` gets
-  no ``structuredContent`` key (nothing to conform to, no wire bloat).
+* **What is sent** — ``tools/list`` has no ``outputSchema`` and
+  ``tools/call`` no ``structuredContent``, for a declaring tool too.
 * **Schema well-formedness** — every declared ``outputSchema`` is a
-  valid JSON Schema 2020-12 document whose root is ``type: object``
-  (``structuredContent`` is defined as a JSON object, so a non-object
-  root could never validate any result).
+  valid JSON Schema 2020-12 document whose root is ``type: object``.
 * **Declaring-set pin** — the exact set of declaring tools is pinned so
   a new declaration cannot land without a per-tool payload-conformance
   scenario in ``tests/test_mcp_output_schema_conformance.py`` (the
@@ -105,13 +97,11 @@ def _declaring_tools() -> dict[str, ToolDefinition]:
 def test_declaring_tool_set_is_pinned() -> None:
     """The set of outputSchema-declaring tools matches the pinned roster.
 
-    A new declaration is a new client-enforced contract (MCP 2025-06-18:
-    declaring tools MUST return conforming structured results). Landing
+    A new declaration is a new contract about the tool's answer. Landing
     one requires (a) extending :data:`EXPECTED_DECLARING_TOOLS` and (b)
     adding a payload-conformance scenario to
     ``tests/test_mcp_output_schema_conformance.py`` so the contract is
-    machine-checked against a real handler result before a conforming
-    client (Claude Desktop) is the first thing to validate it.
+    machine-checked against a real handler result.
     """
     declaring = set(_declaring_tools())
     unexpected = declaring - EXPECTED_DECLARING_TOOLS
@@ -131,40 +121,36 @@ def test_declaring_tool_set_is_pinned() -> None:
 def test_every_declared_output_schema_is_valid_2020_12() -> None:
     """Every declared ``outputSchema`` is a well-formed 2020-12 schema.
 
-    ``jsonschema.validate`` at test time (and any client-side validator)
-    would raise ``SchemaError`` on a malformed document — which reads as
-    a tool failure, not a schema bug. Check the schemas themselves.
+    ``jsonschema.validate`` in the conformance suite would raise
+    ``SchemaError`` on a malformed document — which reads as a tool
+    failure, not a schema bug. Check the schemas themselves.
     """
     for name, defn in sorted(_declaring_tools().items()):
         schema = defn.outputSchema
         assert schema is not None
         jsonschema.Draft202012Validator.check_schema(schema)
-        # MCP §Tools/Structured Content: structuredContent is a JSON
-        # *object*. A non-object root could never validate any result.
+        # A tool answers with a JSON *object*. A non-object root could
+        # never validate any result.
         assert schema.get("type") == "object", (
             f"{name}: outputSchema root must be type 'object', got {schema.get('type')!r}"
         )
 
 
-def test_output_schema_survives_to_wire() -> None:
-    """``to_wire`` publishes the declared ``outputSchema``, with no ``null`` in an ``enum``.
+def test_to_wire_writes_the_declared_output_schema() -> None:
+    """``to_wire`` writes the declared ``outputSchema``, with no ``null`` in an ``enum``.
 
     That is the only change. ``tests/test_mcp_strict_output_schemas.py`` checks it.
-
-    The client-side validation contract only exists because the schema
-    is published on ``tools/list``; a wire-shape regression that drops
-    or mutates it would silently disarm every conforming client's
-    validation (and orphan the structuredContent this suite pins).
+    The generated MCP contract file is made from it.
     """
     for name, defn in sorted(_declaring_tools().items()):
         wire = defn.to_wire()
         assert wire.get("outputSchema") == _wire_safe_output_schema(defn.outputSchema), (
-            f"{name}: to_wire() must publish outputSchema, changed only for a null in an enum"
+            f"{name}: to_wire() must write outputSchema, changed only for a null in an enum"
         )
 
 
 # ---------------------------------------------------------------------------
-# Dispatcher emission
+# What the dispatcher sends
 # ---------------------------------------------------------------------------
 
 
@@ -191,16 +177,13 @@ def _tools_call(
     [TenantRole.TENANT_ADMIN],
     indirect=True,
 )
-def test_declaring_tool_result_carries_matching_structured_content(
+def test_declaring_tool_result_is_sent_once_as_text(
     client_with_operator: Any,  # noqa: F811 — pytest indirect fixture
 ) -> None:
-    """A declaring tool's result carries ``structuredContent`` == text block.
+    """A declaring tool's result is on the wire once, in the text block.
 
     ``meho_topology_create_node`` is the cheapest declaring tool (no
-    seeding required — the node insert is the operation). The spec's
-    backwards-compatibility recommendation makes the text block and the
-    structured object the same document; byte-identical equality is the
-    strictest honest pin.
+    seeding required — the node insert is the operation).
     """
     client, _op = client_with_operator
     response = _tools_call(
@@ -213,23 +196,15 @@ def test_declaring_tool_result_carries_matching_structured_content(
     assert "error" not in body, body
     result = body["result"]
     assert result["isError"] is False
-    assert "structuredContent" in result, (
-        "outputSchema-declaring tool returned no structuredContent — "
-        "hard-fails every conforming MCP client (#2774)"
-    )
-    assert result["structuredContent"] == json.loads(result["content"][0]["text"])
+    assert set(result) == {"content", "isError"}
+    payload = json.loads(result["content"][0]["text"])
 
-    # #3641: the real size count is exactly these two blocks as they sit in
-    # the response body. Both encoded blocks are found verbatim in the raw
-    # bytes, and the count is their summed length (no factor). The ceilings
-    # count the text with spaces, so their count is never smaller.
+    # #3641: the real size count is exactly this block as it sits in the
+    # response body. The ceilings count more, so their count is never smaller.
     text_block = _body_encode(result["content"][0]["text"])
-    structured_block = _body_encode(result["structuredContent"])
     assert text_block in response.content
-    assert structured_block in response.content
-    sent = len(text_block) + len(structured_block)
-    assert sent_wire_bytes(result["structuredContent"]) == sent
-    assert measure_delivered_wire_bytes(result["structuredContent"]) > sent
+    assert sent_wire_bytes(payload) == len(text_block)
+    assert measure_delivered_wire_bytes(payload) > len(text_block)
 
 
 @pytest.mark.parametrize(
@@ -237,24 +212,31 @@ def test_declaring_tool_result_carries_matching_structured_content(
     [TenantRole.TENANT_ADMIN],
     indirect=True,
 )
-def test_short_texts_session_lists_no_output_schema_and_gets_no_structured_content(
+@pytest.mark.parametrize("url", ["/mcp", "/mcp?texts=short", "/mcp?results=structured"])
+def test_no_session_lists_an_output_schema_or_gets_structured_content(
     client_with_operator: Any,  # noqa: F811 — pytest indirect fixture
     monkeypatch: pytest.MonkeyPatch,
+    url: str,
 ) -> None:
-    """With the short texts on, ``tools/list`` and ``tools/call`` agree (#4714).
+    """``tools/list`` and ``tools/call`` agree in every session (#4714).
 
     The listing has no ``outputSchema``, so the result has no
     ``structuredContent``: the client never sees a declared schema without
-    a structured result. The text block still has the whole JSON result.
+    a structured result. The text block has the whole JSON result. The old
+    switch and the two old URL options change nothing, so a client that
+    still sends one of them keeps working and still gets the full text.
     """
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true")
+    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "false")
     get_settings.cache_clear()
     client, _op = client_with_operator
-    listed = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
+    listed = client.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
     assert not [t["name"] for t in listed["result"]["tools"] if "outputSchema" in t]
 
     assert "outputSchema" in mcp_registry._TOOLS["list_targets"][0].to_wire()
-    response = _tools_call(client, "list_targets", {}, req_id=2)
+    call = {"name": "list_targets", "arguments": {}}
+    response = client.post(
+        url, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call}
+    )
     assert response.status_code == 200
     result = response.json()["result"]
     assert result["isError"] is False
@@ -265,26 +247,6 @@ def test_short_texts_session_lists_no_output_schema_and_gets_no_structured_conte
 def _body_encode(value: Any) -> bytes:
     """Encode *value* as the JSON-RPC response body writes it."""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-
-def test_non_declaring_tool_result_has_no_structured_content(
-    client_with_operator: Any,  # noqa: F811 — pytest indirect fixture
-) -> None:
-    """A tool without an ``outputSchema`` gets no ``structuredContent`` key.
-
-    Emission is gated on the declaration: doubling every payload for
-    the ~60 non-declaring tools would bloat the wire for no contract
-    gain, and ``meho_status`` (no declaration) is the proven-working
-    Desktop round-trip shape the #2666 smoke run measured.
-    """
-    client, _op = client_with_operator
-    response = _tools_call(client, "meho_status", {})
-    assert response.status_code == 200
-    body = response.json()
-    assert "error" not in body, body
-    result = body["result"]
-    assert result["isError"] is False
-    assert "structuredContent" not in result
 
 
 @pytest.mark.parametrize(

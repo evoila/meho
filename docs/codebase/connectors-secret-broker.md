@@ -391,7 +391,7 @@ the value once, so it is handled as a credential:
 - The export needs approval, and approving it runs nothing. A hosted agent
   run that still waits runs it in its wait. Else the person who asked runs
   it once with `run_approved_request` (REST, `meho operation call ...
-  --approval <id>`, or MCP with `MCP_RUN_APPROVED_REQUEST` on). It runs
+  --approval <id>`, or MCP `call_operation`). It runs
   under their login, and only they get the token
   ([approvals.md](approvals.md)). The approver never gets it.
 - The export result returns the token to the caller. No copy that MEHO

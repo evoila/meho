@@ -78,7 +78,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.features import FEATURE_MATURITY
 from meho_backplane.mcp.profiles import profile_admits
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "MCP_ADMIN_SCOPE",
@@ -108,7 +107,6 @@ __all__ = [
     "tool_for_settings",
     "tool_role_gate_met",
     "tool_role_refusal",
-    "tool_surface",
     "tool_visible_for_settings",
 ]
 
@@ -269,30 +267,11 @@ def surface_visible(operator: Operator, surface: ToolSurface) -> bool:
     return MCP_ADMIN_SCOPE in operator.scopes
 
 
-#: The one working-surface tool an operator can move off the default list,
-#: with ``MCP_TOPOLOGY_OFF_DEFAULT_LIST`` (:attr:`Settings.mcp_topology_off_default_list`).
-_TOPOLOGY_TOOL: Final[str] = "query_topology"
-
-
 def tool_visible_for_settings(defn: ToolDefinition) -> bool:
     """Return True when *defn* has no settings visibility predicate or it returns True."""
     if defn.visible_for_settings is None:
         return True
     return bool(defn.visible_for_settings())
-
-
-def tool_surface(defn: ToolDefinition) -> ToolSurface:
-    """Return the surface *defn* is on in this deploy.
-
-    This is :attr:`ToolDefinition.surface`, except for ``query_topology``
-    when the operator turned on ``MCP_TOPOLOGY_OFF_DEFAULT_LIST``: then the
-    tool is on :attr:`ToolSurface.OPERATOR`, so only an ``mcp:admin``
-    session lists and calls it. The list filter and the call-time check
-    both use this function, so the two always agree.
-    """
-    if defn.name == _TOPOLOGY_TOOL and get_settings().mcp_topology_off_default_list:
-        return ToolSurface.OPERATOR
-    return defn.surface
 
 
 def addon_family_active(
@@ -729,13 +708,10 @@ class ToolDefinition(BaseModel):
 
     ``inputSchema`` is a JSON Schema 2020-12 object the handler validates
     incoming ``tools/call.arguments`` against. ``outputSchema`` is
-    optional; when present the dispatcher emits the handler's return
-    value as ``structuredContent`` alongside the serialised text block
-    (MCP 2025-06-18 §Tools/Output Schema — a declaring tool MUST return
-    conforming structured results; #2774). Conformance is validated at
-    emission time in tests
-    (``tests/test_mcp_output_schema_conformance.py``), not per-request
-    in prod.
+    optional and says what the answer looks like. No session gets it
+    (:func:`tool_for_settings`), so an answer has no ``structuredContent``.
+    ``tests/test_mcp_output_schema_conformance.py`` checks the answers
+    against it.
 
     ``required_capability`` (G4.5-T1) is an optional second gating axis
     *orthogonal* to ``required_role``. When set, the tool is filtered out
@@ -817,8 +793,8 @@ class ToolDefinition(BaseModel):
 
     ``for_settings`` is an optional function that gives the tool as it is
     shown under the current settings, to the session of the given
-    :class:`Operator` (a session can ask for the short tool texts, see
-    :mod:`meho_backplane.mcp.short_texts`). A tool whose text or input talks about
+    :class:`Operator`. The biggest tools use it to show their short text
+    (:mod:`meho_backplane.mcp.short_texts`). A tool whose text or input talks about
     a feature behind a switch uses it to leave that text out while the
     switch is off, so an agent reads nothing about a feature that is off.
     :func:`all_tools_for` and the ``tools/call`` handler apply it (through
@@ -1127,21 +1103,17 @@ def get_tool(name: str) -> tuple[ToolDefinition, ToolHandler] | None:
 def tool_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
     """Return *definition* as *operator*'s session sees it under the current settings.
 
-    A session that sees the short tool texts (``MCP_SHORT_TOOL_TEXTS``, or
-    ``?texts=short``; see :mod:`meho_backplane.mcp.short_texts`) also gets
-    no ``outputSchema`` (#4714). The output schema is optional in MCP, and
-    the result stays the same JSON in the text block. The ``tools/call``
-    handler uses this tool too, so it sends ``structuredContent`` only when
-    the session's listing has an output schema.
+    No session gets an ``outputSchema`` (#4714): it is optional in MCP, it
+    takes up room in the model's context, and the result is the same JSON in
+    the text block. The registered tool keeps its schema, so the tests can
+    check each answer against it.
     """
     shown = (
         definition
         if definition.for_settings is None
         else definition.for_settings(definition, operator)
     )
-    if shown.outputSchema is not None and (
-        get_settings().mcp_short_tool_texts or operator.mcp_short_tool_texts
-    ):
+    if shown.outputSchema is not None:
         return shown.model_copy(update={"outputSchema": None})
     return shown
 
@@ -1218,7 +1190,7 @@ def all_tools_for(
         if tool_visible_for_settings(defn)
         and tool_role_gate_met(operator, defn)
         and capability_satisfied(operator, defn.required_capability)
-        and surface_visible(operator, tool_surface(defn))
+        and surface_visible(operator, defn.surface)
         and addon_family_active(active_addon_families, defn.required_addon_family)
         and profile_admits(operator.mcp_tool_profile, defn.name)
     ]

@@ -43,6 +43,7 @@ from meho_backplane.auth.principal_block import block_principal, reset_block_cac
 from meho_backplane.connectors.vault.ops_kv_read_hidden import READ_HIDDEN_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, Tenant
+from meho_backplane.mcp.registry import get_tool
 from meho_backplane.operations import (
     dispatch_limits,
     register_typed_operation,
@@ -61,7 +62,6 @@ from tests._reveal_fetch_helpers import (
     _plain_handler,
 )
 from tests._runner_enroll_fakes import FakeValkey
-from tests.mcp_test_fixtures import post_mcp
 from tests.test_reveal_preview_same_refusal import (
     _DOORS,
     _KINDS,
@@ -238,12 +238,11 @@ def _slot_counters(store: _Valkey) -> dict[str, Any]:
     return {key: value for key, value in counters if key.startswith("meho:concurrency:")}
 
 
-def _listed_preview_schema(client: TestClient) -> dict[str, Any]:
-    """The output schema of the preview tool, as ``tools/list`` sends it to the caller."""
-    response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    assert response.status_code == 200, response.text
-    tools = {tool["name"]: tool for tool in response.json()["result"]["tools"]}
-    schema: dict[str, Any] = tools["preview_operation"]["outputSchema"]
+def _preview_schema() -> dict[str, Any]:
+    """The output schema of the preview tool: the contract of its answer. No session gets it."""
+    found = get_tool("preview_operation")
+    assert found is not None
+    schema: dict[str, Any] = found[0].to_wire()["outputSchema"]
     return schema
 
 
@@ -261,8 +260,7 @@ async def test_the_preview_and_the_call_give_one_answer(
 ) -> None:
     op_id, params, expected = _CASES[case]
     _Caller.operator = _as(kind)
-    # What a client checks the answer of the preview tool against.
-    listed_schema = _listed_preview_schema(client) if door == "mcp" else None
+    schema = _preview_schema() if door == "mcp" else None
     _Caller.operator = await _prepare(case, _as(kind), valkey, monkeypatch)
     sent = {**params, "reveal_secret": True}
     counted = _per_minute_count(valkey)
@@ -270,10 +268,10 @@ async def test_the_preview_and_the_call_give_one_answer(
 
     preview = _send(client, door, "preview", op_id, sent)
 
-    if listed_schema is not None:
+    if schema is not None:
         jsonschema.validate(
             instance=preview,
-            schema=listed_schema,
+            schema=schema,
             cls=jsonschema.Draft202012Validator,
             format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
         )

@@ -305,30 +305,15 @@ def test_mcp_block_reports_server_pinned_protocol_version() -> None:
     assert "docs" not in mcp
 
 
-@pytest.mark.parametrize("short", [False, True])
-def test_mcp_block_reports_the_short_tool_texts_switch(short: bool) -> None:
-    """``/ready`` says whether the short tool texts are on, so a benchmark knows its state."""
-    block = build_features_block(_settings_with(mcp_short_tool_texts=short))
-    assert block["mcp"]["short_tool_texts"] is short
-
-
-def test_mcp_block_short_tool_texts_is_off_by_default() -> None:
-    assert build_features_block(_settings_with())["mcp"]["short_tool_texts"] is False
-
-
 def test_mcp_block_client_per_tool_kind_is_always_true() -> None:
     """``/ready`` reports ``client_per_tool_kind: true`` now that the switch is gone (#7380)."""
     assert build_features_block(_settings_with())["mcp"]["client_per_tool_kind"] is True
 
 
-@pytest.mark.parametrize("on", [False, True])
-def test_mcp_block_names_no_connector_profile(on: bool) -> None:
-    """``/ready`` needs no login: it says whether the switch is on, never the profile names."""
+def test_mcp_block_names_no_connector_profile() -> None:
+    """``/ready`` needs no login, so it never names the profiles."""
     profiles = '{"secret-team": {"tools": "investigate", "connectors": ["kubernetes"]}}'
-    block = build_features_block(
-        _settings_with(mcp_profile_connector_lists=on, mcp_connector_profiles=profiles)
-    )
-    assert block["mcp"]["profile_connector_lists"] is on
+    block = build_features_block(_settings_with(mcp_connector_profiles=profiles))
     assert "secret-team" not in repr(block)
 
 

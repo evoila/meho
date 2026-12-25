@@ -32,6 +32,7 @@ from meho_backplane.mcp.tools._preview_typed_writes_text import (
     K8S_APPLY_DRY_RUN_SCHEMA_TEXTS,
     K8S_APPLY_DRY_RUN_SHORT_SWAP,
     K8S_APPLY_DRY_RUN_TEXT_SWAPS,
+    preview_tool_for_settings,
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.templating import get_templates
@@ -65,35 +66,15 @@ def _registered() -> ToolDefinition:
     return definition
 
 
-def _shown(monkeypatch: pytest.MonkeyPatch, *, short: bool) -> dict[str, Any]:
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
-    get_settings.cache_clear()
+def _shown() -> dict[str, Any]:
     wire: dict[str, Any] = tool_for_settings(_registered(), build_operator()).to_wire()
     return wire
 
 
-def test_the_full_text_names_the_dry_run_only_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
-    registered = _registered().description
-    for old, _new in K8S_APPLY_DRY_RUN_TEXT_SWAPS:
-        assert old in registered
-
-    description = _shown(monkeypatch, short=False)["description"]
-
-    if on:
-        assert all(new in description for _old, new in K8S_APPLY_DRY_RUN_TEXT_SWAPS)
-        assert not any(text in description for text in _SENDS_NOTHING)
-    else:
-        assert description.endswith(registered)
-
-
-def test_the_short_text_names_the_dry_run_only_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
+def test_the_tool_text_names_the_dry_run_only_with_the_switch_on(on: bool) -> None:
     old, new = K8S_APPLY_DRY_RUN_SHORT_SWAP
 
-    description = _shown(monkeypatch, short=True)["description"]
+    description = _shown()["description"]
 
     if on:
         assert new in description
@@ -105,6 +86,8 @@ def test_the_short_text_names_the_dry_run_only_with_the_switch_on(
 def test_the_hosted_agent_text_names_the_dry_run_only_with_the_switch_on(on: bool) -> None:
     hosted = {spec.name: spec for spec in toolset._active_catalog()}["preview_operation"]
 
+    for old, _new in K8S_APPLY_DRY_RUN_TEXT_SWAPS:
+        assert old in _registered().description
     if on:
         assert all(new in hosted.description for _old, new in K8S_APPLY_DRY_RUN_TEXT_SWAPS)
         assert not any(text in hosted.description for text in _SENDS_NOTHING)
@@ -112,13 +95,13 @@ def test_the_hosted_agent_text_names_the_dry_run_only_with_the_switch_on(on: boo
         assert hosted.description == _registered().description
 
 
-def test_the_output_schema_names_the_dry_run_only_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
+def test_the_output_schema_names_the_dry_run_only_with_the_switch_on(on: bool) -> None:
     registered = _registered().outputSchema
     assert registered is not None
 
-    shown = _shown(monkeypatch, short=False)["outputSchema"]["properties"]
+    schema = preview_tool_for_settings(_registered(), build_operator()).outputSchema
+    assert schema is not None
+    shown = schema["properties"]
 
     for name, text in K8S_APPLY_DRY_RUN_SCHEMA_TEXTS.items():
         expected = text if on else registered["properties"][name]["description"]

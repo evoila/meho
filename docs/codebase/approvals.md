@@ -3376,8 +3376,7 @@ for the person who asked, not a run. The code is in
     asked runs it once with its own input, `run_approved_request` (the
     approval request id): in the body of `POST /api/v1/operations/call`,
     with `meho operation call <connector> <op> --approval <id>`, or with
-    MCP `call_operation` while `MCP_RUN_APPROVED_REQUEST` is on (off by
-    default, `mcp/tools/_call_operation_run_approved.py`; see
+    MCP `call_operation` (`mcp/tools/_call_operation_run_approved.py`; see
     [mcp.md](mcp.md)). `approval_request_id` keeps its own meaning (the
     status read on MCP) and never runs a call.
   - **The checks.** All entries call `run_approved_call_for_requester`,
@@ -3419,8 +3418,7 @@ for the person who asked, not a run. The code is in
     answer was not collected and that the agent asks again with a new
     call. When the request is rejected, expires or is withdrawn during the
     wait, the answer has no step to run it and no
-    `extras.requester_runs_once`. On MCP, `extras.requester_runs_once`
-    shows only while `MCP_RUN_APPROVED_REQUEST` is on. The MCP status read
+    `extras.requester_runs_once`. The MCP status read
     names the step only before the claim; once the one who asked has
     claimed the run, it says that the operation is running and that only
     they get the answer. A run that won the claim and then ended with no

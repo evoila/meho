@@ -3,17 +3,16 @@
 
 """Wire-size budgets for delivered tool results (#3641).
 
-A result is delivered over MCP as a ``tools/call`` response. For a tool
-that declares an ``outputSchema`` the payload goes on the wire in two
-blocks: once as the JSON text of ``content[0].text`` and once as the
-``structuredContent`` object (MCP 2025-06-18, Tools / Output Schema). The
-text block is a JSON string inside the outer JSON-RPC body, so every quote,
-backslash and escape sequence it holds is escaped a second time.
+A result is delivered over MCP as a ``tools/call`` response: once, as the
+JSON text of ``content[0].text``. The text block is a JSON string inside
+the outer JSON-RPC body, so every quote, backslash and escape sequence it
+holds is escaped a second time.
 
-:func:`measure_delivered_wire_bytes` finds the size by running the
-same encoders the transport runs and adding up the encoded lengths. It
-counts the text block as spaced JSON, a few bytes more than the compact
-text that is sent (#4716), so the ceilings decide as they did before. It does
+:func:`measure_delivered_wire_bytes` finds a size that is never smaller
+than what is sent, by running the same encoders the transport runs. For a
+tool that declares an ``outputSchema`` it also counts the result as a JSON
+object, and it counts the text block as spaced JSON. MEHO sends neither
+(#4714, #4716); counting them keeps the ceilings where they were. It does
 not guess with a constant factor, and it measures bytes only (it is not a
 token count).
 
@@ -61,7 +60,6 @@ from meho_backplane.operations.answer_ready import too_large_line
 from meho_backplane.operations.untrusted_fields import agent_answer
 
 __all__ = [
-    "STRUCTURED_ONLY_TEXT",
     "bound_complete_response",
     "handle_is_readable",
     "measure_delivered_wire_bytes",
@@ -74,21 +72,13 @@ __all__ = [
 _log = structlog.get_logger(__name__)
 
 
-#: The text block of a structured-only result (#4716): the session asked for
-#: ``?results=structured``, so the result is sent once, in ``structuredContent``.
-STRUCTURED_ONLY_TEXT = "The result is in structuredContent."
-
-
-def tool_result_text(result: Any, *, structured_only: bool = False) -> str:
+def tool_result_text(result: Any) -> str:
     """Return the ``content[0].text`` string for a ``tools/call`` result.
 
     The text is compact JSON, with no space after ``,`` and ``:`` (#4716).
-    With *structured_only* it is :data:`STRUCTURED_ONLY_TEXT` instead. The
-    MCP dispatcher builds the text block with this function, so
+    The MCP dispatcher builds the text block with this function, so
     :func:`sent_wire_bytes` encodes exactly the string that is sent.
     """
-    if structured_only:
-        return STRUCTURED_ONLY_TEXT
     return json.dumps(result, separators=(",", ":"))
 
 
@@ -107,39 +97,32 @@ def _transport_encode(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-def sent_wire_bytes(result: Any, *, structured: bool = True, structured_only: bool = False) -> int:
+def sent_wire_bytes(result: Any) -> int:
     """Return the bytes *result* really takes on the ``tools/call`` wire.
 
-    Sums the encoded text block (the JSON text written as a JSON string,
-    escaping included) and, when *structured* is true (the tool declares an
-    ``outputSchema``), the encoded ``structuredContent`` object. With
-    *structured_only* as well (a ``?results=structured`` session, #4716),
-    the text block is the short :data:`STRUCTURED_ONLY_TEXT` line. The fixed
-    JSON-RPC framing around them is small and is not counted.
+    This is the encoded text block (the JSON text written as a JSON string,
+    escaping included). The fixed JSON-RPC framing around it is small and
+    is not counted.
 
     The delivery ceilings do not use this count. They use
     :func:`measure_delivered_wire_bytes`, which is never smaller.
     """
-    text = tool_result_text(result, structured_only=structured and structured_only)
-    total = len(_transport_encode(text))
-    if structured:
-        total += len(_transport_encode(result))
-    return total
+    return len(_transport_encode(tool_result_text(result)))
 
 
 def measure_delivered_wire_bytes(result: Any, *, structured: bool = True) -> int:
     """Return the bytes the delivery ceilings count for *result*.
 
     Counts the text block as ``json.dumps(result)``, with a space after
-    ``,`` and ``:``, plus the encoded ``structuredContent`` object when
-    *structured* is true. Escaping is counted, as on the wire.
+    ``,`` and ``:``, plus the result as a JSON object when *structured* is
+    true (the tool declares an ``outputSchema``). Escaping is counted, as on
+    the wire.
 
-    The ``tools/call`` text block has been compact JSON since #4716, so
-    this count is a few bytes larger than :func:`sent_wire_bytes` in every
-    session. That is on purpose: the ceilings decide what reaches the
-    caller (how many search hits fit, whether a result is ``partial``), and
-    counting the spaced text keeps those decisions as they were before the
-    text became compact. A ``resources/read`` text block is still
+    MEHO sends only the text block, as compact JSON, so this count is larger
+    than :func:`sent_wire_bytes`. That is on purpose: the ceilings decide
+    what reaches the caller (how many search hits fit, whether a result is
+    ``partial``), and this count keeps those decisions as they were when
+    both copies were sent. A ``resources/read`` text block is still
     ``json.dumps(body)``, so for it this is the exact size.
     """
     total = len(_transport_encode(json.dumps(result)))

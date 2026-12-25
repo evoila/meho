@@ -24,7 +24,6 @@ from meho_backplane.mcp.tools._short_tool_texts import SEARCH_KNOWLEDGE_SHORT
 from meho_backplane.mcp.tools.knowledge import _bounded_search_response
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.settings import get_settings
 from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
 from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -98,13 +97,10 @@ def test_query_text_has_the_hint(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-def test_with_short_texts_keeps_the_short_tool_text(
+def test_the_hint_is_part_of_the_short_tool_text(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, _op = client_with_operator
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true")
-    get_settings.cache_clear()
     response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in response.json()["result"]["tools"] if t["name"] == "search_knowledge")
     assert tool["inputSchema"]["properties"]["query"]["description"] == QUERY_HINT

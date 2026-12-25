@@ -118,7 +118,7 @@ async def test_list_targets_empty_connector_id_returns_all_targets(
     with_empty = _call(client, "list_targets", {"connector_id": empty})
 
     assert "error" not in with_empty, with_empty
-    rows = with_empty["result"]["structuredContent"]["targets"]
+    rows = json.loads(with_empty["result"]["content"][0]["text"])["targets"]
     assert sorted(row["name"] for row in rows) == names
     assert with_empty["result"] == unfiltered["result"]
 

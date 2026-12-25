@@ -157,7 +157,7 @@ def _through_mcp(manifest: str) -> tuple[dict[str, Any], str]:
         )
     )
     texts = [block["text"] for block in result["content"]]
-    answer = result.get("structuredContent") or json.loads(texts[0])
+    answer = json.loads(texts[0])
     return answer, json.dumps(result, default=str)
 
 

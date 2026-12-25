@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The one who asked runs an approved request once on MCP (``MCP_RUN_APPROVED_REQUEST``).
+"""The one who asked runs an approved request once on MCP.
 
 An operation whose answer has a field that only the caller gets (for
 example the handoff of ``secret.handoff.export``) waits for a second
@@ -11,9 +11,9 @@ This module gives the same way on MCP:
 
 ``call_operation(connector_id, op_id, run_approved_request)``
 
-* Only with the switch ``MCP_RUN_APPROVED_REQUEST`` on (off by default).
-  With it off, :func:`run_approved_for_settings` leaves the input and its
-  text out of ``call_operation``, so the input check refuses it.
+* :func:`with_run_approved_input` adds the input and its text to
+  ``call_operation`` on MCP. A hosted agent run has no such input: it gets
+  the answer inside its wait for the approval.
 * Only ``connector_id``, ``op_id`` and ``run_approved_request`` may be
   sent. What runs is the stored request, never new params.
 * A request asked under another MCP tool profile with a connector list
@@ -56,9 +56,8 @@ from meho_backplane.operations.approved_reveal import (
 )
 from meho_backplane.operations.requester_run_text import RUN_APPROVED_REQUEST
 from meho_backplane.operations.untrusted_fields import agent_answer
-from meho_backplane.settings import get_settings
 
-__all__ = ["run_approved_for_settings", "run_approved_over_mcp"]
+__all__ = ["run_approved_over_mcp", "with_run_approved_input"]
 
 #: The only inputs a run of an approved request may send.
 _INPUTS: Final[frozenset[str]] = frozenset({"connector_id", "op_id", RUN_APPROVED_REQUEST})
@@ -67,20 +66,19 @@ _PROPERTY: Final[dict[str, Any]] = {
     "type": "string",
     "format": "uuid",
     "description": (
-        "Only when the answer of your call had `extras.requester_runs_once: "
-        "true`: after the approval, send the same `connector_id` "
-        "and `op_id` with this set to its `extras.approval_request_id`. MEHO "
-        "runs your request once, as it was stored, and only you get the "
-        "answer. A second call is refused."
+        "Only for `extras.requester_runs_once: true`: after the approval, send "
+        "the same `connector_id` and `op_id` with this set to its "
+        "`extras.approval_request_id`. MEHO runs the stored request. A second "
+        "call is refused."
     ),
 }
 
 _TOOL_TEXT: Final[str] = (
     "\n\nSome operations give a field of their answer only to the caller; "
-    "their answer while they wait for approval has "
+    "while they wait for approval, it has "
     "`extras.requester_runs_once: true`. The approval runs nothing. After it, "
-    "call again with the same `connector_id` and `op_id` and "
-    "`run_approved_request`: the request runs once and only you get the answer."
+    "call again with `run_approved_request`: the request runs once and only "
+    "you get the answer."
 )
 
 
@@ -112,13 +110,8 @@ async def _outside_profile(operator: Operator, request_id: uuid.UUID) -> bool:
     return True
 
 
-def run_approved_for_settings(definition: ToolDefinition) -> ToolDefinition:
-    """Return ``call_operation`` with the input and its text while the switch is on.
-
-    With ``MCP_RUN_APPROVED_REQUEST`` off, *definition* comes back unchanged.
-    """
-    if not get_settings().mcp_run_approved_request:
-        return definition
+def with_run_approved_input(definition: ToolDefinition) -> ToolDefinition:
+    """Return ``call_operation`` with the ``run_approved_request`` input and its text."""
     schema = definition.inputSchema
     properties = {**schema.get("properties", {}), RUN_APPROVED_REQUEST: _PROPERTY}
     return definition.model_copy(
@@ -131,11 +124,6 @@ def run_approved_for_settings(definition: ToolDefinition) -> ToolDefinition:
 
 async def run_approved_over_mcp(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
     """Run the caller's approved request named by ``run_approved_request`` once."""
-    if not get_settings().mcp_run_approved_request:
-        raise McpInvalidParamsError(
-            f"`{RUN_APPROVED_REQUEST}` is not an input of call_operation here",
-            data={"reason": "run_approved_request_off"},
-        )
     extra = sorted(set(arguments) - _INPUTS)
     if extra:
         raise McpInvalidParamsError(

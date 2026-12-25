@@ -107,7 +107,6 @@ _ALLOWED_MEHO_COMMAND_SITES: dict[tuple[str, str], str] = {
     ("operations/requester_run_text.py", "rest_cli_step"): (
         "interpolates server-minted approval UUID"
     ),
-    ("operations/requester_run_text.py", "mcp_step"): ("interpolates server-minted approval UUID"),
     ("operations/requester_run_text.py", "approved_step"): (
         "interpolates server-minted approval UUID"
     ),

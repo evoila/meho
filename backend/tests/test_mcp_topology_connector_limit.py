@@ -66,7 +66,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES))
     get_settings.cache_clear()
     yield
@@ -160,7 +159,7 @@ async def test_a_session_without_a_connector_list_gets_its_answer(profile: str |
 
 
 @pytest.mark.asyncio
-async def test_a_profile_that_is_not_built_in_is_refused_with_the_lists_switch_off(
+async def test_a_profile_is_refused_also_with_the_old_lists_switch_set_to_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "false")

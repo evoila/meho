@@ -918,11 +918,11 @@ async def test_scenario_6_mcp_query_audit_call_returns_expected_shape(
                 },
             )
     # The MCP dispatcher returns the tool's dict-shape under
-    # `result.content[0].text` (text) or `result.structuredContent`
+    # `result.content[0].text`
     # (structured) — the chassis registers a tool with an outputSchema
     # so the structured form is preferred.
     result = envelope["result"]
-    structured = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+    structured = json.loads(result["content"][0]["text"])
     assert "rows" in structured
     assert "next_cursor" in structured
     assert len(structured["rows"]) == 3

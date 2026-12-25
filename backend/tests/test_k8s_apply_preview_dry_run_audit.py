@@ -23,6 +23,7 @@ with request counting (``REQUEST_USAGE_RETENTION_DAYS``) off and on.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -159,7 +160,7 @@ def _mcp_preview(caller: Operator) -> dict[str, Any]:
     finally:
         production_app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
     assert response.status_code == 200, response.text
-    answer: dict[str, Any] = response.json()["result"]["structuredContent"]
+    answer: dict[str, Any] = json.loads(response.json()["result"]["content"][0]["text"])
     return answer
 
 

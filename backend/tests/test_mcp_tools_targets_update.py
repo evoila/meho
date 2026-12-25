@@ -20,6 +20,7 @@ The ``targets.update`` operation itself is covered in
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -188,7 +189,7 @@ async def test_a_tenant_admin_call_waits_for_approval(
 ) -> None:
     client, _op = client_with_operator
     body = _update_call(client, {"target_id": str(_seeded_target.id), "secret_ref": _NEW_REF})
-    payload = body["result"]["structuredContent"]
+    payload = json.loads(body["result"]["content"][0]["text"])
     assert payload["status"] == "awaiting_approval"
     assert payload["op_id"] == "targets.update"
     assert await _approval_count() == 1
@@ -203,7 +204,7 @@ async def test_an_agent_call_waits_for_approval(
     body = _update_call(
         _agent_client, {"target_id": str(_seeded_target.id), "secret_ref": _NEW_REF}
     )
-    assert body["result"]["structuredContent"]["status"] == "awaiting_approval"
+    assert json.loads(body["result"]["content"][0]["text"])["status"] == "awaiting_approval"
     assert await _approval_count() == 1
     assert await _stored_ref(_seeded_target.id) == _OLD_REF
 
@@ -227,7 +228,7 @@ async def test_an_extras_changes_call_waits_then_changes_only_the_named_key(
         },
     )
 
-    payload = body["result"]["structuredContent"]
+    payload = json.loads(body["result"]["content"][0]["text"])
     assert payload["status"] == "awaiting_approval", body
     assert await _stored_extras(_seeded_target.id) == start
     approver = Operator(

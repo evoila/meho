@@ -1325,7 +1325,7 @@ The answer:
   lists. MEHO records as retrieved only the store hits that are in
   the delivered part of `hits`. The REST answer has its own field for the
   wiki hits (see below).
-- The description of `search_knowledge` (full and short) says "store hits
+- The description of `search_knowledge` says "store hits
   and knowledge repo hits in turns (each list best first)". The full
   description and the cut text say "hits at the end of the list were left
   out": a cut can drop the first knowledge repo hit, the best of its list.

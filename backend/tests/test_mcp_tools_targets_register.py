@@ -27,6 +27,7 @@ the ``create_target`` service and its guards are covered end-to-end in
 
 from __future__ import annotations
 
+import json
 import shlex
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -255,12 +256,13 @@ async def test_human_admin_creates_and_round_trips_via_list_targets(
         client, 1, {"name": "example-vault", "product": "vault", "host": "vault.example"}
     ).json()["result"]
     assert created["isError"] is False
-    payload = created["structuredContent"]
+    payload = json.loads(created["content"][0]["text"])
     assert payload["name"] == "example-vault"
     assert payload["product"] == "vault"
     assert payload["tenant_id"] == str(op.tenant_id)
 
-    listed = _list_targets_call(client, 2).json()["result"]["structuredContent"]
+    answer = _list_targets_call(client, 2).json()["result"]
+    listed = json.loads(answer["content"][0]["text"])
     assert [t["name"] for t in listed["targets"]] == ["example-vault"]
     assert listed["targets"][0]["id"] == payload["target_id"]
 
@@ -276,7 +278,7 @@ async def test_register_result_says_unprobed_and_names_the_probe(
         client, 1, {"name": "new-vault", "product": "vault", "host": "vault.example"}
     ).json()["result"]
     assert created["isError"] is False
-    next_step = created["structuredContent"]["next_step"]
+    next_step = json.loads(created["content"][0]["text"])["next_step"]
     assert "not probed yet" in next_step
     assert "targets.probe" in next_step
     assert "targets-registry-1.x" in next_step
@@ -367,7 +369,7 @@ async def test_agent_principal_parks_as_needs_approval(
         client, 1, {"name": "agent-rke2", "product": "vault", "host": "vault.example"}
     ).json()["result"]
     assert result["isError"] is False
-    payload = result["structuredContent"]
+    payload = json.loads(result["content"][0]["text"])
     assert payload["status"] == "awaiting_approval"
     assert payload["op_id"] == "targets.register"
 

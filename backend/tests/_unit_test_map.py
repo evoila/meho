@@ -470,10 +470,13 @@ class ImportGraph:
 
     Files are repo paths. Importing ``a.b.c`` runs ``a/__init__.py`` and
     ``a/b/__init__.py`` too, so the files of every dotted prefix count.
-    ``conftest.py`` files are kept apart (:attr:`conftests`): the graph does
-    not follow them. ``tests/integration/`` and ``tests/migrations/`` are
-    left out. ``deleted`` names files (repo paths) that the pull request
-    removed: files that still import them are found too.
+    The ``conftest.py`` files of the unit tests are kept apart
+    (:attr:`conftests`): the graph does not follow them. The test files of
+    ``tests/integration/`` and ``tests/migrations/`` are left out. The
+    ``conftest.py`` and helper files there count as helpers, because a unit
+    ``conftest.py`` can import them (``tests/acceptance/conftest.py`` does).
+    ``deleted`` names files (repo paths) that the pull request removed:
+    files that still import them are found too.
     """
 
     def __init__(self, repo_root: Path, deleted: Iterable[str] = ()) -> None:
@@ -487,14 +490,19 @@ class ImportGraph:
         for base, folder in ((backend / "src", backend / "src"), (backend, backend / "tests")):
             for path in sorted(folder.rglob("*.py")):
                 rel = PurePosixPath(path.relative_to(base).as_posix())
-                if str(rel).startswith(OTHER_SUITES):
+                if str(rel).startswith(OTHER_SUITES) and _is_test_file(rel):
                     continue
                 repo_path = path.relative_to(repo_root).as_posix()
                 modules[_module_name(rel)] = repo_path
                 text = path.read_text(encoding="utf-8")
                 sources[repo_path] = (text, ".".join(rel.with_suffix("").parts))
         self.files = frozenset(sources)
-        self.conftests = frozenset(p for p in sources if p.endswith("/conftest.py"))
+        self.conftests = frozenset(
+            p
+            for p in sources
+            if p.endswith("/conftest.py")
+            and not p.removeprefix("backend/").startswith(OTHER_SUITES)
+        )
         self.deps: dict[str, frozenset[str]] = {}
         for repo_path, (text, module) in sources.items():
             used = connector_select.imported_names(text, module)
@@ -517,7 +525,7 @@ class ImportGraph:
     def importers(self, changed: str) -> set[str]:
         """Return ``changed`` and every file that imports it, directly or not.
 
-        ``conftest.py`` files are not followed.
+        The ``conftest.py`` files of the unit tests are not followed.
         """
         seen = {changed}
         todo = [changed]

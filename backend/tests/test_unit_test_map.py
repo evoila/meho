@@ -555,6 +555,46 @@ def test_changed_helper_that_a_conftest_uses_means_the_full_suite(
     )
 
 
+def test_changed_helper_that_reaches_a_unit_conftest_through_the_integration_conftest(
+    repo: Path,
+) -> None:
+    """``tests/acceptance/conftest.py`` takes fixtures from ``tests/integration/conftest.py``."""
+    _write_tree(
+        repo,
+        {
+            "backend/tests/integration/conftest.py": "from tests._helpers import S\n",
+            "backend/tests/acceptance/conftest.py": "from tests.integration.conftest import S\n",
+            "backend/tests/acceptance/test_accept.py": "def test_a():\n    pass\n",
+        },
+    )
+
+    picked = _pick(repo, [HELPER])
+
+    assert picked.tests == []
+    assert picked.line == (
+        f"full suite: a test helper of backend/tests/acceptance/conftest.py changed ({HELPER})"
+    )
+
+
+def test_integration_conftest_that_no_unit_conftest_imports_changes_no_pick(repo: Path) -> None:
+    _write_tree(repo, {"backend/tests/integration/conftest.py": "from tests._helpers import S\n"})
+
+    assert _pick(repo, [HELPER]).tests == [CONTRACT, "tests/test_via_helper.py"]
+
+
+def test_two_helpers_that_import_each_other_pick_the_files_that_import_either(repo: Path) -> None:
+    _write_tree(
+        repo,
+        {
+            "backend/tests/_a.py": "from tests import _b\n",
+            "backend/tests/_b.py": "from tests import _a\n",
+            "backend/tests/test_core.py": "from tests import _b\n\n\ndef test_core():\n    pass\n",
+        },
+    )
+
+    assert _pick(repo, ["backend/tests/_a.py"]).tests == [CONTRACT, "tests/test_core.py"]
+
+
 def test_deleted_helper_picks_the_files_that_still_import_it(repo: Path) -> None:
     (repo / HELPER).unlink()
 

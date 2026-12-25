@@ -3024,8 +3024,10 @@ one failed merge-queue run, not a broken `main`.
   A changed test helper (a Python file under `backend/tests/` that is no
   `test_*.py`, no `conftest.py` and no `__init__.py`) picks every test file
   that imports it, also through other helpers. All the shards run when a unit
-  `conftest.py` uses the helper, also through other helpers, or when no unit
-  test file imports it, because it may be loaded by name.
+  `conftest.py` uses the helper, also through other helpers or through
+  `tests/integration/conftest.py` (`tests/acceptance/conftest.py` imports
+  that file), or when no unit test file imports it, because it may be loaded
+  by name.
   Every other file means all the shards: a migration, a `conftest.py` or
   `__init__.py` under `backend/tests/`, a Python file outside `backend/src/` (for
   example under `backend/scripts/`, `backend/connector-kit/` or

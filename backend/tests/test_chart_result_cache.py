@@ -162,7 +162,7 @@ def test_result_cache_renders_bounded_ephemeral_store() -> None:
 
 
 def test_parent_chart_wires_egress_and_backplane_env() -> None:
-    docs, _ = _result_cache_docs("--set", "resultCache.writerEnabled=true")
+    docs, _ = _result_cache_docs()
     egress = _parent_egress_to_result_cache(docs)
     assert egress["to"][0]["podSelector"]["matchLabels"] == {
         "app.kubernetes.io/name": "result-cache",
@@ -173,7 +173,7 @@ def test_parent_chart_wires_egress_and_backplane_env() -> None:
     assert env["RESULT_CACHE_REDIS_URL"]["value"] == "redis://test-result-cache:6379/0"
     secret_ref = env["RESULT_CACHE_REDIS_PASSWORD"]["valueFrom"]["secretKeyRef"]
     assert secret_ref["name"] == "test-result-cache-auth"
-    assert env["RESULT_CACHE_WRITER_ENABLED"]["value"] == "true"
+    assert "RESULT_CACHE_WRITER_ENABLED" not in env
 
 
 # Helm refuses release names longer than 53 characters. With this one the

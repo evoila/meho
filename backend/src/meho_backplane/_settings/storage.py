@@ -190,21 +190,13 @@ class StorageSettings(BaseModel):
         Connection URL for the dedicated result-cache Valkey that holds
         result-handle rows, apart from the broadcast store. Env
         ``RESULT_CACHE_REDIS_URL``. When unset, :func:`get_settings` uses
-        ``broadcast_redis_url`` (and its password), so reads and writes stay
-        on the broadcast store until the result-cache pod is deployed. Same
+        ``broadcast_redis_url`` (and its password), so results are stored in
+        the broadcast store. Same
         scheme rules as ``broadcast_redis_url``.
     result_cache_redis_password:
         Optional ``requirepass`` for the result-cache store. Env
         ``RESULT_CACHE_REDIS_PASSWORD`` (chart secretKeyRef). ``None`` means
         no auth.
-    result_cache_writer_enabled:
-        Writer gate for the result-cache move. ``False`` (default): new
-        result handles are written to the broadcast store under the old key.
-        ``True``: they are written to the result-cache store under the
-        ``meho:reshandle:v2`` keys. Reads always check the result-cache store
-        first and then the broadcast store, so turn this on only after every
-        backplane replica runs that reader code. Env
-        ``RESULT_CACHE_WRITER_ENABLED``.
     memory_user_default_ttl_days:
         Default time-to-live for user-scoped (``kind="memory-user"``)
         memory entries, in days. G5.2-T2 (#624) consumes this on the
@@ -409,7 +401,6 @@ class StorageSettings(BaseModel):
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: SecretStr | None = None
-    result_cache_writer_enabled: bool = Field(default=False)
     memory_user_default_ttl_days: int = Field(default=7, ge=1, le=365)
     memory_expiry_tick_interval_seconds: int = Field(default=86400, ge=60, le=86400)
     memory_expiry_enabled: bool = True
@@ -559,9 +550,6 @@ def storage_env() -> dict[str, Any]:
         request_usage_retention_days=request_usage_retention_days,
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,
-        result_cache_writer_enabled=parse_bool_env(
-            os.environ.get("RESULT_CACHE_WRITER_ENABLED", "false"),
-        ),
         memory_user_default_ttl_days=int(
             os.environ.get("MEMORY_USER_DEFAULT_TTL_DAYS", "7"),
         ),

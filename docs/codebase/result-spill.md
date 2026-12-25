@@ -702,8 +702,9 @@ code-level diagnosis at `v0.13.0` (`f6ee330`):
 2. `result_store_unavailable` → check backplane logs for
    `result_handle_spill_failed` (carries the Valkey error and the
    `namespace`) and the health of the store it names: `v2` is the
-   dedicated result-cache store (`RESULT_CACHE_REDIS_URL`), `legacy` the
-   broadcast store (`BROADCAST_REDIS_URL`). A full result-cache store
+   result-cache store (`RESULT_CACHE_REDIS_URL`, or the broadcast store
+   when that is not set), `legacy` the broadcast store
+   (`BROADCAST_REDIS_URL`), which is only read. A full result-cache store
    (`noeviction` at `maxmemory`) shows as `OOM command not allowed` and a
    rising `result_cache_records_total{outcome="rejected"}`.
 3. `no_tenant_context` → the reduce ran outside an authenticated
@@ -723,17 +724,17 @@ approval waits) and has no byte ceiling. Result handles can live in their
 own Valkey instead (chart subchart `result-cache`, `maxmemory` +
 `noeviction`; see
 [devops.md](devops.md#result-cache-subchart-chartsresult-cache)). The
-store is off by default: until an operator turns on `resultCache.enabled`
-and then `resultCache.writerEnabled`, new handles go to the broadcast
-Valkey.
+store is off by default: until an operator turns on `resultCache.enabled`,
+new handles go to the broadcast Valkey.
 
-The move is reader-first, so it is safe during a rolling update:
+New handles are always written under the `v2` keys. Reads also look for the
+older keys, so handles written before an update stay readable until they
+expire:
 
-| Step | Reads | Writes |
+| Install | Reads | Writes |
 |---|---|---|
-| `RESULT_CACHE_REDIS_URL` unset | `v2` key, then legacy key — both on the broadcast client | legacy key, broadcast client |
-| URL set, `RESULT_CACHE_WRITER_ENABLED=false` | `v2` key on the dedicated client, then legacy key on the broadcast client | legacy key, broadcast client |
-| URL set, writer on | same | `meho:reshandle:v2:{tenant}:{handle}`, dedicated client |
+| `RESULT_CACHE_REDIS_URL` unset | `v2` key, then legacy key — both on the broadcast client | `meho:reshandle:v2:{tenant}:{handle}`, broadcast client |
+| URL set | `v2` key on the dedicated client, then legacy key on the broadcast client | `meho:reshandle:v2:{tenant}:{handle}`, dedicated client |
 
 - The fallback read uses the caller's own tenant id, so it never reads
   another tenant's record. The operator check still runs on whatever
@@ -741,7 +742,7 @@ The move is reader-first, so it is safe during a rolling update:
 - There is no dual write. Legacy keys drain by their own TTL; the store
   keeps both clients for that time.
 - Rows records and document records follow the same rule: both
-  `spill` and `spill_document` write where the writer flag says.
+  `spill` and `spill_document` write the `v2` key.
 - A failing dedicated client counts as a miss and the read falls back to
   the legacy key.
 - `RESULT_CACHE_REDIS_PASSWORD` is the dedicated store's `requirepass`.
@@ -750,11 +751,13 @@ The move is reader-first, so it is safe during a rolling update:
 Metrics (aggregate only, no row content, keys, or vendor totals):
 
 - `result_cache_records_total{outcome, namespace}` — writes `admitted` or
-  `rejected` (over the byte cap, refused, or failed), per `v2` / `legacy`.
+  `rejected` (over the byte cap, refused, or failed); `namespace` is always
+  `v2`.
 - `result_cache_reads_total{source}` — reads found in `v2`, found by the
   `legacy` fallback, or `miss`.
 - `result_cache_memory_bytes{kind}` — `used` and `max` memory of the
-  dedicated store, sampled from `INFO memory` after each `v2` write.
+  dedicated store, sampled from `INFO memory` after each write. Not sampled
+  without a dedicated store.
 
 A read checks the record's byte length against
 `MAX_RECORD_BYTES` before it decodes it, so an older record

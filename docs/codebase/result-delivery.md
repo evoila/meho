@@ -25,9 +25,8 @@ numbers and the telemetry rules.
 **What it is.** Result handles hold the full rows of a large result for
 one TTL (default 3600 s). They can live in their own Valkey 9.x instance,
 the chart subchart `result-cache`. This store is off by default
-(`resultCache.enabled: false` and `resultCache.writerEnabled: false` in
-`deploy/charts/meho/values.yaml`). While the writer is off, new handles go
-to the broadcast Valkey; reads check the result cache first, then the
+(`resultCache.enabled: false` in `deploy/charts/meho/values.yaml`). While
+it is off, new handles go to the broadcast Valkey; reads check the result cache first, then the
 broadcast Valkey (Valkey 9.x is the store chosen in
 ADR 0005; see [`devops.md`](devops.md) and [`broadcast.md`](broadcast.md)).
 Its `valkey.conf` sets an explicit `maxmemory` (chart
@@ -48,10 +47,10 @@ refused write as "rows not stored": the call still returns its inline
 sample, and the handle says the rows cannot be read
 (`reason=result_store_unavailable`).
 
-**Moving to it safely (reader-first).** Reads check the new `v2` key on
-the result cache first, then the old key on the broadcast store. Writes
-move only when `RESULT_CACHE_WRITER_ENABLED` is turned on, after every
-backplane replica runs the reader code. The steps are in
+**Moving to it safely.** Reads check the `v2` key on the result cache
+first, then the old key on the broadcast store. Writes always use the `v2`
+key on the result cache, or on the broadcast store when the install has no
+result cache. The details are in
 [`result-spill.md`](result-spill.md#dedicated-result-cache-store-3639).
 
 **Record size cap.** One stored record is capped at

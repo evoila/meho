@@ -1435,7 +1435,7 @@
     },
     "resultCache": {
       "type": "object",
-      "description": "Dedicated result-cache subchart values (Valkey 9.x, `charts/result-cache/`). Holds the full rows behind result handles, apart from the broadcast store, so a burst of large handles cannot take broadcast, rate limits, or approval waits down with it. Off by default. When `resultCache.enabled` is true the subchart renders, the backplane gets `RESULT_CACHE_REDIS_URL` (+ password), and the parent NetworkPolicy gains an egress rule to it. `writerEnabled` sets `RESULT_CACHE_WRITER_ENABLED`; turn it on only after every backplane Pod runs the reader-first code.",
+      "description": "Dedicated result-cache subchart values (Valkey 9.x, `charts/result-cache/`). Holds the full rows behind result handles, apart from the broadcast store, so a burst of large handles cannot take broadcast, rate limits, or approval waits down with it. Off by default. When `resultCache.enabled` is true the subchart renders, the backplane gets `RESULT_CACHE_REDIS_URL` (+ password), and the parent NetworkPolicy gains an egress rule to it. New result handles are then written to it.",
       "additionalProperties": false,
       "required": ["enabled"],
       "properties": {
@@ -1467,10 +1467,6 @@
           "type": "string",
           "enum": ["noeviction", "allkeys-lru", "volatile-lru", "allkeys-lfu", "volatile-lfu", "allkeys-random", "volatile-random", "volatile-ttl"],
           "description": "Valkey `maxmemory-policy`. Default `noeviction`: refuse new result writes at the ceiling, never drop a live handle."
-        },
-        "writerEnabled": {
-          "type": "boolean",
-          "description": "Sets `RESULT_CACHE_WRITER_ENABLED`. When false (default) new result handles are still written to the broadcast store; reads already check this store first. Turn on only after the reader-first backplane is rolled out everywhere."
         },
         "replicas": {
           "type": "integer",

@@ -186,7 +186,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "request_usage_retention_days",
         "result_cache_redis_password",
         "result_cache_redis_url",
-        "result_cache_writer_enabled",
         "result_query_rate_per_minute",
         "result_query_tenant_concurrency",
         "retrieval_embedding_model",

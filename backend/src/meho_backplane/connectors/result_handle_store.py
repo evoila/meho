@@ -24,23 +24,22 @@ a spilled handle expires server-side without any sweeper, so the store
 cannot become an unbounded-growth / memory-leak vector even if a process
 crashes mid-flight.
 
-Dedicated store + reader-first move (#3639)
-===========================================
+Dedicated store, and reads of older keys (#3639)
+================================================
 
 Result handles used to share one Valkey with the governance keys
 (broadcast, rate limits, approval waits). A burst of large handles could
-fill that Valkey and take governance down with it. Handles now move to a
+fill that Valkey and take governance down with it. Handles go to a
 dedicated result-cache Valkey (``RESULT_CACHE_REDIS_URL``, chart subchart
-``result-cache``, ``maxmemory`` + ``noeviction``). The move is reader-first:
+``result-cache``, ``maxmemory`` + ``noeviction``) when the install has one:
 
 * Reads check the ``v2`` key on the dedicated client first, then the old key
   on the shared broadcast client. Both keys carry the same tenant id, so the
   fallback never crosses tenants. Old keys drain by their own TTL.
-* Writes go to the old key on the shared client until the writer gate
-  (``RESULT_CACHE_WRITER_ENABLED``) is on; then to the ``v2`` key on the
-  dedicated client. There is no dual write.
+* Writes always go to the ``v2`` key on the dedicated client. There is no
+  dual write.
 * With ``RESULT_CACHE_REDIS_URL`` unset both clients are the broadcast
-  client, so nothing changes before the pod ships.
+  client, so the ``v2`` keys are in the broadcast store.
 
 Metrics are aggregate only (counts and memory bytes); no row content, key,
 or vendor total is ever a label or a log field.
@@ -51,7 +50,7 @@ Key shape + isolation
 ::
 
     KEY:   meho:reshandle:v2:{tenant_id}:{handle_id}   (dedicated client)
-           meho:reshandle:{tenant_id}:{handle_id}      (legacy, shared client)
+           meho:reshandle:{tenant_id}:{handle_id}      (read only: written before v0.53)
     VALUE: JSON {operator_sub, op_id, rows, total_rows, stored_rows, created_at,
                  ..., record_kind, document}
     TTL:   the handle's ttl_seconds (server-enforced)
@@ -199,7 +198,7 @@ _SOCKET_TIMEOUT_SECONDS = 5.0
 _CONNECT_TIMEOUT_SECONDS = 3.0
 
 #: Result records the store tried to write, by outcome (``admitted`` /
-#: ``rejected``) and namespace (``v2`` / ``legacy``). ``rejected`` covers a
+#: ``rejected``) and namespace (always ``v2``). ``rejected`` covers a
 #: record over the byte cap and a write the store refused or failed (for
 #: example ``noeviction`` at ``maxmemory``).
 RESULT_CACHE_RECORDS_TOTAL: Counter = Counter(
@@ -217,7 +216,7 @@ RESULT_CACHE_READS_TOTAL: Counter = Counter(
 )
 
 #: Memory use of the dedicated result-cache store, sampled from
-#: ``INFO memory`` after each ``v2`` write. ``kind`` is ``used`` or ``max``.
+#: ``INFO memory`` after each write. ``kind`` is ``used`` or ``max``.
 RESULT_CACHE_MEMORY_BYTES: Gauge = Gauge(
     "result_cache_memory_bytes",
     "Dedicated result-cache store memory in bytes (used, max), sampled after v2 writes.",
@@ -449,8 +448,8 @@ class ResultHandleStore:
 
     A thin wrapper over two async Valkey clients: ``client`` is the shared
     broadcast client (legacy keys) and ``dedicated_client`` the result-cache
-    client (``v2`` keys; defaults to ``client``). ``writer_enabled`` picks
-    where :meth:`spill` and :meth:`spill_document` write. ``read_max_record_bytes``
+    client (``v2`` keys; defaults to ``client``). :meth:`spill` and
+    :meth:`spill_document` write ``v2`` keys only. ``read_max_record_bytes``
     is the byte cap :meth:`fetch_record` checks before decode. One instance is
     shared process-wide via :func:`get_result_handle_store`; the reducer
     spills into it at materialize time and the ``result_query`` MCP tool
@@ -462,25 +461,27 @@ class ResultHandleStore:
         client: redis.Redis,
         *,
         dedicated_client: redis.Redis | None = None,
-        writer_enabled: bool = False,
         read_max_record_bytes: int | None = None,
     ) -> None:
         self._client = client
         self._dedicated = dedicated_client if dedicated_client is not None else client
-        self._writer_enabled = writer_enabled
         # The read-side record cap; ``None`` means :data:`MAX_RECORD_BYTES`.
         self._read_max_record_bytes = (
             read_max_record_bytes if read_max_record_bytes is not None else MAX_RECORD_BYTES
         )
 
     def _write_target(self, tenant_id: UUID, handle_id: UUID) -> tuple[str, redis.Redis, str]:
-        """Return ``(namespace, client, key)`` for a write, per the writer gate."""
-        if self._writer_enabled:
-            return "v2", self._dedicated, _v2_key(tenant_id, handle_id)
-        return "legacy", self._client, _key(tenant_id, handle_id)
+        """Return ``(namespace, client, key)`` for a write: always the ``v2`` key."""
+        return "v2", self._dedicated, _v2_key(tenant_id, handle_id)
 
     async def _sample_memory(self) -> None:
-        """Record the dedicated store's memory use. Fail-open, best effort."""
+        """Record the dedicated store's memory use. Fail-open, best effort.
+
+        Without a store of its own, the numbers would be those of the
+        broadcast store, so nothing is recorded.
+        """
+        if self._dedicated is self._client:
+            return
         try:
             info = await self._dedicated.info("memory")
             RESULT_CACHE_MEMORY_BYTES.labels(kind="used").set(int(info.get("used_memory", 0)))
@@ -489,11 +490,10 @@ class ResultHandleStore:
             return
 
     async def _after_write(self, namespace: str, *, admitted: bool) -> None:
-        """Count a write attempt; sample store memory after a ``v2`` attempt."""
+        """Count a write attempt, then sample the store memory."""
         outcome = "admitted" if admitted else "rejected"
         RESULT_CACHE_RECORDS_TOTAL.labels(outcome=outcome, namespace=namespace).inc()
-        if namespace == "v2":
-            await self._sample_memory()
+        await self._sample_memory()
 
     async def _get_record(self, tenant_id: UUID, handle_id: UUID) -> str | bytes | None:
         """Reader-first lookup: ``v2`` key on the dedicated client, then legacy.
@@ -923,11 +923,11 @@ def get_result_handle_store() -> ResultHandleStore:
 
     Keeps the broadcast fast client
     (:func:`~meho_backplane.broadcast.client.get_broadcast_client`) for
-    legacy reads (and legacy writes while the writer gate is off) and builds
-    a dedicated client from ``result_cache_redis_url`` with the same
-    fail-fast timeouts and ``decode_responses=True`` posture. When that URL
-    and password equal the broadcast ones (the unset-env fallback), the
-    broadcast client is reused instead of opening a second pool.
+    reads of older keys and builds a dedicated client from
+    ``result_cache_redis_url`` with the same fail-fast timeouts and
+    ``decode_responses=True`` posture. When that URL and password equal the
+    broadcast ones (the unset-env fallback), the broadcast client is reused
+    instead of opening a second pool.
     """
     global _STORE
     if _STORE is None:
@@ -955,7 +955,6 @@ def get_result_handle_store() -> ResultHandleStore:
         _STORE = ResultHandleStore(
             shared,
             dedicated_client=dedicated,
-            writer_enabled=settings.result_cache_writer_enabled,
         )
     return _STORE
 

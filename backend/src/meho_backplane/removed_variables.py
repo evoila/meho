@@ -109,6 +109,10 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
         "the product filter of meho_connector_list always matches other product names"
     ),
     "RESULT_QUERY_SMALL_FORM": "the MCP tool result_query always has its small form",
+    "RESULT_CACHE_WRITER_ENABLED": (
+        "new results always go to the result cache store, or to the broadcast store when "
+        "RESULT_CACHE_REDIS_URL is not set"
+    ),
     "MCP_SHORT_TOOL_TEXTS": "every MCP session gets the short tool texts",
     "MCP_CALL_FLOW_GUIDE": "the session-start text always has the guide to the call flow",
     "MCP_TOPOLOGY_OFF_DEFAULT_LIST": "query_topology is always on the default MCP tool list",

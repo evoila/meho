@@ -1766,14 +1766,10 @@ broadcast:
 # Dedicated result-cache store (`charts/result-cache/`, Valkey 9.x). Holds
 # the full rows behind result handles, apart from the broadcast store above,
 # so a burst of large handles can only fill this store. Off by default.
-# Roll order: enable the store with `writerEnabled: false`, roll out, check
-# the backplane can reach it, then set `writerEnabled: true`.
+# With `enabled: true`, new result handles are written to this store. Handles
+# that are already in the broadcast store stay readable until they expire.
 resultCache:
   enabled: false
-  # -- Sets RESULT_CACHE_WRITER_ENABLED on the backplane. While false, new
-  # result handles are written to the broadcast store; reads already check
-  # this store first and then the broadcast store.
-  writerEnabled: false
   image:
     repository: valkey/valkey
     tag: "9.0-alpine"

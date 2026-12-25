@@ -81,6 +81,7 @@ _REMOVED_FIELDS = (
     "jsonflux_answer_ready",
     "connector_list_product_aliases",
     "result_query_small_form",
+    "result_cache_writer_enabled",
     "mcp_short_tool_texts",
     "mcp_call_flow_guide",
     "mcp_topology_off_default_list",

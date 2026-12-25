@@ -119,6 +119,9 @@ async def test_an_agent_lists_reads_and_restores_an_old_revision(
     older = _data(_tool(client, slug="entry", revision="list", before=page["next_before"]))
     assert [r["revision_id"] for r in older["revisions"]] == [str(one.revision_id)]
     assert older["next_before"] is None
+    for before in (0, 2147483648):
+        answer = _tool(client, slug="entry", revision="list", before=before)
+        assert answer["error"]["code"] == -32602
 
     old = _data(_tool(client, slug="entry", revision=str(one.revision_id)))["revision"]
     assert old["body"] == wrap_untrusted_text("old 192.0.2.14")
@@ -165,9 +168,6 @@ async def test_unknown_ids_and_another_tenant_get_the_same_answer(
     assert len(messages) == 1
     assert "not found" in _tool(client, slug="entry", revision="list")["error"]["message"]
     assert "needs `slug`" in _tool(client, revision="list")["error"]["message"]
-    for before in (0, 2147483648):
-        answer = _tool(client, slug="entry", revision="list", before=before)
-        assert answer["error"]["code"] == -32602
     for entry in (str(foreign.id), "not-an-id"):
         answer = _call(client, "resources/read", {"uri": f"meho://kb/id/{entry}/revisions"})
         assert answer["error"]["message"] == "kb entry not found"

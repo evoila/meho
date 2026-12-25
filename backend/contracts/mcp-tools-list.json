@@ -5360,6 +5360,7 @@
         "additionalProperties": false,
         "properties": {
           "before": {
+            "maximum": 2147483647,
             "minimum": 1,
             "type": [
               "integer",

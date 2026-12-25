@@ -494,6 +494,14 @@ class MsadConnector(SshConnector):
 
         return await _h(self, target, params, operator)
 
+    async def msad_ou_delete(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``msad.ou.delete`` (destructive, approval-gated)."""
+        from meho_backplane.connectors.msad.ops_ou_delete import msad_ou_delete as _h
+
+        return await _h(self, target, params, operator)
+
     # -- domain build shims -------------------------------------------------
 
     async def msad_group_create(

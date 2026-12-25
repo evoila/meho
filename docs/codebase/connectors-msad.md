@@ -63,7 +63,7 @@ op has a `password` / `secret` / `credential` parameter. The only op id that
 sets a password is `msad.user.set-password`, and its one secret-related
 parameter is the reference `password_ref` (`test_password_op_ids`).
 
-## Op surface (37 ops across six groups)
+## Op surface (38 ops across six groups)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads =
 `safe` (ride satellite runners); writes = `caution` (satellite-
@@ -105,6 +105,7 @@ central-dial / on-site only).
 | `msad.ou.list` | safe | no | `Get-ADOrganizationalUnit -Filter *` (capped) |
 | `msad.ou.create` | caution | no | `New-ADOrganizationalUnit` |
 | `msad.ou.move` | dangerous | no | `Move-ADObject` |
+| `msad.ou.delete` | **destructive** | **yes** | `Remove-ADOrganizationalUnit -Confirm:$false` (never `-Recursive`) |
 | `msad.group.create` | dangerous | **yes** | `New-ADGroup` (returns an existing group with `created: false`) |
 | `msad.ou.grant-create-child` | dangerous | **yes** | `Get-Acl` / `Set-Acl` on `AD:\<dn>` with an `ActiveDirectoryAccessRule` (like `dsacls /I:T /G group:CC;<class>`) |
 | `msad.ou.revoke-create-child` | dangerous | **yes** | removes that rule again |
@@ -192,6 +193,16 @@ for a person to approve it, reads the result back, and is safe to run twice.
   filter binds it as a variable) and runs `New-ADGroup` only when it is
   missing. An existing group is returned with `created: false` and is not
   changed. `msad.group.delete` is the undo.
+- **`msad.ou.delete`** (`ops_ou_delete.py`) removes one empty OU. It refuses an
+  OU that has any object in it and an OU that is protected from accidental
+  deletion, says why, and changes nothing. It never takes the protection off and
+  never sends `-Recursive`, so Active Directory itself refuses an object that
+  somebody adds after the check. The level is `destructive`, because the access
+  rules and the policy links of the OU do not come back: the caller previews
+  first, and an Admin approves. A refused OU does not reach the approver. The
+  card shows the object GUID, and the approved run deletes only that OU.
+  `msad.ou.create` makes a protected OU by default; such an OU can be deleted
+  only after a person takes the protection off in Active Directory.
 - **`msad.ou.grant-create-child`** adds an "allow create child" rule for one
   class (`computer`, `user` or `group`) to an OU or container, for that object
   and everything below it. It is the fixed form of `dsacls "<OU>" /I:T /G
@@ -518,7 +529,7 @@ credential material in any script; and destructive ops on the `dangerous` +
 (`_StubTarget`, `_completed_process`, `patch.object(connector, "_run_command",
 AsyncMock(...))`); assertions decode the `-EncodedCommand` base64 back to the
 script text. Covers the transport (`powershell` + `$ProgressPreference`), the
-registry-triple round-trip, the 35-op surface + safety-tier + group-coverage
+registry-triple round-trip, the 36-op surface + safety-tier + group-coverage
 invariants, every op group's script construction, the injection-safety escape on
 every parameterized script (identity / member / search query / OU DN —
 single-quote doubling), the `user.search` script-block filter form, the

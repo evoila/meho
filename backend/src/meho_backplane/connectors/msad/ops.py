@@ -14,7 +14,7 @@ Structurally it is a copy of the ``winsrv`` estate mold (#3261): identity canary
 JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops.
 
-Op surface (35 ops across six groups; safety tier per the Initiative #3259
+Op surface (38 ops across six groups; safety tier per the Initiative #3259
 satellite table — reads ``safe``, writes ``caution`` or ``dangerous`` by
 their declared facts, deletes ``dangerous`` + ``requires_approval``; each op
 also declares its own attributes, and some ``dangerous`` writes declare
@@ -28,6 +28,8 @@ also declares its own attributes, and some ``dangerous`` writes declare
 * ``msad.domain.settings``        [safe]      password rules + join limit in one read.
 * ``msad.domain.password-policy.set`` [dangerous+approval]  Set-ADDefaultDomainPasswordPolicy.
 * ``msad.domain.machine-account-quota.set`` [dangerous+approval]  Set-ADDomain -Replace.
+* ``msad.ldaps.certificate.get``  [safe]      the certificate that port 636 shows.
+* ``msad.ldaps.certificate.set``  [dangerous+approval]  install it from the secret store.
 * ``msad.user.list``              [safe]      Get-ADUser -Filter * (list).
 * ``msad.user.get``               [safe]      Get-ADUser -Identity.
 * ``msad.user.search``            [safe]      Get-ADUser -Filter {name/sam -like} (list).
@@ -53,6 +55,7 @@ also declares its own attributes, and some ``dangerous`` writes declare
 * ``msad.ou.list``                [safe]      Get-ADOrganizationalUnit -Filter * (list).
 * ``msad.ou.create``              [caution]   New-ADOrganizationalUnit.
 * ``msad.ou.move``                [dangerous] Move-ADObject (takes the new parent's rights).
+* ``msad.ou.delete``              [destructive+approval]  remove one empty OU.
 * ``msad.ou.grant-create-child``  [dangerous+approval]  allow a group to create objects in an OU.
 * ``msad.ou.revoke-create-child`` [dangerous+approval]  remove that access rule again.
 
@@ -331,6 +334,7 @@ def _msad_ops() -> tuple[MsadOp, ...]:
     from meho_backplane.connectors.msad.ops_ldaps import LDAPS_OPS
     from meho_backplane.connectors.msad.ops_ou import OU_OPS
     from meho_backplane.connectors.msad.ops_ou_access import OU_ACCESS_OPS
+    from meho_backplane.connectors.msad.ops_ou_delete import OU_DELETE_OPS
     from meho_backplane.connectors.msad.ops_password import PASSWORD_OPS
     from meho_backplane.connectors.msad.ops_users import USER_OPS
 
@@ -343,6 +347,7 @@ def _msad_ops() -> tuple[MsadOp, ...]:
         *COMPUTER_OPS,
         *OU_OPS,
         *OU_ACCESS_OPS,
+        *OU_DELETE_OPS,
         *DOMAIN_CONFIG_OPS,
         *LDAPS_OPS,
     )

@@ -79,8 +79,7 @@ when that profile has a connector list. A read names the profile of the
 reading session, and a record made under another profile, or under no
 profile, is a miss. So a result stored under one such profile cannot be
 read under another profile of the same person. A session without a
-profile, a built-in profile, or any session while the
-``MCP_PROFILE_CONNECTOR_LISTS`` switch is off keeps and reads ``None``
+profile, or with a built-in profile, keeps and reads ``None``
 (:func:`result_profile_scope`), so these sessions read the same results
 as before, also records written before the field existed.
 
@@ -162,14 +161,10 @@ result_connector_scope_var: ContextVar[list[str] | None] = ContextVar(
 def result_profile_scope(profile: str | None) -> str | None:
     """The profile a stored result keeps for a session of *profile* (#6099).
 
-    Only a profile with a connector list, while the switch is on, keeps
-    its results apart. Every other session gets ``None``, so it reads the
-    same results as before the switch existed.
+    Only a profile with a connector list keeps its results apart. Every
+    other session gets ``None``.
     """
-    if profile is None:
-        return None
-    settings = get_settings()
-    if not settings.mcp_profile_connector_lists or profile not in settings.mcp_connector_profiles:
+    if profile is None or profile not in get_settings().mcp_connector_profiles:
         return None
     return profile
 

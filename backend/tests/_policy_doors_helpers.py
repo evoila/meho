@@ -421,6 +421,14 @@ def _door_refusal(body: Any) -> Answer:
     return Answer("refuse", reason, body=body)
 
 
+def _mcp_text_answer(result: dict[str, Any]) -> Any:
+    """The JSON in the text block of an MCP ``tools/call`` result, or None when there is none."""
+    try:
+        return json.loads(result["content"][0]["text"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
 def read_mcp(body: Any, read: Callable[[dict[str, Any]], Answer]) -> Answer:
     """The answer of an MCP ``tools/call``; *read* reads the result of the tool.
 
@@ -438,7 +446,7 @@ def read_mcp(body: Any, read: Callable[[dict[str, Any]], Answer]) -> Answer:
             return Answer("refuse", message, body=body)
         return _error("mcp error", body)
     result = body.get("result")
-    content = result.get("structuredContent") if isinstance(result, dict) else None
+    content = _mcp_text_answer(result) if isinstance(result, dict) else None
     if not isinstance(result, dict) or not isinstance(content, dict):
         return _error("mcp result", body)
     flag = result.get("isError")

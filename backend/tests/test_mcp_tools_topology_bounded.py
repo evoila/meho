@@ -117,7 +117,7 @@ def _call(client: TestClient, arguments: dict[str, Any]) -> dict[str, Any]:
     body = response.json()
     assert body["result"]["isError"] is False, body
     payload = json.loads(body["result"]["content"][0]["text"])
-    assert payload == body["result"]["structuredContent"]
+    assert payload == json.loads(body["result"]["content"][0]["text"])
     entry = mcp_registry.get_tool("query_topology")
     assert entry is not None
     jsonschema.validate(

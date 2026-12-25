@@ -112,11 +112,12 @@ and cut the work down. Wire ceilings run last, on the encoded response.
 
 **Measured on the real encoder.** Both wire ceilings use
 `measure_delivered_wire_bytes` (`operations/delivery_budget.py`). An MCP
-`tools/call` result goes on the wire twice: as the JSON text block (a JSON
+`tools/call` result goes on the wire once, as the JSON text block (a JSON
 string inside the JSON-RPC body, so quotes and non-ASCII characters are
-escaped again) and as `structuredContent`. The function runs the same
-encoders the transport runs and adds the lengths. It counts bytes, not
-tokens.
+escaped again). The function runs the same encoders the transport runs. For
+a tool that declares an `outputSchema` it adds a second copy of the
+result, as when MEHO also sent `structuredContent`. So the ceilings are on
+the safe side. It counts bytes, not tokens.
 
 The text block that is sent is compact JSON (no space after `,` and
 `:`). The ceilings still count the text with those spaces, as
@@ -124,10 +125,8 @@ The text block that is sent is compact JSON (no space after `,` and
 sent, and the ceilings decide exactly as they did before the text became
 compact: the same search hits fit, and the same results are `partial`.
 A `resources/read` text block still has the spaces, so for a Memory read
-the count is exact. `sent_wire_bytes` gives the real size in each mode.
-The ceilings count both copies also for a session that asked for
-`?results=structured` (see [`mcp.md`](mcp.md)), so every session gets the
-same result.
+the count is exact. `sent_wire_bytes` gives the real size of a
+`tools/call` result.
 
 **Delivery states of a completed call.** The operation already ran, so
 its status stays `ok`:

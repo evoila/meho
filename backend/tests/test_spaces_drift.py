@@ -704,7 +704,6 @@ async def _fence_profile_caller(world: _World, monkeypatch: pytest.MonkeyPatch) 
     profiles = {
         "spaces-fence": {"tools": "operate", "connectors": ["spaces", "fence"], "read_only": True}
     }
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
     get_settings.cache_clear()
     service = AsyncMock()
@@ -793,7 +792,6 @@ async def test_the_report_holds_only_targets_inside_the_view_of_the_caller(
     profiles = {
         "spaces-fence": {"tools": "operate", "connectors": ["spaces", "fence"], "read_only": True}
     }
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
     get_settings.cache_clear()
     register_connector_v2(product="fence", version="1.0", impl_id="fence", cls=_FenceConnector)

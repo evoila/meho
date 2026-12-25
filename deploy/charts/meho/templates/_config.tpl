@@ -240,9 +240,7 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   KB_WIKI_FILTERED_SEARCH: {{ .Values.config.kbWikiFilteredSearch | quote }}
   KB_WIKI_INTERLEAVE: {{ .Values.config.kbWikiInterleave | quote }}
   FILE_REF_PARAMS: {{ .Values.config.fileRefParams | quote }}
-  MCP_SHORT_TOOL_TEXTS: {{ .Values.config.mcpShortToolTexts | quote }}
-  # Tool profiles with a connector list. Off by default.
-  MCP_PROFILE_CONNECTOR_LISTS: {{ .Values.config.mcpProfileConnectorLists | quote }}
+  # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: {{ .Values.config.mcpConnectorProfiles | quote }}
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing

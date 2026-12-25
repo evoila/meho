@@ -34,6 +34,7 @@ Fixture values are made up.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -330,7 +331,7 @@ async def _call(
     )
     answer = response.json()
     assert "error" not in answer, answer
-    return str(answer["result"]["structuredContent"]["status"])
+    return str(json.loads(answer["result"]["content"][0]["text"])["status"])
 
 
 def _expected(op_id: str, policy: str, lowered: bool, protected: bool, caller: str) -> str:

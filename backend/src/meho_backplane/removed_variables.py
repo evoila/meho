@@ -106,6 +106,13 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
         "the product filter of meho_connector_list always matches other product names"
     ),
     "RESULT_QUERY_SMALL_FORM": "the MCP tool result_query always has its small form",
+    "MCP_SHORT_TOOL_TEXTS": "every MCP session gets the short tool texts",
+    "MCP_CALL_FLOW_GUIDE": "the session-start text always has the guide to the call flow",
+    "MCP_TOPOLOGY_OFF_DEFAULT_LIST": "query_topology is always on the default MCP tool list",
+    "MCP_PROFILE_CONNECTOR_LISTS": (
+        "the profiles in MCP_CONNECTOR_PROFILES always count; leave that one empty for none"
+    ),
+    "MCP_RUN_APPROVED_REQUEST": "call_operation always has the input run_approved_request",
     "AUDIT_WRAPPER_ROWS_RETIRED": (
         "with REQUEST_USAGE_RETENTION_DAYS set, routine requests write only a request "
         "counting record; without it, every request still writes its audit row"

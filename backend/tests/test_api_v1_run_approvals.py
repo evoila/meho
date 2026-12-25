@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -979,7 +980,7 @@ def test_a_call_whose_cover_cannot_read_the_block_list_gets_the_answer_on_mcp(
     body = response.json()
     assert "error" not in body, body
     assert body["result"]["isError"] is True
-    answer = body["result"]["structuredContent"]
+    answer = json.loads(body["result"]["content"][0]["text"])
     assert answer["status"] == "error", answer
     assert answer["extras"]["error_code"] == "principal_block_check_unavailable"
     assert answer["extras"]["execution_outcome"] == "not_started"

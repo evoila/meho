@@ -34,7 +34,7 @@ from tests.mcp_test_fixtures import (
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
 
-_OLD_QUERY_TEXT = "Free text; ranked by BM25 and meaning."
+_OLD_QUERY_TEXT = "Free text."
 # The answer text of ``search_knowledge`` before the switch existed, taken
 # from main for the fixed hit of the switch-off test. ``{tenant_id}`` is the
 # tenant of the test operator.
@@ -51,9 +51,8 @@ _OLD_ANSWER_TEXT = (
 )
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, *, hint: bool, short: bool = False) -> None:
+def _switch(monkeypatch: pytest.MonkeyPatch, *, hint: bool) -> None:
     monkeypatch.setenv("KB_SEARCH_WORD_HINT", "true" if hint else "false")
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
     # The tool texts these tests compare with were written with the order switch off.
     monkeypatch.setenv("KB_WIKI_INTERLEAVE", "false")
     # The store search is faked; SQLite cannot run the word search of this switch.
@@ -139,7 +138,7 @@ def test_switch_on_with_short_texts_keeps_the_short_tool_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, _op = client_with_operator
-    _switch(monkeypatch, hint=True, short=True)
+    _switch(monkeypatch, hint=True)
     response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in response.json()["result"]["tools"] if t["name"] == "search_knowledge")
     assert tool["inputSchema"]["properties"]["query"]["description"] == QUERY_HINT

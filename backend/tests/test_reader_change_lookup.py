@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from unittest.mock import AsyncMock
@@ -298,7 +299,7 @@ async def test_call_operation_looks_the_operation_up_for_a_reader(
     # A read, and an operation the door cannot find, go on to the policy gate.
     for op_id in (_READ_OP, _UNKNOWN_OP):
         body = await _mcp_call(ac, "call_operation", _call_body(op_id))
-        content = body["result"]["structuredContent"]
+        content = json.loads(body["result"]["content"][0]["text"])
         assert content["extras"].get("error_code") != READER_CHANGE_CODE, (op_id, body)
     assert _RUNS in ([], [_READ_OP])
     assert await _count(ApprovalRequest) == 0

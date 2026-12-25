@@ -34,6 +34,7 @@ REST and MCP call doors:
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -381,7 +382,7 @@ async def test_a_reader_agent_mcp_call_with_no_step_list_refuses_the_change_step
         },
     )
 
-    content = body["result"]["structuredContent"]
+    content = json.loads(body["result"]["content"][0]["text"])
     assert content["status"] != "ok", body
     assert _ANSWER in str(content["error"]), body
     assert await _requests() == []

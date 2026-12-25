@@ -48,8 +48,8 @@ JSON-Schema 2020-12 fragments matching :class:`CallOperationBody` /
 :mod:`meho_backplane.operations.meta_tools`. The MCP dispatcher
 validates incoming ``tools/call.arguments`` against ``inputSchema``
 before invoking the handler; the handler's return shape is documented
-by ``outputSchema`` for client introspection (T4 ``meho_status``
-showed the pattern). ``additionalProperties: false`` on every input
+by ``outputSchema``, which the tests check and no session gets.
+``additionalProperties: false`` on every input
 schema keeps the agent from passing unexpected fields the handler
 would silently ignore.
 """
@@ -69,8 +69,8 @@ from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._call_operation_async import poll_call, submit_async_call
 from meho_backplane.mcp.tools._call_operation_run_approved import (
-    run_approved_for_settings,
     run_approved_over_mcp,
+    with_run_approved_input,
 )
 from meho_backplane.mcp.tools._call_operation_status import (
     APPROVAL_REQUEST_ID,
@@ -261,9 +261,9 @@ async def _call_operation_handler(
     (:mod:`._call_operation_status`); nothing runs, and it writes no call
     record. It gives no secret value: for a request stored with
     ``reveal_secret``, in every state of the request, the call is refused
-    with the fixed sentence and the console address. With
-    ``MCP_RUN_APPROVED_REQUEST`` on, ``run_approved_request`` runs the
-    caller's approved request once (:mod:`._call_operation_run_approved`).
+    with the fixed sentence and the console address.
+    ``run_approved_request`` runs the caller's approved request once
+    (:mod:`._call_operation_run_approved`).
     The answer of a call that the one who asked runs once after its approval
     carries the MCP next step
     (:func:`~meho_backplane.operations.requester_run_text.with_mcp_step`).
@@ -351,8 +351,7 @@ def _list_operation_groups_for_settings(
     """``list_operation_groups`` as shown under the current settings.
 
     The ``group_operations`` and ``include_raw`` steps run after the short
-    text of ``MCP_SHORT_TOOL_TEXTS``, so it does not drop their description
-    lines.
+    text, so it does not drop their description lines.
     """
     return group_operations_for_settings(
         include_raw_for_settings(_list_operation_groups_short_text(definition, operator))
@@ -674,8 +673,8 @@ def _search_operations_for_settings(
 ) -> ToolDefinition:
     """``search_operations`` as shown under the current settings.
 
-    The ``include_raw`` step runs last, so the short text of
-    ``MCP_SHORT_TOOL_TEXTS`` does not drop its description line.
+    The ``include_raw`` step runs last, so the short text does not drop its
+    description line.
     """
     return include_raw_for_settings(_search_operations_short_text(definition, operator))
 
@@ -774,11 +773,11 @@ _call_operation_short_text = with_short_text(CALL_OPERATION_SHORT, then=recall_s
 def _call_operation_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
     """``call_operation`` as shown under the current settings.
 
-    The status text of ``MCP_OWN_REQUEST_STATUS`` and the run text of
-    ``MCP_RUN_APPROVED_REQUEST`` are added last, so the short text of
-    ``MCP_SHORT_TOOL_TEXTS`` does not replace them.
+    The status text of ``MCP_OWN_REQUEST_STATUS`` and the text of
+    ``run_approved_request`` are added last, so the short text does not
+    replace them.
     """
-    return run_approved_for_settings(
+    return with_run_approved_input(
         status_for_settings(_call_operation_short_text(definition, operator))
     )
 
@@ -911,10 +910,7 @@ register_mcp_tool(
                     # ``awaiting_approval`` is the parked outcome the
                     # dispatcher returns for an approval-gated op that has
                     # not yet been approved (G11.7-T1 #1401). It is a
-                    # first-class non-error result, so a spec-compliant MCP
-                    # client validating the structured result against this
-                    # outputSchema (MCP 2025-06-18: "Clients SHOULD
-                    # validate structured results against this schema")
+                    # first-class non-error result, so this outputSchema
                     # must accept it. ``rate_limited`` is the refusal the
                     # dispatcher returns when the caller is over its
                     # per-principal rate or concurrency cap (#3500); the

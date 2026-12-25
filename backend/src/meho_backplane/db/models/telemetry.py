@@ -268,9 +268,9 @@ class RequestUsageEvent(Base):
       ``context_selected``.
     * ``correlation_id`` -- opaque id that links a ``context_selected``
       event to later evaluation data; ``NULL`` on ``request_finished``.
-    * ``tool_texts`` -- ``short`` when the MCP session asked for the short
-      tool texts with ``?texts=short``; ``NULL`` otherwise (migration
-      ``0158``).
+    * ``tool_texts`` -- no longer written (migration ``0158``). On old rows
+      ``short`` means the MCP session asked for the short tool texts, which
+      every session gets now.
 
     Indexes are declared in migrations ``0107`` and ``0113``:
     ``(tenant_id, occurred_at)`` for tenant-scoped window reads,

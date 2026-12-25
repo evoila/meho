@@ -968,11 +968,8 @@ _APPROVER_SUB = "approver-a"
 
 
 def _switches(monkeypatch: pytest.MonkeyPatch, **on: bool) -> None:
-    """Set the MCP switches by name (``status``, ``run``)."""
-    names = {
-        "status": "MCP_OWN_REQUEST_STATUS",
-        "run": "MCP_RUN_APPROVED_REQUEST",
-    }
+    """Set the MCP switches by name (``status``)."""
+    names = {"status": "MCP_OWN_REQUEST_STATUS"}
     for key, env in names.items():
         monkeypatch.setenv(env, "true" if on.get(key) else "false")
     get_settings.cache_clear()
@@ -1051,8 +1048,8 @@ async def test_a_status_call_on_an_approved_export_runs_nothing(
     else:
         assert status_on
         assert answer["status"] == "pending", answer
-        assert "this tool cannot collect its answer" in answer["extras"]["next_step"]
-        assert "run_approved_request" in answer["extras"]["next_step"]
+        assert "cannot collect" not in answer["extras"]["next_step"]
+        assert f"run_approved_request: {request_id}" in answer["extras"]["next_step"]
     assert instances.store_a.handoffs == {}
     assert await _still_usable(request_id)
 
@@ -1192,7 +1189,7 @@ async def test_two_sends_at_once_write_one_run_and_one_refusal(
     assert await _outcomes("approval.requester_run") == ["already_used", "run"]
 
 
-async def test_on_mcp_the_run_needs_its_switch_and_the_wait_says_so(
+async def test_on_mcp_the_wait_names_the_run_and_the_old_switch_changes_nothing(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
@@ -1202,19 +1199,10 @@ async def test_on_mcp_the_run_needs_its_switch_and_the_wait_says_so(
     asker = _operator(_TENANT_A)
     params = {"from": _FROM}
 
-    # Switch off: the waiting answer says this tool cannot collect it, and
-    # the input is refused.
+    # MEHO no longer reads the old switch: the waiting answer names the input,
+    # and it runs once.
+    monkeypatch.setenv("MCP_RUN_APPROVED_REQUEST", "false")
     _switches(monkeypatch)
-    waiting = await _call_operation_handler(asker, {**_CALL, "params": params})
-    request_id = waiting["extras"]["approval_request_id"]
-    step = waiting["extras"]["next_step"]
-    assert "this tool cannot collect its answer" in step
-    assert f"--approval {request_id}" in step
-    with pytest.raises(McpInvalidParamsError):
-        await _call_operation_handler(asker, {**_CALL, "run_approved_request": request_id})
-
-    # Switch on: the waiting answer names the input, and it runs once.
-    _switches(monkeypatch, run=True)
     waiting = await _call_operation_handler(asker, {**_CALL, "params": params})
     step = waiting["extras"]["next_step"]
     assert f"run_approved_request: {waiting['extras']['approval_request_id']}" in step
@@ -1245,7 +1233,7 @@ async def test_an_export_asked_with_reveal_gives_the_token_only_on_the_value_pag
     monkeypatch: pytest.MonkeyPatch,
     status_on: bool,
 ) -> None:
-    _switches(monkeypatch, status=status_on, run=True)
+    _switches(monkeypatch, status=status_on)
     instances.on_a()
     request_id = await _approve_export_request(reveal=True)
     asker = _operator(_TENANT_A)
@@ -1481,7 +1469,7 @@ async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
     monkeypatch: pytest.MonkeyPatch,
     reveal: bool,
 ) -> None:
-    _switches(monkeypatch, status=True, run=True)
+    _switches(monkeypatch, status=True)
     instances.on_a()
     request_id = await _approve_export_request(reveal=reveal)
     asker = _operator(_TENANT_A)
@@ -1538,7 +1526,7 @@ async def test_a_claim_whose_commit_fails_stores_no_result(
     reveal: bool,
     other_claims: bool,
 ) -> None:
-    _switches(monkeypatch, status=True, run=True)
+    _switches(monkeypatch, status=True)
     instances.on_a()
     request_id = await _approve_export_request(reveal=reveal)
     asker = _operator(_TENANT_A)
@@ -1594,7 +1582,7 @@ async def test_a_cancel_inside_the_claim_after_its_commit_stores_the_result(
     monkeypatch: pytest.MonkeyPatch,
     reveal: bool,
 ) -> None:
-    _switches(monkeypatch, status=True, run=True)
+    _switches(monkeypatch, status=True)
     instances.on_a()
     request_id = await _approve_export_request(reveal=reveal)
     asker = _operator(_TENANT_A)
@@ -1627,8 +1615,8 @@ async def test_a_cancel_inside_the_claim_after_its_commit_stores_the_result(
 
 
 #: The response size limit of the size tests, and a handoff token that makes
-#: the answer of the export just over it (the answer counts the token twice
-#: on MCP: in the text block and in ``structuredContent``).
+#: the answer of the export just over it (the size count of an MCP answer
+#: holds the token twice, see ``measure_delivered_wire_bytes``).
 _SIZE_LIMIT = 2048
 _JUST_OVER = 410
 
@@ -1648,7 +1636,7 @@ def _mcp_run(operator: Operator, request_id: UUID) -> tuple[dict[str, Any], int]
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
     result = sent.json()["result"]
     (block,) = result["content"]
-    structured = result["structuredContent"]
+    structured = json.loads(result["content"][0]["text"])
     size = len(block["text"].encode()) + len(
         json.dumps(structured, separators=(",", ":"), ensure_ascii=False).encode()
     )
@@ -1665,7 +1653,7 @@ async def test_an_answer_over_the_size_limit_is_not_sent_and_not_kept(
     over: str,
     token_length: int,
 ) -> None:
-    _switches(monkeypatch, run=True)
+    _switches(monkeypatch)
     monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(_SIZE_LIMIT))
     get_settings.cache_clear()
     long_token = "wrap-" + "x" * token_length
@@ -1727,7 +1715,7 @@ async def test_a_status_read_while_the_run_goes_names_no_step_to_run_it(
     _registered_ops: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _switches(monkeypatch, status=True, run=True)
+    _switches(monkeypatch, status=True)
     instances.on_a()
     request_id = await _approve_export_request()
     asker = _operator(_TENANT_A)
@@ -1797,14 +1785,9 @@ def _mcp_client(operator: Operator) -> TestClient:
     return TestClient(app)
 
 
-@pytest.mark.parametrize("run_on", [False, True])
-async def test_the_mcp_answers_show_the_run_field_only_with_its_switch(
-    instances: _Instances,
-    _registered_ops: None,
-    monkeypatch: pytest.MonkeyPatch,
-    run_on: bool,
+async def test_the_mcp_answers_show_the_run_field(
+    instances: _Instances, _registered_ops: None
 ) -> None:
-    _switches(monkeypatch, run=run_on)
     instances.on_a()
     call = {"name": "call_operation", "arguments": {**_CALL, "params": {"from": _FROM}}}
     try:
@@ -1817,15 +1800,12 @@ async def test_the_mcp_answers_show_the_run_field_only_with_its_switch(
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
 
     tools = {tool["name"]: tool for tool in listed.json()["result"]["tools"]}
-    assert ("run_approved_request" in json.dumps(tools["call_operation"])) is run_on
-    extras = called.json()["result"]["structuredContent"]["extras"]
+    assert "run_approved_request" in tools["call_operation"]["inputSchema"]["properties"]
+    assert "run_approved_request" in tools["call_operation"]["description"]
+    extras = json.loads(called.json()["result"]["content"][0]["text"])["extras"]
     assert extras["error_code"] == "awaiting_approval"
-    assert ("requester_runs_once" in extras) is run_on
-    if run_on:
-        assert extras["requester_runs_once"] is True
-        assert "run_approved_request" in extras["next_step"]
-    else:
-        assert "this tool cannot collect its answer" in extras["next_step"]
+    assert extras["requester_runs_once"] is True
+    assert "run_approved_request" in extras["next_step"]
 
 
 def test_only_declared_top_level_fields_get_the_mark() -> None:

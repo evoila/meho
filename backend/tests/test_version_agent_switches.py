@@ -21,6 +21,7 @@ These tests check:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -56,12 +57,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "keycloak_rights_change_cards",
         "knowledge_upkeep_enabled",
         "mcp_approval_exit_code",
-        "mcp_call_flow_guide",
         "mcp_own_request_status",
-        "mcp_profile_connector_lists",
-        "mcp_run_approved_request",
-        "mcp_short_tool_texts",
-        "mcp_topology_off_default_list",
         "preview_typed_writes",
         "redirect_on_change_result",
         "retrieval_ivfflat_probes",
@@ -280,6 +276,18 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
+#: Switches that are gone: what each one turned on is the normal behaviour
+#: (``MCP_TOPOLOGY_OFF_DEFAULT_LIST``: ``query_topology`` stays on the list).
+RETIRED_SWITCHES: tuple[str, ...] = (
+    "MCP_CALL_FLOW_GUIDE",
+    "MCP_PROFILE_CONNECTOR_LISTS",
+    "MCP_RUN_APPROVED_REQUEST",
+    "MCP_SHORT_TOOL_TEXTS",
+    "MCP_TOPOLOGY_OFF_DEFAULT_LIST",
+    "MEHO_STATUS_ROLE_FLOOR_EXAMPLE",
+    "MEHO_VMWARE_ADDRESS_WRITE_CARDS_FOR_AGENT",
+)
+
 _DECIDE = (
     "decide if this setting changes what the AI sees; if yes, mark it agent-facing "
     "(json_schema_extra=AGENT_FACING) and add it to AGENT_FACING_SETTINGS, "
@@ -320,6 +328,25 @@ def test_every_setting_is_in_one_group() -> None:
     gone = (AGENT_FACING_SETTINGS | NOT_AGENT_FACING_SETTINGS) - fields
     assert not gone, f"{sorted(gone)} are no longer Settings fields; remove them here"
     assert not AGENT_FACING_SETTINGS & NOT_AGENT_FACING_SETTINGS
+
+
+def test_cli_and_chart_name_no_retired_switch() -> None:
+    """The backend has its own check: ``tests/cross/test_removed_variables.py``."""
+    root = Path(__file__).resolve().parents[2]
+    files = [
+        path
+        for folder in ("cli/internal", "deploy/charts")
+        for path in (root / folder).rglob("*")
+        if path.is_file() and not path.name.endswith("_test.go")
+    ]
+    assert len(files) > 100
+    found = {
+        (name, str(path.relative_to(root)))
+        for path in files
+        for name in RETIRED_SWITCHES
+        if name in path.read_text(encoding="utf-8", errors="replace")
+    }
+    assert found == set()
 
 
 def test_marked_settings_are_the_agent_facing_group() -> None:

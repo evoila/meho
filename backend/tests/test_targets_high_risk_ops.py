@@ -1456,7 +1456,6 @@ async def test_an_mcp_profile_without_the_connector_gets_the_answer_of_a_missing
     op_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     profiles = {_PROFILE: {"tools": "operate", "connectors": ["targets-registry"]}}
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
     get_settings.cache_clear()
     row = await _marked(f"profile-hidden-{op_id}")
@@ -1513,7 +1512,6 @@ def _two_fence_connectors(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Two connectors of one product, and a profile that has only the first."""
     connectors = ["targets-registry", "fence-rest"]
     profiles = {_PROFILE: {"tools": "operate", "connectors": connectors, "read_only": False}}
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
     get_settings.cache_clear()
     for cls in (_FenceRest, _FenceSoap):

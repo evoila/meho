@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -676,24 +675,16 @@ const (
 		"who may approve one they asked for, also with a token or an agent; " +
 		"one that can change the approval sign-in never runs alone, also not for a platform admin); " +
 		"MEHO refuses a change that resets or sets the password of your own login"
-	approvalsOperatorOff = "you may approve changes up to `dangerous`, also your own; " +
+	approvalsOperator = "you may approve changes up to `dangerous`, also your own; " +
 		"a `destructive` change, a change of rights and the request of an agent or " +
 		"service login with no known person behind it need an Admin or a Platform Admin; " +
-		"a stricter policy file can ask for a higher role"
-	approvalsOperator = approvalsOperatorOff + "; " +
+		"a stricter policy file can ask for a higher role; " +
 		"a few operations, for example registering a target, need the Admin role: " +
 		"you cannot run them or approve them"
 	approvalsReader = "you cannot run changes"
 	approvalsOther  = "who may approve depends on your group in the current tenant " +
 		"(see Who may approve in the approvals guide)"
 )
-
-// RoleFloorExampleEnv is the switch for the Operator text that names an
-// operation which needs the Admin role. It is off by default until it is
-// measured (#7007); "1" turns it on. Off, the Operator text is as before.
-const RoleFloorExampleEnv = "MEHO_STATUS_ROLE_FLOOR_EXAMPLE"
-
-func roleFloorExampleOn() bool { return os.Getenv(RoleFloorExampleEnv) == "1" }
 
 // approvalsPosture says who may approve what, for the caller's role in
 // the current tenant. With no current tenant, or a role the CLI does not
@@ -706,10 +697,8 @@ func approvalsPosture(op api.OperatorIdentity) string {
 	switch {
 	case role == api.TenantRoleTenantAdmin:
 		return approvalsAdmin
-	case role == api.TenantRoleOperator && roleFloorExampleOn():
-		return approvalsOperator
 	case role == api.TenantRoleOperator:
-		return approvalsOperatorOff
+		return approvalsOperator
 	case role == api.TenantRoleReadOnly:
 		return approvalsReader
 	}

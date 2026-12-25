@@ -58,6 +58,7 @@ from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     post_mcp,
+    registered_tools,
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
 
@@ -148,12 +149,7 @@ def test_tool_descriptions_satisfy_ai_engineering_anchor(
     degraded agent UX. Keeps the assertion loose (substring presence)
     so prose can evolve without churn.
     """
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-    )
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
 
     search_desc = tools_by_name["search_knowledge"]["description"]
     # What: kb search.
@@ -199,12 +195,7 @@ def test_add_to_knowledge_slug_description_teaches_leading_letter_rule(
     positive / negative example pair surfaces here. Substring matching
     keeps the assertion loose so prose can evolve.
     """
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-    )
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
 
     slug_desc = tools_by_name["add_to_knowledge"]["inputSchema"]["properties"]["slug"][
         "description"
@@ -478,19 +469,7 @@ def test_search_knowledge_tool_description_drops_currently_ignored_disclaimer(
     contract: non-``kind`` keys translate to ``documents.metadata @>``
     containment.
     """
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list",
-            "params": {},
-        },
-    )
-    assert response.status_code == 200
-    tools = response.json()["result"]["tools"]
-    search = next(t for t in tools if t["name"] == "search_knowledge")
+    search = registered_tools()["search_knowledge"]
     assert "currently ignored" not in search["description"]
     assert "currently ignored" not in search["inputSchema"]["properties"]["filters"]["description"]
     # The description must also mention the new behaviour so an agent

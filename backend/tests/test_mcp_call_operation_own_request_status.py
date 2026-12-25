@@ -171,7 +171,7 @@ def _call(client: TestClient, request_id: uuid.UUID | str, **overrides: Any) -> 
 
 def _answer(response: Any) -> dict[str, Any]:
     assert response.status_code == 200, response.text
-    structured: dict[str, Any] = response.json()["result"]["structuredContent"]
+    structured: dict[str, Any] = json.loads(response.json()["result"]["content"][0]["text"])
     return structured
 
 
@@ -185,7 +185,9 @@ async def test_switch_off_lists_nothing_and_refuses_the_input(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, status=False)
-    assert "approval_request_id" not in str(_listed_call_operation(client))
+    listed = _listed_call_operation(client)
+    assert "approval_request_id" not in listed["inputSchema"]["properties"]
+    assert "see the state of that request" not in listed["description"]
     request_id = await _park()
     before = await _result_rows()
 

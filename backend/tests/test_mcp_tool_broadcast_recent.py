@@ -46,6 +46,7 @@ from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 -- pytest-discovered fixture
     isolated_registry,  # noqa: F401 -- pytest-discovered autouse fixture
     post_mcp,
+    registered_tools,
     required_settings_env,  # noqa: F401 -- pytest-discovered autouse fixture
 )
 
@@ -299,9 +300,7 @@ def test_filter_texts_name_no_operation_events(
     events. A filter text that names operations or audit rows sends the
     agent looking for something this feed never has.
     """
-    client, _op = client_with_operator
-    tools = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
-    definition = next(t for t in tools["result"]["tools"] if t["name"] == tool)
+    definition = registered_tools()[tool]
     filters = definition["inputSchema"]["properties"]["filter"]["properties"]
     assert "announcement declared" in filters["work_ref"]["description"]
     for name, sub_schema in filters.items():

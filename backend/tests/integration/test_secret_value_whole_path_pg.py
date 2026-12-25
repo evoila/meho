@@ -431,8 +431,8 @@ async def test_mcp_call_operation_gives_no_value(
     plain = await whole_path.mcp_call(headers, params=_READ)
     revealed = await whole_path.mcp_call(headers, params=_REVEAL)
 
-    assert plain["result"]["structuredContent"]["status"] == "awaiting_approval", plain
-    refusal = revealed["result"]["structuredContent"]
+    assert json.loads(plain["result"]["content"][0]["text"])["status"] == "awaiting_approval", plain
+    refusal = json.loads(revealed["result"]["content"][0]["text"])
     assert refusal["status"] == "denied", refusal
     expected = AGENT_REVEAL_REFUSED_TEXT if kind == "agent" else reveal_refusal_text()
     assert refusal["extras"]["reason"] == expected

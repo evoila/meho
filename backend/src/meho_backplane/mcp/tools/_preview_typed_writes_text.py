@@ -7,23 +7,19 @@ With the ``PREVIEW_TYPED_WRITES`` setting on, ``preview_operation`` also
 previews a typed write that is not marked ``safe`` and does not carry
 ``requires_approval``, and a credential write that has its own safe preview
 (:func:`~meho_backplane.operations._request_preview._is_previewable`). The
-tool text says so only while the switch is on. Off (the default), the tool
-shows its registered text, unchanged.
+tool text says so only while the switch is on
+(:data:`PREVIEW_OPERATION_TYPED_WRITES_SHORT`).
 
 With ``K8S_APPLY_PREVIEW_DRY_RUN`` on, every text the agent reads for this
 tool says that the preview of ``k8s.apply`` sends a dry run to the cluster:
-the full text (:data:`K8S_APPLY_DRY_RUN_TEXT_SWAPS`), the short text
-(:data:`K8S_APPLY_DRY_RUN_SHORT_SWAP`), the output schema
-(:data:`K8S_APPLY_DRY_RUN_SCHEMA_TEXTS`) and the text of the hosted agent
-(:func:`k8s_apply_dry_run_description`). Off, each text is the registered
-one.
+the short text (:data:`K8S_APPLY_DRY_RUN_SHORT_SWAP`), the output schema
+(:data:`K8S_APPLY_DRY_RUN_SCHEMA_TEXTS`) and the full text of the hosted
+agent (:data:`K8S_APPLY_DRY_RUN_TEXT_SWAPS`,
+:func:`k8s_apply_dry_run_description`). Off, no text says it.
 
 :func:`preview_tool_for_settings` is the tool's ``for_settings`` function.
-It runs the team-knowledge step
-first, then swaps the typed-write parts of
-the description, then applies the short text when the session sees short
-texts (:func:`~meho_backplane.mcp.short_texts.short_texts_shown`; the short
-text that matches this switch).
+It runs the team-knowledge step first, then applies the short text that
+matches the ``PREVIEW_TYPED_WRITES`` switch.
 """
 
 from __future__ import annotations
@@ -33,7 +29,7 @@ from typing import Any, Final
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.mcp.registry import ToolDefinition
-from meho_backplane.mcp.short_texts import ShortText, apply_short_text, short_texts_shown
+from meho_backplane.mcp.short_texts import ShortText, apply_short_text
 from meho_backplane.mcp.tools._operation_recall import recall_schema_for_settings
 from meho_backplane.mcp.tools._short_tool_texts import PREVIEW_OPERATION_SHORT
 from meho_backplane.settings import get_settings
@@ -43,34 +39,9 @@ __all__ = [
     "K8S_APPLY_DRY_RUN_SHORT_SWAP",
     "K8S_APPLY_DRY_RUN_TEXT_SWAPS",
     "PREVIEW_OPERATION_TYPED_WRITES_SHORT",
-    "TYPED_WRITE_TEXT_SWAPS",
     "k8s_apply_dry_run_description",
     "preview_tool_for_settings",
 ]
-
-#: Each part of the registered description that changes with the switch on,
-#: and the text that replaces it.
-TYPED_WRITE_TEXT_SWAPS: Final[tuple[tuple[str, str], ...]] = (
-    (
-        "except a destructive or approval-gated one: it returns ",
-        "except a write or an approval-gated one: it returns ",
-    ),
-    (
-        "An approval-gated typed/composite op that writes, makes, reads or uses a "
-        "credential and is not destructive (for example `vault.kv.put`) is NOT "
-        'previewable and stays `status="unavailable"`, so its secret params never '
-        "surface. `targets.register` at its built-in risk level stays "
-        '`status="unavailable"` too. ',
-        "A typed/composite op that writes, makes, reads or uses a credential (for "
-        "example `keycloak.user.reset_password`) with "
-        'its own safe preview returns `status="ok"` with a `preview_hash` and '
-        "no params copy: a secret value never shows. It shows `proposed_effect` only "
-        "when that preview builds a plan; otherwise `plan_shown` is false. One "
-        'with no safe preview of its own stays `status="unavailable"`, unless '
-        "it is destructive. A typed op marked `safe` that needs no approval "
-        'stays `status="unavailable"`, also when it writes. ',
-    ),
-)
 
 #: The parts of the registered description that change while
 #: ``K8S_APPLY_PREVIEW_DRY_RUN`` is on, and the texts that replace them.
@@ -168,25 +139,19 @@ PREVIEW_OPERATION_TYPED_WRITES_SHORT: Final = ShortText(
 )
 
 
-def preview_tool_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
-    """Return ``preview_operation`` as *operator*'s session sees it under the current settings."""
+def preview_tool_for_settings(definition: ToolDefinition, _operator: Operator) -> ToolDefinition:
+    """Return ``preview_operation`` as an MCP session sees it under the current settings."""
     shown = recall_schema_for_settings(definition)
     settings = get_settings()
-    if settings.preview_typed_writes:
-        description = shown.description
-        for old, new in TYPED_WRITE_TEXT_SWAPS:
-            description = description.replace(old, new)
-        shown = shown.model_copy(update={"description": description})
     dry_run = settings.k8s_apply_preview_dry_run
     if dry_run:
         shown = _with_k8s_apply_dry_run_schema(shown)
-    if short_texts_shown(operator):
-        short = (
-            PREVIEW_OPERATION_TYPED_WRITES_SHORT
-            if settings.preview_typed_writes
-            else PREVIEW_OPERATION_SHORT
-        )
-        shown = apply_short_text(shown, short)
+    short = (
+        PREVIEW_OPERATION_TYPED_WRITES_SHORT
+        if settings.preview_typed_writes
+        else PREVIEW_OPERATION_SHORT
+    )
+    shown = apply_short_text(shown, short)
     if dry_run:
         shown = shown.model_copy(
             update={"description": k8s_apply_dry_run_description(shown.description)}

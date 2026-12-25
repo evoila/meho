@@ -49,7 +49,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("BACKPLANE_URL", _BACKPLANE_URL)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES))
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -163,10 +162,10 @@ def test_bad_or_unknown_claim_is_refused_everywhere(
 
 
 @pytest.mark.parametrize("url", ["/mcp?profile=k8s", "/mcp"])
-def test_profile_unknown_once_the_switch_is_off(
+def test_profile_unknown_once_it_is_not_configured(
     client: TestClient, key: Any, url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "false")
+    monkeypatch.setenv("MCP_CONNECTOR_PROFILES", "")
     get_settings.cache_clear()
     response = _send(client, key, "POST", url, mcp_profile="k8s")
     assert response.status_code == 403

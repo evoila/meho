@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from meho_backplane.agent.toolset_discovery import build_search_knowledge_meta_tool
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.tools._kb_wiki_order_text import (
     INTERLEAVED_ORDER,
@@ -39,7 +40,6 @@ from tests.mcp_test_fixtures import (
 #: or to the order of the fields, shows here.
 _FIXTURES = Path(__file__).parent / "fixtures"
 
-_OLD_FULL_ORDER = "Returns one hit per entry, best first: slug, snippet, "
 _OLD_SHORT_ORDER = "Returns one hit per entry, best first, with `passages`"
 _TURNS = "store hits and knowledge repo hits in turns (each list best first)"
 _OLD_CUT = (
@@ -48,9 +48,8 @@ _OLD_CUT = (
 )
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, *, interleave: bool, short: bool) -> None:
+def _switch(monkeypatch: pytest.MonkeyPatch, *, interleave: bool) -> None:
     monkeypatch.setenv("KB_WIKI_INTERLEAVE", "true" if interleave else "false")
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
     # The saved entries were made with the key-word hint off; it changes the ``query`` text.
     monkeypatch.setenv("KB_SEARCH_WORD_HINT", "false")
     get_settings.cache_clear()
@@ -71,10 +70,9 @@ def _tools_list_bytes(client: TestClient) -> bytes:
     return bytes(response.content)
 
 
-def _main_entry_bytes(short: bool) -> bytes:
+def _main_entry_bytes() -> bytes:
     """The bytes of the ``tools/list`` entry as main sent it, saved before this change."""
-    name = f"search_knowledge_tools_list_main_{'short' if short else 'full'}.json"
-    saved = (_FIXTURES / name).read_bytes()
+    saved = (_FIXTURES / "search_knowledge_tools_list_main_short.json").read_bytes()
     return saved.removesuffix(b"\n")
 
 
@@ -89,56 +87,45 @@ def _json_text(text: str) -> bytes:
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("short", [False, True])
 def test_switch_off_the_description_says_best_first_as_before(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    short: bool,
 ) -> None:
-    _switch(monkeypatch, interleave=False, short=short)
+    _switch(monkeypatch, interleave=False)
     text = _description(client_with_operator[0])
-    assert (_OLD_SHORT_ORDER if short else _OLD_FULL_ORDER) in text
+    assert _OLD_SHORT_ORDER in text
     assert "in turns" not in text
-    if short:
-        assert text.endswith(SEARCH_KNOWLEDGE_SHORT.description)
+    assert text.endswith(SEARCH_KNOWLEDGE_SHORT.description)
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("short", [False, True])
 def test_switch_off_the_whole_entry_is_the_same_as_on_main(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    short: bool,
 ) -> None:
-    _switch(monkeypatch, interleave=False, short=short)
-    saved = _main_entry_bytes(short)
+    _switch(monkeypatch, interleave=False)
+    saved = _main_entry_bytes()
     assert saved.startswith(b'{"name":"search_knowledge",')
     assert _has_whole_entry(_tools_list_bytes(client_with_operator[0]), saved)
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("short", [False, True])
 def test_switch_on_only_the_order_and_cut_words_change(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    short: bool,
 ) -> None:
-    _switch(monkeypatch, interleave=True, short=short)
-    expected = _main_entry_bytes(short).replace(
-        _json_text(PLAIN_ORDER), _json_text(INTERLEAVED_ORDER)
-    )
+    _switch(monkeypatch, interleave=True)
+    expected = _main_entry_bytes().replace(_json_text(PLAIN_ORDER), _json_text(INTERLEAVED_ORDER))
     expected = expected.replace(_json_text(PLAIN_PARTIAL), _json_text(PARTIAL_IN_TURNS))
-    assert expected != _main_entry_bytes(short)
+    assert expected != _main_entry_bytes()
     assert _has_whole_entry(_tools_list_bytes(client_with_operator[0]), expected)
 
 
-@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-def test_switch_on_the_full_text_agrees_with_the_cut_answer(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+def test_switch_on_the_hosted_text_agrees_with_the_cut_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _switch(monkeypatch, interleave=True, short=False)
-    text = _description(client_with_operator[0])
+    _switch(monkeypatch, interleave=True)
+    text = build_search_knowledge_meta_tool().description
     assert PARTIAL_IN_TURNS in text
     assert "low hits" not in text
     hits = [{"slug": f"s{n}", "pad": "x" * 100} for n in range(4)]
@@ -147,13 +134,11 @@ def test_switch_on_the_full_text_agrees_with_the_cut_answer(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("short", [False, True])
 def test_switch_on_the_description_names_the_turns_and_not_best_first(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    short: bool,
 ) -> None:
-    _switch(monkeypatch, interleave=True, short=short)
+    _switch(monkeypatch, interleave=True)
     text = _description(client_with_operator[0])
     assert _TURNS in text
     assert "one hit per entry, best first" not in text

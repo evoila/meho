@@ -25,6 +25,7 @@ The console doors are in ``test_reader_change_refused_console.py``.
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -644,7 +645,7 @@ async def test_a_reader_mcp_call_of_each_kind_gets_the_code_and_the_sentence(
     preview = await _mcp_call(
         ac, "preview_operation", {"connector_id": _CONNECTOR, "op_id": _KINDS["write_caution"][0]}
     )
-    content = preview["result"]["structuredContent"]
+    content = json.loads(preview["result"]["content"][0]["text"])
     assert (content["policy_verdict"], content["policy_reason"]) == ("deny", _ANSWER), preview
     await _assert_nothing_stored_or_run()
 

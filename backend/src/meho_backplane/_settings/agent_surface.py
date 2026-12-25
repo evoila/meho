@@ -26,14 +26,6 @@ class AgentSurfaceSettings(BaseModel):
 
     Attributes
     ----------
-    mcp_topology_off_default_list:
-        Whether ``query_topology`` leaves the default MCP tool list.
-        Default ``False``: every session lists it, as before. Set
-        ``MCP_TOPOLOGY_OFF_DEFAULT_LIST=true`` to move it to the tools a
-        session gets only when it asks for the ``mcp:admin`` scope. A
-        session without the scope does not list it, and a call answers
-        with the same message as for the other admin tools. This saves
-        its text in every session that has no use for the tool.
     topology_estate_graph:
         On by default. When on, turns on the estate-graph features:
         identity indexing and cross-target auto-stitching during topology
@@ -69,32 +61,12 @@ class AgentSurfaceSettings(BaseModel):
         store 2, ...), so the knowledge repo's hits are not always last
         and cut first when the answer is too large. When off, the store
         hits come first. Env ``KB_WIKI_INTERLEAVE``.
-    mcp_short_tool_texts:
-        Off by default. When on, the biggest tools on the default MCP tool
-        list send a short description and short input texts
-        (:mod:`meho_backplane.mcp.short_texts`), and no tool sends an
-        output schema. The inputs a tool accepts stay the same. A small
-        model keeps more of its context window for the job. It stays off
-        until model tests show it helps. Env
-        ``MCP_SHORT_TOOL_TEXTS``.
-    mcp_call_flow_guide:
-        Off by default. When on, the MCP session-start text starts with a
-        short guide that explains, in order, how to find and call an
-        operation (:mod:`meho_backplane.mcp.call_flow_guide`). It names
-        only tools the session can see. It stays off until model tests
-        show it helps. Env ``MCP_CALL_FLOW_GUIDE``.
-    mcp_profile_connector_lists:
-        Off by default. When on, the profiles of ``mcp_connector_profiles``
-        count: a session that names one at ``/mcp?profile=<name>`` may use
-        only the connectors of that profile
-        (:mod:`meho_backplane.mcp.profiles`). When off, MEHO does not know
-        these profile names. It stays off until model tests show it helps.
-        Env ``MCP_PROFILE_CONNECTOR_LISTS``.
     mcp_connector_profiles:
         The extra MCP tool profiles, each with a connector list, as one JSON
         object (:mod:`meho_backplane.mcp_profile_config`). Empty by default.
-        A bad value stops the start. Read only when
-        ``mcp_profile_connector_lists`` is on. Env ``MCP_CONNECTOR_PROFILES``.
+        A session that names one at ``/mcp?profile=<name>`` may use only the
+        connectors of that profile (:mod:`meho_backplane.mcp.profiles`). A
+        bad value stops the start. Env ``MCP_CONNECTOR_PROFILES``.
     """
 
     # Tenants whose knowledge entries marked ``shared`` every tenant on this
@@ -113,14 +85,10 @@ class AgentSurfaceSettings(BaseModel):
     # with a few key words, and its answer has `word_match` (some / none).
     # Set via ``KB_SEARCH_WORD_HINT``.
     kb_search_word_hint: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     topology_estate_graph: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_filtered_search: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     kb_wiki_interleave: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    mcp_short_tool_texts: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    mcp_call_flow_guide: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    mcp_profile_connector_lists: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
@@ -293,9 +261,6 @@ def agent_surface_env() -> dict[str, Any]:
         kb_shared_tenant_ids=os.environ.get("KB_SHARED_TENANT_IDS", "").strip(),
         kb_similar_check=parse_bool_env(os.environ.get("KB_SIMILAR_CHECK")),
         kb_search_word_hint=parse_bool_env(os.environ.get("KB_SEARCH_WORD_HINT", "true")),
-        mcp_topology_off_default_list=parse_bool_env(
-            os.environ.get("MCP_TOPOLOGY_OFF_DEFAULT_LIST"),
-        ),
         topology_estate_graph=parse_bool_env(
             os.environ.get("TOPOLOGY_ESTATE_GRAPH", "true"),
         ),
@@ -307,15 +272,6 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         kb_wiki_interleave=parse_bool_env(
             os.environ.get("KB_WIKI_INTERLEAVE", "true"),
-        ),
-        mcp_short_tool_texts=parse_bool_env(
-            os.environ.get("MCP_SHORT_TOOL_TEXTS"),
-        ),
-        mcp_call_flow_guide=parse_bool_env(
-            os.environ.get("MCP_CALL_FLOW_GUIDE"),
-        ),
-        mcp_profile_connector_lists=parse_bool_env(
-            os.environ.get("MCP_PROFILE_CONNECTOR_LISTS"),
         ),
         mcp_connector_profiles=parse_connector_profiles(
             os.environ.get("MCP_CONNECTOR_PROFILES", ""),

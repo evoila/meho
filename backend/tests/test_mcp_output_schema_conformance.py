@@ -1,24 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Per-tool payload conformance to declared MCP ``outputSchema`` (#2774).
+"""Per-tool payload conformance to the declared ``outputSchema`` (#2774).
 
-MCP 2025-06-18 §Tools/Output Schema: a declaring tool **MUST** return
-structured results conforming to its schema; clients SHOULD validate.
-Claude's frontend enforces this — a non-conforming (or absent)
-``structuredContent`` hard-fails the call client-side while the server
-logs 200. Before this suite the declared schemas had never been
-exercised against real payloads (the ``query_audit`` ``shape="tree"``
-drift was found exactly this way), so every scenario here drives a
+A tool's ``outputSchema`` says what its answer looks like. No session gets
+it (#4714), so no client checks it. This suite does: every scenario drives a
 **real handler result** through the full ``tools/call`` dispatcher and
-validates the emitted ``structuredContent`` against the declared
-schema with the same Draft 2020-12 validator + format checker the
-input side uses.
+validates the JSON of the text block against the declared schema, with the
+same Draft 2020-12 validator + format checker the input side uses.
 
 Companion files ("machine-check the Anthropic contract" family, after
 #2644 / #2745):
 
-* ``tests/test_mcp_structured_content.py`` — dispatcher emission rules,
+* ``tests/test_mcp_structured_content.py`` — what the dispatcher sends,
   schema well-formedness, and the pinned declaring-tool roster.
 * ``tests/test_published_tool_schema_shape.py`` — input-schema shape.
 
@@ -140,7 +134,7 @@ def _call(
 def _assert_conforms(tool_name: str, response: Any, *, is_error: bool = False) -> dict[str, Any]:
     """Assert a successful tools/call response conforms to the declared schema.
 
-    Returns the ``structuredContent`` payload for scenario-specific
+    Returns the payload of the text block for scenario-specific
     follow-up assertions. Validation runs with the same pinned
     Draft 2020-12 validator + format checker the input side uses
     (``handlers.handle_tools_call``), so ``format: uuid`` in a declared
@@ -149,29 +143,25 @@ def _assert_conforms(tool_name: str, response: Any, *, is_error: bool = False) -
     ``is_error`` is the expected MCP ``isError`` flag. It is ``True`` only
     for an ``OperationResult`` envelope whose status is ``error``,
     ``denied`` or ``rate_limited`` (MCP 2025-06-18 §Tools/Error Handling).
-    The structured result must conform to the schema either way.
+    The payload must conform to the schema either way.
     """
     assert response.status_code == 200
     body = response.json()
     assert "error" not in body, body
     result = body["result"]
     assert result["isError"] is is_error, result
-    assert "structuredContent" in result, (
-        f"{tool_name}: declaring tool emitted no structuredContent (#2774)"
-    )
-    structured = result["structuredContent"]
-    assert structured == json.loads(result["content"][0]["text"])
+    payload: dict[str, Any] = json.loads(result["content"][0]["text"])
     entry = mcp_registry.get_tool(tool_name)
     assert entry is not None, f"missing MCP tool registration: {tool_name!r}"
     schema = entry[0].outputSchema
     assert schema is not None, f"{tool_name}: expected an outputSchema"
     jsonschema.validate(
-        instance=structured,
+        instance=payload,
         schema=schema,
         cls=jsonschema.Draft202012Validator,
         format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
     )
-    return structured
+    return payload
 
 
 async def _approved_conforms(tool_name: str, response: Any) -> dict[str, Any]:
@@ -1031,7 +1021,7 @@ async def test_meho_automation_list_conforms(
 
     Seeds a paired, contract-healthy automation add-on advertising the
     ``automation`` meta-tool family so the gate admits the call, then validates
-    the emitted ``structuredContent`` against the declared schema.
+    the answer against the declared schema.
     """
     client, _op = client_with_operator
     await _seed_tenant()

@@ -564,7 +564,7 @@ def test_the_rest_route_and_the_mcp_tool_give_both_keys(
 
     assert rest.status_code == 200, rest.text
     result = mcp["result"]
-    got = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+    got = json.loads(result["content"][0]["text"])
     for card in (rest.json()["proposed_effect"], got["proposed_effect"]):
         assert card[ASK_AGAIN_KEY] == stored[ASK_AGAIN_KEY]
         assert card[ASK_AGAIN_NOTE_KEY] == ASK_AGAIN_NOTE

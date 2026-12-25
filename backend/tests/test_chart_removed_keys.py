@@ -153,6 +153,8 @@ _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.keycloakJwksCacheTtlSeconds": ("300", "keycloakJwksCacheTtlSeconds"),
     "config.keycloakJwtLeewaySeconds": ("30", "keycloakJwtLeewaySeconds"),
     "config.knowledgeUpkeepIntervalSeconds": (604800, "knowledgeUpkeepIntervalSeconds"),
+    "config.mcpProfileConnectorLists": ("true", "mcpProfileConnectorLists"),
+    "config.mcpShortToolTexts": ("true", "mcpShortToolTexts"),
     "config.policy.classification": ("false", "policy"),
     "config.policy.engineShadow": ("false", "policy"),
     "config.policy.approverRouting": ("true", "policy"),
@@ -179,6 +181,8 @@ _REMOVED_VARIABLES = (
     "KEYCLOAK_JWKS_CACHE_TTL_SECONDS",
     "KEYCLOAK_JWT_LEEWAY_SECONDS",
     "KNOWLEDGE_UPKEEP_INTERVAL_SECONDS",
+    "MCP_PROFILE_CONNECTOR_LISTS",
+    "MCP_SHORT_TOOL_TEXTS",
     "MEHO_SANDBOX_DELETE_GRANTS_FROM_API",
     "MEHO_SANDBOX_MODE",
     "MEHO_SANDBOX_MODE_CONFIRM",
@@ -247,6 +251,8 @@ def test_the_values_file_and_its_schema_name_no_removed_key() -> None:
         assert "keycloakJwksCacheTtlSeconds" not in text, name
         assert "keycloakJwtLeewaySeconds" not in text, name
         assert "maxOutputTokens" not in text, name
+        assert "mcpProfileConnectorLists" not in text, name
+        assert "mcpShortToolTexts" not in text, name
         assert "vaultTimeoutSeconds" not in text, name
         for variable in _REMOVED_VARIABLES:
             assert variable not in text, (name, variable)

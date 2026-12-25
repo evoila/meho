@@ -2440,6 +2440,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#one-touch-for-a-whole-change" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One touch for a whole change
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#without-a-passkey-on-your-meho-account-page" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2824,6 +2835,34 @@
     
   
     MEHO on your phone and laptop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../i-lost-my-passkey/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    I lost my passkey
   
 
     
@@ -3768,6 +3807,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#one-touch-for-a-whole-change" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One touch for a whole change
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#without-a-passkey-on-your-meho-account-page" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4203,9 +4253,12 @@ rejected it, it ended, or the link ended before the touch. Run it again
 for a new link and a new match code. With <code>--no-wait</code> (one id only) it
 prints the link and exits at once; check the request later with
 <code>meho approvals show &lt;id&gt;</code>.</p>
-<p>With several ids or <code>--in-order</code>, each such request gets its own link,
-in order. <code>safe</code> and <code>caution</code> requests in the same run keep the
-approval sign-in. Only the person who ran the command can use the link,
+<p>With several ids or <code>--in-order</code>, the command first asks for one link for
+all steps of the change, see
+<a href="#one-touch-for-a-whole-change">One touch for a whole change</a>. When MEHO
+cannot make one list, the command says why, and each such request gets its
+own link, in order. <code>safe</code> and <code>caution</code> requests in the same run then keep
+the approval sign-in. Only the person who ran the command can use the link,
 in their own tenant, while it lasts. Opening it starts nothing: the
 touch starts when you click <strong>Touch to approve</strong>.</p>
 <p>A run approval works the same way. When its operation list holds a
@@ -4247,6 +4300,7 @@ same Apple or Google account:</p>
 in Keycloak. Without a passkey on this page, the touch still works, but
 it goes through the sign-in page (see
 <a href="#without-a-passkey-on-your-meho-account-page">Without a passkey on your MEHO account page</a>).</p>
+<p>Lost a device with a passkey? See <a href="../i-lost-my-passkey/">I lost my passkey</a>.</p>
 <h3 id="which-approvals-ask-for-it">Which approvals ask for it<a class="headerlink" href="#which-approvals-ask-for-it" title="Permanent link">&para;</a></h3>
 <ul>
 <li>An approve of a <code>dangerous</code> or <code>destructive</code> request in the
@@ -4300,7 +4354,7 @@ it again and check it. When an earlier step of the same change ticket
 still waits, the window asks you to confirm that first.</p>
 <p><strong>On your phone.</strong> Open the console on the phone and approve there, as
 above: the phone's passkey does the touch. A tap on the notification
-of a waiting approval opens the approvals page
+of a waiting approval opens that request
 (see <a href="../phone-and-laptop/">MEHO on your phone and laptop</a>).</p>
 <p><strong>On the command line.</strong> With <code>required</code>, <code>meho approvals approve</code>
 prints a link to the touch page and a QR code for it (see
@@ -4308,6 +4362,34 @@ prints a link to the touch page and a QR code for it (see
 With <code>observe</code> the command line runs no touch. To approve with a touch,
 open the request in the console on any device where you are signed in:
 <code>https://&lt;meho-host&gt;/ui/approvals</code>. A phone works best.</p>
+<h3 id="one-touch-for-a-whole-change">One touch for a whole change<a class="headerlink" href="#one-touch-for-a-whole-change" title="Permanent link">&para;</a></h3>
+<p>When a change ticket has many waiting steps and <code>APPROVAL_PRESENCE_TOUCH</code>
+is <code>required</code>, you can approve them with one touch.</p>
+<ol>
+<li>On the approvals page, filter the pending requests by the change
+   ticket and click <strong>Approve this change</strong>.</li>
+<li>Read the list. The top says how many steps delete something and sums up
+   equal steps. Open a step to see what it does.</li>
+<li>Take the tick away from a step to leave it out. The match code changes,
+   and that step still waits.</li>
+<li>Click <strong>Approve … steps with one touch</strong> and use your passkey.</li>
+</ol>
+<p>MEHO approves and runs the steps one after the other. When a step does not
+end OK, MEHO stops, and the steps after it still wait. You can close the
+window; the steps go on.</p>
+<p>A list has at most 50 steps (<code>APPROVAL_BATCH_MAX_LINES</code> can make it
+smaller). Some steps always need their own approval, for example a script or
+a change of rights. The list shows them first and says why.</p>
+<p><strong>When a step deletes something</strong>, approve the list on your phone, in the
+installed MEHO app (<a href="../phone-and-laptop/">Phone and laptop</a>). If you were
+signed in to the app before this feature came, sign out and sign in again
+in the app.</p>
+<p>From the command line:</p>
+<div class="highlight"><pre><span></span><code>meho approvals approve --filter-work-ref CHG-1234 --in-order
+</code></pre></div>
+<p>It prints the summary, one match code and one link, and then how each step
+ended. <code>--exclude &lt;id&gt;</code> leaves a step out. The exit code is not zero when a
+step was not approved or did not run OK.</p>
 <h3 id="without-a-passkey-on-your-meho-account-page">Without a passkey on your MEHO account page<a class="headerlink" href="#without-a-passkey-on-your-meho-account-page" title="Permanent link">&para;</a></h3>
 <p><strong>Approve</strong> then goes on to a card with the request and a 6-character
 <strong>match code</strong>, good for 120 seconds by default. <strong>Touch to approve</strong>

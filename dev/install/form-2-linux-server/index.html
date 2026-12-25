@@ -2965,6 +2965,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/i-lost-my-passkey/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    I lost my passkey
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/your-tools/" class="md-nav__link">
         
   
@@ -5253,6 +5281,11 @@ password in a safe way, for example in the Keycloak admin console (see
 <a href="../login/local-users/">Local users</a>). The command does not apply to people
 who log in through your company login: their second factor belongs to the
 company login.</p>
+<p>For a person who lost a passkey, for example with a phone, run
+<code>sudo meho-host reset-second-factor --passkeys &lt;user&gt;</code> instead. It removes
+the person's passkeys and signs the person out. The password and the
+one-time code stay. See
+<a href="../../guides/i-lost-my-passkey/">I lost my passkey</a>.</p>
 <h3 id="get-help-from-support">Get help from support<a class="headerlink" href="#get-help-from-support" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>meho-host<span class="w"> </span>support-bundle
 </code></pre></div>

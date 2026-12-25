@@ -16,7 +16,7 @@
         <link rel="prev" href="../broadcast/">
       
       
-        <link rel="next" href="../your-tools/">
+        <link rel="next" href="../i-lost-my-passkey/">
       
       
         
@@ -2744,6 +2744,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../i-lost-my-passkey/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    I lost my passkey
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../your-tools/" class="md-nav__link">
         
   
@@ -3930,9 +3958,14 @@ phone settings, then switch it on again.</p>
 It is encrypted on its way to your device, so the push service of the
 browser maker cannot read the text. The push service does see the
 request id (see <a href="#what-leaves-your-network">What leaves your network</a>).</p>
-<p>A tap opens the approvals page of your MEHO. You approve there as always:
-signed in, with one click. A notification does not
-let you approve, and it does not change who may approve.</p>
+<p>A tap opens that request on the approvals page of your MEHO. A tap on
+"Approvals changed" opens the page with the whole list. You approve there
+as always: signed in, with one click, or with your passkey when MEHO asks
+for it. A notification does not let you approve, and it does not change
+who may approve.</p>
+<p>If you work in several tenants and MEHO cannot open the request, switch to
+the tenant that the notification names, then tap it again or find the
+request in the list.</p>
 <h3 id="the-vpn">The VPN<a class="headerlink" href="#the-vpn" title="Permanent link">&para;</a></h3>
 <ul>
 <li>The notification arrives <strong>without</strong> the VPN. It comes through the push
@@ -4010,7 +4043,8 @@ the browser maker. It carries:</p>
 <ul>
 <li>the title and text from the table above: the words, the tenant name and
   the request id;</li>
-<li>the address of the approvals page, as a path (<code>/ui/approvals</code>);</li>
+<li>the address of the request on the approvals page, as a path
+  (<code>/ui/approvals?open=&lt;request id&gt;</code>);</li>
 <li>the address of your MEHO, in the signed key token (when it is an
   <code>https://</code> address);</li>
 <li>the push address of the person's browser, which the browser maker made;</li>
@@ -4170,10 +4204,8 @@ See
 <a href="../approvals-and-break-glass/#approving-with-a-passkey-touch">Approving with a passkey touch</a>.</p>
 <h3 id="a-lost-or-new-device">A lost or new device<a class="headerlink" href="#a-lost-or-new-device" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Lost device:</strong> sign in on another device. On the account page, under
-  <strong>Account security → Signing in</strong>, delete the passkey of the lost
-  device. Or ask an admin to delete it (in the Keycloak admin console:
-  <strong>Users → you → Credentials</strong>).</li>
+<li><strong>Lost device:</strong> follow <a href="../i-lost-my-passkey/">I lost my passkey</a>. It
+  also covers your approval passkey, which is not in Keycloak.</li>
 <li><strong>New device:</strong> add a passkey on it, as above.</li>
 <li><strong>New MEHO address:</strong> a passkey works only for the address where you
   made it. Add a new passkey on the new address.</li>
@@ -4230,13 +4262,13 @@ See
         
         
           
-          <a href="../your-tools/" class="md-footer__link md-footer__link--next" aria-label="Next: Your tools: sign out one tool">
+          <a href="../i-lost-my-passkey/" class="md-footer__link md-footer__link--next" aria-label="Next: I lost my passkey">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Your tools: sign out one tool
+                I lost my passkey
               </div>
             </div>
             <div class="md-footer__button md-icon">

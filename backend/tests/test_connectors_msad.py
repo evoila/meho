@@ -160,7 +160,7 @@ def test_connector_id_triple_round_trips() -> None:
 
 def test_op_surface_ids_and_safety_tiers() -> None:
     by_id = {op.op_id: op for op in MSAD_OPS}
-    assert len(by_id) == 35
+    assert len(by_id) == 36
     # The level comes from each operation's declared facts (the rule table).
     waits = {
         "msad.user.delete",
@@ -177,7 +177,9 @@ def test_op_surface_ids_and_safety_tiers() -> None:
         "msad.domain.password-policy.set",
         "msad.domain.machine-account-quota.set",
     }
-    assert {k for k, v in by_id.items() if v.requires_approval} == waits
+    destructive = {k for k, v in by_id.items() if v.safety_level == "destructive"}
+    assert destructive == {"msad.ou.delete"}
+    assert {k for k, v in by_id.items() if v.requires_approval} == waits | destructive
     dangerous = {k for k, v in by_id.items() if v.safety_level == "dangerous"}
     assert dangerous == waits | {
         "msad.user.create",

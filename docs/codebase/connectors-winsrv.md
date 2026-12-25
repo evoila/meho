@@ -35,7 +35,7 @@ marks the cmdlet surface (stable across Windows Server 2019 → 2025).
 
 Source: `backend/src/meho_backplane/connectors/winsrv/`.
 
-## Op surface (28 ops across eight groups, plus one multi-step read)
+## Op surface (29 ops across eight groups, plus one multi-step read)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
 = `safe` (ride satellite runners); writes = `caution` (satellite-
@@ -58,6 +58,7 @@ for a person (`auth/permissions.py`). An op with a caller-address field
 | `winsrv.system.uptime` | safe | no | `Win32_OperatingSystem.LastBootUpTime` |
 | `winsrv.system.pending-reboot` | safe | no | CBS / WU / Session-Manager marker registry keys |
 | `winsrv.system.hardware` | safe | no | `Win32_ComputerSystem` + `Win32_ComputerSystemProduct.UUID` + `Get-ComputerInfo -Property BiosFirmwareType` + `Confirm-SecureBootUEFI` |
+| `winsrv.system.license` | safe | no | `SoftwareLicensingProduct` CIM class (never a product key) |
 | `winsrv.service.list` | safe | no | `Get-Service` |
 | `winsrv.service.get` | safe | no | `Get-Service -Name` |
 | `winsrv.service.start` | caution | no | `Start-Service` |
@@ -177,6 +178,16 @@ by the tier ladder.
 logical processors, memory in bytes, the SMBIOS product UUID, maker and model,
 `Uefi` or `Bios`, and Secure Boot. A part that fails (Secure Boot needs admin
 rights and a UEFI machine) is `null`; the read still answers.
+
+`winsrv.system.license` (`ops_license.py`) says if Windows is activated and
+until when: `product`, `channel`, `evaluation`, `status`, `activated`,
+`minutes_left`, `days_left`, `ends_at`, `evaluation_end_date` and `read_at`. It
+reads the source of `slmgr /dlv`, and no part of a product key leaves the host.
+`ends_at` is the clock of the host plus the minutes that Windows still counts.
+`activated: true` with `days_left: null` means no end date. `activated: false`
+with `days_left: null` means the time is over. No Windows product with a key,
+more than one, an unknown status or a missing time ends the call with an error,
+never with `activated: false`.
 
 The multi-step read `winsrv.migration.inventory` (group `migration`, `safe`)
 returns the host as one server record in the common migration inventory

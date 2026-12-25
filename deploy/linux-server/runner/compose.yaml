@@ -25,3 +25,5 @@ services:
     volumes:
       # Z: the host folder gets the SELinux label this container needs.
       - /var/lib/meho-runner:/var/lib/meho:Z
+      # Passwords kept at the site: take the # away here and in runner.env.
+      #- /etc/meho-runner/secrets:/run/meho-secrets:ro,Z

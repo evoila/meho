@@ -1613,6 +1613,7 @@
   "tests/test_runner_entrypoint.py": 11.19,
   "tests/test_runner_executor.py": 2.31,
   "tests/test_runner_ingest_caps_and_cleanup.py": 2.5,
+  "tests/test_runner_local_secrets.py": 6.0,
   "tests/test_runner_login.py": 3.75,
   "tests/test_runner_loop.py": 0.45,
   "tests/test_runner_notice_drop_and_mark.py": 0.74,

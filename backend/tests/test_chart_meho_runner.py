@@ -30,6 +30,8 @@ _REQUIRED = {
     "image.tag": "v1.2.3",
 }
 _DATA_DIR = "/var/lib/meho"
+# Written out: this file runs with the light tests, which import no product code.
+_LOCAL_SECRETS_DIR_ENV = "MEHO_RUNNER_LOCAL_SECRETS_DIR"
 
 needs_helm = pytest.mark.skipif(
     shutil.which("helm") is None and os.environ.get("MEHO_REQUIRE_HELM") != "1",
@@ -37,10 +39,12 @@ needs_helm = pytest.mark.skipif(
 )
 
 
-def _helm(values: dict[str, str], release: str = "edge") -> subprocess.CompletedProcess[str]:
+def _helm(
+    values: dict[str, str], release: str = "edge", *args: str
+) -> subprocess.CompletedProcess[str]:
     sets = [arg for key, value in values.items() for arg in ("--set-string", f"{key}={value}")]
     return subprocess.run(
-        ["helm", "template", release, str(_CHART), *sets],
+        ["helm", "template", release, str(_CHART), *sets, *args],
         capture_output=True,
         text=True,
         check=False,
@@ -137,6 +141,24 @@ def test_the_site_can_mount_its_secret_store() -> None:
     mount = {"name": "site-secrets", "mountPath": "/run/site-secrets"}
     assert mount in pod["containers"][0]["volumeMounts"]
     assert _env(docs)["HTTPS_PROXY"]["value"] == "http://proxy.example.com:3128"
+
+
+@needs_helm
+def test_the_values_of_the_guide_mount_the_site_passwords_read_only(tmp_path: Path) -> None:
+    guide = (_DEPLOY.parent / "docs-site/guides/satellite-gateway.md").read_text(encoding="utf-8")
+    section = guide.split("## Passwords kept at the site", 1)[1].split("\n## ", 1)[0]
+    values = tmp_path / "values.yaml"
+    values.write_text(section.split("```yaml\n", 1)[1].split("```", 1)[0], encoding="utf-8")
+    result = _helm(_REQUIRED, "edge", "-f", str(values))
+    assert result.returncode == 0, result.stderr
+    docs = {doc["kind"]: doc for doc in yaml.safe_load_all(result.stdout) if doc}
+    pod = _pod(docs)
+    (mount,) = [m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "site-secrets"]
+    (volume,) = [v for v in pod["volumes"] if v["name"] == "site-secrets"]
+    assert mount["readOnly"] is True
+    assert _env(docs)[_LOCAL_SECRETS_DIR_ENV]["value"] == mount["mountPath"]
+    # The runner refuses a file that others can read or that its group can change.
+    assert volume["secret"]["defaultMode"] == 0o440
 
 
 @needs_helm
@@ -237,3 +259,14 @@ def test_the_compose_settings_file_has_no_code_in_it() -> None:
     )
     assert values["MEHO_RUNNER_ENROLLMENT_CODE"] == ""
     assert {"MEHO_IMAGE", "MEHO_RUNNER_CENTRAL_URL", "MEHO_RUNNER_ID"} <= set(values)
+
+
+def test_the_compose_example_has_the_site_passwords_ready_to_switch_on() -> None:
+    text = (_COMPOSE_DIR / "compose.yaml").read_text(encoding="utf-8")
+    switched_on = yaml.safe_load(text.replace("#- /etc/", "- /etc/"))
+    (runner,) = switched_on["services"].values()
+    source, folder, options = runner["volumes"][1].split(":")
+    assert source == "/etc/meho-runner/secrets"
+    assert "ro" in options.split(",")
+    settings = (_COMPOSE_DIR / "runner.env.example").read_text(encoding="utf-8")
+    assert f"#{_LOCAL_SECRETS_DIR_ENV}={folder}" in settings.splitlines()

@@ -68,12 +68,15 @@ if TYPE_CHECKING:
 __all__ = [
     "CREDENTIAL_BACKEND_REGISTRY",
     "DEFAULT_CREDENTIAL_BACKEND",
+    "LOCAL_CREDENTIAL_SCHEME",
     "WRAPPED_CREDENTIAL_SCHEME",
     "CredentialBackend",
     "CredentialsReadError",
     "SecretReadFailure",
     "SecretReadFault",
     "UnknownCredentialBackendError",
+    "is_local_secret_name",
+    "needs_operator_token",
     "note_secret_read_failure",
     "note_secret_read_success",
     "parse_credential_scheme",
@@ -179,6 +182,14 @@ _SCHEME_TOKEN = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*$")
 #: ``wrapped_creds``, so the shared credential reader can recognise the
 #: scheme without importing the module that depends on it.
 WRAPPED_CREDENTIAL_SCHEME = "wrapped"
+
+#: The scheme of a password kept at a site: ``local:<name>``. Only a satellite
+#: runner reads it (:mod:`~meho_backplane.connectors._shared.local_creds`).
+LOCAL_CREDENTIAL_SCHEME = "local"
+
+#: The name of a password file at a site. Each character is allowed in the key
+#: of a Kubernetes Secret.
+_LOCAL_SECRET_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._\-]{0,252}")
 
 
 @runtime_checkable
@@ -316,6 +327,29 @@ def parse_credential_scheme(secret_ref: str) -> str | None:
     if sep and rest and _SCHEME_TOKEN.match(kind):
         return kind
     return None
+
+
+def is_local_secret_name(name: str) -> bool:
+    """Whether *name* may stand after ``local:``: a plain file name, never a path."""
+    return _LOCAL_SECRET_NAME.fullmatch(name) is not None and ".." not in name
+
+
+def needs_operator_token(target: object, operator: Operator) -> bool:
+    """Whether the secret of *target* needs a person's token that this call does not have.
+
+    A connector asks this before it uses a kept login. A call with no token
+    may not use one, because the secret store never checked the caller. The one
+    call that needs no token is a runner's read of a password kept at its own
+    site: MEHO authorized the work centrally, and the runner itself holds the
+    password.
+    """
+    if operator.raw_jwt:
+        return False
+    ref = getattr(target, "secret_ref", None)
+    kept_at_site = (
+        isinstance(ref, str) and parse_credential_scheme(ref.strip()) == LOCAL_CREDENTIAL_SCHEME
+    )
+    return not (kept_at_site and operator.in_code_kind == "runner")
 
 
 def split_credential_ref(secret_ref: str, *, default_backend: str) -> tuple[str, str]:

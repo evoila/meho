@@ -40,6 +40,8 @@ Callers are told apart by their kind and their `operator.sub`
   person who made it. So its kind (`check-runner`, from
   `operator.check_runner_dispatch`) is part of the key: it never counts
   as that person and reads the secret with its own Vault login.
+- A satellite runner (kind `runner`) reads the passwords kept at its own site.
+  Its read counts for no other caller, also not for one with the same `sub`.
 - The synthesised system operator (operator-less probes) is never
   recorded. It runs the loader every time, as before. On a live Vault that
   read fails closed, because its placeholder token is not a valid login.
@@ -51,7 +53,8 @@ caller and target instead (see `docs/architecture/connector-auth.md`).
 ## Key types
 
 - **`caller_id(operator) -> (kind, sub)`** — who the operator is for a
-  secret read: `("check-runner", sub)` for the check runner, else
+  secret read: `("runner", sub)` for a satellite runner,
+  `("check-runner", sub)` for the check runner, else
   `("operator", sub)`.
 - **`SecretReaders(*, ttl_seconds=900, clock=time.monotonic)`** — the
   callers who have read a target's secret in this process, in the last

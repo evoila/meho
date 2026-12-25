@@ -45,6 +45,7 @@ check is a result, never a crashed tick.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -55,6 +56,10 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.checks.auth_park import AUTH_FAILED_ERROR_CODE
+from meho_backplane.connectors._shared.local_creds import (
+    LOCAL_SECRET_MISSING_CODE,
+    LocalSecretMissingError,
+)
 from meho_backplane.connectors._shared.log_host import redirect_status_text
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors._shared.wrapped_creds import screen_remote_write_credential
@@ -66,6 +71,8 @@ from meho_backplane.operations._handler_resolve import (
     import_handler,
     is_unbound_method,
 )
+from meho_backplane.redaction.call_secrets import call_secrets_scope
+from meho_backplane.redaction.target_secrets import scrub_login_secrets, use_kept_login_secrets
 from meho_backplane.runner.effect_audit import EffectAuditChain
 from meho_backplane.runner.package_set import local_package_set, package_set_mismatch_message
 from meho_backplane.runner.result_clean import clean_error_text, clean_result
@@ -336,10 +343,25 @@ async def _invoke_recording_effect(
 
 
 async def _invoke(handler: Callable[..., Awaitable[Any]], item: RunnerWorkItem) -> RunnerResult:
-    """Invoke *handler* and wrap its outcome as a structured result."""
+    """Invoke *handler* and wrap its outcome as a structured result.
+
+    As in a central call, the target's own login secret is taken out of the
+    answer and of the error text, also when the system repeats it.
+    """
+    with call_secrets_scope(item.params):
+        if item.target_descriptor is not None:
+            use_kept_login_secrets(item.target_descriptor)
+        return await _invoke_in_scope(handler, item)
+
+
+async def _invoke_in_scope(
+    handler: Callable[..., Awaitable[Any]], item: RunnerWorkItem
+) -> RunnerResult:
+    """The body of :func:`_invoke`, inside the call's list of secrets."""
     operator = _build_operator(item)
     try:
         payload = await handler(operator, item.target_descriptor, dict(item.params))
+        payload = await asyncio.to_thread(scrub_login_secrets, payload)
     except Exception as exc:  # a failed check is a result, never a crashed tick
         # A redirect answer MEHO did not follow is named by host names only,
         # as in a central call. The result and the log hold the same text.
@@ -358,13 +380,20 @@ async def _invoke(handler: Callable[..., Awaitable[Any]], item: RunnerWorkItem) 
             "error",
             payload=None,
             error=error,
-            error_code=AUTH_FAILED_ERROR_CODE if _is_refused_login(exc) else None,
+            error_code=_error_code_of(exc),
         )
     if isinstance(payload, dict) or (isinstance(payload, list) and item.next_due_at is not None):
         return _result(item, "ok", payload=payload, error=None)
     return _result(
         item, "error", payload=None, error=f"handler returned non-dict {type(payload).__name__}"
     )
+
+
+def _error_code_of(exc: Exception) -> str | None:
+    """The code MEHO reads the kind of *exc* from, or ``None`` for any other error."""
+    if isinstance(exc, LocalSecretMissingError):
+        return LOCAL_SECRET_MISSING_CODE
+    return AUTH_FAILED_ERROR_CODE if _is_refused_login(exc) else None
 
 
 def _is_refused_login(exc: Exception) -> bool:

@@ -4281,6 +4281,16 @@ You set these variables on the runner, not on MEHO. See
 <td>A fixed token in place of the code.</td>
 <td>The runner uses the code, or the login it saved.</td>
 </tr>
+<tr>
+<td><code>SATELLITE_WRITE_VERIFY_KEY</code></td>
+<td>The public key that checks the signature of a command. Leave it out: <a href="../../guides/satellite-gateway/#changes-through-a-satellite-not-built-yet">changes through a runner</a> are not built yet.</td>
+<td>The runner takes no commands.</td>
+</tr>
+<tr>
+<td><code>SATELLITE_WRITE_ALLOWLIST</code></td>
+<td>The changes this runner may run. Leave it out, like the key.</td>
+<td>The runner refuses every change.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="checks-that-need-a-login">Checks that need a login<a class="headerlink" href="#checks-that-need-a-login" title="Permanent link">&para;</a></h3>

@@ -5802,6 +5802,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>A satellite runner that has <code>SATELLITE_WRITE_VERIFY_KEY</code> set asks MEHO for signed commands between two check rounds, runs each command at most once, and reports its result with the audit records of the change. A runner without this key works as before. MEHO does not send approved changes to a runner yet. One nullable column is added to the table <code>gateway_command</code>.</td>
+<td>None. Keep the folder <code>/var/lib/meho/runner-spool</code> of each runner on a kept volume.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td><code>SEARCH_CLEAR_LEAD</code>, <code>SEARCH_PLAIN_SENTENCES</code>, and <code>SEARCH_TYPED_FIRST</code> are retired and always on. <code>search_operations</code> and <code>list_operation_groups</code> now always prefer typed and multi-step operations by default (use <code>include_raw: true</code> for raw vendor API operations), count single-word top hits and single-operation groups as matched for plain sentences, and mark <code>ambiguous</code> when a lower-ranked hit is closer in meaning than the top hit.</td>
 <td>Remove <code>SEARCH_CLEAR_LEAD</code>, <code>SEARCH_PLAIN_SENTENCES</code>, and <code>SEARCH_TYPED_FIRST</code> from your backplane environment or Helm values.</td>
 </tr>

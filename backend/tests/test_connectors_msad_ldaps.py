@@ -32,7 +32,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from meho_backplane.broadcast.events import classify_op
 from meho_backplane.connectors._shared.vault_creds import TargetSecretForbiddenError
 from meho_backplane.connectors.base import ConnectorInvalidParamsError
-from meho_backplane.connectors.msad import MSAD_OPS, MsadConnector
+from meho_backplane.connectors.msad import MSAD_OPS, MsadConnector, ops_ldaps
 from meho_backplane.connectors.msad.ops_ldaps import (
     GET_OP_ID,
     SET_OP_ID,
@@ -64,8 +64,8 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-def _rsa(bits: int = 2048) -> rsa.RSAPrivateKey:
-    return rsa.generate_private_key(public_exponent=65537, key_size=bits)
+def _rsa() -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
 _CA_KEY, _LEAF_KEY, _OTHER_KEY = _rsa(), _rsa(), _rsa()
@@ -294,7 +294,6 @@ _BROKEN_KEY = _key_pem().replace("A", "B")
         (None, _BROKEN_KEY, "private_key_ref"),
         (None, _key_pem(password=b"made-up"), "private_key_ref"),
         (None, _key_pem(ec.generate_private_key(ec.SECP256R1())), "private_key_ref"),
-        (None, _key_pem(_rsa(1024)), "private_key_ref"),
     ],
 )
 async def test_a_broken_secret_stops_before_the_install(cert: Any, key: Any, param: str) -> None:
@@ -305,6 +304,18 @@ async def test_a_broken_secret_stops_before_the_install(cert: Any, key: Any, par
     for value in (cert, key):
         if isinstance(value, str) and value:
             assert value not in str(error.value)
+
+
+async def test_a_key_below_the_smallest_size_stops_before_the_install() -> None:
+    """The limit goes above the 2048 bits of the test key, so no weak key is made here."""
+    assert ops_ldaps._MIN_KEY_BITS == 2048
+    server = _Server()
+    with (
+        patch.object(ops_ldaps, "_MIN_KEY_BITS", 2049),
+        pytest.raises(ConnectorInvalidParamsError, match="at least 2049 bits"),
+    ):
+        await _set(server)
+    assert server.steps == ["port"]
 
 
 async def test_a_key_type_the_parser_does_not_know_stops_before_the_install() -> None:

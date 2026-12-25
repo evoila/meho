@@ -77,6 +77,7 @@ from meho_backplane.connectors.kubernetes.redaction import (
     HELM_CHART_KINDS,
     HELM_CHART_VALUE_FIELDS,
     LAST_APPLIED_ANNOTATION,
+    PAIS_KINDS,
     SECRET_KIND,
     redact_kubernetes_payload,
 )
@@ -340,7 +341,9 @@ def custom_resource_row(obj: dict[str, Any], fields: list[str] | None = None) ->
     A ``kind: HelmChartConfig`` object is masked the same way. A list
     item gets its ``kind`` from the list envelope before it reaches this
     function (``list_items``), so a ``HelmChartList`` or
-    ``HelmChartConfigList`` item is masked as well. Any other CR gets no
+    ``HelmChartConfigList`` item is masked as well. The two kinds of VMware
+    Private AI Services go through the walk too: their database login and
+    the environment of their servers are placeholders. Any other CR gets no
     ``data`` field.
 
     For every kind, the values under secret-shaped key names in ``spec``
@@ -361,10 +364,10 @@ def custom_resource_row(obj: dict[str, Any], fields: list[str] | None = None) ->
     kind = obj.get("kind")
     is_secret = kind == SECRET_KIND
     is_chart = kind in HELM_CHART_KINDS
-    if is_secret or is_chart:
-        # Only a Secret or a Helm chart object carries values to scrub;
-        # redacting a copy (never the caller's dict) keeps the walk off every
-        # other CR.
+    if is_secret or is_chart or kind in PAIS_KINDS:
+        # Only a Secret, a Helm chart or a Private AI Services object carries
+        # values to scrub; redacting a copy (never the caller's dict) keeps
+        # the walk off every other CR.
         obj = redact_kubernetes_payload(obj)
     reveal = reveal_requested()
     hidden = _with_hidden_blocks(obj, is_chart=is_chart)

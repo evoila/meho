@@ -458,7 +458,8 @@ def test_smoke_workflow_is_safe_by_construction() -> None:
     for step in job["steps"]:
         assert "env" not in step, "the runner prints a step's env block in the public log"
     args = job["steps"][-1]["run"].split()
-    assert args[:4] == ["bash", "scripts/ci/second_site_smoke.sh", "--image", args[3]]
+    assert args[:3] == ["bash", "scripts/ci/second_site_smoke.sh", "--test-images"]
+    assert args[3] == ".github/workflows/ci.yml"
     assert args[4] == "--ubuntu-packages"
     assert args[5] == "https://github.com"
     # --ubuntu-packages checks the archive itself, not as a URL of the list.
@@ -482,11 +483,27 @@ def test_upper_case_on_leaves_the_site_off(tmp_path: Path) -> None:
     assert value == ""
 
 
-def test_smoke_pulls_one_of_the_unit_test_images() -> None:
-    args = _workflow(_SMOKE_WORKFLOW)["jobs"]["smoke"]["steps"][-1]["run"].split()
-    image = args[args.index("--image") + 1]
+def test_smoke_pulls_every_image_of_a_unit_shard_in_the_same_way(tmp_path: Path) -> None:
+    """The smoke reads the real ci.yml. The other list is what the shard's own steps pull."""
+    github_env = tmp_path / "github_env"
+    github_env.touch()
     script = _step(_NEW_JOB, "Use the public test images")["run"]
-    assert f"PROXY/{image.removeprefix('docker.io/')}" in script
+    env = {"GITHUB_WORKSPACE": str(_REPO_ROOT), "GITHUB_ENV": str(github_env)}
+    assert _bash_step(script, tmp_path, {**env, "REQUIRE_SECRETS": "false"}).returncode == 0
+    shard = [line.split("=", 1)[1] for line in github_env.read_text().splitlines()]
+    assert len(shard) >= 5
+
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, images_file=_CI)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    pulled = [call.split()[-1] for call in calls if call.startswith("docker pull")]
+    assert sorted(pulled) == sorted(shard)
+    assert f"{len(shard)} test image(s) pulled" in result.stdout
+
+    step = _step(_NEW_JOB, "Pull the test images")
+    assert _smoke_setting("pull_max_seconds") == step["env"]["PULL_TIME_LIMIT"]
+    assert _smoke_setting("pull_step_seconds") == step["timeout-minutes"] * 60
+    assert step["run"].endswith('/scripts/ci/pull_test_images.sh"')
 
 
 def test_only_the_second_site_watchdog_may_cancel_a_run() -> None:
@@ -2137,7 +2154,7 @@ def test_watchdog_reads_only_this_attempt(tmp_path: Path) -> None:
 # --- The watchdog tells a busy site from a down one ---
 
 # The site is busy for this many polls after the limit, then the run stops.
-_BUSY_POLLS = 35
+_BUSY_POLLS = 40
 # The smoke runs of 30 days are read in parts of 5 days.
 _SMOKE_PARTS = 6
 _ONE_STARTED = _shards(s5="in_progress", s6="queued")
@@ -2189,7 +2206,7 @@ def test_watchdog_stops_a_busy_wait_at_the_time_limit_of_the_shard(tmp_path: Pat
     assert len(_cancels(calls)) == 1
     _assert_read_right_before_each_cancel(calls)
     assert len(_shard_reads(calls)) == _POLLS + _BUSY_POLLS + 2
-    assert "waited 65 minutes for a runner of the second site. The site is busy" in result.stdout
+    assert "waited 70 minutes for a runner of the second site. The site is busy" in result.stdout
 
 
 def test_watchdog_keeps_waiting_when_the_last_read_shows_a_started_shard(
@@ -2211,7 +2228,7 @@ def test_watchdog_stops_the_run_with_a_started_shard_at_the_time_limit_of_the_sh
     assert result.returncode == 0
     assert len(_cancels(calls)) == 1
     _assert_read_right_before_each_cancel(calls)
-    assert "1 unit shard(s) waited 65 minutes" in result.stdout
+    assert "1 unit shard(s) waited 70 minutes" in result.stdout
     assert "looks down" not in result.stdout
 
 
@@ -2464,15 +2481,29 @@ def test_watchdog_job_runs_only_when_the_site_was_picked() -> None:
 
 _REACH = "https://reach.example"
 _IMAGE = "docker.io/valkey/valkey:8"
+_IMAGE_NAME = "valkey/valkey:8"
+_IMAGE_LINE = f"MEHO_TEST_VALKEY_IMAGE: PROXY/{_IMAGE_NAME}"
 _ADDRESS = "secret.example"
 _ADDRESS_URL = f"https://{_ADDRESS}/"
+
+
+def _images_step(*lines: str) -> str:
+    """The step with the test image list, as ``ci.yml`` has it, and another list."""
+    body = "\n".join(f"          {line}" for line in lines)
+    return (
+        "      - name: Another step\n        run: |\n          x <<'IMAGES'\n"
+        "          MEHO_TEST_OTHER_IMAGE: PROXY/example/other:1\n          IMAGES\n"
+        "      - &site2-public-images\n        name: Use the public test images\n"
+        f"        run: |\n          x <<'IMAGES'\n{body}\n          IMAGES\n"
+    )
 
 
 def _smoke(
     tmp_path: Path,
     deny: str | None,
     *reach: str,
-    image: str | None = _IMAGE,
+    images: tuple[str, ...] = (_IMAGE_LINE,),
+    images_file: Path | None = None,
     site: str = "site2",
     site_flag: str | None = None,
     exits: dict[str, int] | None = None,
@@ -2483,6 +2514,8 @@ def _smoke(
     try_exits: dict[str, list[int]] | None = None,
     pull_exits: list[int] | None = None,
     pull_hangs: bool = False,
+    pull_takes: int = 0,
+    script: Path = _SMOKE,
     packages: bool = False,
     php: bool = False,
     locale_files: tuple[str, ...] = (),
@@ -2495,8 +2528,12 @@ def _smoke(
     out. ``try_exits`` gives the exit code of each call to a URL in turn, and
     ``pull_exits`` that of each pull; the last code then stays. The fake
     sleep writes its argument to ``sleep.log`` and returns at once.
-    ``pull_hangs`` makes each pull hang. A fake ``timeout`` then writes its
-    options to ``timeout.log`` and runs the real one with a limit of 1 second.
+    ``images`` are the lines of the test image list in a small ``ci.yml``, and
+    ``images_file`` is another workflow file. No image is on the runner.
+    ``pull_hangs`` makes each pull hang. A fake ``timeout`` then writes the
+    limit of a pull to ``timeout.log`` and runs it with a limit of 1 second.
+    ``pull_takes`` is the time of each pull in seconds, and ``script`` another
+    copy of the smoke script.
     ``packages`` adds ``--ubuntu-packages``. Then PATH holds only the fakes
     and the few real tools they need, so the runner's own php does not
     count. ``php`` adds a fake ``php`` and ``localedef``, and
@@ -2548,13 +2585,17 @@ exit "$code"
         _fake(
             bin_dir,
             "timeout",
-            f'echo "$1 $2" >> "{tmp_path / "timeout.log"}"\n'
-            f'shift 2\nexec {shutil.which("timeout")} --kill-after=1 1 "$@"',
+            f'[[ "$2" == docker ]] || exec {shutil.which("timeout")} "$@"\n'
+            f'echo "$1" >> "{tmp_path / "timeout.log"}"\n'
+            f'shift\nexec {shutil.which("timeout")} --kill-after=1 1 "$@"',
         )
+    if pull_takes:
+        hang = f"{shutil.which('sleep')} {pull_takes}"
     _fake(
         bin_dir,
         "docker",
-        f"""echo "docker $*" >> "{calls}"
+        f"""[[ "$1" == image ]] && exit 1
+echo "docker $*" >> "{calls}"
 echo "error from cache.{_ADDRESS}" >&2
 {hang}
 codes=({pull_codes})
@@ -2568,12 +2609,15 @@ exit "${{codes[n - 1]}}"
     if deny is not None:
         env["MEHO_CI_DENY_PROBE_HOSTS"] = deny
     args = ["--site", site_flag] if site_flag is not None else []
-    args += ["--image", image] if image is not None else []
+    if images_file is None:
+        images_file = tmp_path / "ci.yml"
+        images_file.write_text(_images_step(*images))
+    args += ["--test-images", str(images_file)]
     if packages:
         args.append("--ubuntu-packages")
         tools = tmp_path / "tools"
         tools.mkdir(exist_ok=True)
-        for tool in ("bash", "timeout", "awk", "wc", "grep"):
+        for tool in ("bash", "timeout", "awk", "wc", "grep", "dirname", "sort"):
             real = shutil.which(tool)
             assert real, tool
             (tools / tool).symlink_to(real)
@@ -2590,7 +2634,7 @@ exit "${{codes[n - 1]}}"
             release_file.write_text(os_release)
         env["MEHO_CI_OS_RELEASE"] = str(release_file)
         env["PATH"] = f"{bin_dir}{os.pathsep}{tools}"
-    result = _run(_SMOKE, tmp_path, env, *args, *reach)
+    result = _run(script, tmp_path, env, *args, *reach)
     return result, calls.read_text().splitlines() if calls.exists() else []
 
 
@@ -2613,7 +2657,7 @@ def test_smoke_passes_when_every_address_times_out(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "address 1 of 2: exit code 28" in result.stdout
     assert "address 2 of 2: exit code 28" in result.stdout
-    assert f"pulled {_IMAGE}" in result.stdout
+    assert f"Pulled {_IMAGE_NAME} (try 1 of 3)." in result.stdout
     assert "passed" in result.stdout
     assert f"docker pull --quiet {_IMAGE}" in calls
     _assert_private(result, _ADDRESS, "second.example")
@@ -2756,20 +2800,95 @@ def test_smoke_fails_without_a_url_to_reach(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "image",
-    [None, "", "valkey/valkey:8", "mirror.example/valkey/valkey:8", "docker.io/valkey/valkey"],
+    "line",
+    [
+        "",
+        "MEHO_TEST_X_IMAGE:",
+        "MEHO_TEST_X_IMAGE: valkey/valkey:8",
+        "MEHO_TEST_X_IMAGE: mirror.example/valkey/valkey:8",
+        "MEHO_TEST_X_IMAGE: PROXY/valkey/valkey",
+        "MEHO_TEST_X_IMAGE: PROXY_ONLY/valkey/valkey:8",
+        "MEHO_TEST_X_IMAGE: PROXY/valkey/valkey:8 $(touch x)",
+        "valkey/valkey:8",
+    ],
 )
-def test_smoke_needs_a_public_image(tmp_path: Path, image: str | None) -> None:
-    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, image=image)
+def test_smoke_refuses_an_image_line_it_cannot_read(tmp_path: Path, line: str) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, images=(_IMAGE_LINE, line))
     assert result.returncode == 1
-    assert "--image" in result.stdout
+    assert "Line 2 of the test image list (--test-images) is not" in result.stdout
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "",
+        "jobs:\n",
+        "      - &site2-public-images\n        run: echo hello\n",
+        "      - &site2-public-images\n        run: x\n"
+        f"      - &other\n        run: |\n          x <<'IMAGES'\n          {_IMAGE_LINE}\n"
+        "          IMAGES\n",
+        f"      - &other\n          x <<'IMAGES'\n          {_IMAGE_LINE}\n          IMAGES\n",
+        f"      - &site2-public-images\n          x <<'IMAGES'\n          {_IMAGE_LINE}\n",
+        "      - &site2-public-images\n          x <<'IMAGES'\n          IMAGES\n",
+    ],
+    ids=[
+        "no-file",
+        "empty-file",
+        "no-step",
+        "step-with-no-list",
+        "list-of-the-next-step",
+        "list-of-another-step",
+        "list-with-no-end",
+        "empty-list",
+    ],
+)
+def test_smoke_fails_without_a_list_of_test_images(tmp_path: Path, text: str | None) -> None:
+    workflow = tmp_path / "other.yml"
+    if text is not None:
+        workflow.write_text(text)
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, images_file=workflow)
+    assert result.returncode == 1
+    assert "--test-images" in result.stdout
+    assert calls == []
+
+
+def test_smoke_fails_when_one_of_two_images_does_not_arrive(tmp_path: Path) -> None:
+    """The image that the smoke pulled alone is fast; another one is too slow."""
+    images = (_IMAGE_LINE, "MEHO_TEST_X_IMAGE: PROXY/example/slow:1")
+    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, images=images, pull_exits=[0, 124])
+    assert result.returncode == 1
+    assert "The test image example/slow:1 did not arrive in 3 tries" in result.stdout
+    for attempt in (1, 2, 3):
+        assert re.search(
+            rf"Pull of example/slow:1 failed with exit code 124 after \d+ s \(try {attempt} of 3\)",
+            result.stdout,
+        )
+    assert "docker.io" not in result.stdout, "a line names the image without its registry host"
+    assert "passed" not in result.stdout
+
+
+def test_smoke_stops_at_the_time_limit_of_all_images(tmp_path: Path) -> None:
+    """Each image arrives inside its own limit, but all together take too long."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy(_SCRIPTS / "pull_test_images.sh", scripts)
+    short = scripts / _SMOKE.name
+    limit = f"pull_step_seconds={_smoke_setting('pull_step_seconds')}\n"
+    assert limit in _SMOKE.read_text()
+    short.write_text(_SMOKE.read_text().replace(limit, "pull_step_seconds=1\n"))
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_takes=30, script=short)
+    assert result.returncode == 1
+    assert f"The test image {_IMAGE_NAME} did not arrive: all test images together" in result.stdout
+    assert not any(call.endswith(_ADDRESS_URL) for call in calls), "no deny check after it"
+    _assert_private(result, _ADDRESS)
 
 
 def test_smoke_fails_when_the_image_pull_fails(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_exit=1)
     assert result.returncode == 1
-    assert f"docker pull {_IMAGE} failed (exit code 1)" in result.stdout
+    assert f"Pull of {_IMAGE_NAME} failed with exit code 1 after " in result.stdout
     assert calls.count(f"docker pull --quiet {_IMAGE}") == 3
     assert not any(call.endswith(_ADDRESS_URL) for call in calls), "no deny check after it"
     # docker's own error text is dropped: it can name the cache.
@@ -2820,7 +2939,7 @@ def test_smoke_tries_each_needed_url_on_its_own(tmp_path: Path) -> None:
 def test_smoke_passes_on_one_try_without_a_pause(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH)
     assert result.returncode == 0, result.stdout
-    assert "try " not in result.stdout
+    assert "try 1 of 3: " not in result.stdout
     assert "retry" not in result.stdout
     assert len(calls) == 3, "one reach check, one pull and one deny check"
     assert not (tmp_path / "sleep.log").exists()
@@ -2842,8 +2961,8 @@ def test_smoke_tries_an_address_that_must_not_be_reached_only_once(
 def test_smoke_pulls_the_image_again_after_a_failed_pull(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_exits=[1, 0])
     assert result.returncode == 0, result.stdout
-    assert f"try 1 of 3: docker pull {_IMAGE} failed (exit code 1)" in result.stdout
-    assert f"pulled {_IMAGE} on try 2 of 3, after a retry" in result.stdout
+    assert f"Pull of {_IMAGE_NAME} failed with exit code 1 after " in result.stdout
+    assert f"Pulled {_IMAGE_NAME} (try 2 of 3)." in result.stdout
     assert calls.count(f"docker pull --quiet {_IMAGE}") == 2
     assert (tmp_path / "sleep.log").read_text().split() == ["10"]
 
@@ -2857,9 +2976,9 @@ def _smoke_setting(name: str) -> int:
 def test_smoke_stops_a_pull_that_hangs_at_the_limit(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_hangs=True)
     assert result.returncode == 1
-    assert f"docker pull {_IMAGE} failed (exit code 124)" in result.stdout
+    assert f"Pull of {_IMAGE_NAME} failed with exit code 124 after " in result.stdout
     assert calls.count(f"docker pull --quiet {_IMAGE}") == 3
-    limit = f"--kill-after=5 {_smoke_setting('pull_max_seconds')}"
+    limit = str(_smoke_setting("pull_max_seconds"))
     assert (tmp_path / "timeout.log").read_text().splitlines() == [limit] * 3
     _assert_private(result, _ADDRESS)
 
@@ -3007,7 +3126,7 @@ def test_smoke_fails_without_a_release_name(tmp_path: Path, os_release: str | No
 
 @pytest.mark.parametrize("workflow", ["second-site-smoke.yml", "third-site-smoke.yml"])
 def test_smoke_worst_case_fits_the_job_time_limit(workflow: str) -> None:
-    """All tries and pauses of the URLs and the pull, at their limits, end in time.
+    """All tries and pauses of the URLs, and all the pulls, at their limits, end in time.
 
     At least one minute is left for the checkout and for the one try of up to
     ``deny_max_seconds`` of each address this runner must not reach.
@@ -3021,7 +3140,7 @@ def test_smoke_worst_case_fits_the_job_time_limit(workflow: str) -> None:
     assert "--ubuntu-packages" in step["run"].split()
     urls.append(_ARCHIVE)
     reach = len(urls) * (tries * _smoke_setting("reach_max_seconds") + pauses)
-    pull = tries * (_smoke_setting("pull_max_seconds") + 5) + pauses
+    pull = _smoke_setting("pull_step_seconds") + 5
     assert reach + pull + 60 <= job["timeout-minutes"] * 60, (reach, pull)
 
 

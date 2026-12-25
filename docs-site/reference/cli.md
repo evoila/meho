@@ -3224,7 +3224,7 @@ meho k8s service list [flags]
 
 ## `meho kb`
 
-Operate the MEHO knowledge base (ingest / search / list / show / add / delete / export)
+Operate the MEHO knowledge base (ingest / search / list / show / history / diff / add / restore / delete / export)
 
 ```
 meho kb
@@ -3259,6 +3259,19 @@ meho kb delete <slug> [flags]
 - `--confirm` — skip the stdin confirmation prompt
 - `--json` — emit a machine-readable success envelope instead of the human line
 
+### `meho kb diff`
+
+Show what changed between two revisions of a kb entry
+
+```
+meho kb diff <slug> [flags]
+```
+
+- `--against` — revision id to compare with (default: the current revision)
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — print the raw JSON answer
+- `--revision` — revision id to compare from (required)
+
 ### `meho kb export`
 
 Write the generic kb entries as Markdown pages into a local folder (operator)
@@ -3270,6 +3283,19 @@ meho kb export <directory> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--dry-run` — list what would be added, changed and removed, and write nothing
 - `--json` — emit the plan as JSON instead of the human summary
+
+### `meho kb history`
+
+List the revisions of a kb entry, newest first
+
+```
+meho kb history <slug> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--before` — list only revisions older than this number
+- `--json` — print the raw JSON answer
+- `--limit` — revisions to list (1..100)
 
 ### `meho kb ingest`
 
@@ -3298,6 +3324,19 @@ meho kb list [flags]
 - `--offset` — offset into the result set, in the chosen order (default 0)
 - `--order` — sort order: slug (A to Z) or newest (most recently updated first) (default: slug)
 
+### `meho kb restore`
+
+Restore an old revision of a kb entry as a new revision
+
+```
+meho kb restore <slug> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--expected-revision` — current revision id as you read it (default: read it now)
+- `--json` — print the raw JSON answer
+- `--revision` — revision id to restore (required)
+
 ### `meho kb search`
 
 Search kb entries via hybrid BM25 + cosine retrieval
@@ -3309,6 +3348,7 @@ meho kb search <query> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw RetrieveResponse JSON (full RetrievalHit shape)
 - `--limit` — max hits to return (1..50, server default 10 when omitted)
+- `--mode` — ranked (full text plus meaning) or exact (the query as written)
 
 ### `meho kb show`
 
@@ -3320,6 +3360,7 @@ meho kb show <slug> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw KbEntry JSON instead of the Markdown body
+- `--revision` — show this old revision (an id from `meho kb history <slug>`)
 
 ## `meho keycloak`
 

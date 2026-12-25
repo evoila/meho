@@ -14,8 +14,11 @@ whether request counting is on or not:
 * ``method`` ``PREVIEW`` and ``path`` the op id, so the row is never read as
   a run of the operation itself (a run has ``method`` ``DISPATCH``);
 * ``payload.op_class`` ``read``, ``payload.preview`` ``target_read``, the
-  ``result_status`` (``ok``, ``timeout`` or ``error``) and the fields the op
-  adds (for ``k8s.apply`` the number of documents);
+  ``result_status`` (``ok``, ``timeout`` or ``error``), ``target_answered``
+  and the fields the op adds (for ``k8s.apply`` the number of documents).
+  ``ok`` says only that the preview was built. ``target_answered`` is true
+  when the target itself answered it
+  (:mod:`~meho_backplane.targets.never_answered` reads it);
 * the caller, the tenant and the target, as on every row of a call.
 
 It is the caller's own classified row, so with the wrapper rows retired the
@@ -56,6 +59,7 @@ async def write_target_read_row(
     descriptor: EndpointDescriptor,
     target: Any,
     result_status: str,
+    target_answered: bool,
     duration_ms: float,
     fields: dict[str, Any],
 ) -> uuid.UUID:
@@ -75,6 +79,7 @@ async def write_target_read_row(
         "connector_impl_id": descriptor.impl_id,
         "result_status": result_status,
         **fields,
+        "target_answered": target_answered,
     }
     row_fields: dict[str, Any] = {
         "id": audit_id,

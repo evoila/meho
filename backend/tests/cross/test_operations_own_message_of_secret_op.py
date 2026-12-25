@@ -239,6 +239,8 @@ _MARKED_TYPES = {
     # secret.move: fixed sentences about a refused merge write; no Vault text.
     "SecretMergeChangedError",
     "SecretMergeRefusedError",
+    # winsrv.forest.create: fixed sentences; no server text and no input.
+    "ForestCreateError",
     "Rke2SnapshotNoSudoError",
     "Rke2WriteOwnMessageError",
     # profiled login: a fixed sentence with the HTTP status only; no address.

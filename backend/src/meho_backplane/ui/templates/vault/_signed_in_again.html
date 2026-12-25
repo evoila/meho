@@ -1,0 +1,55 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The note on the Vault page after "Sign in again" for a secret read. It
+  says what to do next and offers the read as one button. The page never
+  starts the read itself: a read makes an approval request, and an address
+  that somebody else sent must not make one. The answer of the read replaces
+  the note. ``autofocus`` brings the button into view.
+
+  Context: ``form_filled_again`` (bool): the form has the fields of the read
+  again. Without them (they were too long) the note has no button.
+-#}
+{% from "_icons.html" import icon %}
+<div role="status" class="alert alert-info items-start" data-vault-signed-in-again>
+  {{ icon("shield-check", class="size-5 shrink-0") }}
+  <div>
+    <h3 class="text-sm font-semibold">You signed in again. The secret is not read yet.</h3>
+    <div id="vault-next-steps" class="text-xs">
+      <p>
+        {% if form_filled_again %}
+          The form is filled in again. Next:
+        {% else %}
+          The fields were too long to keep. Fill in the form again. Next:
+        {% endif %}
+      </p>
+      <ol class="mt-1 list-decimal space-y-0.5 pl-4">
+        <li>Click "Read secret" within 5 minutes of the sign-in.</li>
+        <li>The read then waits for one approval.</li>
+        <li>
+          After the approval, click "Show value" in the answer. It opens the
+          page of this request, which shows the value once. That page may ask
+          you to sign in again.
+        </li>
+      </ol>
+    </div>
+    {% if form_filled_again %}
+      <button
+        type="button"
+        class="btn btn-primary btn-sm mt-2 gap-1"
+        hx-get="/ui/vault/read"
+        hx-target="#vault-secret-region"
+        hx-swap="innerHTML"
+        hx-include="[data-vault-browser]"
+        hx-indicator="#vault-secret-region"
+        aria-describedby="vault-next-steps"
+        autofocus
+        data-vault-read-again
+      >
+        {{ icon("lock", class="size-4") }}
+        Read secret
+      </button>
+    {% endif %}
+  </div>
+</div>

@@ -220,6 +220,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_unit_connector_select.py": "this file",
     "tests/test_unit_shard_split.py": "the test files",
     "tests/test_unit_test_map.py": "the test files",
+    "tests/test_vendored_ui_files.py": "the vendored UI files",
     "tests/test_version_agent_switches.py": "the CLI source and the Helm chart",
     "tests/test_yolo_mode_console.py": "the console templates folder",
 }

@@ -1,15 +1,15 @@
 # Topology map: React Flow against plain HTML and SVG (benchmark)
 
-**Measured:** 2026-12-24. **Decision:** open. A person fills in [Go or No-Go](#go-or-no-go).
+**Measured:** 2026-12-24. **Decision (2026-12-24):** plain HTML and SVG with elkjs. No React Flow. See [Go or No-Go](#go-or-no-go).
 
-The [decision of 2026-12-22](../decisions/2026-12-22-topology-canvas-island.md) allows React Flow (XYFlow) and elkjs on the topology map. Before we replace Cytoscape.js, this page compares two ways to draw that map:
+The [decision of 2026-12-22](../decisions/2026-12-22-topology-canvas-island.md) first allowed React Flow (XYFlow) and elkjs on the topology map. Before we replace Cytoscape.js, this page compares two ways to draw that map:
 
 | Name here | Draws with | Libraries in the browser |
 | --------- | ---------- | ------------------------ |
 | **React Flow** | React components | React 19.3.1, React Flow 13.1.0, elkjs 0.12.2 |
 | **Plain** | HTML buttons and one SVG for the links | elkjs 0.12.2 |
 
-Both use the same data, the same cards, the same keyboard rules and the same elkjs layout in a Web Worker. Only the drawing differs. The code is a throw-away prototype in `backend/scripts/topology_canvas/`. It is not in the image or the wheel, and no page of the console uses it. Delete it after the decision.
+Both use the same data, the same cards, the same keyboard rules and the same elkjs layout in a Web Worker. Only the drawing differs. The code was a throw-away prototype. It was never in the image or the wheel, and it is [deleted](#what-happened-to-the-prototype).
 
 ## The result in short
 
@@ -144,7 +144,7 @@ The page ran with a strict Content-Security-Policy (`script-src 'self'`, `style-
 
 ## Recommendation
 
-This is the view of the agent that measured. It is not the decision.
+This is the view of the agent that measured. The owner [agreed](#go-or-no-go).
 
 **elkjs: Go. React Flow: No-Go. Build the map with plain HTML and SVG.** The map only reads, so most of what React Flow offers (dragging nodes, drawing links, editing) stays off. What this map needs and React Flow does not bring, the arrow keys and our themes, we wrote ourselves in both. Plain is also faster and smaller, and needs no second user interface library.
 
@@ -157,27 +157,20 @@ Conditions for either choice:
 3. A view with very many links is cut down before it is drawn. 1,900 links already take over 3 seconds to lay out. The decision of 2026-12-22 allows 2,000.
 4. A person tries it on a normal laptop, with a screen reader, and in Safari and Firefox, before Cytoscape.js goes away.
 
-If the answer is plain, the decision of 2026-12-22 needs a change: its parts on React go away, and its parts on elkjs, data and tests stay.
-
 ## Go or No-Go
-
-Not decided yet. The person who decides fills in this table.
 
 | | |
 | - | - |
-| Decision (React Flow, plain, or neither) | |
-| Name | |
-| Date | |
-| Conditions | |
+| Decision | **Go: plain HTML and SVG, with elkjs in a Web Worker. No-Go: React Flow (XYFlow) and React.** |
+| Decided by | The project owner |
+| Date | 2026-12-24 |
+| Licence | elkjs may be copied into this repository under EPL-2.0, with its licence text and source links |
+| Conditions | The four conditions under [Recommendation](#recommendation) stand |
 
-## Run it again
+The [decision of 2026-12-22](../decisions/2026-12-22-topology-canvas-island.md) is changed to match.
 
-Needs `npm`, `uv` and the console CSS, which `./scripts/browser-tests.sh` builds. From `backend/`:
+## What happened to the prototype
 
-```bash
-uv run --group browser python -m scripts.topology_canvas bytes
-uv run --group browser python -m scripts.topology_canvas checks
-uv run --group browser python -m scripts.topology_canvas speed   # on a quiet computer
-```
+It is deleted, both ways of drawing included. Commit `b496be599` still has it, in `backend/scripts/topology_canvas/`. Its `python -m scripts.topology_canvas` commands ran the measurements on this page.
 
-`checks` stops with an error when a candidate does not pass. Nothing here runs in CI, except `tests/test_topology_canvas_benchmark.py`, which checks the data and the pinned elkjs download.
+What stays is the elkjs worker, `elk-worker.min.js`. [`VENDOR.md`](../../backend/src/meho_backplane/ui/static/src/vendor/VENDOR.md) says how to build it again. It is the same elkjs version as in the benchmark, made 4% smaller with esbuild. All three pictures get exactly the same layout from both files.

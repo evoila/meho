@@ -491,6 +491,24 @@ class WinsrvConnector(SshConnector):
 
         return await _h(self, target, params, operator)
 
+    # -- forest group shims -------------------------------------------------
+
+    async def winsrv_forest_status(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``winsrv.forest.status``."""
+        from meho_backplane.connectors.winsrv.ops_forest import winsrv_forest_status as _h
+
+        return await _h(self, target, params, operator)
+
+    async def winsrv_forest_create(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``winsrv.forest.create`` (destructive, approval)."""
+        from meho_backplane.connectors.winsrv.ops_forest import winsrv_forest_create as _h
+
+        return await _h(self, target, params, operator)
+
     @classmethod
     async def register_operations(cls) -> None:
         """Upsert every op in :data:`WINSRV_OPS` into ``endpoint_descriptor``.

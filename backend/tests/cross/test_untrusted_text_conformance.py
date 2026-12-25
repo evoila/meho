@@ -47,6 +47,10 @@ from meho_backplane.connectors.kubernetes._vks_rows import (
     release_row,
 )
 from meho_backplane.connectors.kubernetes.ops_customresource import custom_resource_row
+from meho_backplane.connectors.kubernetes.ops_pais import (
+    model_endpoint_row,
+    pais_configuration_row,
+)
 from meho_backplane.connectors.linux.ops_file import _log_rows
 from meho_backplane.connectors.linux.ops_inspect import _JOURNAL_RC_PREFIX, parse_journal_output
 from meho_backplane.connectors.loki.answer import checked_query
@@ -427,6 +431,10 @@ _CASES: dict[str, _Case] = {
     "k8s.pod.info": _Case(_k8s_pod, path="/conditions/0", partial=True),
     "k8s.deployment.info": _Case(_k8s_deployment, path="/conditions/0/message"),
     "k8s.job.info": _Case(_k8s_job, path="/conditions/0", partial=True),
+    "k8s.pais.status": _Case(_vks_list(pais_configuration_row), select=("name", "message")),
+    "k8s.pais.model_endpoint.list": _Case(
+        _vks_list(model_endpoint_row), select=("name", "message")
+    ),
     "k8s.vks.cluster.info": _Case(_vks_cluster, path="/conditions/0"),
     "k8s.vks.cluster.list": _Case(
         _vks_list(lambda item: cluster_row(item, [], made_with="Cluster")),

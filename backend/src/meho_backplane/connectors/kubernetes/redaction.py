@@ -69,6 +69,12 @@ variable and the values of its patches are replaced, and on a
 replaced too, as on a Secret. A ``Cluster`` of another vendor's API group is
 not touched.
 
+The two kinds of VMware Private AI Services are masked the same way
+(:data:`_PAIS_VALUE_FIELDS`): the database login and the runtime settings of a
+``PAISConfiguration``, and the environment variables and command line of the
+model server of a ``ModelEndpoint``. The names of the fields and of the
+environment variables stay.
+
 Note on the current CR projection: ``custom_resource_row`` otherwise
 keeps only ``metadata`` + bounded ``.spec`` / ``.status`` excerpts and
 drops every other top-level field, and a ``Secret`` has no ``.spec`` --
@@ -95,6 +101,7 @@ __all__ = [
     "HELM_CHART_LIST_KIND",
     "HELM_CHART_VALUE_FIELDS",
     "LAST_APPLIED_ANNOTATION",
+    "PAIS_KINDS",
     "REDACTED_PREFIX",
     "SECRET_DATA_FIELDS",
     "SECRET_KIND",
@@ -160,6 +167,31 @@ _CLUSTER_CLASS_VALUE_FIELDS: frozenset[str] = frozenset(
     {"default", "example", "value", "valueFrom"}
 )
 
+#: The kinds of VMware Private AI Services and their API group.
+_PAIS_API_GROUP = "pais.vmware.com"
+PAIS_KINDS: frozenset[str] = frozenset({"PAISConfiguration", "ModelEndpoint"})
+
+#: The fields of these kinds that can hold a secret, at any depth. From the
+#: vendor's API reference 3.1.0: ``cliArgs`` and ``envVars`` are in
+#: ``inferenceServerCustomization``, and ``clusterPolicySpec`` holds the Helm
+#: values of the GPU operator as one text. ``env``, ``envVars``, ``proxy`` and
+#: ``credentials`` are masked wherever they are.
+_PAIS_VALUE_FIELDS: frozenset[str] = frozenset(
+    {
+        "clusterPolicySpec",
+        "credentials",
+        "database",
+        "env",
+        "envVars",
+        "inferenceServerCustomization",
+        "llmTraces",
+        "overrides",
+        "proxy",
+        "runtimeConfig",
+    }
+)
+_ENV_FIELDS: frozenset[str] = frozenset({"env", "envVars"})
+
 #: The ``kind`` of a kind-less item, by the ``kind`` of its list envelope.
 _LIST_ITEM_KINDS: dict[str, str] = {
     SECRET_LIST_KIND: SECRET_KIND,
@@ -168,6 +200,8 @@ _LIST_ITEM_KINDS: dict[str, str] = {
     "ClusterList": "Cluster",
     "TanzuKubernetesClusterList": "TanzuKubernetesCluster",
     "ClusterClassList": _CLUSTER_CLASS_KIND,
+    "PAISConfigurationList": "PAISConfiguration",
+    "ModelEndpointList": "ModelEndpoint",
 }
 
 #: Fixed marker written in place of a Secret value. Non-empty (rather
@@ -215,7 +249,8 @@ def redact_kubernetes_payload(value: Any) -> Any:
     ``metadata.annotations`` values are replaced like a Secret's, because
     the last-applied annotation repeats the whole chart, values included.
     A VKS ``Cluster``, ``TanzuKubernetesCluster`` or ``ClusterClass`` gets its
-    variable, proxy and patch values and its annotation values replaced.
+    variable, proxy and patch values and its annotation values replaced, and a
+    Private AI Services object the fields of :data:`_PAIS_VALUE_FIELDS`.
     Every other value is walked so a ``Secret`` nested inside a
     ``List``-kind envelope or a ``k8s.cr.list`` ``items`` array is still
     caught. Scalars pass through unchanged. The input is never mutated --
@@ -232,7 +267,7 @@ def _walk(value: Any, *, implied_kind: str | None) -> Any:
             kind = implied_kind
         is_secret = kind == SECRET_KIND
         is_chart = kind in HELM_CHART_KINDS
-        mask_vks = _vks_mask(value, kind)
+        mask_part = _vks_mask(value, kind) or _pais_mask(value, kind)
         out: dict[Any, Any] = {}
         for key, item in value.items():
             if is_secret and key in SECRET_DATA_FIELDS and isinstance(item, dict):
@@ -241,11 +276,13 @@ def _walk(value: Any, *, implied_kind: str | None) -> Any:
                     for inner_key, inner_val in item.items()
                 }
             elif (
-                (is_secret or is_chart or mask_vks) and key == "metadata" and isinstance(item, dict)
+                (is_secret or is_chart or mask_part)
+                and key == "metadata"
+                and isinstance(item, dict)
             ):
                 out[key] = _redact_metadata(item)
-            elif mask_vks and key in ("spec", "status"):
-                out[key] = mask_vks(_walk(item, implied_kind=None))
+            elif mask_part and key in ("spec", "status"):
+                out[key] = mask_part(_walk(item, implied_kind=None))
             elif is_chart and key == "spec" and isinstance(item, dict):
                 out[key] = _redact_chart_spec(item)
             elif key == "items" and isinstance(item, list):
@@ -348,6 +385,49 @@ def _mask_cluster_class(value: Any) -> Any:
         else:
             out[key] = _mask_cluster_class(item)
     return out
+
+
+def _pais_mask(value: dict[Any, Any], kind: Any) -> Callable[[Any], Any] | None:
+    """The mask for the ``spec`` and ``status`` of a Private AI Services kind, else ``None``.
+
+    An object that does not say its API group counts as one of these.
+    """
+    api_version = value.get("apiVersion")
+    if isinstance(api_version, str) and api_version.split("/")[0] != _PAIS_API_GROUP:
+        return None
+    return _mask_pais if kind in PAIS_KINDS else None
+
+
+def _mask_pais(value: Any) -> Any:
+    """Copy a part of a Private AI Services object with its secret-bearing fields redacted."""
+    if isinstance(value, list):
+        return [_mask_pais(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: _mask_every_value(item, is_env=key in _ENV_FIELDS)
+        if key in _PAIS_VALUE_FIELDS
+        else _mask_pais(item)
+        for key, item in value.items()
+    }
+
+
+def _mask_every_value(value: Any, *, is_env: bool = False) -> Any:
+    """Redact every value in *value*, at any depth. The keys stay.
+
+    With *is_env*, *value* is a list of environment variables: the ``name``
+    of each one stays too.
+    """
+    if isinstance(value, list):
+        return [_mask_every_value(item, is_env=is_env) for item in value]
+    if not isinstance(value, dict):
+        return _mask_values(value)
+    return {
+        key: item
+        if is_env and key == "name" and isinstance(item, str)
+        else _mask_every_value(item, is_env=key in _ENV_FIELDS)
+        for key, item in value.items()
+    }
 
 
 def _mask_values(value: Any) -> Any:

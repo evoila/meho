@@ -894,6 +894,23 @@ def _apply_preview_audit_fields(params: dict[str, Any]) -> dict[str, Any]:
     return {"documents": documents}
 
 
+def _apply_preview_answered(params: dict[str, Any], preview: dict[str, Any]) -> bool:
+    """Whether the cluster decided about at least one document of the dry run.
+
+    The client can take the cluster's API list from a file on disk. So with
+    the cluster down the dry run can still end, with every document
+    ``not_checked``. A refused document counts: the cluster answered.
+    ``False`` when MEHO cannot count the documents.
+    """
+    documents = _apply_preview_audit_fields(params)["documents"]
+    not_checked = preview.get("not_checked") or []
+    return (
+        isinstance(documents, int)
+        and isinstance(not_checked, list)
+        and len(not_checked) < documents
+    )
+
+
 def _apply_size_check(params: dict[str, Any]) -> dict[str, Any] | None:
     """Params check of ``k8s.apply``: refuse a manifest over the written-out size limit.
 
@@ -928,7 +945,10 @@ def _register_kubernetes_write_preview_builders() -> None:
     register_preview_builder("k8s.cronjob.run", _cronjob_run_preview)
     register_park_check("k8s.apply", _apply_park_check)
     register_preview_target_read(
-        "k8s.apply", _apply_preview_dry_run_on, audit_fields=_apply_preview_audit_fields
+        "k8s.apply",
+        _apply_preview_dry_run_on,
+        audit_fields=_apply_preview_audit_fields,
+        answered=_apply_preview_answered,
     )
     register_params_check("k8s.apply", _apply_size_check)
     register_person_only_preview_keys(

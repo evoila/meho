@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -954,6 +955,15 @@ async def recorded_client() -> AsyncIterator[client.ApiClient]:
         },
     )
     kinds = {kind.plural: kind.kind for kind in VKS_KINDS}
+    async with _recorded(supervisor, kinds) as api:
+        yield api
+
+
+@asynccontextmanager
+async def _recorded(
+    supervisor: _FakeSupervisor, kinds: dict[str, str]
+) -> AsyncIterator[client.ApiClient]:
+    """The real client with trace recording. *kinds* gives the kind of each plural."""
 
     async def _handle(request: web.Request) -> web.Response:
         path = unquote(request.path)

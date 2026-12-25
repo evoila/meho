@@ -14,6 +14,9 @@ with request counting (``REQUEST_USAGE_RETENTION_DAYS``) off and on.
   kept the request row is written as before.
 * The row is written also when the cluster does not answer in time and when
   the cluster login fails.
+* The row says whether the cluster answered (``target_answered``). A dry run
+  that checked no document did not get an answer, and the target then keeps
+  the "never answered" warning.
 * With the switch off, the preview writes the same rows as before.
 """
 
@@ -23,6 +26,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -43,6 +47,7 @@ from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.middleware import RequestContextMiddleware, verify_jwt_and_bind
 from meho_backplane.operations import _composite_preview, meta_tools
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.never_answered import never_answered_ids
 from tests.mcp_test_fixtures import post_mcp
 from tests.test_k8s_apply_card_through_dispatch import (
     _CONNECTOR_ID,
@@ -169,6 +174,7 @@ def _check_read_row(row: AuditLog, caller: Operator, result_status: str) -> None
     assert row.payload["op_id"] == "k8s.apply"
     assert row.payload["documents"] == 3
     assert row.payload["result_status"] == result_status
+    assert row.payload["target_answered"] is (result_status == "ok")
     assert row.operator_sub == caller.sub
     assert row.tenant_id == caller.tenant_id
     assert row.target_id == _TARGET.id
@@ -236,6 +242,53 @@ def test_a_failed_cluster_login_is_recorded(
     assert answer["plan_shown"] is False
     assert "the cluster login was refused" in answer["plan_note"]
     _check_rows(_rows(caller), caller, retired, "error")
+
+
+class _LostCluster(_StandInCluster):
+    """The API list is known (as from the client's file on disk), but no apply gets an answer."""
+
+    async def server_side_apply(self, resource: Any, **kwargs: Any) -> Any:
+        raise ConnectionError("no route to the cluster")
+
+
+def _never_answered(tenant_id: uuid.UUID) -> bool:
+    async def _do() -> bool:
+        target = SimpleNamespace(id=_TARGET.id, fingerprint={"reachable": False})
+        async with get_sessionmaker()() as session:
+            return bool(await never_answered_ids(session, tenant_id, [target]))
+
+    return asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    ("cluster", "answered"),
+    [
+        pytest.param(_StandInCluster(), True, id="every-document-checked"),
+        pytest.param(
+            _StandInCluster(refused_kinds=frozenset({"ConfigMap"})), True, id="cluster-refused"
+        ),
+        pytest.param(_LostCluster(), False, id="no-document-checked"),
+    ],
+)
+def test_only_a_dry_run_the_cluster_answered_ends_the_warning(
+    monkeypatch: pytest.MonkeyPatch, cluster: _StandInCluster, answered: bool
+) -> None:
+    monkeypatch.setattr(
+        meta_tools, "_resolve_target_or_error", AsyncMock(return_value=(_TARGET, None))
+    )
+    _switch_on(monkeypatch)
+    _setup(monkeypatch, cluster)
+    caller = _login("audit-answered")
+    assert _never_answered(caller.tenant_id) is True
+
+    _rest_preview(caller)
+
+    (row,) = [row for row in _rows(caller) if row.method == "PREVIEW"]
+    assert row.payload["result_status"] == "ok"
+    assert row.payload["target_answered"] is answered
+    assert _never_answered(caller.tenant_id) is not answered
+    # The same target id in another tenant: the row does not count there.
+    assert _never_answered(uuid.uuid4()) is True
 
 
 @pytest.mark.parametrize("surface", ["rest", "mcp"])

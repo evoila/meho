@@ -49,7 +49,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import structlog
 
@@ -57,6 +57,7 @@ from meho_backplane.auth.caller_kind import token_login_kind
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY, resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.mcp_profile_config import is_profile_name
+from meho_backplane.operations.narrowing import NARROWING_KEY, narrowing_of, recorded_narrowing
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest
@@ -88,6 +89,9 @@ __all__ = [
 #: that asked; ``None`` is a session with no profile. The run of the request
 #: reads it. No answer shows it (:func:`card_without_asker_profile`).
 MCP_PROFILE_KEY = "mcp_profile"
+
+#: The keys of the requester record that no answer shows.
+_NOT_SHOWN: Final[frozenset[str]] = frozenset({MCP_PROFILE_KEY, NARROWING_KEY})
 
 #: What others read when the MCP profile of the session that asked refuses a call.
 _ASKER_PROFILE_REFUSES = "the MCP profile of the session that asked does not allow it"
@@ -218,14 +222,15 @@ def requester_subject(operator: Operator) -> dict[str, Any]:
         "platform_admin": operator.platform_admin,
         "act": resolve_actor_sub(),
         MCP_PROFILE_KEY: operator.mcp_tool_profile,
+        NARROWING_KEY: narrowing_of(operator).model_dump(mode="json"),
     }
 
 
 def _without_profile(record: Any) -> Any:
-    """*record* without :data:`MCP_PROFILE_KEY`; *record* itself when it holds none."""
-    if not isinstance(record, Mapping) or MCP_PROFILE_KEY not in record:
+    """*record* without the profile and the restrictions; *record* itself when it holds neither."""
+    if not isinstance(record, Mapping) or not _NOT_SHOWN & record.keys():
         return record
-    return {key: value for key, value in record.items() if key != MCP_PROFILE_KEY}
+    return {key: value for key, value in record.items() if key not in _NOT_SHOWN}
 
 
 def card_without_asker_profile(effect: dict[str, Any]) -> dict[str, Any]:
@@ -577,7 +582,8 @@ def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Op
     """Rebuild the requester as an :class:`Operator` for the policy gate.
 
     With the MCP profile of the session that asked, so the gate and every
-    target lookup see what that session saw. Only a person comes back as a
+    target lookup see what that session saw, and with the permission
+    restrictions it asked under. Only a person comes back as a
     Platform Admin, and only when the record says so; a record with no such
     key is not a Platform Admin.
     """
@@ -591,6 +597,7 @@ def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Op
         principal_kind=kind,
         client_id=subject.get("client_id"),
         mcp_tool_profile=_recorded_profile(subject),
+        narrowing=recorded_narrowing(subject),
         # The requester comes back for the policy gate, never as a web session.
         in_code_kind=token_login_kind(kind),
     )

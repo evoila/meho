@@ -173,6 +173,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meho_backplane.auth.narrowing_record import NarrowingRecord
+
 __all__ = [
     "MACHINE_PRINCIPAL_KINDS",
     "RUN_STOP_RULE",
@@ -472,6 +474,12 @@ class Operator(BaseModel):
     #: the connectors and, when read-only, the changes. It never gives a
     #: right.
     mcp_tool_profile: str | None = None
+    #: What the permission restrictions of the one who asked are looked up by,
+    #: for a login that MEHO rebuilds from an approval request. ``None`` for
+    #: every other call: then the facts of the call count. No token claim,
+    #: header or request field sets it; see
+    #: :mod:`meho_backplane.operations.narrowing`.
+    narrowing: NarrowingRecord | None = None
     #: The profile named by the ``mcp_profile`` claim of the login token
     #: (#6099), or ``None`` when the token has no such claim. Only the token
     #: check sets it. MEHO takes such a token only at

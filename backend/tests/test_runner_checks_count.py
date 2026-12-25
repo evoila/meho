@@ -320,6 +320,35 @@ async def test_refused_runner_result_keeps_its_code_and_no_text(
     assert _MADE_UP_VALUE not in repr([row.last_evidence, history])
 
 
+@pytest.mark.asyncio
+async def test_a_password_missing_at_the_site_is_the_reason_on_the_check(
+    client: TestClient, switch_on: None
+) -> None:
+    """Only on the runner's own check: a check of another tenant does not change."""
+    await _seed_identities()
+    sensor_id = await _seed_sensor()
+    other_tenant = await _seed_sensor(name="t2-check", tenant_id=_OTHER_TENANT)
+    missing = {
+        "result": None,
+        "error": f"LocalSecretMissingError: {_MADE_UP_VALUE}",
+        "error_code": "local_secret_missing",
+    }
+
+    resp = _post(
+        client,
+        _RUNNER_A_ID,
+        "runner-a",
+        _result(sensor_id, status="error") | missing,
+        _result(other_tenant, status="error") | missing,
+    )
+
+    assert resp.status_code == 200
+    row = await _sensor(sensor_id)
+    assert row.last_state == "unknown"
+    assert row.last_evidence == {"reason": "password missing at the site"}
+    assert (await _sensor(other_tenant)).last_state == "ok"
+
+
 @pytest.mark.parametrize(
     ("error", "kept"),
     [

@@ -42,7 +42,11 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Final
 
-from meho_backplane.connectors._shared.credential_backend import parse_credential_scheme
+from meho_backplane.connectors._shared.credential_backend import (
+    LOCAL_CREDENTIAL_SCHEME,
+    is_local_secret_name,
+    parse_credential_scheme,
+)
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.ssrf_guard import _dialed_host
 
@@ -129,6 +133,7 @@ def is_safe_secret_ref(value: object) -> bool:
     optional scheme prefixes (``<scheme>:<path>``) parsed by
     :func:`parse_credential_scheme`, and an optional ``#<field>`` suffix
     (``[A-Za-z0-9_.-]+``, not ``.``, ``..``, or starting with ``-``).
+    After ``local:`` stands only a plain file name.
     The check is pure and does not depend on deploy-time backend settings.
     """
     if not isinstance(value, str) or not value or value.startswith("-"):
@@ -137,6 +142,8 @@ def is_safe_secret_ref(value: object) -> bool:
     body = value.partition(":")[2] if scheme is not None else value
     if not body or body.startswith("-"):
         return False
+    if scheme == LOCAL_CREDENTIAL_SCHEME:
+        return is_local_secret_name(body)
     path_part, sep, field_part = body.partition("#")
     if sep and not _is_safe_secret_ref_field(field_part):
         return False

@@ -56,6 +56,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.credential_backend import needs_operator_token
 from meho_backplane.connectors._shared.secret_readers import (
     DEFAULT_READ_TTL_SECONDS,
     SecretReaders,
@@ -103,7 +104,7 @@ class BaseTokenCache[S, T]:
         """
         if is_system_operator(operator):
             return await login(await read_secret())
-        if not operator.raw_jwt:
+        if needs_operator_token(target, operator):
             raise OperatorTokenRequiredError(
                 "operator-context credential read requires an authenticated operator; "
                 f"target={getattr(target, 'name', '?')!r} has no operator JWT "

@@ -439,8 +439,9 @@ class RunnerResult(BaseModel):
     #: before the last one it counted. MEHO stores a result without it, but
     #: does not count it.
     produced_at: datetime | None = None
-    #: A code for the kind of error, set only for a refused login
-    #: (``connector_auth_failed``). MEHO pauses a check after a few of them.
+    #: A code for the kind of error, set for a refused login
+    #: (``connector_auth_failed``; MEHO pauses a check after a few of them) and
+    #: for a password that is not in the site's folder (``local_secret_missing``).
     error_code: str | None = None
 
 

@@ -25,6 +25,8 @@ Exports:
   #2229 resolver seam. Imported here so its ``register_credential_backend``
   call runs eagerly (as ``vault_creds`` does for ``vault``) and the ``gsm``
   kind is present before any credential resolution.
+* :mod:`meho_backplane.connectors._shared.local_creds` — a password kept at
+  a site, registered under kind ``local``. Only a satellite runner reads it.
 * :mod:`meho_backplane.connectors._shared.cache_key` — the canonical
   tenant-unique cache keys. ``target_cache_key`` is the ``(tenant_id, id)``
   per-target key (#1642) for client pools and credential caches;
@@ -70,6 +72,7 @@ from meho_backplane.connectors._shared import (
     cache_key,
     fingerprint,
     gsm_creds,
+    local_creds,
     rejected_token,
     system_operator,
     vault_creds,
@@ -81,6 +84,7 @@ __all__ = [
     "cache_key",
     "fingerprint",
     "gsm_creds",
+    "local_creds",
     "rejected_token",
     "system_operator",
     "vault_creds",

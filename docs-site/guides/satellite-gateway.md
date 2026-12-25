@@ -131,14 +131,88 @@ While the switch is on, MEHO keeps the raw rows of runner results for 7 days
 (`RUNNER_CHECK_RESULTS_RETENTION_DAYS`; `0` keeps them). With the switch off,
 the clean-up job deletes none of them.
 
+## Passwords kept at the site
+
+A check that needs a password reads it from a folder at the site. The
+password never travels from central, and central never sees it. The target
+holds only a name:
+
+```bash
+meho targets update site-harbor --secret-ref local:site-harbor
+```
+
+The runner reads the file `site-harbor` from the folder that
+`MEHO_RUNNER_LOCAL_SECRETS_DIR` names. You fill the folder; MEHO never
+writes it. Without this setting the runner reads no `local:` password.
+
+**The file.** One file holds one secret: a JSON object with the fields the
+connector needs, the same field names as in Vault.
+
+```json
+{"username": "meho-read", "password": "<password>"}
+```
+
+- The name has letters, digits, `.`, `_` and `-`. A name with `/` or `..`, or
+  with `.` or `-` at the start, is refused.
+- Every field needs a value. The largest file is 1 MiB.
+- The runner refuses a file that other users can use, or that its group can
+  change.
+
+**On a Linux host**, make a folder that only the runner user can read. The
+MEHO image runs as user `1001`. Mount the folder read-only into the container:
+
+```bash
+sudo install -d -m 0700 -o 1001 /etc/meho-runner/secrets
+sudo install -m 0600 -o 1001 /dev/null /etc/meho-runner/secrets/site-harbor
+sudoedit /etc/meho-runner/secrets/site-harbor
+# container: -v /etc/meho-runner/secrets:/run/meho-secrets:ro
+#            -e MEHO_RUNNER_LOCAL_SECRETS_DIR=/run/meho-secrets
+```
+
+**On Kubernetes**, make one Secret with one key for each file, and mount it
+read-only with mode `0440`:
+
+```yaml
+spec:
+  containers:
+    - name: runner
+      env:
+        - name: MEHO_RUNNER_LOCAL_SECRETS_DIR
+          value: /run/meho-secrets
+      volumeMounts:
+        - name: site-secrets
+          mountPath: /run/meho-secrets
+          readOnly: true
+  volumes:
+    - name: site-secrets
+      secret:
+        secretName: meho-runner-site-secrets
+        defaultMode: 0440
+```
+
+The MEHO image runs with group `0`, which owns the mounted files, so the pod
+needs no `fsGroup`. Set none: it can change the mode of the runner's key file
+(see step 2 below).
+
+**Use read-only accounts.** A person who takes over the runner can read every
+password in this folder. They reach the systems of that one site, and no
+password of central or of another site.
+
+**A new password.** Change the file. The runner can use the login it already
+has for up to 15 minutes, or longer when the system keeps the old session
+open. Restart the runner to use the new password at once.
+
+Central cannot use a `local:` password. A call from central to such a target
+fails with "this password is kept at a site; only a runner reads it".
+
 ## Changes through a satellite (not built yet)
 
 A satellite cannot run a change today. The runner side is there: a runner
 with a verification key asks MEHO for signed commands, checks the signature
 and its own allowlist, runs each command once, and reports the result with
 audit records. Two parts are missing: the run after an approval does not send
-the change to a runner yet, and a runner cannot read a password for a change
-from a store at its site yet.
+the change to a runner yet, and a runner does not use a password kept at its
+site for a change yet.
 Run changes from the central MEHO, through the normal approval flow.
 `dangerous` and `destructive` operations will never run on a satellite.
 
@@ -328,6 +402,9 @@ tenant_admin writes for each runner (step 4 above) also still works.
 | The runner exits 1 with "must start with https://" | The address of central or of the login server is plain `http://`. | Use the `https://` address. |
 | The runner shows `unknown` on `/ui/runners` after the satellite stops | The dead-man sweep flipped its assignments stale because `last_seen_at` fell behind — working as designed, not a false green. | Bring the satellite back; restart it or check its outbound path to `MEHO_RUNNER_CENTRAL_URL`. |
 | A work item comes back `refused` | The satellite declined it — most often because the `safety_level` is not `safe`. | Only `safe` reads run on a satellite; run changes centrally through the approval path (see [Changes through a satellite](#changes-through-a-satellite-not-built-yet)). |
+| A check is `unknown` with the reason "password missing at the site" | The folder at the site has no file with the name in the target's `secret_ref`. | Put the file there, or correct the name after `local:`. |
+| A check is `unknown` with `LocalSecretsNotSetUpError` | `MEHO_RUNNER_LOCAL_SECRETS_DIR` is not set on the runner. | Set it to the folder with the passwords and restart the runner. |
+| A check is `unknown` with `LocalSecretError` | The runner refused the password file: its mode, its name or its content is wrong. | Read the runner's log line `runner_item_handler_raised`. It names the file and the cause, never the content. |
 | Results are stored after the uplink comes back | The uplink was down; results spooled to disk and re-posted when it recovered. Results of a sensor with a `runner_name` count as check results. | Nothing — this is the spool working. If the spool fills (`SPOOL_MAX_FILES`), fix the uplink. |
 | `403` registering a runner principal | `meho runner-principal register` needs a person with **tenant_admin**; `revoke` needs **tenant_admin**. A service login or an agent login gets `403 human_principal_required` on register, and a runner login gets `403 runner_scope_violation`. | Register with your own sign-in as a person with tenant_admin; `show` / `list` are operator-level. |
 | The runner exits 1 with `runner_login_error` and "has mode", "Set its mode to 0600" | The group or other users have rights to the key file in `/var/lib/meho/runner-key`. In a Kubernetes pod with `fsGroup`, Kubernetes can add group rights to the key file at each mount. | Run `chmod 600` on the file and start the runner again. In a pod, mount the key so that it keeps mode `0600`: set no `fsGroup` for that pod, or use a volume driver that does not change file rights. `fsGroupChangePolicy: OnRootMismatch` keeps the mode only when the top folder of the volume already has the `fsGroup` group and the rights Kubernetes expects; else Kubernetes changes the rights of every file in the volume. |
@@ -335,7 +412,9 @@ tenant_admin writes for each runner (step 4 above) also still works.
 ## What is not built yet
 
 - Changes through a satellite.
-- Reads that need a stored password (the runner has no Vault login of its own).
+- Reads with a password in the central Vault or in Google Secret Manager (the
+  runner has no login of its own there). Keep the password
+  [at the site](#passwords-kept-at-the-site).
 - Generic operations (made from an API spec) on a satellite.
 - A chart or installer.
 - The per-check interval.

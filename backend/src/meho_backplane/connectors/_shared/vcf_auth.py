@@ -76,6 +76,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.credential_backend import needs_operator_token
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
@@ -353,7 +354,7 @@ class CredentialsCache:
         ``"username"`` or ``"password"``. The error message names both the
         target and the missing key.
         """
-        if not operator.raw_jwt:
+        if needs_operator_token(target, operator):
             # No secret reference is a setup error, not a sign-in that needs a person.
             _require_secret_ref(target)
             raise OperatorTokenRequiredError(

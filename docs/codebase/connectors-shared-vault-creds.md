@@ -27,7 +27,9 @@ default `vault`) and an explicit `vault:targets/<id>` ref resolves
 identically — both dispatch to `VaultCredentialBackend`, today's KV-v2
 read, byte-for-byte. A `gsm:<project>/<secret>[#field]` ref resolves
 through `GcpSecretManagerBackend` (#2230, see `## GCP Secret Manager
-backend (gsm)` below); any other unknown scheme raises
+backend (gsm)` below). A `local:<name>` ref is a password kept at a site,
+which only a satellite runner reads (see `docs/codebase/satellite-runner.md`).
+Any other unknown scheme raises
 `UnknownCredentialBackendError` instead of a silent Vault attempt. The
 seam is the target-credential analogue of the
 `SECRET_ENDPOINT_REGISTRY` the `secret.move` broker already uses; the two

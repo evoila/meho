@@ -76,16 +76,38 @@ _FOLDER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RECORD_SIGNATURES = frozenset({"RECORD.jws", "RECORD.p7s"})
 _MAX_NAMED = 10
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-# The points a reviewer confirms in a review record. The checklist in
-# docs/codebase/connector-packages.md explains each one.
-REVIEW_CHECKLIST = (
-    "operation_contracts",
-    "risk_levels",
-    "secrets_removed",
-    "target_address_only",
-    "licences",
-    "no_startup_hooks",
-)
+# The points a reviewer confirms in a review record, each with its words. The
+# checklist in docs/codebase/connector-packages.md says the same words (a test
+# compares them), and ``check-reviews --help`` shows them.
+REVIEW_CHECKLIST = {
+    "operation_contracts": (
+        "Every operation passes the operation contract check "
+        "(`backend/tests/cross/test_operation_contracts.py`)."
+    ),
+    "risk_levels": (
+        "The risk levels and approval flags fit what each operation does. A write is not "
+        "marked as a safe read."
+    ),
+    "secrets_removed": (
+        "Secrets are removed from results, from errors and from test captures. This does not "
+        "cover a value that the caller typed into a free text field: the person who approves "
+        "the call must see it."
+    ),
+    "target_address_only": (
+        "The code calls only these hosts: the target's own address; the vendor's own fixed "
+        "hosts that the package code lists (login host, region hosts), never taken from a "
+        "caller or from vendor text; and an address that a caller gives, only for an operation "
+        "that waits for a person on every call and carries the caller-address mark."
+    ),
+    "licences": "The licences of the package and of all its dependencies fit.",
+    "no_startup_hooks": (
+        "The package has no start-up hooks: no `.pth` file, no `sitecustomize` or "
+        "`usercustomize`, and no code that runs at import beyond registering its operations, "
+        "its previews and its op classes."
+    ),
+}
+# The longest note a review record can hold, in characters.
+MAX_REVIEW_NOTES = 1000
 
 
 class BuildError(Exception):
@@ -312,6 +334,7 @@ class Review:
     wheel_digest: str
     reviewer: str
     date: str
+    notes: str | None = None
 
 
 def _text_field(data: dict[str, object], key: str, where: str) -> str:
@@ -319,6 +342,20 @@ def _text_field(data: dict[str, object], key: str, where: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise BuildError(f"{where} has no {key!r}.")
     return value.strip()
+
+
+def _notes_field(data: dict[str, object], where: str) -> str | None:
+    """The optional note of a record. One line, so it cannot add lines to the run summary."""
+    if "notes" not in data:
+        return None
+    value = data["notes"]
+    notes = value.strip() if isinstance(value, str) else ""
+    if not notes or len(notes) > MAX_REVIEW_NOTES or not notes.isprintable():
+        raise BuildError(
+            f"{where}: notes must be a text on one line, of 1 to {MAX_REVIEW_NOTES} characters. "
+            "Leave the field out when there is no note."
+        )
+    return notes
 
 
 def read_review(path: Path) -> Review:
@@ -348,7 +385,7 @@ def read_review(path: Path) -> Review:
     open_points = [point for point in REVIEW_CHECKLIST if checklist.get(point) is not True]
     if open_points:
         raise BuildError(f"{where}: the reviewer did not confirm: {', '.join(open_points)}.")
-    return Review(path, name, version, digest, reviewer, date)
+    return Review(path, name, version, digest, reviewer, date, _notes_field(data, where))
 
 
 def check_reviews(connectors_dir: Path, reviews_dir: Path) -> list[tuple[Wheel, Review]]:
@@ -586,7 +623,13 @@ def main(argv: list[str] | None = None) -> int:
     fi.add_argument("--before", type=Path, required=True)
     fi.add_argument("--connectors", type=Path, required=True)
     fi.add_argument("--out", type=Path, required=True)
-    cr = sub.add_parser("check-reviews", help="check the review records before signing")
+    cr = sub.add_parser(
+        "check-reviews",
+        help="check the review records before signing",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="The points that a reviewer confirms in the record:\n"
+        + "\n".join(f"- {words} ({point})" for point, words in REVIEW_CHECKLIST.items()),
+    )
     cr.add_argument("--connectors", type=Path, required=True)
     cr.add_argument("--reviews", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -596,10 +639,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"connector wheel ok: {wheel.name} {wheel.version} {wheel.folders}")
         elif args.command == "check-reviews":
             for wheel, review in check_reviews(args.connectors, args.reviews):
+                result = "review ok, with a note" if review.notes else "review ok"
                 print(
-                    f"review ok: {wheel.name} {wheel.version} {wheel.digest} "
+                    f"{result}: {wheel.name} {wheel.version} {wheel.digest} "
                     f"by {review.reviewer} on {review.date} ({review.path.name})"
                 )
+                if review.notes:
+                    print(f"  note: {review.notes}")
         elif args.command == "snapshot":
             args.out.write_text(json.dumps(snapshot(args.venv)), encoding="utf-8")
         else:

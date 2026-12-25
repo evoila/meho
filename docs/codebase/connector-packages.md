@@ -557,14 +557,22 @@ brackets is the name of the point in the record.
 - The risk levels and approval flags fit what each operation does. A write
   is not marked as a safe read. (`risk_levels`)
 - Secrets are removed from results, from errors and from test captures.
-  (`secrets_removed`)
-- The code calls only the target's own address, and no other host.
-  (`target_address_only`)
+  This does not cover a value that the caller typed into a free text
+  field: the person who approves the call must see it. (`secrets_removed`)
+- The code calls only these hosts: the target's own address; the vendor's
+  own fixed hosts that the package code lists (login host, region hosts),
+  never taken from a caller or from vendor text; and an address that a
+  caller gives, only for an operation that waits for a person on every
+  call and carries the caller-address mark. (`target_address_only`)
 - The licences of the package and of all its dependencies fit.
   (`licences`)
 - The package has no start-up hooks: no `.pth` file, no `sitecustomize`
   or `usercustomize`, and no code that runs at import beyond registering
   its operations, its previews and its op classes. (`no_startup_hooks`)
+
+The caller-address mark is `x-meho-caller-address: true` on the parameter
+that holds the address. `overlay_check.py check-reviews --help` shows this
+checklist in the same words.
 
 #### The review record
 
@@ -587,10 +595,16 @@ history of the release repository also names the reviewer.
     "target_address_only": true,
     "licences": true,
     "no_startup_hooks": true
-  }
+  },
+  "notes": "Exception for target_address_only: see the tracking issue."
 }
 ```
 
+- `notes` is optional: a short text on one line, at most 1000 characters.
+  Use it for a point that is true only with a named exception. The check
+  still accepts the record. It prints "review ok, with a note" and the
+  note, and the summary of the release run shows both. A note does not
+  replace a point: a point set to `false` is refused, with or without one.
 - `wheel_digest` is the sha256 of the wheel file, the same value as in the
   allowlist file: `sha256sum <wheel>`, with `sha256:` in front.
 - The check (`overlay_check.py check-reviews`) stops when:
@@ -599,6 +613,8 @@ history of the release repository also names the reviewer.
     review, even with the same version;
   - a field is missing, the date is not `YYYY-MM-DD`, or a checklist
     point is not `true`;
+  - `notes` is there and is not a text, is empty, is longer than 1000
+    characters or has more than one line;
   - the reviewer name ends in `[bot]`.
 - Any record file in the folder that cannot be read also stops the check.
 - `--reviews` without `--sign` or `--sign-key` runs the same check as a

@@ -2918,7 +2918,8 @@ All of these must be true:
   run that reused a result is never reused itself.
 - Since that run, the pull request itself changed only docs, or nothing. A file
   that came in only from `main` does not count. A file that both `main` and the
-  pull request changed counts as a change of the pull request.
+  pull request changed counts as a change of the pull request, also when the
+  branch did not merge `main`. So does an edit of `main` that a merge dropped.
 
 Docs are the files under `docs/` and the `.md` files outside `backend/`. A test
 can read a `.md` file under `backend/`, so such a file means the full run.

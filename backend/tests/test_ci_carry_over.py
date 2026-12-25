@@ -71,6 +71,7 @@ class _Case:
 
     root: Path
     old_head: str = ""
+    base: object = None
     runs: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -127,6 +128,9 @@ class _Case:
     def decide(self, **env: str) -> tuple[dict[str, str], str]:
         """Run the script for the newest commit; return its outputs and its log."""
         head = self.git("rev-parse", "topic")
+        if self.base is not None:
+            # Only a question about the `main` of this test merge gets an answer.
+            self.answer(f"{self.git('rev-parse', 'main')}...{self.old_head}", self.base)
         self.git("checkout", "-q", "-B", "test-merge", "main")
         self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
         clone = self.root / "clone"
@@ -189,7 +193,7 @@ def case(tmp_path: Path) -> _Case:
     base = result.commit({_CODE: "a\nb\nc\n", "backend/src/other.py": "1\n", "docs/a.md": "a\n"})
     result.git("checkout", "-q", "-b", "topic")
     result.old_head = result.commit({_CODE: "a\nb\nchanged\n"})
-    result.answer(f"main...{result.old_head}", {"merge_base_commit": {"sha": base}})
+    result.base = {"merge_base_commit": {"sha": base}}
     result.add_run(100, _full_jobs())
     return result
 
@@ -256,6 +260,38 @@ def test_file_changed_by_main_and_by_the_pull_request_runs_in_full(case: _Case) 
     """Both changed one file: the merged text was never tested on this branch."""
     case.main_moves({_CODE: "main\na\nb\nc\n"})
     case.git("merge", "-q", "-m", "merge main", "main")
+    case.runs_in_full("changed 1 file(s) that are not docs")
+
+
+def test_merge_that_drops_an_edit_of_main_runs_in_full(case: _Case) -> None:
+    """The file has the same text on the branch before and after the merge."""
+    case.main_moves({"backend/src/other.py": "2\n"})
+    case.git("merge", "-q", "-s", "ours", "-m", "merge main", "main")
+    case.runs_in_full("changed 1 file(s) that are not docs")
+
+
+def test_conflict_solved_with_the_text_of_the_branch_runs_in_full(case: _Case) -> None:
+    case.main_moves({_CODE: "a\nb\nfrom main\n"})
+    with pytest.raises(subprocess.CalledProcessError):
+        case.git("merge", "-q", "-m", "merge main", "main")
+    case.git("checkout", "--ours", _CODE)
+    case.git("commit", "-q", "-a", "-m", "merge main")
+    assert case.git("diff", "--name-only", case.old_head, "topic") == ""
+    case.runs_in_full("changed 1 file(s) that are not docs")
+
+
+def test_docs_push_after_main_edited_a_file_of_the_pull_request_runs_in_full(case: _Case) -> None:
+    """The branch did not merge `main`; the test merge mixes both edits."""
+    case.main_moves({_CODE: "main\na\nb\nc\n"})
+    case.commit({"docs/a.md": "new\n"})
+    case.runs_in_full("changed 1 file(s) that are not docs")
+
+
+def test_main_took_the_edit_of_the_pull_request_and_took_it_back(case: _Case) -> None:
+    """Git then drops the edit from the test merge; no commit of the branch shows it."""
+    case.main_moves({_CODE: "a\nb\nchanged\n", "backend/src/other.py": "2\n"})
+    case.git("merge", "-q", "-m", "merge main", "main")
+    case.main_moves({_CODE: "a\nb\nc\n"})
     case.runs_in_full("changed 1 file(s) that are not docs")
 
 
@@ -332,8 +368,9 @@ def test_run_that_is_not_an_earlier_run_of_this_pull_request(
 def test_answer_that_cannot_be_read_runs_in_full(
     case: _Case, name: str, answer: object, reason: str
 ) -> None:
-    name = f"main...{case.old_head}" if name == "base" else name
-    if answer is None:
+    if name == "base":
+        case.base = answer
+    elif answer is None:
         (case.root / "bin" / f"{name}.json").unlink()
     else:
         case.answer(name, answer)

@@ -136,18 +136,23 @@ def own_change(repo: str, old_head: str, head: str) -> str:
     """
     if _command("read the test merge", "git", "rev-parse", "HEAD^2").strip() != head:
         raise FullRunError("the checkout is not the test merge of this commit")
-    answer = _api("find the base of the earlier run", f"repos/{repo}/compare/main...{old_head}")
+    main = _commit(_command("read the test merge", "git", "rev-parse", "HEAD^1").strip())
+    answer = _api("find the base of the earlier run", f"repos/{repo}/compare/{main}...{old_head}")
     old_base = _commit(answer["merge_base_commit"]["sha"])
     _command(
         "fetch the commit of the earlier run",
         *("git", "fetch", "--quiet", "--no-tags", "--depth=1", "--filter=blob:none"),
         *("origin", old_head, old_base),
     )
-    # A file the pull request changes neither then nor now has the text of
-    # `main` in both commits, so only `main` can have changed it. Any other
-    # file that differs is a change of the pull request.
-    own_files = _changed(old_base, old_head) | _changed("HEAD^1", "HEAD")
-    changed = _changed(old_head, head) & own_files
+    # The files where the pull request differed from `main` then, and now.
+    own_then, own_now = _changed(old_base, old_head), _changed(main, "HEAD")
+    # A file in neither set has the text of `main` in both runs. A file in one
+    # set only is a new change, or one that is gone: also a merge that dropped
+    # an edit of `main`. A file in both sets counts when its text is new, or
+    # when `main` changed it too: that mix was never tested.
+    changed = (own_then ^ own_now) | (
+        (_changed(old_head, "HEAD") | _changed(old_base, main)) & own_then & own_now
+    )
     other = sorted(path for path in changed if not is_docs(path))
     if other:
         raise FullRunError(

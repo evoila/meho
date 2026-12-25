@@ -202,6 +202,10 @@ def test_down_and_up_run_with_rows_and_change_no_other_row(
     migration_cfg: tuple[Config, str],
 ) -> None:
     cfg, url = migration_cfg
+    # Downgrade to 0207 before taking the SELECT * snapshot so columns added
+    # by later migrations (such as 0220 on web_session) do not cause a false
+    # mismatch after downgrading to 0206 and upgrading back to 0207.
+    command.downgrade(cfg, _REVISION)
     before = _run_on(url, _rows_around)
     assert _run_on(url, _failed_starts) == [
         (APPROVAL_PRESENCE_NOT_STARTED_REASONS[0], _CHALLENGE),

@@ -21,7 +21,7 @@ import (
 //
 // CLI shape (per issue #418):
 //
-//	meho kb show <slug> [--json] [--backplane <url>]
+//	meho kb show <slug> [--revision <id>] [--json] [--backplane <url>]
 //
 // Default output: writes the entry's body to stdout (control characters
 // shown as visible escapes) — the
@@ -45,6 +45,7 @@ import (
 //   - 5   insufficient_role
 func newShowCmd() *cobra.Command {
 	var (
+		revision          string
 		jsonOut           bool
 		backplaneOverride string
 	)
@@ -59,11 +60,19 @@ func newShowCmd() *cobra.Command {
 			"(id, slug, body, metadata, timestamps). A 404 means the " +
 			"slug doesn't exist in your tenant (the route deliberately " +
 			"conflates cross-tenant probes with genuine absence so " +
-			"existence is never leaked across tenant boundaries).",
+			"existence is never leaked across tenant boundaries). " +
+			"--revision <id> shows that old revision instead of the " +
+			"current text; `meho kb history <slug>` lists the ids.",
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("revision") {
+				return runShowRevision(cmd, historyOptions{
+					Slug: args[0], Revision: revision,
+					JSONOut: jsonOut, BackplaneOverride: backplaneOverride,
+				})
+			}
 			return runShow(cmd, showOptions{
 				Slug:              args[0],
 				JSONOut:           jsonOut,
@@ -71,6 +80,8 @@ func newShowCmd() *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().StringVar(&revision, "revision", "",
+		"show this old revision (an id from `meho kb history <slug>`)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false,
 		"emit raw KbEntry JSON instead of the Markdown body")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",

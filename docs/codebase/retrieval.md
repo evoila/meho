@@ -163,6 +163,7 @@ Pydantic request body for `POST /api/v1/retrieve`. Frozen, `extra="forbid"`.
 | Field | Type | Notes |
 |---|---|---|
 | `query` | `str` | `min_length=1`, `max_length=2000` |
+| `mode` | `"ranked" \| "exact"` | `ranked` by default; `exact` needs `source="kb"` ([Exact mode](#exact-mode-for-the-knowledge-search-4948)) |
 | `source` | `str \| None` | `max_length=64` |
 | `kind` | `str \| None` | `max_length=64` |
 | `limit` | `int` | `ge=1`, `le=50` |
@@ -240,6 +241,40 @@ on by default, listed by `GET /version`) adds a fallback:
 - Memory search, a search with no source and the operations search do
   not change, also with the switch on.
 - A question of stop words only gives an empty word query and no word hit.
+
+### Exact mode for the knowledge search (#4948)
+
+The ranked search is weak on addresses, ticket keys and host names: it
+splits them into words and also returns entries that are only close.
+`mode=exact` finds the text as it is written. The code is
+`kb/exact_search.py`; it does not use `retrieve()`, embeddings or passages.
+
+- An entry matches when its **current** body holds the query with the same
+  letter case and punctuation, and no letter or digit stands directly before
+  or after it. So `192.0.2.14` does not find `192.0.2.140`, `MEHO-1234` does
+  not find `MEHO-12345`, and `vc01.example.test` does not find
+  `vc01.example.test2`. Other characters may stand next to it:
+  `vc01.example.test` finds `https://vc01.example.test/ui`.
+- `%`, `_` and `\` in the query are plain characters.
+- The filters, the time window, the `scope` and the tenant rule mean the same
+  as in the ranked search. An own entry hides a shared entry with the same slug.
+- Matches have no rank. They come sorted by slug, each with score 1.0. The
+  snippet shows 100 characters before and after the first match.
+- Every answer names its mode (`mode`: `ranked` or `exact`).
+- **It is a plain scan with a limit.** PostgreSQL keeps the rows that contain
+  the text (`LIKE`), and MEHO reads at most 1,000 of them
+  (`EXACT_SCAN_LIMIT`) to check the letter-or-digit rule and the filters.
+  There is no trigram index: MEHO does not require the `pg_trgm` extension,
+  because not every database MEHO runs on is known to have it. The time grows
+  with the number and size of the entries the tenant can read.
+- `complete` is `false` when more entries match than `limit`, or when the scan
+  stopped at 1,000 rows. Then "not in the list" does not mean "not there".
+- The tenant's own wiki is not searched: its index has no exact search. The
+  MCP answer says so in its wiki report.
+
+Where: `mode` on `POST /api/v1/retrieve`, `mode` on the MCP tool
+`search_knowledge`, and `meho kb search --mode exact`. A query that is blank,
+or `mode=exact` with another `source`, is refused.
 
 ### API surface (`POST /api/v1/retrieve`)
 

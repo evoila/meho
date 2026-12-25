@@ -44,7 +44,8 @@ Each kb entry has three parts:
   it was written with, so one revision id names one exact state of the
   entry. A revision is never changed, so an earlier body stays readable by its
   id through `meho://kb/id/{entry}/revision/{revision}` until the entry
-  is deleted (#3753).
+  is deleted (#3753). See
+  [History, compare and restore](#history-compare-and-restore-kbhistorypy-4950).
 - The **passages** (#3761): `documents` rows with `source='kb-passage'`,
   heading-aware pieces of the **current** revision only. Search ranks
   these, not the head. See
@@ -96,7 +97,8 @@ migration does not invent older versions.
 
 `KbEntryRevision` is the frozen read model `get_revision` returns: the
 same fields plus the entry's `slug`, with `provenance` as a typed
-`KbProvenance`.
+`KbProvenance`. `metadata` is the header the revision was written with
+(without the `provenance` block), or `None` when the row did not keep one.
 
 ### `KbEntrySearchHit`, `KbPassageEvidence`, `KbPassageLocator` (`kb/schemas.py`)
 
@@ -141,7 +143,9 @@ For recorded rows, `source_kind` is `"directory"` (directory ingest),
 to the ingest directory or the page path the caller sent (`None` for
 direct writes), and `ingested_at` is the UTC write time. Rows written before
 provenance existed, or rows whose `provenance` key has another shape,
-read as `state="legacy"` with every other field `None`.
+read as `state="legacy"` with every other field `None`. `restored_from` is
+the id of the older revision when the write was a restore (#4950), else
+`None`.
 
 ### `InvalidKbSlugError` (`kb/schemas.py`)
 
@@ -310,14 +314,61 @@ win.
   --expected-revision <id>` sends it; the `409` is shown as text with
   the current revision and what changed. Console: the editor save and
   the uploads only create; a slug that exists is refused with the
-  current revision number and a link to the entry. Editing in the
-  console comes with the history work (#4950).
+  current revision number and a link to the entry. The edit page sends the
+  revision it loaded, and shows a refused save next to the text
+  ([`ui.md`](./ui.md#kb-history-and-edit-page-4950)).
 - Directory ingest (`write_entry` with no expectation) keeps its own
   conflict report and dry run, and updates by slug from files. The
   import job does the same.
 
 Directory ingest uses a different rule (below): it never lets file
 order pick a winner.
+
+### History, compare and restore (`kb/history.py`, #4950)
+
+| Function | What it does |
+|---|---|
+| `list_revisions(tenant_id, *, slug or entry_id, limit=20, before=None)` | One page of the history, newest first, without the texts: number, time, writer, `restored_from`, and whether the text and the header changed against the revision before it. `next_before` is the `before` of the next page; `None` means the page holds the oldest revision. At most 100 per page. |
+| `read_revision(tenant_id, slug, revision_id)` | One revision with its text. |
+| `compare_revisions(tenant_id, slug, revision_id, against=None)` | What changed from `revision_id` to `against` (default: the current revision): a line-by-line difference and the changed header fields. The difference is cut at 2,000 lines and 200,000 characters, and then says so (`truncated`). |
+| `restore_revision(tenant_id, slug, revision_id, *, expected_revision, actor_sub)` | Writes the text and header of an old revision as a **new** revision. |
+
+Rules:
+
+- **Only the owning tenant sees the history.** Another tenant can read the
+  current text of a shared entry, but not its history: an older revision may
+  be from before the entry was shared. It gets the same "not found" as for an
+  entry that does not exist.
+- A restore never changes or deletes a revision. It goes through
+  `create_entry`, so the stale check, the owner rule, the header check, the
+  shared-scope rule and the secret check are the same as for any other write.
+  An old revision that holds a secret is refused.
+- `expected_revision` is required. If the entry changed meanwhile, the restore
+  is refused with the same `409 stale_revision` as an edit.
+- A revision without a kept header (`entry_metadata` is `NULL`, stored before
+  migration `0146`) restores the text only; the entry keeps its current header.
+- Restoring what the entry already holds is refused
+  (`KbNothingToRestoreError`, `409`).
+- The provenance of the new revision names the old one in `restored_from`.
+  No migration was needed for it.
+- A restore over REST, CLI or console needs a person with `tenant_admin`.
+
+Where:
+
+| | List | Show one | Compare | Restore |
+|---|---|---|---|---|
+| REST | `GET /api/v1/kb/{slug}/revisions` | `GET .../revisions/{revision_id}` | `GET .../revisions/{revision_id}/diff?against=` | `POST /api/v1/kb/{slug}/restore` |
+| CLI | `meho kb history <slug>` | `meho kb show <slug> --revision <id>` | `meho kb diff <slug> --revision <id> [--against <id>]` | `meho kb restore <slug> --revision <id> [--expected-revision <id>]` |
+| Console | the History section of the entry page | the same section | the same section | the same section |
+| MCP | `search_knowledge` with `slug` and `revision: "list"`, or `meho://kb/id/{entry}/revisions` | `search_knowledge` with `slug` and `revision: <id>`, or `meho://kb/id/{entry}/revision/{revision}` | — | — |
+
+Without `--expected-revision` the CLI reads the entry first and sends the
+revision it is at then.
+
+Agents can read the history. MCP has no compare or restore: an agent reads the
+old revision and sends its text and header with `add_to_knowledge`, which has
+the same rules as any other agent write. The default MCP tool list has the same tools as before;
+`search_knowledge` got the inputs `mode`, `revision` and `before`.
 
 ### Similar entries at write time (`kb/similar.py`)
 

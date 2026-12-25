@@ -1627,7 +1627,7 @@ a write), `dns_rows.py` (rows from Azure's answers), `dns_reads.py` and
 | `azure.network.dns.zone.list` | `safe` | every public zone: resource group, record set count, name servers | none |
 | `azure.network.dns.recordset.list` | `safe` | every record set of one zone, of every type: name, type, TTL, etag, values as texts | `resource_group`, `zone` |
 | `azure.network.dns.recordset.show` | `safe` | one record set with its records in Azure's fields, metadata and etag | `resource_group`, `zone`, `record_type`, `name` |
-| `azure.network.dns.recordset.upsert` | `dangerous`, waits for approval | creates a record set, or changes one | the four above, `ttl`, `records`, optional `etag` |
+| `azure.network.dns.recordset.upsert` | `dangerous`, waits for approval | creates a record set, or changes one | the four above, `ttl`, `records`, optional `metadata` and `etag` |
 | `azure.network.dns.recordset.delete` | `destructive`, waits for approval | deletes one record set | the four above and `etag` |
 
 All calls use API version `2018-05-01`:
@@ -1691,8 +1691,9 @@ the current values.
 - Azure answers 412 when the etag does not match. MEHO shows it as an error
   that says nothing was changed. A lost answer is not sent again (a write is
   repeated only after a 429 or a 401). Look with `show` before you try again.
-- A change replaces the whole record set, also what the card does not list
-  (for example metadata). Caches may serve the old values
+- A change replaces the whole record set, also its metadata. To keep or set
+  back the metadata, pass it as `metadata`, in the form `show` gives. Without
+  `metadata` the record set has none after the change. Caches may serve the old values
   until the old TTL runs out.
 - The approval card (`upsert_card`) shows the current values next to the new
   ones, and whether the call only creates.

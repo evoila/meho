@@ -3115,6 +3115,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | No step on the step lists of a multi-step operation is an operation the tenant may not use now (`step_not_available`, the same check as a first call). | 403 `approval_rerun_refused` (`rights_refused`) |
 | The caller's role is `operator` or higher, from the caller's token now. | 403 `insufficient_role` (`insufficient_role`); a Reader also gets the plain sentence in `message` |
 | A new call of the caller, made now, would not be refused: no `deny` grant, a matching grant (also for the steps of a multi-step operation), a role that meets the operation's floor, an agent login MEHO has not revoked (`approved_run_rights.py`, the same checks as every approved run). | 403 `approval_rerun_refused` (`rights_refused`) |
+| Every permission restriction the request was asked under still holds ([permission-narrowing.md](permission-narrowing.md), the same check as every approved run). | 403 `approval_rerun_refused` (`rights_refused`) |
 | The risk level did not go up to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`risk_raised`) |
 | The level in force of the call now (the same function as for a new call, with the target's "high risk" mark) did not rise above the `safety_level` on the approval card to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`level_rose_since_approval`) |
 | The decision of the approval records the role of the person who approved. | 409 `approval_rerun_needs_new_approval` (`approver_role_not_recorded`) |
@@ -3749,14 +3750,17 @@ for approval.
   (`people_behind`, compared by the set of `sub` values, casefolded: the
   compare of the self-approval rule, `behind_subs`), the same
   `reveal_secret` choice, the same acting agent (`principal_act`, empty for
-  a direct call), the same agent run (`run_id`, empty outside a run) and
+  a direct call), the same agent run (`run_id`, empty outside a run),
   the same MCP profile of the session (`mcp_profile` in the request's
-  record of who asked, `_records_profile`).
+  record of who asked, `_records_profile`) and the same sign-in session,
+  login client and permission restrictions (`narrowing` in that record,
+  [permission-narrowing.md](permission-narrowing.md)).
   A call that the same person sends directly and a call that an agent
   sends for that person are asked differently, and so are the calls of two
   agent runs, and the calls of two sessions with different profiles: the
   run of a request looks at targets with the profile the request records.
-  A request whose record holds no profile is given back to no call.
+  A request whose record holds no profile is given back to no call, and
+  neither is one whose record does not say its session and login client.
   Both the compare and the stored row read the same values.
   A request asked another way is not returned, and
   the call gets its own request, which waits for a person. The first
@@ -3847,6 +3851,11 @@ of this is the same:
   who asked). A call from a session with no profile and the same call from
   a session with a limited profile get two requests, because each request
   runs with the view of its own session.
+- the sign-in session, the login client and the permission restrictions
+  (`narrowing` in the same record). A person who signs in again, or who asks
+  through another login client, gets a new request: a restriction that an
+  admin sets later for that session or client must stop its call
+  ([permission-narrowing.md](permission-narrowing.md)).
 - the connection settings of the target (`target_hash`, the hash the run
   after the approval compares). A request asked before the port, the host
   or another connection setting of the target changed would be refused at

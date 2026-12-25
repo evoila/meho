@@ -54,6 +54,6 @@ The operation id is sent only when it comes from MEHO's own operation table. An 
 
 ## Limits of this first step
 
-- MEHO sends no login to the collector: `OTEL_EXPORTER_OTLP_HEADERS` is not read. Use a collector inside your own network.
+- The only login to the collector is a bearer token (`OTEL_EXPORT_BEARER_TOKEN`, added on 2026-12-24), and only to an `https://` address. `OTEL_EXPORTER_OTLP_HEADERS` is not read: it can hold any header, and MEHO would have to check each one for secrets.
 - Only the running server exports. A one-time job, such as a database migration, does not.
 - MEHO does not read the `Retry-After` header. It waits 5 seconds after the first failure and up to 60 seconds after more.

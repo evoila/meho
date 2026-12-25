@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Check ``OTEL_EXPORTER_OTLP_ENDPOINT`` before anything is sent.
+"""Check ``OTEL_EXPORTER_OTLP_ENDPOINT`` and the token before anything is sent.
 
-The value can hold a user name and a password by mistake, so no error here
-repeats any part of it.
+The address can hold a user name and a password by mistake, and the token is
+a secret, so no error here repeats any part of them.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-__all__ = ["OtlpEndpointError", "check_endpoint"]
+__all__ = ["OtlpEndpointError", "OtlpTokenError", "check_bearer_token", "check_endpoint"]
 
 
 class OtlpEndpointError(ValueError):
@@ -24,6 +24,26 @@ class OtlpEndpointError(ValueError):
             f"OTEL_EXPORTER_OTLP_ENDPOINT {problem}. Set it to the base address of the "
             "collector, for example http://otel-collector:4318, or leave it empty "
             "to send nothing."
+        )
+
+
+class OtlpTokenError(ValueError):
+    """``OTEL_EXPORT_BEARER_TOKEN`` is set, but MEHO cannot send it safely."""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(f"OTEL_EXPORT_BEARER_TOKEN {problem}.")
+
+
+def check_bearer_token(token: str, endpoint: str) -> None:
+    """Raise :class:`OtlpTokenError` when *token* must not go to the checked *endpoint*."""
+    if not token:
+        return
+    if not token.isascii() or not token.isprintable() or " " in token:
+        raise OtlpTokenError("holds a space or a character that a token cannot have")
+    if urlsplit(endpoint).scheme != "https":
+        raise OtlpTokenError(
+            "is set, but OTEL_EXPORTER_OTLP_ENDPOINT does not start with https://, "
+            "so others on the network could read the token. Use https://, or remove the token"
         )
 
 

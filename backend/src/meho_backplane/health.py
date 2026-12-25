@@ -36,6 +36,10 @@ unless the caller presents the ``METRICS_AUTH_TOKEN`` bearer token, or no
 token is set and ``METRICS_ALLOW_UNAUTHENTICATED`` is on; the verdict
 itself is always served, so a kubelet readiness probe needs no header.
 
+The same callers get an ``otel_export`` block: the state of the copy of the
+audit events to an OpenTelemetry collector. It is not a check, so a collector
+that is down never makes ``/ready`` answer 503.
+
 Usage::
 
     from meho_backplane.health import register_probe, ProbeResult
@@ -50,7 +54,7 @@ import asyncio
 import inspect
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import cast
 
 import structlog
@@ -574,6 +578,11 @@ async def ready(request: Request) -> JSONResponse:
     ``docs/codebase/error-message-shape.md`` for why this surface
     exists (signals 16, 17).
 
+    The ``otel_export`` block has the same guard as ``features``. It is the
+    state of the export to an OpenTelemetry collector, read from memory
+    (:func:`meho_backplane.otel_export.export_status`). It has no part in
+    the verdict: the collector holds a copy only, so MEHO is ready without it.
+
     Once the pod got its stop signal (#5024), ``/ready`` answers 503 with
     ``{"status": "draining", "checks": []}`` and runs no probe, so no new
     traffic is sent to a pod that is stopping.
@@ -582,6 +591,7 @@ async def ready(request: Request) -> JSONResponse:
     # auth package needs the Vault client; both import this module.
     from meho_backplane.auth.tool_clients import tool_clients_report
     from meho_backplane.operations.shutdown_drain import is_draining
+    from meho_backplane.otel_export import export_status
 
     if is_draining():
         return JSONResponse(
@@ -604,4 +614,5 @@ async def ready(request: Request) -> JSONResponse:
         if tool_clients is not None:
             features["mcp"]["tool_clients"] = tool_clients
         payload["features"] = features
+        payload["otel_export"] = asdict(export_status())
     return JSONResponse(content=payload, status_code=200 if ready_ok else 503)

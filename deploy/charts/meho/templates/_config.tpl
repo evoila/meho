@@ -95,6 +95,10 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   GSM_PARAM_ALLOWED_PROJECTS: {{ join "," $gsmAllowed | quote }}
   {{- end }}
   GSM_IMPERSONATE_SA: {{ .Values.config.gsmImpersonateSa | quote }}
+  {{- with (.Values.otelExport | default dict).endpoint }}
+  # The collector that gets a scrubbed copy of the audit rows (`otelExport`).
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
   # Workload Identity Federation for the GSM backend's per-operator read
   # path (#2232, chart-wired in #2642 — previously declared-only values no
   # template consumed, which forced a WIF install through `extraEnv`).
@@ -231,14 +235,9 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # Switches for what the agent sees, off by default until model tests
   # show they help: team knowledge before an operation and in the start
   # text, the similar-entry check on a new knowledge entry, and short
-  # texts for the biggest tools on the MCP tool list. The three knowledge
-  # search switches (KB_SEARCH_WORD_HINT, KB_WIKI_FILTERED_SEARCH,
-  # KB_WIKI_INTERLEAVE) are on by default.
+  # texts for the biggest tools on the MCP tool list.
   TEAM_KNOWLEDGE_RECALL: {{ .Values.config.teamKnowledgeRecall | quote }}
   KB_SIMILAR_CHECK: {{ .Values.config.kbSimilarCheck | quote }}
-  KB_SEARCH_WORD_HINT: {{ .Values.config.kbSearchWordHint | quote }}
-  KB_WIKI_FILTERED_SEARCH: {{ .Values.config.kbWikiFilteredSearch | quote }}
-  KB_WIKI_INTERLEAVE: {{ .Values.config.kbWikiInterleave | quote }}
   FILE_REF_PARAMS: {{ .Values.config.fileRefParams | quote }}
   MCP_SHORT_TOOL_TEXTS: {{ .Values.config.mcpShortToolTexts | quote }}
   # Tool profiles with a connector list. Off by default.

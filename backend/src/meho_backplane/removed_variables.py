@@ -140,6 +140,17 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AGENT_INVOKE_MAX_DEPTH": _fixed_value("4"),
     "AGENT_MAX_OUTPUT_TOKENS": _fixed_value("4096"),
     "AGENT_SYNC_TIMEOUT_SECONDS": _fixed_value("30 seconds"),
+    "KB_SEARCH_PLAIN_SENTENCES": (
+        "a knowledge search always looks for any word when no passage holds every word"
+    ),
+    "KB_SEARCH_WORD_HINT": "search_knowledge always asks for key words and shows word_match",
+    "KB_WIKI_FILTERED_SEARCH": (
+        "a product or version filter always also searches the knowledge repo when its "
+        "index can apply the filter"
+    ),
+    "KB_WIKI_INTERLEAVE": (
+        "search_knowledge always lists store hits and knowledge repo hits in turns"
+    ),
 }
 
 #: The names that stop the start when set to a true value, with what

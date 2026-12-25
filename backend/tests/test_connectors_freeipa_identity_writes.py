@@ -13,7 +13,8 @@ Every test goes through ``dispatch()``. What is covered:
   options it should, and returns the documented shape;
 * no write takes or returns a password;
 * a member FreeIPA did not add fails the call and is named;
-* an expiry date that is not in the future is refused before any call;
+* an expiry date in the past can be set back, and its card says what it does;
+* an expiry date that Kerberos reads as "no end date" is refused before any call;
 * invalid parameters are refused before any call.
 
 Fixture values are made up; no real host, user or id appears here.
@@ -23,7 +24,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -31,7 +32,11 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.connectors.freeipa import FREEIPA_IMPL_ID, FREEIPA_PRODUCT, FreeipaConnector
-from meho_backplane.connectors.freeipa.identity_writes import role_delete_preview
+from meho_backplane.connectors.freeipa.identity_writes import (
+    _expiry,
+    role_delete_preview,
+    user_password_expiry_preview,
+)
 from meho_backplane.connectors.freeipa.ops_identity_writes import IDENTITY_WRITE_OPS
 from meho_backplane.connectors.freeipa.rpc import API_VERSION
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
@@ -240,7 +245,12 @@ _WRITES: list[tuple[str, dict[str, Any], str, list[Any], dict[str, Any], Any, An
 ]
 
 #: The writes that have a preview of their own; the others show the echo of the parameters.
-_PREVIEWED = {"freeipa.user.delete", "freeipa.role.delete", "freeipa.role.member.add"}
+_PREVIEWED = {
+    "freeipa.user.delete",
+    "freeipa.user.password_expiry.set",
+    "freeipa.role.delete",
+    "freeipa.role.member.add",
+}
 
 
 def test_every_write_is_covered_here() -> None:
@@ -573,8 +583,66 @@ async def test_command_error_reaches_the_answer(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("expires", ["2001-01-01T00:00:00Z", "2099-02-30T00:00:00Z"])
-async def test_an_expiry_date_that_is_past_or_not_a_date_is_refused_before_any_call(
+async def test_an_expiry_date_in_the_past_can_be_set_back(
+    _stub_embedding: AsyncMock, session: AsyncSession
+) -> None:
+    await register()
+    result, calls, _ = await run(
+        "freeipa.user.password_expiry.set",
+        {"login": "svc-backup", "expires": "2001-01-01T00:00:00Z"},
+        {"user_mod": {"result": USER, "value": "svc-backup", "summary": None}},
+        approved=True,
+    )
+    assert result.status == "ok", result.error
+    sent = _options(krbpasswordexpiration={"__datetime__": "20010101000000Z"})
+    assert [call["body"]["params"] for call in calls] == [[["svc-backup"], sent]]
+
+
+@pytest.mark.asyncio
+async def test_a_past_expiry_date_waits_for_approval_and_the_card_says_so(
+    _stub_embedding: AsyncMock, session: AsyncSession
+) -> None:
+    await register()
+    params = {"login": "svc-backup", "expires": "2001-01-01T00:00:00Z"}
+    result, calls, login = await run("freeipa.user.password_expiry.set", params)
+    assert result.status == "awaiting_approval", result.error
+    assert calls == [] and login.call_count == 0
+    effect = await _proposed_effect(result)
+    assert effect["safety_level"] == "dangerous"
+    assert effect["preview"]["user"] == "svc-backup"
+    assert effect["preview"]["expires"] == "2001-01-01T00:00:00Z"
+    assert effect["preview"]["in_the_past"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("expires", "past"), [("2001-01-01T00:00:00Z", True), (FAR, False)])
+async def test_the_expiry_card_says_in_words_what_a_past_date_does(
+    expires: str, past: bool
+) -> None:
+    context = PreviewContext(
+        descriptor=cast("Any", None),
+        connector_instance=None,
+        operator=cast("Any", None),
+        target=None,
+        params={"login": "svc-backup", "expires": expires},
+    )
+    card = await user_password_expiry_preview(context)
+    assert card is not None
+    assert (card["user"], card["expires"], card["in_the_past"]) == ("svc-backup", expires, past)
+    assert ("cannot log in" in card["effect"]) is past
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expires",
+    [
+        "1970-01-01T00:00:00Z",
+        "1969-12-31T23:59:59Z",
+        "0001-01-01T00:00:00Z",
+        "2099-02-30T00:00:00Z",
+    ],
+)
+async def test_an_expiry_date_that_means_no_end_or_is_not_a_date_is_refused_before_any_call(
     _stub_embedding: AsyncMock, session: AsyncSession, expires: str
 ) -> None:
     await register()
@@ -586,6 +654,8 @@ async def test_an_expiry_date_that_is_past_or_not_a_date_is_refused_before_any_c
     )
     assert result.status == "error"
     assert calls == []
+    with pytest.raises(ValueError):
+        _expiry(expires)
 
 
 # ---------------------------------------------------------------------------

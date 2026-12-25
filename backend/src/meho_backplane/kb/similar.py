@@ -286,10 +286,9 @@ async def _search(
 ) -> list[RetrievalHit]:
     """Rank the kb passages of the tenant and of the shared scope against *query*.
 
-    The word search always needs every word (``any_word=False``), also with
-    ``KB_SEARCH_PLAIN_SENTENCES`` on: *query* is the whole new entry, and
-    extra word hits could push an entry that is close in meaning out of the
-    candidates.
+    The word search always needs every word (``any_word=False``), unlike the
+    knowledge search: *query* is the whole new entry, and extra word hits
+    could push an entry that is close in meaning out of the candidates.
     """
     own = await retrieve(
         tenant_id=tenant_id,

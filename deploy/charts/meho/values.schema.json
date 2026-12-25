@@ -196,6 +196,47 @@
         }
       }
     },
+    "otelExport": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A scrubbed copy of each saved audit row, sent to an OpenTelemetry collector (OTLP over HTTP with JSON). `endpoint` is the switch: empty sends nothing. With `networkPolicy.enabled`, also open the collector's address and port in `networkPolicy.extraEgress`.",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "pattern": "^(|https?://[^\\s/:@?#][^\\s/@?#]*(/[^\\s?#]*)?)$",
+          "description": "Base address of the collector (`OTEL_EXPORTER_OTLP_ENDPOINT`), for example `http://otel-collector.monitoring.svc:4318`. No user name, password, query or fragment."
+        },
+        "bearerToken": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The token MEHO sends to the collector (`OTEL_EXPORT_BEARER_TOKEN`), only from a Secret.",
+          "properties": {
+            "secretName": {
+              "type": "string",
+              "description": "Name of your Secret that holds the token under `secretKey`. Empty: no login. Needs an `https://` endpoint."
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Key in the Secret that holds the token."
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "bearerToken": {
+            "properties": { "secretName": { "type": "string", "minLength": 1 } },
+            "required": ["secretName"]
+          }
+        },
+        "required": ["bearerToken"]
+      },
+      "then": {
+        "properties": { "endpoint": { "type": "string", "pattern": "^https://" } },
+        "required": ["endpoint"]
+      }
+    },
     "prometheusRule": {
       "type": "object",
       "additionalProperties": false,
@@ -519,21 +560,6 @@
           "type": "string",
           "enum": ["true", "false"],
           "description": "Check a new knowledge entry for similar entries first; when some exist, nothing is written and the writer gets the list. Rendered into `KB_SIMILAR_CHECK`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/kb.md`."
-        },
-        "kbSearchWordHint": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "`search_knowledge` tells the agent to search with a few key words, and its answer has `word_match` (`some` or `none`). Rendered into `KB_SEARCH_WORD_HINT`. Default `\"true\"`; `\"false\"` turns it off. See `docs/codebase/kb.md`."
-        },
-        "kbWikiFilteredSearch": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "A product or version filter on `search_knowledge` can still search the wiki. Rendered into `KB_WIKI_FILTERED_SEARCH`. Default `\"true\"`; `\"false\"` turns it off. See `docs/codebase/kb.md`."
-        },
-        "kbWikiInterleave": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "`search_knowledge` mixes wiki hits into the knowledge hits in turns. Rendered into `KB_WIKI_INTERLEAVE`. Default `\"true\"`; `\"false\"` turns it off. See `docs/codebase/kb.md`."
         },
         "fileRefParams": {
           "type": "string",

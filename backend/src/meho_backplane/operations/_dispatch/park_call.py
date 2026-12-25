@@ -10,6 +10,7 @@ not run after an approval either.
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
@@ -79,6 +80,7 @@ async def _handle_needs_approval(
     reveal_secret: bool = False,
     wait_reason: str | None = None,
     level_in_force: str | None = None,
+    checked_restrictions: tuple[UUID, ...] = (),
 ) -> OperationResult:
     """Create a durable pending approval row and return an awaiting_approval result.
 
@@ -92,6 +94,9 @@ async def _handle_needs_approval(
     that its target raises to ``destructive`` is approved only by an Admin.
     The level of the operation's own row goes into ``registered_level``; the
     preview binding checks here and at approve time read that one.
+    *checked_restrictions* are the permission restrictions the policy gate
+    checked the call against: when one of them ended since, the call is
+    refused and nothing waits.
 
     When the op's check before the wait for approval refuses the call
     (:func:`~meho_backplane.operations._park_check.park_check_refusal`), the
@@ -154,6 +159,7 @@ async def _handle_needs_approval(
         rights_change_note,
         with_policy_wait_reason,
     )
+    from meho_backplane.operations.narrowing import NarrowingRefusedError
 
     run_id = current_agent_run_id_var.get()
 
@@ -310,6 +316,7 @@ async def _handle_needs_approval(
                 requester=resume_requester_var.get(),
                 wait_reason=wait_reason,
                 op_class=descriptor_op_class(descriptor),
+                checked_restrictions=checked_restrictions,
             )
             await session.commit()
         reused = bool(getattr(request, "_reused", False))
@@ -332,7 +339,7 @@ async def _handle_needs_approval(
                 decision="pending",
                 audit_id=request._audit_id,  # type: ignore[attr-defined]
             )
-    except NoPersonWaitsError as exc:
+    except (NoPersonWaitsError, NarrowingRefusedError) as exc:
         return await _audit_denied_and_return(
             result_denied(op_id, str(exc), duration_ms, reason_code=exc.code),
             operator=operator,

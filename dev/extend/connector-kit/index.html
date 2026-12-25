@@ -3095,6 +3095,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-secret-that-an-input-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A secret that an input names
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3572,6 +3583,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-secret-that-an-input-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A secret that an input names
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3717,7 +3739,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.23</strong>.</p>
+<p>The kit version this page describes: <strong>1.24</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3764,6 +3786,11 @@ part that starts with an underscore is private by its name too.</p>
 <td>Register</td>
 <td><code>CALLER_ADDRESS_MARKER</code></td>
 <td>The schema keyword <code>x-meho-caller-address</code>. Put <code>CALLER_ADDRESS_MARKER: True</code> on each input that holds an address MEHO connects to. See "An input that holds an address" below.</td>
+</tr>
+<tr>
+<td>Register</td>
+<td><code>has_caller_address</code></td>
+<td>Check if an input schema carries that mark, at any depth. Needs kit 1.24 or higher.</td>
 </tr>
 <tr>
 <td>Register</td>
@@ -3899,6 +3926,16 @@ part that starts with an underscore is private by its name too.</p>
 <td>Secrets</td>
 <td><code>load_param_secret_data</code></td>
 <td>Read a secret that an operation input names, after MEHO checks that the caller may name it.</td>
+</tr>
+<tr>
+<td>Secrets</td>
+<td><code>split_secret_ref</code></td>
+<td>Split an input like <code>targets/db#password</code> into the path and the field. It refuses any other shape and never repeats the input. See "A secret that an input names" below. Needs kit 1.24 or higher.</td>
+</tr>
+<tr>
+<td>Secrets</td>
+<td><code>read_param_secret</code></td>
+<td>Read fields of a secret that an operation input names, each as clean text. See "A secret that an input names" below. Needs kit 1.24 or higher.</td>
 </tr>
 <tr>
 <td>Secrets</td>
@@ -4318,6 +4355,31 @@ IP address keeps its host name check:</p>
     <span class="o">...</span>
 </code></pre></div>
 <p>Needs kit 1.19 or higher: <code>meho-connector-kit&gt;=1.19,&lt;2</code>.</p>
+<h3 id="a-secret-that-an-input-names">A secret that an input names<a class="headerlink" href="#a-secret-that-an-input-names" title="Permanent link">&para;</a></h3>
+<p>Never take a password or a key as an input. Take a reference to a stored
+secret, and read the secret when the call runs:</p>
+<div class="highlight"><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">set_password</span><span class="p">(</span><span class="n">operator</span><span class="p">,</span> <span class="n">target</span><span class="p">,</span> <span class="n">params</span><span class="p">):</span>
+    <span class="n">kit</span><span class="o">.</span><span class="n">require_authenticated_tls</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
+    <span class="n">path</span><span class="p">,</span> <span class="n">field</span> <span class="o">=</span> <span class="n">kit</span><span class="o">.</span><span class="n">split_secret_ref</span><span class="p">(</span><span class="n">params</span><span class="p">[</span><span class="s2">"password_ref"</span><span class="p">],</span> <span class="n">param</span><span class="o">=</span><span class="s2">"password_ref"</span><span class="p">)</span>
+    <span class="n">secret</span> <span class="o">=</span> <span class="k">await</span> <span class="n">kit</span><span class="o">.</span><span class="n">read_param_secret</span><span class="p">(</span>
+        <span class="n">target</span><span class="p">,</span> <span class="n">operator</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">param</span><span class="o">=</span><span class="s2">"password_ref"</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="p">(</span><span class="n">field</span><span class="p">,)</span>
+    <span class="p">)</span>
+    <span class="n">password</span> <span class="o">=</span> <span class="n">secret</span><span class="p">[</span><span class="n">field</span><span class="p">]</span>
+    <span class="o">...</span>
+</code></pre></div>
+<p><code>split_secret_ref</code> takes <code>&lt;path&gt;#&lt;field&gt;</code>. For any other shape the caller
+gets <code>invalid_params</code>. The message names the input and never repeats it,
+because a caller may have sent the password itself by mistake.</p>
+<p><code>read_param_secret</code> reads the secret as the caller, after MEHO checks that
+the caller may name it. Give the names of all <code>fields</code> you need: they come
+from one read. A field in <code>optional</code> is in the answer only when it is set.
+When your operation takes the KV mount as an input, pass it as <code>mount</code>. A
+mount that is not text gives <code>invalid_params</code>. The caller gets
+<code>vault_credentials_read_error</code> when the secret cannot be read or is
+deleted, or when a field holds no text. A number does not count as text. The
+target's own login is never read, also when the reference is empty.</p>
+<p>Read the secret before you change anything on the target.</p>
+<p>Needs kit 1.24 or higher: <code>meho-connector-kit&gt;=1.24,&lt;2</code>.</p>
 <h2 id="5-add-operations">5. Add operations<a class="headerlink" href="#5-add-operations" title="Permanent link">&para;</a></h2>
 <p>Your folder's <code>__init__.py</code> calls <code>kit.register_typed_op_registrar</code> with
 one function. MEHO runs that function when it starts. The function calls

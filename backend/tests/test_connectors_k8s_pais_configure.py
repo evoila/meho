@@ -254,25 +254,101 @@ async def test_a_sign_in_list_is_left_alone() -> None:
     assert len(api.writes) == 1
 
 
-async def test_no_answer_and_no_card_shows_a_secret() -> None:
-    api = _supervisor(
-        _stored(auth={"oidc": {**_OIDC, "issuerUrl": f"https://u:{_SECRET}@login.test.invalid"}})
-    )
-    params = {**_WHERE, "sign_in_issuer_url": "https://login.test.invalid"}
-    card = await _card(api, OP_ID, params)
-    answer = await _run(api, OP_ID, params)
-    assert _SECRET not in json.dumps([card, answer])
-    assert answer["changes"][0]["from"] == "(not shown: it holds a login)"
-
-
-@pytest.mark.parametrize("refs", ["text", ["text"], [{"kind": "Secret"}], [{"name": 7}]])
-async def test_a_list_that_cannot_be_read_is_not_replaced(refs: Any) -> None:
+@pytest.mark.parametrize(
+    ("part", "stored", "param"),
+    [
+        ("oidc", {"issuerUrl": f"https://u:{_SECRET}@login.test.invalid"}, "sign_in_issuer_url"),
+        (
+            "oidc",
+            {"issuerUrl": f"https://login.test.invalid/?token={_SECRET}"},
+            "sign_in_issuer_url",
+        ),
+        (
+            "oidc",
+            {"issuerUrl": f"https://login.test.invalid/#token={_SECRET}"},
+            "sign_in_issuer_url",
+        ),
+        ("database", {"host": f"u:{_SECRET}@db.test.invalid"}, "database_host"),
+        ("database", {"host": f"db.test.invalid?password={_SECRET}"}, "database_host"),
+    ],
+)
+async def test_no_answer_and_no_card_shows_a_secret(
+    part: str,
+    stored: dict[str, str],
+    param: str,
+    _registered: None,  # noqa: F811
+    _k8s_target: Any,  # noqa: F811
+) -> None:
     item = _stored()
-    item["spec"]["clientTls"] = {"caBundleRefs": refs}
+    place = item["spec"]["auth"]["oidc"] if part == "oidc" else item["spec"]["database"]
+    place.update(stored)
+    api = _supervisor(item)
+    params = {**_WHERE, param: _NEW[param]}
+    # The request as it is stored, not only the card.
+    result = await _dispatch(api, _k8s_target, OP_ID, params)
+    assert result.status == "awaiting_approval", result
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, UUID(result.extras["approval_request_id"]))
+        assert row is not None
+        effect = dict(row.proposed_effect)
+    answer = await _approved(api, OP_ID, params, effect)
+    assert _SECRET not in json.dumps([effect, answer]) + result.model_dump_json()
+    [change] = answer["changes"]
+    assert change["from"] == "(not shown: it holds a login or a query)"
+    assert len(api.writes) == 1
+
+
+_NOT_A_LIST_OF_TEXTS = ["text", 7, {}, ["text", 7], [None]]
+
+
+@pytest.mark.parametrize(
+    ("spec", "param"),
+    [
+        *(
+            ({"clientTls": {"caBundleRefs": refs}}, "trusted_authorities")
+            for refs in (
+                "text",
+                ["text"],
+                [{"kind": "Secret"}],
+                [{"name": 7}],
+                [{"name": ""}],
+                [{"kind": "ClusterTrustBundle", "name": "demo-ca"}],
+                [{"kind": 7, "name": "demo-ca"}],
+                [{"name": "good-ca"}, {"kind": "", "name": "demo-ca"}],
+            )
+        ),
+        *(
+            ({"auth": {"oidc": {**_OIDC, "authorizedGroups": groups}}}, "sign_in_allowed_groups")
+            for groups in _NOT_A_LIST_OF_TEXTS
+        ),
+        *(
+            ({"auth": {"oidc": {**_OIDC, "scope": scopes}}}, "sign_in_scopes")
+            for scopes in _NOT_A_LIST_OF_TEXTS
+        ),
+        ({"auth": {"oidc": {**_OIDC, "issuerUrl": 7}}}, "sign_in_issuer_url"),
+        ({"database": {"host": ["db.test.invalid"]}}, "database_host"),
+        # What the value is in cannot be read either.
+        ({"auth": "text"}, "sign_in_allowed_groups"),
+        ({"auth": {"oidc": []}}, "sign_in_scopes"),
+        ({"clientTls": 7}, "trusted_authorities"),
+    ],
+)
+async def test_a_value_that_cannot_be_read_is_not_replaced(
+    spec: dict[str, Any], param: str
+) -> None:
+    item = _stored()
+    item["spec"].update(spec)
     api = _supervisor(item)
     with pytest.raises(VksAnswerError, match="cannot read"):
-        await _run(api, OP_ID, {**_WHERE, "trusted_authorities": ["demo-ca"]})
+        await _run(api, OP_ID, {**_WHERE, param: _EVERY[param]})
     assert api.writes == []
+
+
+async def test_lists_that_are_not_set_read_as_not_set() -> None:
+    api = _supervisor(_stored(auth={"oidc": {"authorizedGroups": None}}))
+    params = {**_WHERE, "sign_in_allowed_groups": ["AI Users"], "sign_in_scopes": ["openid"]}
+    answer = await _run(api, OP_ID, {**params, "trusted_authorities": ["demo-ca"]})
+    assert [change["from"] for change in answer["changes"]] == [None, None, None]
 
 
 # ---------------------------------------------------------------------------
@@ -313,11 +389,11 @@ def test_the_schema_refuses_wrong_input(more: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("namespace", ["../kube-system", "Team", "a/b"])
-async def test_a_bad_namespace_sends_nothing_to_the_object(namespace: str) -> None:
+async def test_a_bad_namespace_sends_nothing(namespace: str) -> None:
     api = _supervisor()
     with pytest.raises(VksNameError):
         await _run(api, OP_ID, {**_NEW, "namespace": namespace})
-    assert not any("paisconfigurations" in path for path, _ in api.requests)
+    assert api.requests == []
 
 
 async def test_a_target_without_the_kind_is_an_error() -> None:
@@ -417,10 +493,12 @@ async def test_a_call_that_can_only_fail_does_not_wait(
 ) -> None:
     refused = _supervisor(errors={"/paisconfigurations/": client.ApiException(status=403)})
     providers = _supervisor(_stored(auth={"providers": [{"name": "corp"}]}))
+    groups = _supervisor(_stored(auth={"oidc": {**_OIDC, "authorizedGroups": "AI Users"}}))
     for api, params, reason in (
         (_supervisor(), {**_WHERE, "storage_class": "gold"}, "also needs: sign_in_issuer_url"),
         (refused, _NEW, "HTTP 403"),
         (providers, {**_WHERE, "sign_in_client_id": "x"}, "auth.providers"),
+        (groups, {**_WHERE, "sign_in_allowed_groups": []}, "groups or scopes MEHO cannot read"),
     ):
         result = await _dispatch(api, _k8s_target, OP_ID, params)
         assert result.status == "error", result

@@ -1951,8 +1951,11 @@ the shared code is `_pais_changes.py`. Not checked on a real Supervisor yet.
 - **Only checked TLS.** `database_tls_check` takes `VerifyFull` and
   `VerifyCA`. The vendor's weaker modes and its switch to skip the check of
   the issuer's certificate are not offered.
+- **An old address with a login or a query is not shown.** The answer and the
+  approval card say so instead, for the issuer and the database host.
 - **Lists are replaced, not added to:** `trusted_authorities`,
-  `sign_in_scopes`, `sign_in_allowed_groups`.
+  `sign_in_scopes`, `sign_in_allowed_groups`. When MEHO cannot read the old
+  list, or an entry of it, the call is refused and changes nothing.
 - **To go back,** call again with the old values from the answer. `null` fits
   `service_certificate`, `gpu_license_config` and `gpu_registry_login` only.
   Another field that was not set before cannot be taken away again.

@@ -83,18 +83,28 @@ def _read_authorities(value: Any) -> list[str]:
     names = []
     for item in value if isinstance(value, list) else [None]:
         ref = item if isinstance(item, dict) else {}
-        name = ref.get("name")
-        if not isinstance(name, str):
+        name, kind = ref.get("name"), ref.get("kind")
+        if not (isinstance(name, str) and name) or kind not in (None, "ConfigMap", "Secret"):
             # The call replaces the list, so the approver must see all of it.
             raise VksAnswerError("The API server sent a list of authorities MEHO cannot read.")
-        names.append(f"{_SECRET_PREFIX}{name}" if ref.get("kind") == "Secret" else name)
+        names.append(f"{_SECRET_PREFIX}{name}" if kind == "Secret" else name)
     return names
 
 
-def _read_issuer(value: Any) -> str | None:
+def _read_texts(value: Any) -> list[str]:
+    """The groups or the scopes. The call replaces the list, as with the authorities."""
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise VksAnswerError("The API server sent a list of groups or scopes MEHO cannot read.")
+    return value
+
+
+def _read_address(value: Any) -> str:
+    """The issuer or the database host. The answer and the stored approval show it."""
     if not isinstance(value, str):
-        return None
-    return "(not shown: it holds a login)" if "@" in value else value
+        raise VksAnswerError("The API server sent an address MEHO cannot read.")
+    if any(char in value for char in "@?#"):
+        return "(not shown: it holds a login or a query)"
+    return value
 
 
 _FIELDS: Final[dict[str, SpecField]] = {
@@ -105,17 +115,17 @@ _FIELDS: Final[dict[str, SpecField]] = {
     "trusted_authorities": SpecField(
         ("clientTls", "caBundleRefs"), write=_write_authorities, read=_read_authorities
     ),
-    "database_host": SpecField(("database", "host")),
+    "database_host": SpecField(("database", "host"), read=_read_address),
     "database_port": SpecField(("database", "port")),
     "database_name": SpecField(("database", "dbname")),
     "database_user": SpecField(("database", "username")),
     "database_login": SpecField(("database", "passwordRef", "name")),
     "database_login_entry": SpecField(("database", "passwordRef", "fieldPath")),
     "database_tls_check": SpecField(("database", "sslMode")),
-    "sign_in_issuer_url": SpecField(("auth", "oidc", "issuerUrl"), read=_read_issuer),
+    "sign_in_issuer_url": SpecField(("auth", "oidc", "issuerUrl"), read=_read_address),
     "sign_in_client_id": SpecField(("auth", "oidc", "clientId")),
-    "sign_in_scopes": SpecField(("auth", "oidc", "scope")),
-    "sign_in_allowed_groups": SpecField(("auth", "oidc", "authorizedGroups")),
+    "sign_in_scopes": SpecField(("auth", "oidc", "scope"), read=_read_texts),
+    "sign_in_allowed_groups": SpecField(("auth", "oidc", "authorizedGroups"), read=_read_texts),
     "service_type": SpecField(("ingress", "serviceType")),
     "service_certificate": _reference("ingress", "tlsSecretRef"),
     "gpu_license_config": _reference("nvidiaConfig", "licenseConfigRef"),

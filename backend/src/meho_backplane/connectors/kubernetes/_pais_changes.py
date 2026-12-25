@@ -85,9 +85,7 @@ class PaisObject:
 
 
 def _plain(value: Any) -> Any:
-    """A single value or a list of texts, as it is. ``None`` for anything else."""
-    if isinstance(value, list):
-        return value if all(isinstance(item, str) for item in value) else None
+    """A single value, as it is. ``None`` for anything else."""
     return value if isinstance(value, str | int) else None
 
 
@@ -100,10 +98,17 @@ class SpecField:
     read: Callable[[Any], Any] = _plain
 
     def current(self, spec: dict[str, Any]) -> Any:
-        """The value the object holds, in the form the parameter has."""
+        """The value the object holds, in the form the parameter has. ``None``: not set."""
         value: Any = spec
         for key in self.path:
-            value = value.get(key) if isinstance(value, dict) else None
+            if value is None:
+                return None
+            if not isinstance(value, dict):
+                # The write replaces it, so it must not look like "not set".
+                raise VksAnswerError(
+                    f"The API server sent spec.{'.'.join(self.path)} in a form MEHO cannot read."
+                )
+            value = value.get(key)
         return None if value is None else self.read(value)
 
 
@@ -141,8 +146,11 @@ def identity_of(obj: dict[str, Any], label: str) -> dict[str, Any]:
 async def read_object(
     api: VksApi, what: PaisObject, params: dict[str, Any]
 ) -> dict[str, Any] | None:
-    await api.require(what.kind, needs=PAIS_NEEDS)
-    return await api.get(what.kind, namespace=params["namespace"], name=params["name"])
+    # ``get`` first: it checks the names before it sends anything.
+    found = await api.get(what.kind, namespace=params["namespace"], name=params["name"])
+    if found is None:
+        await api.require(what.kind, needs=PAIS_NEEDS)
+    return found
 
 
 def place_of(what: PaisObject, params: dict[str, Any]) -> dict[str, Any]:

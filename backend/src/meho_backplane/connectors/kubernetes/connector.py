@@ -308,12 +308,13 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use for VMware Private AI Services on a vSphere Supervisor: in which "
         "namespaces it is turned on and whether it works (``k8s.pais.status``), "
         "and which AI models run, on which VM class, and why one does not come "
-        "up (``k8s.pais.model_endpoint.list``). Three operations make changes "
+        "up (``k8s.pais.model_endpoint.list``). Four operations make changes "
         "and wait for approval: ``k8s.pais.configure`` turns it on in a "
         "namespace or changes its settings, ``k8s.pais.model_endpoint.set`` "
         "creates or changes a model endpoint, "
-        "``k8s.pais.model_endpoint.delete`` deletes one. The target must be "
-        "the Supervisor."
+        "``k8s.pais.model_endpoint.delete`` deletes one, "
+        "``k8s.dlvm.create`` creates a deep learning VM with a GPU. The target "
+        "must be the Supervisor."
     ),
 }
 
@@ -2150,6 +2151,17 @@ class KubernetesConnector(Connector):
         from meho_backplane.connectors.kubernetes.ops_pais import (
             k8s_pais_model_endpoint_list as _h,
         )
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_dlvm_create(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.dlvm.create``."""
+        from meho_backplane.connectors.kubernetes.ops_dlvm import k8s_dlvm_create as _h
 
         return await _h(self, target, operator, params)
 

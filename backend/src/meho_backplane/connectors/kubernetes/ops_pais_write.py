@@ -140,7 +140,12 @@ async def _plan_delete(api: VksApi, params: dict[str, Any]) -> dict[str, Any]:
     identity = identity_of(found, label)
     if found["metadata"].get("deletionTimestamp"):
         raise PaisChangeError(f"The {label} is already being deleted.")
-    return {"action": "delete", "identity": identity, "found": found}
+    return {
+        "action": "delete",
+        "identity": identity,
+        "found": found,
+        "version": await api.served_version(_ENDPOINT.kind),
+    }
 
 
 async def k8s_pais_model_endpoint_delete(
@@ -156,7 +161,7 @@ async def k8s_pais_model_endpoint_delete(
     async def _send(plan: dict[str, Any]) -> Any:
         identity = plan["identity"]
         return await custom.delete_namespaced_custom_object(
-            **place_of(_ENDPOINT, params),
+            **place_of(_ENDPOINT, plan, params),
             name=params["name"],
             body=client.V1DeleteOptions(
                 preconditions=client.V1Preconditions(

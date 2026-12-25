@@ -41,7 +41,7 @@ from meho_backplane.connectors.azure._http import (
     send_single_try,
 )
 from meho_backplane.operations._errors import result_connector_auth_failed
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     ARM_BASE,
     SUBSCRIPTION_A,
     SUBSCRIPTION_B,

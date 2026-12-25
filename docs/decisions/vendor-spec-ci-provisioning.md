@@ -721,7 +721,7 @@ opened (5 tests, none skipped).
 The same secret-gated checkout also fetches the shelf's
 `docs/azure-arm-2026.10/` directory (~9.8 MB: 38 Swagger 2.0 files plus
 `LICENSE` and `MANIFEST.md`) for the Azure spec path check
-(`backend/tests/test_connectors_azure_spec_reconcile.py`), under the same
+(`backend/tests/connectors/azure/test_connectors_azure_spec_reconcile.py`), under the same
 ephemeral-use conditions recorded above (sparse read-only checkout,
 workspace destroyed at job end, never committed, never in artifacts or
 logs, secret withheld from fork PRs and the Dependabot store). No

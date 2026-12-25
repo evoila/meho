@@ -81,6 +81,16 @@ def test_one_connector_gives_the_short_run(repo: Path) -> None:
     assert _detect(repo, *changed) == "alpha"
 
 
+def test_a_file_in_the_connector_test_folder_belongs_to_that_connector(repo: Path) -> None:
+    changed = (
+        f"{SRC}/alpha/ops.py",
+        "backend/tests/connectors/alpha/_helper.py",
+        "backend/tests/connectors/alpha/test_any_name.py",
+    )
+
+    assert _detect(repo, *changed) == "alpha"
+
+
 def test_connector_used_only_by_another_connector_gives_the_short_run(repo: Path) -> None:
     assert _detect(repo, f"{SRC}/beta/ops.py", "backend/tests/_beta_fixtures.py") == "beta"
 
@@ -104,6 +114,28 @@ def test_connector_used_only_by_another_connector_gives_the_short_run(repo: Path
             id="other-connector-test",
         ),
         pytest.param(("backend/tests/test_connectors_alpha_ops.py",), id="tests-only"),
+        pytest.param(("backend/tests/connectors/alpha/test_x.py",), id="folder-tests-only"),
+        pytest.param(
+            # The folder decides, not the file name.
+            (f"{SRC}/alpha/ops.py", "backend/tests/connectors/beta/test_connectors_alpha_x.py"),
+            id="other-connector-folder",
+        ),
+        pytest.param(
+            (f"{SRC}/alpha/ops.py", "backend/tests/connectors/nothing/test_connectors_alpha_x.py"),
+            id="folder-of-no-connector",
+        ),
+        pytest.param(
+            (f"{SRC}/alpha/ops.py", "backend/tests/connectors/__init__.py"),
+            id="init-of-all-connector-folders",
+        ),
+        pytest.param(
+            (f"{SRC}/alpha/ops.py", "backend/tests/connectors/alpha/data.json"),
+            id="data-file-in-connector-folder",
+        ),
+        pytest.param(
+            (f"{SRC}/alpha/ops.py", "backend/tests/cross/test_connectors_alpha_x.py"),
+            id="cross-folder",
+        ),
         pytest.param((f"{SRC}/delta/__init__.py",), id="used-by-core"),
         pytest.param(("docs/codebase/connectors-alpha.md",), id="docs-only"),
         pytest.param((), id="empty"),
@@ -139,6 +171,33 @@ def test_select_picks_the_connector_tests_and_the_contract_set(repo: Path) -> No
     assert set(selected) == {
         "tests/test_uses_beta_helper.py",
         "tests/test_gamma_patch.py",
+        *picker.CONTRACT_TESTS,
+    }
+
+
+def test_select_picks_the_test_folder_and_the_users_of_its_helpers(repo: Path) -> None:
+    backend = repo / "backend"
+    folder = "backend/tests/connectors"
+    _write(repo, f"{folder}/__init__.py")
+    for name in ("alpha", "beta"):
+        _write(repo, f"{folder}/{name}/__init__.py")
+        _write(repo, f"{folder}/{name}/test_{name}_no_import.py", "import os\n")
+    # The helper does not import alpha; only its folder says whose it is.
+    _write(repo, f"{folder}/alpha/_helper.py", "VALUE = 1\n")
+    _write(
+        repo,
+        "backend/tests/test_flat_user.py",
+        "from tests.connectors.alpha._helper import VALUE\n",
+    )
+    _write(repo, "backend/tests/test_with_init.py", "class A:\n    def __init__(self): ...\n")
+    candidates = [
+        path.relative_to(backend).as_posix() for path in (backend / "tests").rglob("test_*.py")
+    ]
+
+    assert set(picker.select("alpha", candidates, backend)) == {
+        "tests/connectors/alpha/test_alpha_no_import.py",
+        "tests/test_connectors_alpha_ops.py",
+        "tests/test_flat_user.py",
         *picker.CONTRACT_TESTS,
     }
 

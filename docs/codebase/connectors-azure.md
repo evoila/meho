@@ -37,7 +37,7 @@ Package: `backend/src/meho_backplane/connectors/azure/`. Shared login code:
 | Registration | the versioned row plus the wildcard row `("azure", "", "")` |
 | Kind | typed operations only; nothing is ingested from a spec |
 | Operations | 92 in 15 groups: `account`, `aks`, `arc`, `automation`, `avs`, `compute`, `cost`, `dns`, `inventory`, `migrate`, `migrate_assessment`, `monitor`, `network`, `security`, `storage` |
-| Spec path check | `backend/tests/test_connectors_azure_spec_reconcile.py` against the shelf folder `azure-arm-2026.10` |
+| Spec path check | `backend/tests/connectors/azure/test_connectors_azure_spec_reconcile.py` against the shelf folder `azure-arm-2026.10` |
 | Onboarding | [`docs/cross-repo/azure-onboarding.md`](../cross-repo/azure-onboarding.md) |
 
 Azure has no product version, so the version is a date, like
@@ -538,7 +538,7 @@ dispatcher and reducer.
 
 ## Spec path check
 
-`backend/tests/test_connectors_azure_spec_reconcile.py` checks every
+`backend/tests/connectors/azure/test_connectors_azure_spec_reconcile.py` checks every
 `*_PATH` constant in `_paths.py`, with its method and API version, against
 Azure's own API description files. The files are pinned on the private
 spec shelf in `azure-arm-2026.10/`: Swagger 2.0 files from
@@ -933,7 +933,7 @@ reaches a result. Error codes and messages from Azure are filtered with
 `clean_azure_text`. Names, tags and other text from Azure are data; the
 guidance for the AI says so.
 
-**Tests.** `backend/tests/test_connectors_azure_arc.py` runs every operation
+**Tests.** `backend/tests/connectors/azure/test_connectors_azure_arc.py` runs every operation
 through the real dispatcher with mocked HTTP: the row shapes, paging with
 `nextLink` and `$skipToken`, the Resource Graph request body, 60 rows per
 list through the real result reduction and `result_query` (the `summary`
@@ -1201,7 +1201,7 @@ list of fields, so even an answer that held them would not pass them on: a
 test proves that they reach neither the result nor the stored rows. Names are
 text from Azure; the guidance tells the AI to treat them as data.
 
-**Tests.** `backend/tests/test_connectors_azure_avs.py` runs every operation
+**Tests.** `backend/tests/connectors/azure/test_connectors_azure_avs.py` runs every operation
 through the real dispatcher with mocked HTTP. Its Azure answers have the
 shape of the examples next to the pinned API description, with made-up
 values, and fill every field of every row. It covers the row shapes, a list
@@ -1564,7 +1564,7 @@ there the secret is the problem, not a billing setting. The
 
 Nothing yet: the lab login does not exist. The operations are built from
 Microsoft's documented answers and tested with mocked HTTP and the real
-result reduction (`backend/tests/test_connectors_azure_cost.py`). The lab
+result reduction (`backend/tests/connectors/azure/test_connectors_azure_cost.py`). The lab
 proof must still show:
 
 - which cost column (`PreTaxCost` or `Cost`) the lab's agreement type sends
@@ -1712,7 +1712,7 @@ other field than the ones listed here.
 ### Proven live
 
 Nothing yet. The operations are built from Microsoft's documented answers and
-tested with mocked HTTP (`backend/tests/test_connectors_azure_dns.py`). The
+tested with mocked HTTP (`backend/tests/connectors/azure/test_connectors_azure_dns.py`). The
 lab proof must still show:
 
 - the record sets of a test zone list the same as the portal;
@@ -2547,7 +2547,7 @@ that of every other read. A gateway's list answer holds no RADIUS secret
 security rule is text from Azure; it is filtered with `clean_azure_text`
 like Azure's error text.
 
-**Tests.** `backend/tests/test_connectors_azure_network.py` runs every
+**Tests.** `backend/tests/connectors/azure/test_connectors_azure_network.py` runs every
 operation through the real dispatcher with mocked HTTP: the row shapes, a
 list of 60 rows per list operation through the real result reduction and
 `result_query`, a stopped list with its omission, a large network read by
@@ -2959,7 +2959,7 @@ after `expires_at`; the run is logged and reported on #4169.
 ### Proven
 
 Nothing is proven live yet: the lab login does not exist. Every behaviour
-above is proven with mocked HTTP in `backend/tests/test_connectors_azure_storage.py`,
+above is proven with mocked HTTP in `backend/tests/connectors/azure/test_connectors_azure_storage.py`,
 built from Microsoft's documented answer shapes. The lab proof lists a real
 account, container and blobs with real sizes and MD5 values, reads a small
 checksum file, and checks the "needs Storage Blob Data Reader" message with a

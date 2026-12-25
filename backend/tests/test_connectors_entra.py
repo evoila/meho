@@ -44,18 +44,6 @@ from meho_backplane.connectors.entra.session import (
 )
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.operations._lookup import parse_connector_id
-from tests._azure_fixtures import (
-    CLIENT_A,
-    SECRET_A,
-    TENANT_A,
-    TENANT_B,
-    AzureTargetStub,
-    CountingLoader,
-    fake_jwt,
-    operator,
-    token_answer,
-    token_url,
-)
 from tests._entra_fixtures import (
     ALL_ROLES,
     CERTIFICATE_DATA,
@@ -72,6 +60,18 @@ from tests._entra_fixtures import (
     organization_answer,
     page,
     user_item,
+)
+from tests.connectors.azure._azure_fixtures import (
+    CLIENT_A,
+    SECRET_A,
+    TENANT_A,
+    TENANT_B,
+    AzureTargetStub,
+    CountingLoader,
+    fake_jwt,
+    operator,
+    token_answer,
+    token_url,
 )
 
 

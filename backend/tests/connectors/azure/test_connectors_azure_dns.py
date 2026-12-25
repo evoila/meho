@@ -58,7 +58,7 @@ from meho_backplane.operations._preview import (
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import composite_resume_binding
 from meho_backplane.settings import get_settings
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     ARM_BASE,
     ARM_HOST,
     SUBSCRIPTION_A,

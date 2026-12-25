@@ -56,7 +56,7 @@ from meho_backplane.operations._handler_resolve import (
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.settings import get_settings
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     ARM_BASE,
     SUBSCRIPTION_A,
     SUBSCRIPTION_B,

@@ -622,7 +622,7 @@ Path existence is version-stable across the 8.x↔9.x boundary, so the modern
 
 ### azure-arm-2026.10 — the public Retail Prices API is excluded (no spec exists) (#5088)
 
-The Azure connector's lane (`backend/tests/test_connectors_azure_spec_reconcile.py`)
+The Azure connector's lane (`backend/tests/connectors/azure/test_connectors_azure_spec_reconcile.py`)
 compares every `*_PATH` constant of `connectors/azure/_paths.py` with the
 pinned Azure Resource Manager spec files. One call of the connector is not
 an Azure Resource Manager call: `azure.price.list` reads the public Azure
@@ -642,7 +642,7 @@ no login, and MEHO sends it no token.
   constant (`RETAIL_PRICES_URL`), not a `*_PATH` constant, so the lane does
   not sweep it and cannot fail on it. Its API version is
   `RETAIL_PRICES_API_VERSION`. Unit tests in
-  `backend/tests/test_connectors_azure_cost.py` pin what the lane cannot:
+  `backend/tests/connectors/azure/test_connectors_azure_cost.py` pin what the lane cannot:
   the host and path, the query MEHO builds, the next-page rule (only the
   `$skip` number is read from Azure's link), and that no request to the
   host carries an `Authorization` header.

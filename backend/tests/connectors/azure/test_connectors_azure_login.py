@@ -23,7 +23,7 @@ from meho_backplane.connectors._shared.microsoft_login import (
     fetch_client_credentials_token,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     ARM_SCOPE,
     CLIENT_A,
     OBJECT_A,

@@ -45,7 +45,7 @@ from meho_backplane.connectors.azure.migrate_write_ops import WRITE_OPS
 from meho_backplane.connectors.azure.migrate_writes import MAX_MACHINES_PER_CALL
 from meho_backplane.operations._errors import result_connector_error
 from meho_backplane.operations._validate import validate_params
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     ARM_HOST,
     SUBSCRIPTION_A,
     AzureTargetStub,
@@ -77,7 +77,7 @@ COLLECTOR_PATH = f"{PROJECT_PATH}/importcollectors/{SITE}-collector"
 GROUP_PATH = f"{PROJECT_PATH}/groups/{GROUP}"
 ASSESSMENT_PATH = f"{GROUP_PATH}/assessments/{ASSESSMENT}"
 
-GOLDEN = Path(__file__).parent / "data" / "migration_azure_migrate_golden.csv"
+GOLDEN = Path(__file__).parents[2] / "data" / "migration_azure_migrate_golden.csv"
 CSV = GOLDEN.read_text(encoding="utf-8")
 CSV_ROWS = 2
 

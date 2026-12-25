@@ -23,7 +23,7 @@ from meho_backplane.connectors.azure.session import (
     parse_credentials,
     resolve_target_config,
 )
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     CLIENT_A,
     SECRET_A,
     SUBSCRIPTION_A,

@@ -45,6 +45,10 @@ Integration tests: the ``python-integration-shard`` job passes
 upload ``python-integration-shard-junit-<N>``; refresh that file the
 same way, with those artifacts and ``pytest-integration-shard.xml``.
 
+Test map run: the lines on stdin are the picked tests, test files and pytest
+test ids (``tests/test_a.py::test_x``). All test ids of one file go to the
+same shard, and the file counts with its whole measured time.
+
 This is CI tooling, not a test (the leading underscore keeps pytest
 from collecting it).
 """
@@ -96,6 +100,20 @@ def split(files: list[str], durations: dict[str, float], total: int) -> list[lis
         shards[index].append(name)
         loads[index] += seconds
     return [sorted(shard) for shard in shards]
+
+
+def split_lines(lines: list[str], durations: dict[str, float], total: int) -> list[list[str]]:
+    """Return ``total`` lists of ``lines`` (test files and pytest test ids).
+
+    The files are split with :func:`split`; every line follows its file.
+    """
+    by_file: dict[str, list[str]] = defaultdict(list)
+    for line in sorted(set(lines)):
+        by_file[line.partition("::")[0]].append(line)
+    return [
+        [line for name in shard for line in by_file[name]]
+        for shard in split(list(by_file), durations, total)
+    ]
 
 
 def predicted_seconds(shards: list[list[str]], durations: dict[str, float]) -> list[float]:
@@ -159,7 +177,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.shard is None or not 1 <= args.shard <= args.total:
         parser.error("--shard must be between 1 and --total")
-    files = [line.strip() for line in sys.stdin if line.strip()]
+    lines = [line.strip() for line in sys.stdin if line.strip()]
+    files = sorted({line.partition("::")[0] for line in lines})
     durations = load_durations(args.durations)
     shards = split(files, durations, args.total)
     unmeasured = sum(1 for name in files if name not in durations)
@@ -171,8 +190,8 @@ def _main(argv: list[str] | None = None) -> int:
         f"{unmeasured} files without a measurement)",
         file=sys.stderr,
     )
-    for name in shards[args.shard - 1]:
-        print(name)
+    for line in split_lines(lines, durations, args.total)[args.shard - 1]:
+        print(line)
     return 0
 
 

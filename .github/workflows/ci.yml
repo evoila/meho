@@ -396,6 +396,10 @@ jobs:
       single_connector: ${{ steps.detect.outputs.single_connector }}
       # `true` only when the picked tests were also stored.
       test_map: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
+      # How many jobs run the picked tests (1 to 6), and their list, for
+      # example `3` and `[1, 2, 3]`. Empty when the map picked nothing.
+      test_map_shards: ${{ steps.map.outputs.test_map_shards }}
+      test_map_matrix: ${{ steps.map.outputs.test_map_matrix }}
       second_site: ${{ steps.second-site.outputs.second_site }}
       third_site: ${{ steps.second-site.outputs.third_site }}
       # `on` only together with `on` for the site itself. Shard 3 goes to
@@ -658,6 +662,8 @@ jobs:
         run: |
           set +e -o pipefail
           test_map=false
+          shards=
+          matrix=
           dir="${RUNNER_TEMP}/unit-test-map"
           mkdir -p "${dir}"
           if [ "${EVENT_NAME}" != "pull_request" ]; then
@@ -668,15 +674,20 @@ jobs:
             line="full suite: no test map from a nightly run of this repo on main"
           elif ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact}/zip" > "${dir}/map.zip"; then
             line="full suite: could not download the test map"
-          elif ! line="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD | python3 backend/tests/_unit_test_map.py pick --map "${dir}/map.zip" --out "${dir}/selection.txt" --warning-out "${dir}/warning.txt")"; then
+          elif ! line="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD | python3 backend/tests/_unit_test_map.py pick --map "${dir}/map.zip" --out "${dir}/selection.txt" --shards-out "${dir}/shards.txt" --warning-out "${dir}/warning.txt")"; then
             line="full suite: the test map tool failed"
           elif [ ! -s "${dir}/selection.txt" ]; then
             :  # The tool chose the full run; its line says why.
           elif [ -s "${dir}/warning.txt" ]; then
             line="full suite: the test map is too old to pick tests"
             rm -f "${dir}/selection.txt"
+          elif ! shards="$(cat "${dir}/shards.txt")" || [[ ! "${shards}" =~ ^[1-6]$ ]]; then
+            line="full suite: the number of jobs for the picked tests is not known"
+            rm -f "${dir}/selection.txt"
+            shards=
           else
             test_map=true
+            matrix="[$(seq -s ', ' 1 "${shards}")]"
           fi
           old_map=
           if [ -s "${dir}/warning.txt" ]; then
@@ -685,6 +696,8 @@ jobs:
           echo "${line}"
           {
             echo "test_map=${test_map}"
+            echo "test_map_shards=${shards}"
+            echo "test_map_matrix=${matrix}"
             echo "line=${line}"
             echo "old_map=${old_map}"
           } >> "$GITHUB_OUTPUT"
@@ -911,16 +924,16 @@ jobs:
         run: uv run mypy src/
 
   python-unit-shard:
-    name: ${{ needs.changes.outputs.single_connector != '' && format('Python unit tests for connector {0}', needs.changes.outputs.single_connector) || needs.changes.outputs.test_map == 'true' && 'Python unit tests picked by the test map' || format('Python unit shard {0}/6', matrix.shard) }}
+    name: ${{ needs.changes.outputs.single_connector != '' && format('Python unit tests for connector {0}', needs.changes.outputs.single_connector) || needs.changes.outputs.test_map == 'true' && format('Python unit tests picked by the test map {0}/{1}', matrix.shard, needs.changes.outputs.test_map_shards) || format('Python unit shard {0}/6', matrix.shard) }}
     # One-connector run (#5297): when `changes` sets single_connector, the
     # matrix below has ONE leg, and the pytest step runs that connector's
     # tests plus the contract set (tests/_unit_connector_select.py) instead
     # of a quarter of the suite. Only a pull request can get there;
     # the merge queue always runs the six shards.
-    # Test map run (#5642): when `changes` sets test_map, the matrix also has
-    # ONE leg, and the pytest step runs the tests that `changes` picked and
-    # stored as the artifact `unit-test-selection`. Same rule: only a
-    # pull request.
+    # Test map run: when `changes` sets test_map, the matrix has one leg per
+    # 2,000 picked tests (1 to 6 legs), and each leg runs its part of the
+    # tests that `changes` picked and stored as the artifact
+    # `unit-test-selection`. Same rule: only a pull request.
     #
     # Non-required checks (one per matrix leg: `Python unit shard 1/6`
     # to `.../6/6`) — the required context is carried by
@@ -1006,7 +1019,8 @@ jobs:
       matrix:
         shard: >-
           ${{ fromJSON(
-          (needs.changes.outputs.single_connector != '' || needs.changes.outputs.test_map == 'true') && '[1]'
+          needs.changes.outputs.single_connector != '' && '[1]'
+          || needs.changes.outputs.test_map == 'true' && needs.changes.outputs.test_map_matrix
           || needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site == 'on' && '[1]'
           || needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.second_site == 'on' && '[1, 4]'
           || needs.changes.outputs.pr_hosted == 'on' && needs.changes.outputs.third_site == 'on' && '[5, 6]'
@@ -1715,6 +1729,7 @@ jobs:
           SINGLE_CONNECTOR: ${{ needs.changes.outputs.single_connector }}
           # #5642: `true` on a pull request whose tests the test map picked.
           TEST_MAP: ${{ needs.changes.outputs.test_map }}
+          TEST_MAP_SHARDS: ${{ needs.changes.outputs.test_map_shards }}
         # PARALLELIZED two ways now (#3251): by test FILE across shards
         # (this matrix) AND pytest-xdist WITHIN each shard. #585 unblocked
         # xdist by adding process-wide global-registry snapshot/restore +
@@ -1783,10 +1798,11 @@ jobs:
             TOTAL=1
             find tests -name 'test_*.py' -not -path 'tests/integration/*' -not -path 'tests/migrations/*' | sort | uv run python tests/_unit_connector_select.py select --connector "${SINGLE_CONNECTOR}" > "${RUNNER_TEMP}/unit-files.txt"
           elif [ "${TEST_MAP}" = "true" ]; then
-            # Test map run (#5642): one job, no split. The list holds test
-            # files and pytest test ids; the `changes` job picked them.
-            TOTAL=1
-            cp "${RUNNER_TEMP}/unit-test-selection/selection.txt" "${RUNNER_TEMP}/unit-files.txt"
+            # Test map run: this leg's part of the list that the `changes`
+            # job picked (test files and pytest test ids). All ids of one
+            # test file are in the same part.
+            TOTAL="${TEST_MAP_SHARDS}"
+            uv run python tests/_unit_shard_split.py --shard "${SHARD}" --total "${TOTAL}" < "${RUNNER_TEMP}/unit-test-selection/selection.txt" > "${RUNNER_TEMP}/unit-files.txt"
           else
             # The light tests (tests/_light_tests.py) run in the job
             # python-light-tests, so the six shards leave them out. Each

@@ -44,7 +44,7 @@ The short run is safe only when:
 * no ``conftest.py`` of the unit tests names the connector.
 
 "Imports" means an ``import`` statement (absolute or relative) or the
-dotted name ``meho_backplane.connectors.<name>`` anywhere in the file, for
+dotted name ``meho_backplane.connectors.<name>`` in a string of the code, for
 example in a ``mock.patch`` target string.
 
 Test folders. ``CONTRACT_TESTS`` live in ``tests/cross/``. A connector
@@ -212,7 +212,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_untrusted_text_conformance.py",
 )
 
-_DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")
+_DOTTED = re.compile(r"\b(?:meho_backplane|tests)(?:\.[A-Za-z0-9_]+)+")
 
 
 def connector_names(src_connectors: Path) -> frozenset[str]:
@@ -231,8 +231,9 @@ def imported_names(text: str, module: str | None) -> set[str] | None:
     """Return the dotted module names that the Python source ``text`` uses.
 
     A name is used when an ``import`` statement (absolute or relative) names
-    it, or when the dotted name ``meho_backplane.<...>`` appears anywhere in
-    the text, for example in a ``mock.patch`` target string. For
+    it, or when the dotted name ``meho_backplane.<...>`` or ``tests.<...>``
+    appears in the code, for example in a ``mock.patch`` target string.
+    Comments and docstrings are not code, so names there do not count. For
     ``from a.b import c`` both ``a.b`` and ``a.b.c`` count, because ``c`` may
     be a module.
 
@@ -241,13 +242,21 @@ def imported_names(text: str, module: str | None) -> set[str] | None:
     Pass ``None`` for a file outside a package; its relative imports are
     then skipped. Returns ``None`` when Python cannot parse the text.
     """
-    found = set(_DOTTED.findall(text))
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return None
+    found: set[str] = set()
+    # A string that stands alone does nothing: a docstring, or a note in the code.
+    notes = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and id(node) not in notes:
+                found.update(_DOTTED.findall(node.value))
+        elif isinstance(node, ast.Attribute):
+            if dotted := _dotted_code(node):
+                found.update(_DOTTED.findall(dotted))
+        elif isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             base = _resolve_from(node, module)
@@ -256,6 +265,15 @@ def imported_names(text: str, module: str | None) -> set[str] | None:
             found.add(base)
             found.update(f"{base}.{alias.name}" for alias in node.names)
     return found
+
+
+def _dotted_code(node: ast.expr) -> str | None:
+    """Return ``a.b.c`` for the code ``a.b.c``; ``None`` for any other expression."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
 
 
 def referenced_connectors(text: str, module: str | None, names: frozenset[str]) -> set[str]:

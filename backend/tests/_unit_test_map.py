@@ -32,7 +32,8 @@ Two commands:
     to the repository root) on stdin. Prints one line that says what runs
     and why. When the map can pick, it writes the picked tests (test files
     and pytest test ids, relative to ``backend/``) to ``--out``; when the
-    full suite must run, it writes nothing. When the map is older than
+    full suite must run, it writes nothing. ``--shards-out`` gets the
+    number of jobs the picked tests need. When the map is older than
     :data:`STALE_DAYS` days, it writes a warning to ``--warning-out``: the
     nightly run did not make a new map. Needs only the Python standard
     library, because the ``changes`` job does not install the project.
@@ -75,14 +76,21 @@ The rules of ``pick``. Any doubt means the full suite:
   listed its folder or a folder above it, and means the full suite when
   there is no record of those folders either: no unit test starts a
   program there, so the record sees every read;
+* a changed test helper (a Python file under ``backend/tests/`` that is no
+  test, no ``conftest.py`` and no ``__init__.py``) picks every test file
+  that imports it, also through other helpers. The full suite runs when no
+  test file imports it (it may be loaded by name), or when a unit
+  ``conftest.py`` uses it, also through other helpers;
 * every other changed file means the full suite: a migration, a
-  ``conftest.py`` or other Python file under ``backend/tests/`` that is
-  not a test, a Python file outside ``backend/src/``, a file of the Python
+  ``conftest.py`` or ``__init__.py`` under ``backend/tests/``,
+  a Python file outside ``backend/src/``, a file of the Python
   setup (:data:`SETUP_FILES`), a workflow (``.github/workflows/``), and a
   source file the map does not know that is also gone from the tree (a
   deleted new file);
-* :data:`MAX_TESTS` or more picked tests means the full suite: one job
-  would take too long. The map says how many test items each test runs.
+* the picked tests run in one job per :data:`ITEMS_PER_SHARD` tests. More
+  than :data:`MAX_SHARDS` jobs would be no faster than the full suite, so
+  ``ITEMS_PER_SHARD * MAX_SHARDS`` or more picked tests means the full
+  suite. The map says how many test items each test runs.
   A test file the pull request changed, or that the map does not know,
   is counted from its source instead (the larger of that count and the
   map's count): its test functions, times the cases of each
@@ -91,9 +99,10 @@ The rules of ``pick``. Any doubt means the full suite:
   with ``params`` in the file and in the ``conftest.py`` files above it,
   as if every test used every such fixture. An empty list counts as one
   item, as pytest collects one skipped test for it. When that count is
-  uncertain, the full suite runs: a parametrize or params list built by
-  code, a ``pytestmark`` that is not one plain assignment at module
-  level, ``pytest_generate_tests``, a ``conftest.py`` that names
+  uncertain, the file counts as twice the map's count, and the full suite
+  runs when the map does not know the file: a parametrize or params list
+  built by code, a ``pytestmark`` that is not one plain assignment at
+  module level, ``pytest_generate_tests``, a ``conftest.py`` that names
   ``pytest_plugins``, a test class with a base from another file, or a
   bare decorator name from another file (it may hold a parametrize mark).
 
@@ -115,6 +124,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import math
 import re
 import sys
 import zipfile
@@ -135,7 +145,9 @@ MAP_FILE = "unit-test-map.json"
 MAX_AGE_DAYS = 7
 # The nightly run makes a new map every night, so a map this old means it failed.
 STALE_DAYS = 2
-MAX_TESTS = 2000
+# The picked tests run in one job per 2,000 tests, in 6 jobs at most.
+ITEMS_PER_SHARD = 2000
+MAX_SHARDS = 6
 
 # Test folders that other jobs run, never the unit shards.
 OTHER_SUITES = ("tests/integration/", "tests/migrations/")
@@ -460,8 +472,8 @@ class ImportGraph:
     ``a/b/__init__.py`` too, so the files of every dotted prefix count.
     ``conftest.py`` files are kept apart (:attr:`conftests`): the graph does
     not follow them. ``tests/integration/`` and ``tests/migrations/`` are
-    left out. ``deleted`` names source files (repo paths) that the pull
-    request removed: files that still import them are found too.
+    left out. ``deleted`` names files (repo paths) that the pull request
+    removed: files that still import them are found too.
     """
 
     def __init__(self, repo_root: Path, deleted: Iterable[str] = ()) -> None:
@@ -469,7 +481,8 @@ class ImportGraph:
         modules: dict[str, str] = {}
         sources: dict[str, tuple[str, str]] = {}
         for repo_path in deleted:
-            modules[_module_name(PurePosixPath(repo_path).relative_to("backend/src"))] = repo_path
+            root = "backend/src" if repo_path.startswith("backend/src/") else "backend"
+            modules[_module_name(PurePosixPath(repo_path).relative_to(root))] = repo_path
         # (folder the dotted names start in, folder to scan)
         for base, folder in ((backend / "src", backend / "src"), (backend, backend / "tests")):
             for path in sorted(folder.rglob("*.py")):
@@ -761,10 +774,11 @@ class Picked:
     line: str
     tests: list[str]
     warning: str = ""
+    shards: int = 0  # How many jobs the picked tests need.
 
 
 def _kind(path: str) -> str:
-    """Return how ``pick`` judges a changed file: ``test``, ``source`` or ``record``.
+    """Return how ``pick`` judges a changed file: ``test``, ``helper``, ``source`` or ``record``.
 
     Raises :class:`FullSuiteError` when the file means the full suite.
     """
@@ -780,7 +794,10 @@ def _kind(path: str) -> str:
     if rel.suffix != ".py":
         return "record"
     if path.startswith("backend/tests/"):
-        raise FullSuiteError(f"a test helper changed ({path})")
+        if rel.name in ("conftest.py", "__init__.py"):
+            # pytest loads these by itself, for every test of the folder.
+            raise FullSuiteError(f"a test helper changed ({path})")
+        return "helper"
     if path.startswith("backend/src/"):
         return "source"
     raise FullSuiteError(f"the test map cannot judge {path}")
@@ -861,7 +878,9 @@ def _count(test_map: TestMap, selected: list[str], changed: set[str], backend: P
     does not know, is counted from its source (:func:`_file_test_count`,
     times what the ``conftest.py`` files above it multiply), and the
     larger of that and the map's count is used: the map cannot see the
-    new tests.
+    new tests. When the source does not give a certain count, the file
+    counts as twice the map's count. A file the map does not know then
+    means the full suite.
     """
     per_test = dict(test_map.tests)
     per_file: dict[str, int] = defaultdict(int)
@@ -879,7 +898,9 @@ def _count(test_map: TestMap, selected: list[str], changed: set[str], backend: P
             try:
                 count = _file_test_count(tree) * _conftest_factor(backend, entry, conftests)
             except ValueError as reason:
-                raise FullSuiteError(f"cannot count the tests of {entry} ({reason})") from None
+                if entry not in per_file:
+                    raise FullSuiteError(f"cannot count the tests of {entry} ({reason})") from None
+                count = 2 * per_file[entry]
             total += max(per_file.get(entry, 0), count)
     return total
 
@@ -956,6 +977,23 @@ def follow_moved_tests(test_map: TestMap, backend: Path) -> TestMap:
     return replace(test_map, tests=tests, reads=reads)
 
 
+def _helper_users(graph: ImportGraph, helper: str) -> set[str]:
+    """Return the test files that import ``helper``, also through other helpers.
+
+    Raises :class:`FullSuiteError` when a ``conftest.py`` uses the helper
+    (then every test can), or when no test file imports it (it may be loaded
+    by name at run time, and no analysis can see that).
+    """
+    users = graph.importers(helper)
+    for conftest in sorted(graph.conftests):
+        if graph.deps[conftest] & users:
+            raise FullSuiteError(f"a test helper of {conftest} changed ({helper})")
+    tests = {user for user in users if _is_test_file(PurePosixPath(user))}
+    if not tests:
+        raise FullSuiteError(f"a test helper changed that no test file imports ({helper})")
+    return {user.removeprefix("backend/") for user in tests}
+
+
 def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
     backend = repo_root / "backend"
     test_map = follow_moved_tests(test_map, backend)
@@ -963,6 +1001,7 @@ def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
     files: set[str] = set()
     changed_tests: set[str] = set()
     no_test: list[str] = []
+    helpers: list[str] = []
     new_files: set[str] = set()
     paths = sorted({line.strip() for line in changed if line.strip()})
     if not paths:
@@ -980,6 +1019,8 @@ def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
             if not inner.startswith(OTHER_SUITES) and (backend / inner).is_file():
                 files.add(inner)
                 changed_tests.add(inner)
+        elif kind == "helper":
+            helpers.append(path)
         elif path not in test_map.files:
             if not (repo_root / path).is_file():
                 raise FullSuiteError(f"the test map does not know {path}")
@@ -993,8 +1034,11 @@ def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
         else:
             no_test.append(path)
 
-    if no_test:
-        graph = ImportGraph(repo_root, [p for p in no_test if not (repo_root / p).is_file()])
+    if no_test or helpers:
+        judged = [*no_test, *helpers]
+        graph = ImportGraph(repo_root, [p for p in judged if not (repo_root / p).is_file()])
+        for path in helpers:
+            files.update(_helper_users(graph, path))
         for path in no_test:
             for conftest in sorted(graph.conftests):
                 if path in graph.deps[conftest]:
@@ -1016,12 +1060,14 @@ def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
 
     selected = _resolve(test_map, numbers, files, backend)
     count = _count(test_map, selected, changed_tests, backend)
-    if count >= MAX_TESTS:
-        raise FullSuiteError(f"the test map picked {count:,} tests, the limit is {MAX_TESTS - 1:,}")
+    limit = ITEMS_PER_SHARD * MAX_SHARDS
+    if count >= limit:
+        raise FullSuiteError(f"the test map picked {count:,} tests, the limit is {limit - 1:,}")
     return Picked(
         f"test map from {test_map.made_at:%Y-%m-%d} (commit {test_map.commit[:7]}): "
         f"{count:,} of {test_map.total_tests:,} tests",
         selected,
+        shards=max(1, math.ceil(count / ITEMS_PER_SHARD)),
     )
 
 
@@ -1045,6 +1091,9 @@ def _main(argv: list[str] | None = None) -> int:
         "--map", type=Path, required=True, help=f"the map: {MAP_FILE}, or the artifact zip"
     )
     pick_parser.add_argument("--out", type=Path, required=True)
+    pick_parser.add_argument(
+        "--shards-out", type=Path, help="where to write how many jobs the picked tests need"
+    )
     pick_parser.add_argument(
         "--warning-out", type=Path, help="where to write a warning about an old map"
     )
@@ -1078,6 +1127,8 @@ def _main(argv: list[str] | None = None) -> int:
         picked = Picked(f"full suite: the test map tool failed ({type(exc).__name__}: {exc})", [])
     if picked.tests:
         args.out.write_text("".join(f"{entry}\n" for entry in picked.tests), encoding="utf-8")
+        if args.shards_out:
+            args.shards_out.write_text(f"{picked.shards}\n", encoding="utf-8")
     if picked.warning and args.warning_out:
         args.warning_out.write_text(f"{picked.warning}\n", encoding="utf-8")
     print(picked.line)

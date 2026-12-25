@@ -210,7 +210,10 @@ def _expression(text: str, context: dict[str, Any]) -> Any:
 
 
 def _outputs(
-    second_site: str = "", single_connector: str = "", test_map: str = "false"
+    second_site: str = "",
+    single_connector: str = "",
+    test_map: str = "false",
+    test_map_matrix: str = "",
 ) -> dict[str, str]:
     return {
         "needs.changes.outputs.pr_hosted": "",
@@ -220,6 +223,7 @@ def _outputs(
         "needs.changes.outputs.third_site_more": "",
         "needs.changes.outputs.single_connector": single_connector,
         "needs.changes.outputs.test_map": test_map,
+        "needs.changes.outputs.test_map_matrix": test_map_matrix,
     }
 
 
@@ -255,11 +259,17 @@ def test_matrix_keeps_six_shards_when_the_site_is_off() -> None:
 
 @pytest.mark.parametrize(
     "outputs",
-    [{"single_connector": "vault"}, {"test_map": "true"}],
+    [{"single_connector": "vault"}, {"test_map": "true", "test_map_matrix": "[1]"}],
     ids=["one-connector", "test-map"],
 )
 def test_matrix_one_leg_runs_stay_as_today(outputs: dict[str, str]) -> None:
     assert _shard_matrix(**outputs) == [1]
+
+
+def test_matrix_of_a_test_map_run_has_the_jobs_that_the_pick_asked_for() -> None:
+    assert _shard_matrix(test_map="true", test_map_matrix="[1, 2, 3]") == [1, 2, 3]
+    # A pick that was not stored runs all six shards, whatever its number of jobs.
+    assert _shard_matrix(test_map="false", test_map_matrix="[1, 2, 3]") == [1, 2, 3, 4, 5, 6]
 
 
 def test_the_normal_shard_job_keeps_its_runner_line() -> None:

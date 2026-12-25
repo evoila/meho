@@ -2888,14 +2888,15 @@ the six shards, so every test still runs before a change lands on `main`.
   run never feeds the shard split.
 - **Tests.** `tests/test_unit_connector_select.py` checks the rules on a
   small fake tree and checks the wiring in `ci.yml`. It also fails when a
-  unit test walks a folder tree (`rglob`, `os.walk`) and is neither in
-  `CONTRACT_TESTS` nor in its short list of tests that walk something else.
-  So a new test that scans every connector cannot be left out of the
-  short run by mistake. These two lists stay by hand: whether a walk
-  reads every connector is a choice the file does not show. The failure
-  names the file, both lists and the exact line to add to each. It also
-  checks the test folders with `folder_problems` (see "Where tests go" in
-  [how-code-is-organised.md](how-code-is-organised.md)).
+  list entry names a file that does not exist, or a file is in both lists.
+- **Tests that walk a folder tree.** A new test file with `rglob(`,
+  `os.walk(` or `glob("**` in its text needs no list entry: it counts as a
+  contract test and always runs in the short run and in a test map run. When
+  it walks something else than the backend package or the docs, add it with
+  the reason to `WALKS_SOMETHING_ELSE` in the same file. Then it is picked
+  like any other test.
+- **Test folders.** The same tests check them with `folder_problems` (see
+  "Where tests go" in [how-code-is-organised.md](how-code-is-organised.md)).
 
 ### CI scope and reused results
 
@@ -3403,10 +3404,12 @@ start a job, it is busy, not down: the watchdog keeps waiting, at most 40
 minutes more (the time limit of a shard). The run list of the smoke check
 covers 30 days and is read in parts of 5 days, because GitHub returns at
 most 1,000 runs for a search by creation time. Each of these cancels comes
-right after a fresh read that shows at least one shard with a waiting status
-(queued, waiting, requested or pending). For "the site looks down", that
-read must also show that no shard of this run has started: a started shard
-shows the site is up, so the watchdog keeps waiting. When three fresh reads
+right after a fresh read that shows every shard of the site, at least one of
+them with a waiting status (queued, waiting, requested or pending), and none
+that has started. A started shard shows the site is up, so the watchdog keeps
+waiting. When such a run still waits after 70 minutes, the watchdog ends with
+a warning and does not stop the run. If the site died right after that start,
+the run waits until a person cancels it, at most the 24 hours of GitHub. When three fresh reads
 of the run in a row fail, or do not show the state of every shard (for
 example a shard with no status), the watchdog cannot decide. Then it cancels the run anyway, so that
 the run does not wait on the site until GitHub ends it after 24 hours. Only
@@ -4237,8 +4240,8 @@ History: #726 gated `--cov` to push-only on the belief that pytest-cov
 was the unit job's dominant cost; the #771 diagnostic (#793) disproved
 that — the real cost was per-test descriptor re-embedding (fixed in
 #799) — and `--cov` ran on every PR for a while. #1982 then took
-coverage out of the required unit lane for good (the OOM story in
-[`sonarcloud.md`](sonarcloud.md)), #1987 gave it its own non-required,
+coverage out of the required unit lane for good (with coverage, the unit
+run needed more memory than the runner has), #1987 gave it its own non-required,
 push-only job, #3172 sharded that job, and #4910 moved it to the nightly
 run. The `quality-gate.yml` whole-job
 `continue-on-error` means a missing or late artefact never blocks a
@@ -4308,7 +4311,7 @@ in the correct subdir on its own.
 (cd backend && uv run mypy src/)
 (cd backend && uv run pytest -x --cov=meho_backplane --cov-report=term tests/)
 # The CI coverage run is nightly, in 15 shards, with COVERAGE_CORE=ctrace;
-# see "Coverage handoff to SonarCloud" above and sonarcloud.md.
+# see "Coverage handoff to SonarCloud" above.
 
 # Go
 # CGO_ENABLED=1 is required for `go test -race` — same reason ci.yml

@@ -19,7 +19,8 @@ for passwords; it never takes or returns a password.
 
 Injection safety: no operator string reaches these scripts. Every value is an
 ``int`` (checked against its range) or a ``bool`` rendered as ``$true`` /
-``$false``.
+``$false``. An exact password age (``max_age``, ``min_age``) comes in as text and
+goes into the script as a whole number of 100-nanosecond steps.
 
 References
 ----------
@@ -32,6 +33,7 @@ References
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import pwsh_run
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DOMAIN_CONFIG_OPS",
+    "EXACT_AGE_FIELDS",
     "MAX_MACHINE_ACCOUNT_QUOTA",
     "PASSWORD_POLICY_FIELDS",
     "msad_domain_machine_account_quota_set",
@@ -52,8 +55,9 @@ __all__ = [
     "password_policy_arguments",
 ]
 
-#: Highest join limit one call may set (the AD default is 10).
-MAX_MACHINE_ACCOUNT_QUOTA: int = 1000
+#: Highest join limit (the AD default is 10). The attribute has 4 bytes and no upper range:
+#: https://learn.microsoft.com/en-us/windows/win32/adschema/a-ms-ds-machineaccountquota
+MAX_MACHINE_ACCOUNT_QUOTA: int = 2147483647
 
 #: Password-policy fields: name -> (minimum, maximum, cmdlet parameter, kind).
 #: ``kind`` is how the value is written: ``int`` as is, ``days`` and
@@ -68,6 +72,21 @@ PASSWORD_POLICY_FIELDS: dict[str, tuple[int, int, str, str]] = {
     "lockout_window_minutes": (0, 99999, "LockoutObservationWindow", "minutes"),
 }
 
+#: Exact password ages: name -> (cmdlet parameter, the whole-days field it replaces).
+EXACT_AGE_FIELDS: dict[str, tuple[str, str]] = {
+    "max_age": ("MaxPasswordAge", "max_age_days"),
+    "min_age": ("MinPasswordAge", "min_age_days"),
+}
+
+#: ``[days.]hours:minutes:seconds[.fraction]``, the form ``[TimeSpan]`` prints.
+EXACT_AGE_PATTERN: str = (
+    r"^(?:[0-9]{1,8}\.)?(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,7})?$"
+)
+_EXACT_AGE_RE = re.compile(EXACT_AGE_PATTERN)
+_TICKS_PER_SECOND: int = 10_000_000
+#: The longest ``[TimeSpan]``: 10675199.02:48:05.4775807.
+_MAX_TICKS: int = 2**63 - 1
+
 _READ_SCRIPT: str = (
     "$d = Get-ADDomain; "
     "$p = Get-ADDefaultDomainPasswordPolicy -Identity $d.DistinguishedName; "
@@ -81,6 +100,8 @@ _READ_SCRIPT: str = (
     "history_count = [int]$p.PasswordHistoryCount; "
     "max_age_days = [int][math]::Floor($p.MaxPasswordAge.TotalDays); "
     "min_age_days = [int][math]::Floor($p.MinPasswordAge.TotalDays); "
+    "max_age = [string]$p.MaxPasswordAge; "
+    "min_age = [string]$p.MinPasswordAge; "
     "complexity_enabled = [bool]$p.ComplexityEnabled; "
     "reversible_encryption_enabled = [bool]$p.ReversibleEncryptionEnabled; "
     "lockout_threshold = [int]$p.LockoutThreshold; "
@@ -93,6 +114,20 @@ def _bounded_int(name: str, raw: Any, low: int, high: int) -> int:
     if not isinstance(raw, int) or isinstance(raw, bool) or not low <= raw <= high:
         raise ValueError(f"{name} must be a whole number from {low} to {high}; got {raw!r}")
     return raw
+
+
+def exact_age_ticks(name: str, raw: Any) -> int:
+    """Return the exact password age *raw* as a number of 100-nanosecond steps."""
+    if not isinstance(raw, str) or not _EXACT_AGE_RE.fullmatch(raw):
+        raise ValueError(f"{name} must look like 41.23:59:30 (days.hours:minutes:seconds)")
+    head, minutes, rest = raw.split(":")
+    days, _, hours = head.rpartition(".")
+    seconds, _, fraction = rest.partition(".")
+    whole = ((int(days or 0) * 24 + int(hours)) * 60 + int(minutes)) * 60 + int(seconds)
+    ticks = whole * _TICKS_PER_SECOND + int(fraction.ljust(7, "0"))
+    if ticks > _MAX_TICKS:
+        raise ValueError(f"{name} must be at most 10675199.02:48:05.4775807")
+    return ticks
 
 
 def password_policy_arguments(params: dict[str, Any]) -> str:
@@ -108,6 +143,13 @@ def password_policy_arguments(params: dict[str, Any]) -> str:
             args.append(f"-{parameter} ([System.TimeSpan]::FromMinutes({value}))")
         else:
             args.append(f"-{parameter} {value}")
+    for name, (parameter, days_field) in EXACT_AGE_FIELDS.items():
+        if params.get(name) is None:
+            continue
+        if params.get(days_field) is not None:
+            raise ValueError(f"give {name} or {days_field}, not both")
+        ticks = exact_age_ticks(name, params[name])
+        args.append(f"-{parameter} ([System.TimeSpan]::FromTicks({ticks}))")
     complexity = params.get("complexity_enabled")
     if complexity is not None:
         if not isinstance(complexity, bool):
@@ -190,6 +232,11 @@ _POLICY_PROPERTIES["complexity_enabled"] = {
     "description": "A password needs three of: upper case, lower case, digits, other signs.",
 }
 
+_EXACT_AGE_DESCRIPTIONS: dict[str, str] = {
+    "max_age": "The exact time until a password expires, as days.hours:minutes:seconds.",
+    "min_age": "The exact time before the password may change again, in the same form.",
+}
+
 _SETTINGS_PROPERTIES: dict[str, Any] = {
     "domain": {"type": "string", "description": "The DNS name of the domain."},
     "machine_account_quota": {
@@ -201,6 +248,10 @@ _SETTINGS_PROPERTIES: dict[str, Any] = {
         "description": "The default password rules of the domain.",
         "properties": {
             **_POLICY_PROPERTIES,
+            **{
+                name: {"type": "string", "description": text}
+                for name, text in _EXACT_AGE_DESCRIPTIONS.items()
+            },
             "reversible_encryption_enabled": {
                 "type": "boolean",
                 "description": "Passwords are stored with reversible encryption (should be false).",
@@ -221,7 +272,8 @@ _WRITE_RESPONSE_SCHEMA: dict[str, Any] = {
 
 _SETTINGS_OUTPUT_SHAPE: str = (
     "{domain, machine_account_quota, password_policy: {min_length, history_count, "
-    "max_age_days, min_age_days, complexity_enabled, reversible_encryption_enabled, "
+    "max_age_days, min_age_days, max_age, min_age, complexity_enabled, "
+    "reversible_encryption_enabled, "
     "lockout_threshold, lockout_duration_minutes, lockout_window_minutes}}"
 )
 
@@ -298,9 +350,21 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
             "type": "object",
             "properties": {
                 **{name: _policy_param(name) for name in PASSWORD_POLICY_FIELDS},
+                **{
+                    name: {
+                        "type": "string",
+                        "pattern": EXACT_AGE_PATTERN,
+                        "description": f"{text} Not together with {EXACT_AGE_FIELDS[name][1]}.",
+                    }
+                    for name, text in _EXACT_AGE_DESCRIPTIONS.items()
+                },
                 "complexity_enabled": _POLICY_PROPERTIES["complexity_enabled"],
             },
             "minProperties": 1,
+            "allOf": [
+                {"not": {"required": [name, days_field]}}
+                for name, (_, days_field) in EXACT_AGE_FIELDS.items()
+            ],
             "additionalProperties": False,
             "examples": [
                 {"min_length": 14, "max_age_days": 0, "complexity_enabled": True},
@@ -309,6 +373,7 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
                     "lockout_duration_minutes": 15,
                     "lockout_window_minutes": 15,
                 },
+                {"max_age": "41.23:59:30"},
             ],
         },
         response_schema=_WRITE_RESPONSE_SCHEMA,
@@ -333,11 +398,13 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
             "preconditions": (
                 "A person must approve the call. The rules apply to every user of the "
                 "domain. Read the current rules first with msad.domain.settings, so you "
-                "can set them back. The lockout duration must be at least the lockout "
-                "window."
+                "can set them back; max_age and min_age take the exact values it shows. The "
+                "lockout duration must be at least the lockout window."
             ),
             "parameter_hints": {
-                name: _POLICY_DESCRIPTIONS[name] for name in PASSWORD_POLICY_FIELDS
+                **{name: _POLICY_DESCRIPTIONS[name] for name in PASSWORD_POLICY_FIELDS},
+                "max_age": "Use it for an age that is not whole days, such as 41.23:59:30.",
+                "min_age": "Use it for an age that is not whole days, such as 0.12:00:00.",
             },
             "output_shape": _SETTINGS_OUTPUT_SHAPE + ", plus op_class 'write'.",
             "next_step": "Check that password_policy shows the values you sent.",
@@ -360,8 +427,7 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
                     "minimum": 0,
                     "maximum": MAX_MACHINE_ACCOUNT_QUOTA,
                     "description": (
-                        "How many computers a normal user may join. 0 to "
-                        f"{MAX_MACHINE_ACCOUNT_QUOTA}. The AD default is 10."
+                        "How many computers a normal user may join. The AD default is 10."
                     ),
                 },
             },
@@ -393,7 +459,7 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
                 "create computers with msad.ou.grant-create-child, or prestage computer "
                 "accounts with msad.computer.join-prestage."
             ),
-            "parameter_hints": {"quota": "Required. 0 to 1000."},
+            "parameter_hints": {"quota": "Required. 0 or more; the AD default is 10."},
             "output_shape": _SETTINGS_OUTPUT_SHAPE + ", plus op_class 'write'.",
             "next_step": "Check that machine_account_quota shows the value you sent.",
         },

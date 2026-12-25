@@ -237,6 +237,7 @@ def _write(
     caller_address: bool | None = None,
     changes_rights: bool | None = None,
     safety_level: Literal["caution", "dangerous"] = "caution",
+    group_key: str = _GROUP,
 ) -> AzureTypedOp:
     """One write of the ``migrate`` group. It waits for approval."""
     return AzureTypedOp(
@@ -246,7 +247,7 @@ def _write(
         description=description,
         parameter_schema=parameters,
         response_schema=response,
-        group_key=_GROUP,
+        group_key=group_key,
         tags=(*_WRITE_TAGS, *tags),
         safety_level=safety_level,
         requires_approval=True,

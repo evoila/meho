@@ -74,6 +74,10 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 		return cerr
 	}
 
+	if handled, lerr := approveManyAsList(cmd, client, backplaneURL, ids, reason, jsonOut); handled {
+		return lerr
+	}
+
 	ctx := cmd.Context()
 	signIn := newApprovalSignIn(client, cmd.ErrOrStderr())
 	in := bufio.NewReader(cmd.InOrStdin())

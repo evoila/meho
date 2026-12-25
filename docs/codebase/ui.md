@@ -248,6 +248,12 @@ missing browser or a missing CSS file is a failure.
   half-transparent layers count as they are drawn. Labels of the graph are
   measured on their own background, not on a node or line they may cross.
 
+- **Security baseline.** `security_baseline.py` signs in to the production app
+  and measures the settings of every cookie, the answer to a form without a
+  CSRF token, and the security headers. The list, one PASS or FAIL line for
+  each check, is in [ui-security-baseline.md](ui-security-baseline.md). The
+  test fails when a line changes.
+
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.
 
@@ -1669,6 +1675,8 @@ A person with a MEHO passkey touches it right in the approval window
 (`passkey_touch.py`), with none of the routes below. The full description
 is in [`approvals.md`](approvals.md), "Passkey touch in the console",
 "Passkey touch right on the approvals page" and "Passkey touch required".
+One touch for the steps of a change (`/ui/approvals/lists`,
+`approval_list.py`) is in the same file, "One touch for a list".
 
 The console counts each click on Approve, Deny and "Approve group in
 order" for the person, whatever the setting says, and each touch start

@@ -149,7 +149,9 @@ closed, and surfaces a fixed **five-reason matrix**:
 
 ## The read surface (T1)
 
-Every T1 op is `safe`, `requires_approval=False`, and read-only. Handlers
+Every op of this section is read-only. Each one is `safe` with
+`requires_approval=False`, except `linux.http.head`, which is `dangerous` and
+needs approval, because the caller gives it an address. Handlers
 return **plain dicts** — a flat dict for scalars, `{rows, total}` for sets
 — and never build `OperationResult` or result handles themselves; the
 dispatch path's `JsonFluxReducer` wraps set-shaped results.

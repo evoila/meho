@@ -133,6 +133,13 @@ from meho_backplane.connectors.keycloak.ops_meho_own_login_guard import (
     refuse_login_realm_write,
     refuse_own_client_write,
 )
+from meho_backplane.connectors.keycloak.ops_write_client_pin import read_client_to_update
+from meho_backplane.connectors.keycloak.ops_write_client_secret import (
+    KeycloakClientCallError,
+    client_secret_ref_problem,
+    requested_with_secret_mark,
+    with_client_secret,
+)
 from meho_backplane.connectors.keycloak.ops_write_merge import read_merge_write
 from meho_backplane.connectors.keycloak.ops_write_realm_smtp import (
     SMTP_PASSWORD_PREFIX,
@@ -416,12 +423,15 @@ async def keycloak_client_create(
     (clientId already exists) is treated as an idempotent success, and the
     existing client's UUID is resolved so the caller always gets an ``id``.
     Returns the internal UUID + created/conflict flags — never the client
-    secret.
+    secret. ``client_secret_ref`` names a stored secret: MEHO reads it here
+    and sets it as ``secret`` (:mod:`.ops_write_client_secret`). A client
+    that already exists keeps its secret.
     """
     realms = resolve_realm_config(target)
     representation = dict(params["representation"])
     client_id = str(representation.get("clientId") or params.get("client_id") or "").strip()
     representation.setdefault("clientId", client_id)
+    representation = await with_client_secret(operator, target, params, representation)
     result = await self._write_admin(
         target,
         "POST",
@@ -459,26 +469,23 @@ async def keycloak_client_update(
     reads the client, puts the given fields on top, and PUTs the full
     client back, so fields the caller did not send (and every protocol
     mapper) stay as they are (#3941, see :mod:`.ops_write_merge`). Raises
-    :exc:`KeycloakUserNotFoundError`'s sibling — a clear error — when the
-    clientId resolves to no client.
+    :exc:`KeycloakClientCallError` when the
+    clientId resolves to no client. The approved run of a request changes
+    the client whose UUID is on the approval card, and is refused when that
+    client is gone or has another name (:mod:`.ops_write_client_pin`).
+    ``client_secret_ref`` names a stored
+    secret: MEHO reads it after the check of its own sign-in clients and
+    sets it as ``secret`` (:mod:`.ops_write_client_secret`).
     """
+    problem = client_secret_ref_problem(params)
+    if problem is not None:
+        raise KeycloakClientCallError(problem)
     realms = resolve_realm_config(target)
-    uuid = _opt_str(params.get("id"))
     client_id = _opt_str(params.get("client_id"))
-    if uuid is None:
-        if client_id is None:
-            raise ValueError("keycloak.client.update requires either 'id' (UUID) or 'client_id'")
-        uuid = await self._find_client_uuid(
-            target, realms.managed_realm, client_id, operator=operator
-        )
-        if uuid is None:
-            raise KeycloakUserNotFoundError(
-                f"keycloak.client.update: no client with clientId={client_id!r} in realm "
-                f"{realms.managed_realm!r}"
-            )
+    uuid, current = await read_client_to_update(
+        self, operator, target, params, realms.managed_realm
+    )
     path = fill_path(_CLIENT_PATH, {"realm": realms.managed_realm, "client-uuid": uuid})
-    requested = dict(params["representation"])
-    current = await self._get_admin_json(target, path, operator=operator)
     await refuse_own_client_write(
         self,
         operator,
@@ -487,8 +494,9 @@ async def keycloak_client_update(
         realms.managed_realm,
         current,
         named=client_id,
-        requested=requested,
+        requested=requested_with_secret_mark(params),
     )
+    requested = await with_client_secret(operator, target, params, dict(params["representation"]))
     check = await read_merge_write(
         self, operator, target, path=path, requested=requested, before=current
     )

@@ -63,7 +63,7 @@ op has a `password` / `secret` / `credential` parameter. The only op id that
 sets a password is `msad.user.set-password`, and its one secret-related
 parameter is the reference `password_ref` (`test_password_op_ids`).
 
-## Op surface (35 ops across six groups)
+## Op surface (38 ops across six groups)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads =
 `safe` (ride satellite runners); writes = `caution` (satellite-
@@ -84,6 +84,8 @@ central-dial / on-site only).
 | `msad.user.search` | safe | no | `Get-ADUser -Filter {name/sam -like}` (capped) |
 | `msad.user.password-expiry` | safe | no | `Get-ADUser -Identity -Properties pwdLastSet, PasswordNeverExpires, PasswordExpired, msDS-UserPasswordExpiryTimeComputed` |
 | `msad.user.set-password` | dangerous | **yes** | `Set-ADAccountPassword -Reset` + `Enable-ADAccount` (password from the secret store, over standard input) |
+| `msad.ldaps.certificate.get` | safe | no | the certificate that port 636 shows |
+| `msad.ldaps.certificate.set` | dangerous | **yes** | `X509Store.Add` + `renewServerCertificate` (certificate and key from the secret store, over standard input) |
 | `msad.user.create` | dangerous | no | `New-ADUser` (disabled, no password) |
 | `msad.user.set` | caution | no | `Set-ADUser` (never a password) |
 | `msad.user.enable` | dangerous | no | `Enable-ADAccount` |
@@ -103,6 +105,7 @@ central-dial / on-site only).
 | `msad.ou.list` | safe | no | `Get-ADOrganizationalUnit -Filter *` (capped) |
 | `msad.ou.create` | caution | no | `New-ADOrganizationalUnit` |
 | `msad.ou.move` | dangerous | no | `Move-ADObject` |
+| `msad.ou.delete` | **destructive** | **yes** | `Remove-ADOrganizationalUnit -Confirm:$false` (never `-Recursive`) |
 | `msad.group.create` | dangerous | **yes** | `New-ADGroup` (returns an existing group with `created: false`) |
 | `msad.ou.grant-create-child` | dangerous | **yes** | `Get-Acl` / `Set-Acl` on `AD:\<dn>` with an `ActiveDirectoryAccessRule` (like `dsacls /I:T /G group:CC;<class>`) |
 | `msad.ou.revoke-create-child` | dangerous | **yes** | removes that rule again |
@@ -174,11 +177,15 @@ for a person to approve it, reads the result back, and is safe to run twice.
 - **`msad.domain.password-policy.set`** changes only the rules you give:
   `min_length`, `history_count`, `max_age_days` (0 = never expires),
   `min_age_days`, `complexity_enabled`, `lockout_threshold`,
-  `lockout_duration_minutes`, `lockout_window_minutes`. Every value is a
-  checked integer or boolean, so no operator text reaches the script.
+  `lockout_duration_minutes`, `lockout_window_minutes`. An age that is not
+  whole days goes in `max_age` or `min_age` (`days.hours:minutes:seconds`, for
+  example `41.23:59:30`), the form that `msad.domain.settings` shows. MEHO turns
+  it into a whole number of 100-nanosecond steps. So every value in the script
+  is a checked integer or boolean, and no operator text reaches it.
   Reversible password encryption is not offered on purpose. The op sets rules;
   it never takes or returns a password.
-- **`msad.domain.machine-account-quota.set`** sets the join limit (0 to 1000).
+- **`msad.domain.machine-account-quota.set`** sets the join limit (0 or
+  more, up to the 2147483647 of the 4-byte attribute).
   With 0, give a group the right to create computers with
   `msad.ou.grant-create-child`, or prestage accounts with
   `msad.computer.join-prestage`.
@@ -186,6 +193,16 @@ for a person to approve it, reads the result back, and is safe to run twice.
   filter binds it as a variable) and runs `New-ADGroup` only when it is
   missing. An existing group is returned with `created: false` and is not
   changed. `msad.group.delete` is the undo.
+- **`msad.ou.delete`** (`ops_ou_delete.py`) removes one empty OU. It refuses an
+  OU that has any object in it and an OU that is protected from accidental
+  deletion, says why, and changes nothing. It never takes the protection off and
+  never sends `-Recursive`, so Active Directory itself refuses an object that
+  somebody adds after the check. The level is `destructive`, because the access
+  rules and the policy links of the OU do not come back: the caller previews
+  first, and an Admin approves. A refused OU does not reach the approver. The
+  card shows the object GUID, and the approved run deletes only that OU.
+  `msad.ou.create` makes a protected OU by default; such an OU can be deleted
+  only after a person takes the protection off in Active Directory.
 - **`msad.ou.grant-create-child`** adds an "allow create child" rule for one
   class (`computer`, `user` or `group`) to an OU or container, for that object
   and everything below it. It is the fixed form of `dsacls "<OU>" /I:T /G
@@ -209,8 +226,47 @@ Code: `ops_domain_config.py`, `ops_groups.py`, `ops_ou_access.py`. Tests:
 ### Steps of a build that are not here yet
 
 - **A certificate for LDAP on port 636.** A self-signed certificate is only
-  useful when the clients trust it, and how the DC picks it up could not be
-  checked without a Windows server. It needs its own decision.
+  useful when the clients trust it, so MEHO makes none. To install one from
+  your own certificate authority, use `msad.ldaps.certificate.set` (below).
+
+## The LDAPS certificate (`msad.ldaps.certificate.get` / `.set`)
+
+`msad.ldaps.certificate.get` (safe) opens port 636 on the domain controller
+itself and returns the certificate it shows, with `days_left` for a sensor.
+`tls_failed` means that the port is open but no TLS 1.2 connection came up;
+most often the server has no certificate it can use.
+
+`msad.ldaps.certificate.set` (dangerous, a person approves) installs a
+certificate from the secret store.
+
+| Parameter | Meaning |
+|---|---|
+| `certificate_ref` | Where the PEM certificate is: `"<vault-path>#<field>"`. The issuing certificates can follow it. |
+| `private_key_ref` | Where its RSA private key is, in PEM form without a password. |
+
+Before anything changes, MEHO checks what
+[Microsoft asks for](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/enable-ldap-over-ssl-3rd-certification-authority):
+the key fits, the certificate is valid now, it is for server authentication,
+and it holds the full name of the domain controller. A self-signed certificate
+is refused. The key must have at least 2048 bits.
+
+Then the server puts the certificate in the computer's own store and the
+issuing certificates in the store for intermediate authorities. MEHO never adds
+a root: a root in the secret is left out. The server is asked to load the new
+certificate (`renewServerCertificate`), and MEHO reads port 636.
+
+- `in_use`: port 636 serves the new certificate.
+- `installed_not_in_use`: it is installed, but Windows chose another one. A
+  certificate in the store of the NTDS service wins, and Microsoft says a
+  replaced certificate can need a restart. The old certificate stays installed.
+- `already_done`: port 636 served it before. Nothing was changed.
+
+The key travels on standard input only, in a PFX file made in memory with a
+one-time password. The PFX uses AES-256, which needs Windows Server 2019 or
+newer. MEHO hides the server's error text, because it can repeat an input.
+
+Code: `ops_ldaps.py`. Tests: `backend/tests/test_connectors_msad_ldaps.py`. Not
+checked on a real domain controller yet.
 
 ## Set a password (`msad.user.set-password`)
 
@@ -473,7 +529,7 @@ credential material in any script; and destructive ops on the `dangerous` +
 (`_StubTarget`, `_completed_process`, `patch.object(connector, "_run_command",
 AsyncMock(...))`); assertions decode the `-EncodedCommand` base64 back to the
 script text. Covers the transport (`powershell` + `$ProgressPreference`), the
-registry-triple round-trip, the 35-op surface + safety-tier + group-coverage
+registry-triple round-trip, the 36-op surface + safety-tier + group-coverage
 invariants, every op group's script construction, the injection-safety escape on
 every parameterized script (identity / member / search query / OU DN —
 single-quote doubling), the `user.search` script-block filter form, the

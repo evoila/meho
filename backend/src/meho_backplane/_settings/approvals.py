@@ -35,6 +35,12 @@ class ApprovalSettings(BaseModel):
         this time; after it the challenge is void and the person clicks
         Approve again. Default ``120`` (two minutes), from 30 to 600. Set
         via ``APPROVAL_PRESENCE_TOUCH_VALID_SECONDS``.
+    approval_batch_max_lines:
+        How many steps of one change one passkey touch may approve as a
+        shown list. Default ``50``, from 1 to 50: never more than 50. A
+        longer list is split by the person. Lists work only with
+        ``APPROVAL_PRESENCE_TOUCH=required``. Set via
+        ``APPROVAL_BATCH_MAX_LINES``.
     approval_presence_touch:
         Whether a console approve of a ``dangerous`` or ``destructive``
         request also runs a passkey touch (#6215). ``off`` (the default):
@@ -190,6 +196,8 @@ class ApprovalSettings(BaseModel):
     # #6215 -- does a console approve of a dangerous or destructive
     # request also run a passkey touch? off | observe.
     approval_presence_touch: str = "off"
+    # How many steps one touch may approve as a shown list; never over 50.
+    approval_batch_max_lines: int = Field(default=50, ge=1, le=50)
     # #6218 -- per-person limits on approval steps, on every install:
     # started touches per window, and decision calls (approve, reject,
     # decide) per 60 seconds. 0 turns a limit off.
@@ -286,6 +294,7 @@ def approval_env() -> dict[str, Any]:
         # #6215 -- the passkey touch of a console approve: off | observe.
         approval_presence_touch=os.environ.get("APPROVAL_PRESENCE_TOUCH", "").strip().lower()
         or "off",
+        approval_batch_max_lines=_whole_number_env("APPROVAL_BATCH_MAX_LINES", 50),
         # #6218 -- per-person limits on approval steps.
         approval_touch_start_limit=_whole_number_env("APPROVAL_TOUCH_START_LIMIT", 10),
         approval_touch_window_seconds=_whole_number_env("APPROVAL_TOUCH_WINDOW_SECONDS", 60),

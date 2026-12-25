@@ -15,8 +15,8 @@
 # period is left at SonarCloud's default `previous_version`, NOT a
 # reference branch: pinning
 # New Code = "Reference branch: main" would make main's own new-code
-# window permanently ~empty (main is diffed against itself). Rationale +
-# how to read the dashboard live in docs/codebase/sonarcloud.md.
+# window permanently ~empty (main is diffed against itself). See also
+# docs/codebase/devops.md, "Coverage handoff to SonarCloud".
 # continue-on-error below keeps the gate advisory.
 #
 # Prerequisite: SONAR_TOKEN repo secret. Verified present pre-merge.
@@ -78,7 +78,7 @@ jobs:
     # code" window never lined up with a real merge). Since #4910 only the
     # nightly run produces the `python-coverage` artifact, so a scan of a
     # pull request or merge-queue run would import 0% backend coverage. See
-    # docs/codebase/sonarcloud.md.
+    # docs/codebase/devops.md, "Coverage handoff to SonarCloud".
     if: >-
       github.event.workflow_run.conclusion == 'success'
       && github.event.workflow_run.event == 'schedule'
@@ -121,11 +121,11 @@ jobs:
         # the missing artifact plus a clearly-named failed step. Its own
         # continue-on-error keeps it non-blocking, so the SonarCloud scan below
         # still runs (resilience preserved) — only the invisibility is removed.
-        # See docs/codebase/sonarcloud.md (coverage-collapse runbook).
+        # See docs/codebase/devops.md, "Coverage handoff to SonarCloud".
         if: hashFiles('backend/coverage.xml') == ''
         continue-on-error: true
         run: |
-          echo "::error title=python-coverage artifact missing::No backend/coverage.xml on this nightly analysis — the nightly python-coverage job (ci.yml) did not upload coverage (likely an OOM / runner-loss on meho-runners-ci-heavy). SonarCloud will import 0% backend coverage for commit ${{ github.event.workflow_run.head_sha }}. See docs/codebase/sonarcloud.md (coverage-collapse runbook)."
+          echo "::error title=python-coverage artifact missing::No backend/coverage.xml on this nightly analysis — the nightly python-coverage job (ci.yml) did not upload coverage (likely an OOM / runner-loss on meho-runners-ci-heavy). SonarCloud will import 0% backend coverage for commit ${{ github.event.workflow_run.head_sha }}. See docs/codebase/devops.md, Coverage handoff to SonarCloud."
           exit 1
 
       - name: Point coverage report at the backend/ source root

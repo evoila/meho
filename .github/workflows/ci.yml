@@ -3647,7 +3647,7 @@ jobs:
     # larger-memory pool + a runs-on move): the recurring ~47-min OOM /
     # runner-loss on this pool — which silently killed coverage on every main
     # push from 2026-06-20, collapsing SonarCloud coverage 65.8% -> ~24% (see
-    # the memory table above and docs/codebase/sonarcloud.md) — was the pool's
+    # the memory table above) — was the pool's
     # 8Gi runner limit vs this job's 12.48-GiB serial sweep. Fixed IN PLACE by
     # a later change (heavy pool resized to 14Gi request==limit); this
     # `runs-on:` label is correct and stays. An OOM would still only skip one
@@ -5550,10 +5550,10 @@ jobs:
   # stops the run when a shard waited 30 minutes and the site started no job
   # in that time (#7200), right after a fresh read of the jobs, so the check
   # goes red instead. A site that started a job is busy, not down: the job
-  # then waits up to 40 minutes more (the time limit of a shard), and so does
-  # a shard of this run that started on the site. When the job cannot read
-  # this run's jobs, or cannot decide, it stops the run too, so the run never
-  # waits on the site.
+  # then waits up to 40 minutes more (the time limit of a shard). A run with a
+  # shard that started on the site is never stopped: after that wait the job
+  # ends with a warning. When the job cannot read the state of every shard
+  # of the site, it stops the run.
   #
   # Not a required check. It runs only when `changes` picked the second or
   # the third site, once per picked site (shards 5-6 on site2, shard 4 on

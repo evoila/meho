@@ -365,9 +365,11 @@ def test_every_form_that_sends_a_typed_text_is_a_post() -> None:
     # Deny, the touch card step, the other ways to approve, approve and the
     # outcome check; the three
     # forms of the card (the sign-in page, the passkey touch, without a
-    # passkey); the in-order approve.
+    # passkey); the in-order approve; the boxes and
+    # the passkey touch of a list.
     assert sorted(name for name, _attrs in forms) == [
         "approvals/_in_order.html",
+        *["approvals/_list.html"] * 2,
         *["approvals/_modal.html"] * 5,
         *["approvals/_touch.html"] * 3,
     ]

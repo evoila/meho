@@ -430,6 +430,37 @@ MIGRATE_GROUP_UPDATE_MACHINES_PATH: Final[str] = f"{MIGRATE_GROUP_PATH}/updateMa
 #: path as ``MIGRATE_ASSESSMENT_PATH``, which the reads use with ``GET``.
 MIGRATE_ASSESSMENT_WRITE_PATH: Final[str] = f"{MIGRATE_GROUP_PATH}/assessments/{{assessment}}"
 
+# The other kinds of assessment, on the same API version. An Azure VMware
+# Solution or SQL assessment belongs to a group. An AKS assessment belongs to
+# the project and names its group in the body.
+
+#: ``GET`` and ``PUT``: one Azure VMware Solution assessment (AvsAssessmentsOperations).
+MIGRATE_AVS_ASSESSMENT_PATH: Final[str] = f"{MIGRATE_GROUP_PATH}/avsAssessments/{{assessment}}"
+
+#: ``GET``: its assessed machines (AvsAssessedMachinesOperations_ListByAvsAssessment).
+MIGRATE_AVS_MACHINES_PATH: Final[str] = f"{MIGRATE_AVS_ASSESSMENT_PATH}/avsAssessedMachines"
+
+#: ``GET`` and ``PUT``: one SQL assessment (SqlAssessmentV2Operations).
+MIGRATE_SQL_ASSESSMENT_PATH: Final[str] = f"{MIGRATE_GROUP_PATH}/sqlAssessments/{{assessment}}"
+
+#: ``GET``: its summary (SqlAssessmentV2SummaryOperations_ListBySqlAssessmentV2).
+MIGRATE_SQL_SUMMARIES_PATH: Final[str] = f"{MIGRATE_SQL_ASSESSMENT_PATH}/summaries"
+
+#: ``GET``: its SQL Server instances (AssessedSqlInstanceV2Operations_ListBySqlAssessmentV2).
+MIGRATE_SQL_INSTANCES_PATH: Final[str] = f"{MIGRATE_SQL_ASSESSMENT_PATH}/assessedSqlInstances"
+
+#: ``GET`` and ``PUT``: one AKS assessment (AksAssessmentOperations).
+MIGRATE_AKS_ASSESSMENT_PATH: Final[str] = f"{_MIGRATE_PROJECT}/aksAssessments/{{assessment}}"
+
+#: ``GET``: its summary (AksSummaryOperations_ListByAksAssessment).
+MIGRATE_AKS_SUMMARIES_PATH: Final[str] = f"{MIGRATE_AKS_ASSESSMENT_PATH}/summaries"
+
+#: ``GET``: the AKS clusters Azure recommends (AksClusterOperations_ListByAksAssessment).
+MIGRATE_AKS_CLUSTERS_PATH: Final[str] = f"{MIGRATE_AKS_ASSESSMENT_PATH}/clusters"
+
+#: ``GET``: its web apps (AssessedWebApplicationOperations_ListByAksAssessment).
+MIGRATE_AKS_WEB_APPS_PATH: Final[str] = f"{MIGRATE_AKS_ASSESSMENT_PATH}/assessedWebApps"
+
 #: ``GET``, ``PUT`` and ``PATCH``: one import site (ImportSitesController_Get,
 #: _Create and _Update). The import keeps its record of the file it uploaded in
 #: the site's tags.

@@ -12140,6 +12140,89 @@
         }
       }
     },
+    "/api/v1/gateway/{runner}/effects": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Report Effect Records",
+        "description": "Take effect audit records of ``{runner}`` that no result report carried.\n\nAuthenticated as the runner principal for ``{runner}``. The records must\ncontinue the runner's chain. Records MEHO already has are not stored\nagain, so a runner that did not get the answer sends the same records\nagain. Returns ``200`` with the number of the last record MEHO has;\n``409`` when the records do not continue the chain (nothing is stored).",
+        "operationId": "report_effect_records_api_v1_gateway__runner__effects_post",
+        "parameters": [
+          {
+            "name": "runner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Runner"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Wire-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Wire-Version"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Package-Set",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Package-Set"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayEffectsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayEffectsAck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/checks/assignment/{runner}": {
       "put": {
         "tags": [
@@ -29506,8 +29589,54 @@
           "ui-vault"
         ],
         "summary": "Vault Index",
-        "description": "Render the full-page KV browser: pickers + an empty key list.",
+        "description": "Render the full-page KV browser: pickers + an empty key list.\n\nThe address can fill in the form. It never starts a read.",
         "operationId": "vault_index_ui_vault_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "nullable": true,
+              "title": "Mount"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "nullable": true,
+              "title": "Path"
+            }
+          },
+          {
+            "name": "signed_in",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 8,
+              "default": "",
+              "title": "Signed In"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -29515,6 +29644,16 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -41412,6 +41551,44 @@
         "title": "FreshnessCompare",
         "description": "Age comparator over a timestamp carried in the payload.\n\nThe observed value is the timestamp: an RFC3339 string (which **must**\ncarry a timezone offset -- a naive string is ``unknown`` because a\nhost-TZ-dependent comparison is banned) or an ``int``/``float`` of epoch\nseconds interpreted as UTC. ``age = now - timestamp``; ``age >\nmax_age_seconds`` is ``critical``, ``> degraded_age_seconds`` (when set)\nis ``degraded``, otherwise ``ok`` (a future timestamp is ``ok``). ``now``\nis injected by the caller -- the op-result envelope carries no timestamp\nfield of its own."
       },
+      "GatewayCommandDispatch": {
+        "properties": {
+          "product": {
+            "type": "string",
+            "title": "Product"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": ""
+          },
+          "impl_id": {
+            "type": "string",
+            "title": "Impl Id",
+            "default": ""
+          },
+          "handler_ref": {
+            "type": "string",
+            "title": "Handler Ref"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/RunnerPrincipal"
+          },
+          "package_set": {
+            "type": "string",
+            "nullable": true,
+            "title": "Package Set"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product",
+          "handler_ref",
+          "principal"
+        ],
+        "title": "GatewayCommandDispatch",
+        "description": "What the runner needs to run a gateway command, besides the call itself.\n\nStored on the ``gateway_command`` row at mint time. ``handler_ref`` and\n``principal`` are the values the signature binds, so a change of either\nmakes the runner refuse the command."
+      },
       "GatewayCommandEnvelope": {
         "properties": {
           "id": {
@@ -41444,6 +41621,15 @@
             "format": "date-time",
             "nullable": true,
             "title": "Expires At"
+          },
+          "safety_level": {
+            "type": "string",
+            "nullable": true,
+            "title": "Safety Level"
+          },
+          "dispatch": {
+            "$ref": "#/components/schemas/GatewayCommandDispatch",
+            "nullable": true
           }
         },
         "type": "object",
@@ -41454,7 +41640,43 @@
           "target_descriptor"
         ],
         "title": "GatewayCommandEnvelope",
-        "description": "The claimed-command envelope returned by ``GET .../next`` (200)."
+        "description": "The claimed command that ``GET /api/v1/gateway/{runner}/next`` returns."
+      },
+      "GatewayEffectsAck": {
+        "properties": {
+          "last_seq": {
+            "type": "integer",
+            "title": "Last Seq",
+            "description": "The number of the last effect record MEHO has."
+          }
+        },
+        "type": "object",
+        "required": [
+          "last_seq"
+        ],
+        "title": "GatewayEffectsAck",
+        "description": "Response for a successful ``.../effects`` report (200)."
+      },
+      "GatewayEffectsBody": {
+        "properties": {
+          "effect_records": {
+            "items": {
+              "$ref": "#/components/schemas/EffectAuditRecord"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Effect Records",
+            "description": "The oldest effect records MEHO does not have yet, in order."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "effect_records"
+        ],
+        "title": "GatewayEffectsBody",
+        "description": "POST body for ``.../effects``: effect records that no result report carried."
       },
       "GatewayResultAck": {
         "properties": {

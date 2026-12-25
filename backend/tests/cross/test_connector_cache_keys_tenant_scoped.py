@@ -60,6 +60,7 @@ EXEMPT: Final[dict[tuple[str, str], str]] = {
     ("pfsense/redaction.py", "_Scan.open_names"): "Made for one scan of one text.",
     ("hetzner_robot/_topology.py", "_Snapshot.nodes"): "Made for one topology read.",
     ("hetzner_robot/_topology.py", "_Snapshot.edges"): "Made for one topology read.",
+    ("kubernetes/_vks_api.py", "VksApi._plurals"): "Made for one operation call, on one target.",
     ("inventory/adapter_kit.py", "InventoryBuilder.omitted_items"): "Made for one inventory.",
     ("inventory/contracts.py", "IdentityIndex._position"): "Made for one inventory.",
     ("inventory/contracts.py", "IdentityIndex._parent"): "Made for one inventory.",

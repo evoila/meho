@@ -2319,11 +2319,11 @@ prints `df -h /` right after the build step. On the first hosted run
 (#4626, step 3) the build waited 3 seconds, took 2 minutes 20 seconds
 with a warm cache, and left 85 GB free.
 
-Each `python-unit-shard` carries a 35-minute
+Each `python-unit-shard` carries a 40-minute
 `timeout-minutes` (hang backstop only — the expected shard job wall is
-~17-21 min: ~2 min setup + ~15-19 min pytest on busy runners; it was
-30 minutes until 2026-11-27); a per-shard
-perf-budget-guard step (`budget_s=1500` for all six shards; 1200 s until 2026-11-27; 900 s until 2026-11-18; 660 s until 2026-10-24, scaled
+~22-29 min: ~2-3 min setup + ~20-26 min pytest on busy runners; it was
+35 minutes until 2026-12-25 and 30 minutes until 2026-11-27); a per-shard
+perf-budget-guard step (`budget_s=1800` for all six shards; 1500 s until 2026-12-25; 1200 s until 2026-11-27; 900 s until 2026-11-18; 660 s until 2026-10-24, scaled
 from the old 1320 s whole-suite budget) is the PR-level early-warning
 gate that fires well below the cap. `python-lint` and the fan-in carry
 10 and 5 minutes.
@@ -2418,12 +2418,20 @@ shape (deterministic file-level matrix + fan-in):
   times do not help: they were refreshed on 2026-11-26 (#7033), and the
   split already gives each shard about 2,248 s of test time. A seventh
   shard needs a seventh runner in the merge-queue runner set, which is
-  sized outside this repository. So all six shards now have a budget of
-  1500 s. The slowest measured shard (1212 s) uses 81 percent of it,
-  and the average shard (about 1040 s) about 70 percent. The time check
+  sized outside this repository. So all six shards got a budget of
+  1500 s, and the job limit went to 35 minutes. On 2026-12-24 five
+  merge-queue runs had shards that failed only on time (1508-1579 s),
+  with every test passing. In five green merge-queue runs of that day
+  the shards took 1203-1455 s. The cause is more tests: the measured test
+  time went from 13,292 s in 1,447 files (2026-11-27) to 21,230 s in
+  2,053 files. A new split does not help: the file times were refreshed
+  on 2026-12-22 (#8526), and in one run five of the six shards were over
+  1500 s. So all six shards now have a budget of 1800 s. The slowest
+  measured shard (1579 s) uses 88 percent of it, so the next step is
+  faster tests or more shards, not a higher budget. The time check
   stays on as an early warning: it still fails a shard that runs longer
-  than 1500 s. The job limit is 35 minutes, and setup plus 1500 s fits
-  under it. So a shard whose tests end after 1500 s but before the job
+  than 1800 s. The job limit is 40 minutes, and setup plus 1800 s fits
+  under it. So a shard whose tests end after 1800 s but before the job
   limit fails on the time check with its measured time. A shard whose
   tests still run at the job limit is stopped by the job limit, and the
   time check does not run. A fixture timing run of shard 3 of 6
@@ -2447,7 +2455,7 @@ shape (deterministic file-level matrix + fan-in):
   per-test hang guard, `--timeout=180 --timeout-method=signal` (#4270):
   a test that stops making progress fails on its own after 180 s with
   its name and a stack dump of every thread, instead of sitting silent
-  until the 35-minute job cap (the shards print one dot per test, so a
+  until the 40-minute job cap (the shards print one dot per test, so a
   hang left no test name in the log). `signal`, not `thread`, because
   the thread method calls `os._exit()`, which xdist reads as a worker
   crash. The `tests/integration` /
@@ -2885,6 +2893,62 @@ the six shards, so every test still runs before a change lands on `main`.
   checks the test folders with `folder_problems` (see "Where tests go" in
   [how-code-is-organised.md](how-code-is-organised.md)).
 
+### CI scope and reused results
+
+**The check `CI scope`.** A green CI result does not always mean that every
+test ran. The job `ci-scope` says in one line what the run tested. The line
+is in the step summary and in a notice of the check:
+
+| Line | When |
+| --- | --- |
+| `full` | all six unit shards ran; also every merge-queue and nightly run |
+| `test map from <date> (commit <sha>): N of M tests` | the test map picked the tests |
+| `one connector: <name>` | only the tests of one connector ran |
+| `no backend change: ...` | only the tests that read files outside `backend/` ran |
+| `docs only: no Python tests` | the pull request changes only docs |
+| `pull request from a fork: no Python tests` | our runners do not run fork code |
+| `carried over from run <id> on commit <sha>; own change since then: ...` | the run reused an earlier result |
+
+The job fails when the `changes` job failed or an answer is missing. It names
+the scope only. The required final checks say whether the tests passed.
+
+**Reused result.** With the repository variable `MEHO_CI_CARRY_OVER` set to
+`on`, a push can reuse the result of an earlier full green run of the same
+pull request. `scripts/ci/ci_carry_over.py` decides this in the `changes` job.
+All of these must be true:
+
+- It is the first attempt of a pull request run, from a branch of this
+  repository. The merge queue and the nightly run never reuse a result. A
+  re-run of all jobs runs everything, so that is the way to force a full run.
+- No newer run of the pull request is red, cancelled or still running.
+- The earlier run ran everything: its job list shows the lint job, the light
+  tests, all six unit shards and both required final checks as `success`. So a
+  run that reused a result is never reused itself.
+- Since that run, the pull request itself changed only docs, or nothing. A file
+  that came in only from `main` does not count. A file that both `main` and the
+  pull request changed counts as a change of the pull request, also when the
+  branch did not merge `main`. So does an edit of `main` that a merge dropped.
+
+Docs are the files under `docs/` and the `.md` files outside `backend/`. A test
+can read a `.md` file under `backend/`, so such a file means the full run.
+
+Every doubt means the full run, for example an answer of GitHub that cannot be
+read. The notice "No earlier result reused" then says why.
+
+**What still runs.** `backend_python` becomes `false`, so the lint, unit, light
+and timing jobs skip, and `Python tests that read files outside backend` must
+pass. No integration test file runs. The migration tests, the secret-hiding
+compare, the connector package template, Go, Helm and the scans run as on any
+other push.
+
+**What gets weaker.** The newest `main` is not tested together with the pull
+request on this push. The merge queue runs everything on the real mix before
+the code reaches `main`, so a problem costs one red queue run.
+
+**Switch on and off.** Set `MEHO_CI_CARRY_OVER` to `on`. Delete the variable, or
+set any other value, to switch it off for the next push. Tests:
+`backend/tests/test_ci_carry_over.py`.
+
 ### Test map run (#5642)
 
 A pull request that would run all the `python-unit-shard` legs can run
@@ -3305,7 +3369,7 @@ runners, is not watched. It stops the run only when a
 shard of the second-site job waited 30 minutes for a runner and the site
 started no job at all in those 30 minutes, in any run of the workflows that
 use it, or when it cannot read the jobs of those runs. When the site did
-start a job, it is busy, not down: the watchdog keeps waiting, at most 35
+start a job, it is busy, not down: the watchdog keeps waiting, at most 40
 minutes more (the time limit of a shard). The run list of the smoke check
 covers 30 days and is read in parts of 5 days, because GitHub returns at
 most 1,000 runs for a search by creation time. Each of these cancels comes
@@ -3508,24 +3572,24 @@ These numbers follow the speed of a site. Each site job
   sites). This is the one place of the factor.
 - **The time limit of one test.** The pytest step runs with
   `--timeout` of 180 s times the factor (270 s at 1.5).
-- **The shard budget** (1500 s of pytest time) stays the same, but on a
+- **The shard budget** (1800 s of pytest time) stays the same, but on a
   site it only warns: the step prints the measured time and a warning
   line, and does not fail the job. The budget is an early warning for our
   own pool.
 - **The cap of the whole job** (`timeout-minutes`) is the cap of
-  `python-unit-shard` (35 minutes) times the factor, rounded up (53
+  `python-unit-shard` (40 minutes) times the factor, rounded up (60
   minutes). Change it together with the factor.
 - **The wait for a test container.** `start_test_container` in
   `backend/tests/_container_ready.py` waits for a container times the
   factor (60 s and 120 s become 90 s and 180 s at 1.5).
 
 A later attempt of a site job (a re-run) runs on our own pool, so it has
-no factor: 180 s per test, a budget that fails the job, and a cap of 35
+no factor: 180 s per test, a budget that fails the job, and a cap of 40
 minutes. The factor and the cap use the same attempt check as `runs-on`.
 
 Every other job has no factor: our own pool, the GitHub-hosted shards, the
 merge queue and the nightly run keep 180 s per test, fail on the budget,
-and keep 35 minutes. Tests that use `wallclock_limit` have their own factor
+and keep 40 minutes. Tests that use `wallclock_limit` have their own factor
 (`MEHO_TIME_LIMIT_FACTOR`). The watchdog of the sites does not change.
 
 **Tests.** `tests/test_ci_runner_site_time_factor.py`.

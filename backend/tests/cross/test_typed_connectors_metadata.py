@@ -70,6 +70,7 @@ _K8S_GROUPS: Final[frozenset[str]] = frozenset(
         "exec",
         "storage",
         "custom_resources",
+        "vks",
         "access",
     }
 )

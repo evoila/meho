@@ -455,7 +455,11 @@ def test_compare_job_runs_for_a_backend_or_a_compare_package_change() -> None:
     assert "needs.changes.outputs.backend_python == 'true' ||" in condition
     assert "needs.changes.outputs.redaction_compare == 'true'" in condition
     outputs = cast("dict[str, Any]", _jobs()["changes"]["outputs"])
-    assert outputs["redaction_compare"] == "${{ steps.detect.outputs.redaction_compare }}"
+    # A reused result (#7104) sets `backend_python` to false. The compare still runs.
+    assert outputs["redaction_compare"] == (
+        "${{ steps.carry-over.outputs.carried_over == 'true' && 'true'"
+        " || steps.detect.outputs.redaction_compare }}"
+    )
 
 
 @pytest.mark.parametrize("job", _SKIPPED_ON_NO_BACKEND)
@@ -568,6 +572,25 @@ def test_fan_in_result(
         outside=outside,
     )
     assert (result.returncode == 0) is passes, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("outside", ["success", "failure", "cancelled", "skipped"])
+def test_fan_in_with_a_reused_result_needs_the_outside_backend_job(
+    tmp_path: Path, outside: str
+) -> None:
+    """#7104: the check passes on this path only with that job green, and names the run."""
+    line = "carried over from run 100 on commit abc; own change since then: docs only (1 files)"
+    result = _fan_in(
+        tmp_path,
+        docs_only="false",
+        backend_python="false",
+        lint="skipped",
+        shards="skipped",
+        outside=outside,
+        env={"CHANGES_CARRY_LINE": line},
+    )
+    assert (result.returncode == 0) is (outside == "success"), result.stdout
+    assert (f"reused result, #7104) — {line}." in result.stdout) is (outside == "success")
 
 
 def test_fan_in_fails_when_the_detector_did_not_pass(tmp_path: Path) -> None:

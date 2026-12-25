@@ -108,6 +108,8 @@ from meho_backplane.operations.approval_queue import (
     find_remote_write_approval,
 )
 from meho_backplane.operations.switch_params import schema_for_checks
+from meho_backplane.runner import wire
+from meho_backplane.runner.package_set import local_package_set
 from meho_backplane.runner.result_clean import clean_answer, clean_error_text
 from meho_backplane.runner.satellite_tier import (
     SatelliteMintTier,
@@ -1135,6 +1137,9 @@ async def _finalize_mint(
     )
     signed = False
     if signing is not None:
+        command.dispatch = _command_dispatch(
+            operator=operator, connector_id=connector_id, handler_ref=signing.handler_ref
+        )
         command.signature = sign_remote_write_item(
             signing.key,
             SignedWorkItem(
@@ -1192,6 +1197,29 @@ async def _finalize_mint(
         signed=signed,
     )
     return MintResult(command=command, mint_audit_id=mint_audit_id)
+
+
+def _command_dispatch(*, operator: Operator, connector_id: str, handler_ref: str) -> dict[str, Any]:
+    """The work item data the runner gets with the command, as JSON.
+
+    The principal's role and kind and the handler are the values the
+    signature binds, so the runner rebuilds the signed payload from them.
+    """
+    assert operator.tenant_id is not None
+    product, version, impl_id = parse_connector_id(connector_id)
+    return wire.GatewayCommandDispatch(
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        handler_ref=handler_ref,
+        principal=wire.RunnerPrincipal(
+            sub=operator.sub,
+            tenant_id=operator.tenant_id,
+            tenant_role=operator.effective_tenant_role,
+            principal_kind=operator.principal_kind,
+        ),
+        package_set=local_package_set().needed_for_handler(handler_ref),
+    ).model_dump(mode="json")
 
 
 def _target_scope(target: Any) -> str:

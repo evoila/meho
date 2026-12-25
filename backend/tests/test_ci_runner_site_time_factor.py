@@ -20,6 +20,7 @@ with ``uv`` and ``date`` replaced by small fakes on ``PATH``.
 from __future__ import annotations
 
 import math
+import re
 import subprocess
 from pathlib import Path
 
@@ -77,7 +78,7 @@ def test_other_unit_shard_jobs_set_no_factor() -> None:
 def test_site_job_cap_grows_by_its_factor() -> None:
     jobs = _ci_jobs()
     base = jobs[_OWN_POOL_JOB]["timeout-minutes"]
-    assert base == 35
+    assert base == 40
     for job in _SITE_JOBS:
         assert _site_cap(job) == math.ceil(base * float(_site_factor(job))), job
 
@@ -85,7 +86,16 @@ def test_site_job_cap_grows_by_its_factor() -> None:
 def test_other_unit_shard_jobs_keep_their_cap() -> None:
     jobs = _ci_jobs()
     for job in _OTHER_JOBS:
-        assert jobs[job]["timeout-minutes"] == 35, job
+        assert jobs[job]["timeout-minutes"] == 40, job
+
+
+def test_job_cap_leaves_room_for_setup_and_the_budget() -> None:
+    """A slow shard must fail on the budget with its time, not be cut by the cap."""
+    found = re.search(r"^budget_s=(\d+)$", _pytest_script(_OWN_POOL_JOB), re.MULTILINE)
+    assert found is not None
+    setup_s = 5 * 60  # measured: 2 to 3 minutes
+    cap_s = _ci_jobs()[_OWN_POOL_JOB]["timeout-minutes"] * 60
+    assert int(found[1]) + setup_s < cap_s
 
 
 def test_every_unit_shard_job_runs_the_same_pytest_step() -> None:
@@ -131,12 +141,13 @@ def _run_budget_part(
     return result, args_file.read_text()
 
 
-@pytest.mark.parametrize("seconds", [1200, 1914])
+# 1579 s: the slowest shard on 2026-12-24 whose tests all passed.
+@pytest.mark.parametrize("seconds", [1200, 1579, 1800, 1801, 1914])
 def test_own_pool_keeps_180_s_and_fails_over_the_budget(tmp_path: Path, seconds: int) -> None:
     result, args = _run_budget_part(tmp_path, seconds=seconds, factor=None)
     assert "--timeout=180" in args.splitlines()
     assert f"::notice title=Unit pytest wall (shard 4/6)::{seconds}s" in result.stdout
-    if seconds > 1500:
+    if seconds > 1800:
         assert result.returncode == 1
         assert "::error title=Unit perf budget exceeded (shard 4/6)::" in result.stdout
     else:
@@ -173,7 +184,7 @@ def test_a_later_attempt_of_a_site_job_gets_the_limits_of_our_own_pool(
     result, args = _run_budget_part(tmp_path, seconds=1914, factor=factor)
     if attempt == "1":
         assert runs_on == _SITE_LABELS[job]
-        assert cap == 53
+        assert cap == 60
         assert "--timeout=270" in args.splitlines()
         assert result.returncode == 0, result.stdout + result.stderr
         assert "::warning title=Unit perf budget exceeded on a runner site" in result.stdout
@@ -181,7 +192,7 @@ def test_a_later_attempt_of_a_site_job_gets_the_limits_of_our_own_pool(
     else:
         assert runs_on == _OWN_POOL_LABEL
         assert factor == ""
-        assert cap == 35
+        assert cap == 40
         assert "--timeout=180" in args.splitlines()
         assert result.returncode == 1
         assert "::error title=Unit perf budget exceeded (shard 4/6)::" in result.stdout

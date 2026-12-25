@@ -80,7 +80,7 @@ def _state(item: dict[str, Any], ready: dict[str, Any]) -> str:
         seen = _number(source.get("observedGeneration"))
         if wanted is not None and seen is not None and seen < wanted:
             return "updating"
-    return {"True": "ready", "False": "not_ready"}.get(str(ready.get("status")), "unknown")
+    return {"True": "ready", "False": "not_ready"}.get(_text(ready.get("status")) or "", "unknown")
 
 
 def _common(item: dict[str, Any]) -> dict[str, Any]:
@@ -110,9 +110,7 @@ def pais_configuration_row(item: dict[str, Any]) -> dict[str, Any]:
         **_common(item),
         # The vendor leaves the list out in older releases: null is "does not say".
         "planned_components": (
-            [name for name in planned if isinstance(name, str)]
-            if isinstance(planned, list)
-            else None
+            [name for name in planned if _text(name)] if isinstance(planned, list) else None
         ),
         "database_required": needs_database if isinstance(needs_database, bool) else None,
         "ingress_service": _text(_part(status, "ingressServiceRef").get("name")),

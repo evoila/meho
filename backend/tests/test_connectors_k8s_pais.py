@@ -31,12 +31,20 @@ from meho_backplane.connectors.kubernetes.ops_pais import (
     OPS,
     PAIS_CONFIGURATION,
 )
+from meho_backplane.connectors.kubernetes.redaction import (
+    LAST_APPLIED_ANNOTATION,
+    REDACTED_PREFIX,
+)
+from meho_backplane.flight_recorder import capture
 from tests.test_connectors_k8s_vks import (
     _condition,
     _FakeSupervisor,
     _operator,
+    _recorded,
     _required_settings_env,  # noqa: F401 -- the settings every test here needs
     _Target,
+    _with_manifest_annotation,
+    scope,  # noqa: F401 -- records the trace of a call
 )
 
 _STATUS = "k8s.pais.status"
@@ -77,6 +85,7 @@ def _configuration(**more: Any) -> dict[str, Any]:
             "defaultStorageClassName": "gold",
             "database": {"username": "made-up-login", "passwordRef": {"name": "db-password"}},
             "runtimeConfig": {"env": [{"name": "TOKEN", "value": _SECRET}]},
+            "observability": {"llmTraces": {"endpoint": f"https://u:{_SECRET}@t.test.invalid"}},
         },
         **more,
     )
@@ -96,7 +105,10 @@ def _endpoint(name: str = "demo-chat", **more: Any) -> dict[str, Any]:
             "virtualMachineClassName": "gpu-large",
             "storageClassName": "gold",
             "failureDomain": "zone-1",
-            "inferenceServerCustomization": {"env": [{"name": "TOKEN", "value": _SECRET}]},
+            "inferenceServerCustomization": {
+                "cliArgs": ["--api-key", _SECRET],
+                "envVars": [{"name": "TOKEN", "value": _SECRET}],
+            },
         },
         name=name,
         **more,
@@ -153,7 +165,7 @@ async def test_status_shows_what_runs() -> None:
             "conditions": [_condition("Ready", reason="paisAvailable")],
             "controllerVersion": "3.1.0",
             "databaseRequired": True,
-            "plannedComponents": ["api", "indexing"],
+            "plannedComponents": ["api", "", None, "indexing"],
             "ingressServiceRef": {"name": "pais-ingress-default"},
         }
     )
@@ -196,6 +208,33 @@ async def test_no_secret_and_no_login_is_in_the_rows() -> None:
 
 
 @pytest.mark.parametrize("op_id", _OP_IDS)
+async def test_the_trace_of_a_read_holds_no_secret(
+    scope: capture._CaptureScope,  # noqa: F811
+    op_id: str,
+) -> None:
+    """The trace records the whole answer of the API server, not only the rows."""
+    policy = {"env": [{"name": "TOKEN", "value": _SECRET}]}
+    configuration = _configuration()
+    configuration["status"]["gpuOperator"] = {"clusterPolicySpec": json.dumps(policy)}
+    supervisor = _FakeSupervisor(
+        _SERVED,
+        {
+            "paisconfigurations": [_with_manifest_annotation(configuration)],
+            "modelendpoints": [_with_manifest_annotation(_endpoint())],
+        },
+    )
+    kinds = {kind.plural: kind.kind for kind in (PAIS_CONFIGURATION, MODEL_ENDPOINT)}
+    async with _recorded(supervisor, kinds) as api:
+        await _run(api, op_id, _ALL)  # type: ignore[arg-type]
+    recorded = json.dumps([dict(span.attributes) for span in scope.spans])
+    assert _SECRET not in recorded
+    # The objects were recorded, with the values masked: not just left out.
+    assert REDACTED_PREFIX in recorded
+    assert LAST_APPLIED_ANNOTATION in recorded
+    assert "TOKEN" in recorded
+
+
+@pytest.mark.parametrize("op_id", _OP_IDS)
 @pytest.mark.parametrize(
     ("status", "state"),
     [
@@ -203,6 +242,8 @@ async def test_no_secret_and_no_login_is_in_the_rows() -> None:
         ({"conditions": [_condition("Ready", "False", reason="NoGpu")]}, "not_ready"),
         ({"conditions": [_condition("Ready", "Unknown")]}, "unknown"),
         ({"conditions": [_condition("Ready", "true")]}, "unknown"),
+        ({"conditions": [{**_condition("Ready"), "status": True}]}, "unknown"),
+        ({"conditions": [{**_condition("Ready"), "status": False}]}, "unknown"),
         ({"conditions": [_condition("Routable")]}, "unknown"),
         # The vendor's status is about the object before its last change.
         ({"observedGeneration": 2, "conditions": [_condition("Ready")]}, "updating"),

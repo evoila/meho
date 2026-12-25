@@ -1866,7 +1866,8 @@ The fields come from the vendor's
   number of replicas that run. `ingress_service` names the Kubernetes service
   that clients connect to.
 - **No secrets.** The specs name logins, secrets and environment variables.
-  The rows copy only the fields above.
+  The rows copy only the fields above, and the trace of the call records the
+  objects with those values masked.
 - **Every page is read**, as for the VKS reads. No row means "not turned on
   here". A target that does not know the kind, a refused read or a broken
   answer is an error.
@@ -2022,10 +2023,19 @@ The walk also masks the VKS cluster kinds, alone or in a list:
 Other products have a `Cluster` kind too. It is not touched when its API
 group is not `cluster.x-k8s.io` or `run.tanzu.vmware.com`.
 
+It masks the two kinds of VMware Private AI Services (`pais.vmware.com`) too:
+
+- `PAISConfiguration`: the database login, the runtime settings, the trace
+  receiver, and the Helm values of the GPU operator in the status.
+- `ModelEndpoint`: `inferenceServerCustomization` (command line and
+  environment of the model server) and `overrides`.
+- Both: every `env`, `envVars`, `proxy` and `credentials` field, and every
+  annotation value. The names of fields and environment variables stay.
+
 The redactor is wired into `custom_resource_row`
 (`ops_customresource.py`), the projection both `k8s.cr.list` and
-`k8s.cr.info` share. It runs on every `kind: Secret` and every
-`kind: HelmChart` object, so a dynamic read pointed at core Secrets
+`k8s.cr.info` share. It runs on every `kind: Secret`, every
+`kind: HelmChart` object and the two Private AI Services kinds, so a dynamic read pointed at core Secrets
 (`group=""` / `version="v1"` / `plural="secrets"`) or at the charts
 (`group="helm.cattle.io"` / `version="v1"` / `plural="helmcharts"`) is
 scrubbed before JSONFlux / audit / broadcast: a chart row's spec excerpt

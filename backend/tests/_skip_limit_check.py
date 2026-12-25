@@ -20,23 +20,24 @@ must not be above the number for that file in ``tests/_skip_limits.json``.
   absolute path, no ``.`` or ``..`` part.
 - A pull request that adds a skip raises the number in the same pull
   request, so the raise is visible in the diff.
-- A file that ran whole and skipped fewer tests than its number gives a
-  notice ("lower the number"), not a failure. Some integration skips
-  depend on how fast pods start, and a lucky run must not fail a pull
-  request. A file that the run picked by test id (``--selection``) gives
-  no such notice: the tests that skip may not have run.
+- A file that ran whole and skipped fewer tests than its number fails too
+  ("lower the number"). A number that stays too high would hide the next new
+  skip. A file that the run picked by test id (``--selection``) is not
+  compared this way: the tests that skip may not have run.
+- A row stands under the lane that runs its file: ``integration`` for
+  ``tests/integration/``, ``unit`` for all others but ``tests/migrations/``.
 - Expected failures (xfail) count as skips: JUnit writes both as
   ``<skipped>``.
 
 The count is per test file, not per shard: the shard split moves files
 between shards, but a file always runs whole in one shard. So each shard
 checks its own JUnit file, and a short run (one connector, or the tests
-picked by the test map) passes when no file is above its number.
+picked by the test map) is checked for the files it ran.
 
 The tool fails on the safe side: a missing, empty or broken JUnit file, a
 missing or broken count file, an unknown lane, a row name that is not in
-the plain form, or a row for a test file that is not in the repo all fail
-the check.
+the plain form, a row for a test file that is not in the repo or a row under
+the wrong lane all fail the check.
 
 CI usage (see ``python-unit-shard`` and ``python-integration-shard`` in
 ``.github/workflows/ci.yml``), from ``backend/``::
@@ -72,7 +73,6 @@ class Result:
     """What the check found for one JUnit file."""
 
     errors: list[str] = field(default_factory=list)
-    notices: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -86,7 +86,7 @@ def _count(value: object) -> int | None:
     return None
 
 
-def _name_problem(name: str, backend_dir: Path) -> str | None:
+def _name_problem(lane: str, name: str, backend_dir: Path) -> str | None:
     parts = name.split("/")
     if (
         name.startswith("/")
@@ -97,6 +97,9 @@ def _name_problem(name: str, backend_dir: Path) -> str | None:
         return "is not a test file in the plain form tests/<path>.py"
     if not (backend_dir / name).is_file():
         return "is not in the repo; remove this row"
+    own_job = parts[1] if parts[1] in ("integration", "migrations") else "unit"
+    if lane != own_job or not parts[-1].startswith("test_"):
+        return f"is not a test file of the {lane} lane"
     return None
 
 
@@ -124,8 +127,8 @@ def load_limits(
 
     Raises ``CheckError`` when the file is missing or broken, names an
     unknown lane, holds a number that is not a whole number of 0 or more,
-    or has a row name that is not a plain ``tests/<path>.py`` test file in
-    the repo.
+    or has a row name that is not a plain ``tests/<path>.py`` test file of its
+    lane in the repo.
     """
     if lane not in LANES:
         raise CheckError(f"unknown lane {lane!r}; use one of {', '.join(LANES)}")
@@ -146,7 +149,9 @@ def load_limits(
             raise CheckError(f"{path}: lane {lane_name!r} must be an object")
         for name, value in rows.items():
             number = _row_number(value, without_secrets)
-            problem = number if isinstance(number, str) else _name_problem(name, backend_dir)
+            problem = (
+                number if isinstance(number, str) else _name_problem(lane_name, name, backend_dir)
+            )
             if problem:
                 problems.append(f"{lane_name}: {name} {problem}")
             elif lane_name == lane and isinstance(number, int):
@@ -210,8 +215,8 @@ def check(
 ) -> Result:
     """Compare the skips per file with the allowed numbers.
 
-    ``partial`` names the test files that did not run whole. They give no
-    "lower the number" notice; a count above the number still fails.
+    ``partial`` names the test files that did not run whole. For them only a
+    count above the number fails.
     """
     result = Result()
     for name in sorted(skips):
@@ -224,9 +229,10 @@ def check(
             )
     for name in sorted(limits):
         if name in skips and name not in partial and skips[name] < limits[name]:
-            result.notices.append(
-                f"{name} skipped {skips[name]} tests, the number is {limits[name]}: "
-                f"lower the number for {name} in this pull request"
+            result.errors.append(
+                f"{name} skipped {skips[name]} tests; the number is {limits[name]}: "
+                f"lower the number in the count file to {skips[name]} "
+                "(tests/_skip_limits.json, in this pull request)."
             )
     return result
 
@@ -256,10 +262,8 @@ def _main(argv: list[str] | None = None) -> int:
         print(f"::error title=Skip limit check::{exc}")
         return 1
     result = check(skips, limits, args.lane, partial)
-    for notice in result.notices:
-        print(f"::notice title=Skip limit::{notice}")
     for error in result.errors:
-        print(f"::error title=Too many skipped tests::{error}")
+        print(f"::error title=Skip limit::{error}")
     with_skips = sum(1 for count in skips.values() if count)
     print(
         f"{sum(skips.values())} skipped tests in {with_skips} test files "

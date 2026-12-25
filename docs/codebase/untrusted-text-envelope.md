@@ -180,6 +180,7 @@ decision and its reasons:
 | `k8s.logs`, `k8s.logs.read` | each log line | pod, container, times, `continuation` |
 | `k8s.pod.info`, `k8s.deployment.info`, `k8s.job.info` | `message` of a container or a condition | names, images, `reason` |
 | `k8s.vks.cluster.list`, `k8s.vks.cluster.info`, `k8s.vks.machine.list`, `k8s.vks.release.list`, `k8s.vks.cluster_class.list` | `failure_message`; in the info answer also the `message` of a condition | names, versions, `failure_reason`, condition names |
+| `k8s.pais.status`, `k8s.pais.model_endpoint.list` | `message`, also of a condition | names, the model, `reason` |
 | `k8s.configmap.info` | annotation values | annotation keys, labels, `data` |
 | `k8s.cr.list`, `k8s.cr.info` | annotation values, `spec_excerpt`, `status_excerpt`, every value under `fields` | name, `uid`, `resource_version`, labels |
 | `linux.journal.tail`, `linux.logs.read` | the message or line, `warning` | `unit`, times, `continuation` |
@@ -239,7 +240,7 @@ only; the REST and CLI answers of the same operations do not carry it.
 | `call_operation` (sync, async start, and check) | `mcp/tools/operations.py::_call_operation_handler`; `operations/delivery_budget.py::measure_call_operation_bytes` counts the notice when the answer is bounded against the wire ceiling | `result` holds vendor text |
 | `result_query` (page and query mode) | `mcp/tools/result_query.py::_result_query_handler`; `operations/result_query.py::_check_wire_ceiling` measures the answer with the notice | rows and values hold vendor text |
 | `search_operations` (ranked and exact-op mode) | `mcp/tools/operations.py::_search_operations_handler` | `summary` / `description` come from an ingested spec |
-| `search_knowledge` (search and `slug` read), `add_to_knowledge` when it lists similar entries, `meho://kb/{slug}`, `meho://kb/id/{entry}/revision/{revision}` | `mcp/tools/knowledge.py`, `mcp/resources/kb.py`; the search answer is measured with the notice | kb slugs, metadata and wiki hits are agent- or person-written |
+| `search_knowledge` (search, `slug` read and history), `add_to_knowledge` when it lists similar entries, `meho://kb/{slug}`, `meho://kb/id/{entry}/revision/{revision}`, `meho://kb/id/{entry}/revisions` | `mcp/tools/knowledge.py`, `mcp/resources/kb.py`; the search answer is measured with the notice | kb slugs, metadata and wiki hits are agent- or person-written |
 | `search_memory`, `meho://memory/...` | `mcp/tools/_memory_evidence.py::_search_response` and `mcp/resources/memory.py::_render_entry`, both before the wire limit check | memory slugs and metadata are agent-written |
 | `search_docs`, `ask_docs`, `read_docs`, `meho://docs/...` | `mcp/tools/docs.py`, `mcp/resources/docs.py` | ids, links and fields come from an external corpus |
 | `list_doc_collections` | `mcp/tools/doc_collections.py` | keys, vendor and products are admin-written |

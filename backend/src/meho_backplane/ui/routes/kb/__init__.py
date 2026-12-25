@@ -39,6 +39,8 @@ T2 (upload surface):
 * ``POST /ui/kb/upload/bulk`` -- bulk upload endpoint. Returns the
   same partial with per-file progress rows.
 
+History and edit of one entry: :mod:`meho_backplane.ui.routes.kb.history`.
+
 The router is mounted **before**
 :func:`meho_backplane.ui.routes.stubs.build_stubs_router` in
 :func:`meho_backplane.ui.routes.build_router` so the real ``/ui/kb``
@@ -48,6 +50,7 @@ is retired by T1).
 
 from __future__ import annotations
 
+from meho_backplane.ui.routes.kb.history import build_kb_history_router
 from meho_backplane.ui.routes.kb.routes import build_kb_router
 
-__all__ = ["build_kb_router"]
+__all__ = ["build_kb_history_router", "build_kb_router"]

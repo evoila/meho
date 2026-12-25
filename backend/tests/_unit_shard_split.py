@@ -190,6 +190,13 @@ def _main(argv: list[str] | None = None) -> int:
         f"{unmeasured} files without a measurement)",
         file=sys.stderr,
     )
+    if unmeasured:
+        # stderr: stdout is the file list. The runner reads both streams.
+        print(
+            f"::warning title=Shard split::{unmeasured} of {len(files)} test files have no "
+            f"measured time in {args.durations.name}; each counts as the median time.",
+            file=sys.stderr,
+        )
     for line in split_lines(lines, durations, args.total)[args.shard - 1]:
         print(line)
     return 0

@@ -76,6 +76,8 @@ _BARE_IMAGE_NAMES = frozenset(
     }
 )
 _FROM_LINE = re.compile(r"^[ \t]*FROM[ \t]+(?:--\S+[ \t]+)?(\S+)", re.MULTILINE)
+# ``FROM $X`` or ``FROM ${X}``, also with a default. Group 1 is the name.
+_FROM_ARGUMENT = re.compile(r"^\$\{?(\w+)")
 _DOCKERFILE_WORD = re.compile(r"^[ \t]*(?:RUN|COPY|ENV|CMD|ARG)[ \t]", re.MULTILINE)
 
 # A shell command that pulls or builds from an image, or starts a cluster
@@ -86,10 +88,33 @@ _PULL_COMMAND = re.compile(
 )
 # A step action that pulls or builds from an image.
 _PULL_ACTION = re.compile(r"^docker://|setup-kind|docker/build-push-action|docker/bake-action")
+# The commands with one image argument.
+_IMAGE_COMMAND = re.compile(r"\b(?:docker|podman)\s+(pull|run|create)\b(.*)", re.DOTALL)
+_SHELL_WORD = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+# Options of these commands that take no value. Any other option without a
+# "=" takes the next word.
+_FLAGS = frozenset(
+    {
+        "--all-tags",
+        "--detach",
+        "--init",
+        "--interactive",
+        "--privileged",
+        "--publish-all",
+        "--quiet",
+        "--read-only",
+        "--rm",
+        "--tty",
+    }
+)
+_SHORT_FLAGS = re.compile(r"-[aditPq]+")
 _PROXY_VARIABLE = re.compile(r"\$\{?(MEHO_TEST_[A-Z0-9_]+_IMAGE)\b")
 
 # How a workflow step picks the test files that pytest runs.
-_PYTEST = re.compile(r"\b(?:uv\s+run\s+(?:python\s+-m\s+)?|python\s+-m\s+)pytest\b")
+_PYTEST = re.compile(
+    r"(?:\buv\s+run\s+(?:python3?\s+-m\s+)?|\bpython3?\s+-m\s+|^\s*(?:\w+=\S*\s+)*)pytest(?=\s|$)",
+    re.MULTILINE,
+)
 _FIND = re.compile(r"\bfind\s+([^\s)]+)\s+-name\s+'([^']+)'((?:\s+-not\s+-path\s+'[^']+')*)")
 _NOT_PATH = re.compile(r"-not\s+-path\s+'([^']+)'")
 _GREP = re.compile(r"\bgrep\s+-rl\s+--include='([^']+)'\s+'([^']+)'\s+([^\s)]+)")
@@ -160,7 +185,35 @@ def _env_default_nodes(tree: ast.AST) -> set[int]:
     return allowed
 
 
-def _container_classes(tree: ast.AST) -> set[str]:
+def _is_container_class(name: str) -> bool:
+    return name.endswith("Container") or name == "DockerCompose"
+
+
+def _testcontainers_modules(tree: ast.AST) -> set[str]:
+    """The names in *tree* that may hold a testcontainers module."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(
+                alias.asname or "testcontainers"
+                for alias in node.names
+                if alias.name.split(".")[0] == "testcontainers"
+            )
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("testcontainers"):
+            names.update(alias.asname or alias.name for alias in node.names)
+    return names
+
+
+def _class_name(node: ast.expr, classes: set[str], modules: set[str]) -> str | None:
+    """The testcontainers class that *node* names, plainly or through its module."""
+    if isinstance(node, ast.Name):
+        return node.id if node.id in classes else None
+    if isinstance(node, ast.Attribute) and _is_container_class(node.attr):
+        return node.attr if ast.unparse(node.value).split(".")[0] in modules else None
+    return None
+
+
+def _container_classes(tree: ast.AST, modules: set[str]) -> set[str]:
     """The names in *tree* of the testcontainers classes that start a container."""
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -168,12 +221,12 @@ def _container_classes(tree: ast.AST) -> set[str]:
             names.update(
                 alias.asname or alias.name
                 for alias in node.names
-                if alias.name.endswith("Container") or alias.name == "DockerCompose"
+                if _is_container_class(alias.name)
             )
     # A local subclass of such a class starts a container too.
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and any(
-            isinstance(base, ast.Name) and base.id in names for base in node.bases
+            _class_name(base, names, modules) for base in node.bases
         ):
             names.add(node.name)
     return names
@@ -222,15 +275,16 @@ def _image_place_problems(tree: ast.AST) -> list[str]:
     class, the ``image`` key of a dict (a pod or container spec), and
     ``image=`` of any other call (a Kubernetes client model).
     """
-    classes = _container_classes(tree)
+    modules = _testcontainers_modules(tree)
+    classes = _container_classes(tree, modules)
     bindings = _bindings(tree)
     found: list[str] = []
     for node in ast.walk(tree):
         places: list[ast.expr] = []
         if isinstance(node, ast.Call):
-            name = node.func.id if isinstance(node.func, ast.Name) else None
+            name = _class_name(node.func, classes, modules)
             keyword = next((k.value for k in node.keywords if k.arg == "image"), None)
-            if name in classes:
+            if name is not None:
                 image = node.args[0] if node.args else keyword
                 if image is None and name != "DockerCompose":
                     found.append(f"{name}() starts its own default image")
@@ -253,10 +307,52 @@ def _image_place_problems(tree: ast.AST) -> list[str]:
     return found
 
 
+def _arguments_from_variables(tree: ast.AST) -> set[str]:
+    """The build arguments in *tree* whose value is read from an image variable.
+
+    A build argument is a key of a dict, or ``name=value`` in a ``dict()`` call.
+    """
+
+    def reads(node: ast.expr, names: set[str]) -> bool:
+        return any(
+            (
+                isinstance(part, ast.Constant)
+                and isinstance(part.value, str)
+                and VARIABLE.fullmatch(part.value) is not None
+            )
+            or (isinstance(part, ast.Name) and part.id in names)
+            for part in ast.walk(node)
+        )
+
+    # The names whose value comes from a variable, also through other names.
+    bindings = _bindings(tree)
+    names: set[str] = set()
+    while more := {
+        name
+        for name, values in bindings.items()
+        if name not in names and any(reads(value, names) for value in values)
+    }:
+        names |= more
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            found.update(
+                key.value
+                for key, value in zip(node.keys, node.values, strict=True)
+                if isinstance(key, ast.Constant)
+                and isinstance(key.value, str)
+                and reads(value, names)
+            )
+        elif isinstance(node, ast.Call) and ast.unparse(node.func) == "dict":
+            found.update(k.arg for k in node.keywords if k.arg and reads(k.value, names))
+    return found
+
+
 def literal_images(source: str) -> list[str]:
     """Images in *source* that do not come from a variable or a build argument."""
     tree = ast.parse(source)
     allowed = _env_default_nodes(tree)
+    passed = _arguments_from_variables(tree)
     found: list[str] = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
@@ -267,11 +363,12 @@ def literal_images(source: str) -> list[str]:
         if _is_image_name(text):
             found.append(text)
         if _DOCKERFILE_WORD.search(text):
-            found.extend(
-                ref
-                for ref in _FROM_LINE.findall(text)
-                if not ref.startswith("$") and ref != "scratch"
-            )
+            for ref in _FROM_LINE.findall(text):
+                argument = _FROM_ARGUMENT.match(ref)
+                if argument is None and ref != "scratch":
+                    found.append(ref)
+                elif argument is not None and argument[1] not in passed:
+                    found.append(f"FROM {ref} without a build argument from an image variable")
     return [*found, *(p for p in _image_place_problems(tree) if p not in found)]
 
 
@@ -511,11 +608,35 @@ def variables_not_through_proxy(
     )
 
 
+def _image_words(command: str) -> str:
+    """The part of a pull *command* that names its image.
+
+    For ``pull``, ``run`` and ``create`` it is the one image argument: the
+    first word that is no option and no value of an option. Any other command
+    (a build, for example) counts whole. A shell comment never counts.
+    """
+    words: list[str] = _SHELL_WORD.findall(command)
+    for index, word in enumerate(words):
+        if word.startswith("#"):
+            words = words[:index]
+            break
+    match = _IMAGE_COMMAND.search(" ".join(words))
+    if match is None:
+        return " ".join(words)
+    rest = iter(_SHELL_WORD.findall(match[2]))
+    for word in rest:
+        if not word.startswith("-"):
+            return str(word)
+        if "=" not in word and word not in _FLAGS and not _SHORT_FLAGS.fullmatch(word):
+            next(rest, None)
+    return ""
+
+
 def outside_pulls(job: dict[str, Any], event: str | None = None) -> list[str]:
     """Each command or action of *job* that pulls an image from outside the proxy.
 
-    Every pull command is read on its own. It passes only when it names an
-    image variable that the job sets through the proxy. A step that does not
+    Every pull command is read on its own. It passes only when its image is a
+    variable that the job sets through the proxy. A step that does not
     run for *event* is left out.
     """
     found: list[str] = []
@@ -531,7 +652,7 @@ def outside_pulls(job: dict[str, Any], event: str | None = None) -> list[str]:
         for command in _commands(str(step.get("run", ""))):
             if not _PULL_COMMAND.search(command):
                 continue
-            named = set(_PROXY_VARIABLE.findall(command))
+            named = set(_PROXY_VARIABLE.findall(_image_words(command)))
             if not named or not named <= block_names:
                 found.append(command[:100])
     if "container" in job or "services" in job:
@@ -569,6 +690,16 @@ def missing_variables(
     return bad
 
 
+def _sets_variable(job: dict[str, Any], name: str) -> bool:
+    """Whether *job* gives *name* a value itself, in an ``env`` or an image block."""
+    steps = job.get("steps", [])
+    return any(
+        name in (part.get("env") or {})
+        or name in dict(_IMAGE_LINE.findall(str(part.get("run", ""))))
+        for part in (job, *steps)
+    )
+
+
 def stale_variable_exceptions(
     entries: list[dict[str, Any]],
     jobs_by_id: dict[str, dict[str, Any]],
@@ -587,7 +718,7 @@ def stale_variable_exceptions(
             if (
                 files is None
                 or name not in needed_variables(files)
-                or not variables_not_through_proxy(jobs_by_id[job_id], {name})
+                or _sets_variable(jobs_by_id[job_id], name)
             ):
                 stale.append(f"{name} in {job_id}")
     return stale

@@ -552,6 +552,7 @@ def build_kb_router() -> APIRouter:
 
         context = {
             "entry": entry,
+            "own_entry": entry.tenant_id == session.tenant_id,
             "rendered_body": rendered_body,
             "code_css": code_css,
             "source_path": source_path,

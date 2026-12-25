@@ -103,7 +103,8 @@ _RECORD_SET_SHOW = _guidance(
 )
 
 _UPSERT = _guidance(
-    "Call to create a record set, or to change the records or the TTL of one. A person must "
+    "Call to create a record set, or to change the records, the TTL or the metadata of one. A "
+    "person must "
     "approve it.",
     "{state: created or updated, zone, resource_group, record_set: {name, type, fqdn, ttl, "
     f"etag, values, records, metadata}}. {_DATA_NOTE}",
@@ -115,14 +116,19 @@ _UPSERT = _guidance(
         "already exist. To change a record set, read it with azure.network.dns.recordset."
         "show and pass its etag: Azure refuses when it changed since. MEHO never changes the "
         "NS and SOA records. A CNAME holds exactly one record and cannot share a name with "
-        "other record types. A change replaces all records of the set, so pass every record "
-        "you want to keep. DNS caches may serve the old values until the old TTL runs out."
+        "other record types. A change replaces all records and all metadata of the set, so pass "
+        "every record and the metadata you want to keep. DNS caches may serve the old values "
+        "until the old TTL runs out."
     ),
     parameter_hints={
         "records": (
             "A and AAAA: address texts, for example 203.0.113.10. CNAME and PTR: name "
             "texts. TXT: texts of at most 255 characters. MX: {preference, exchange}. SRV: "
             "{priority, weight, port, target}. CAA: {flags, tag, value}."
+        ),
+        "metadata": (
+            "Names with text values, as azure.network.dns.recordset.show gives them. Leave it "
+            "out only when the record set has none, or to remove it."
         ),
         "name": "@ is the zone itself. Use the name relative to the zone: www, not the full name.",
     },
@@ -135,7 +141,8 @@ _DELETE = _guidance(
     "values, records, metadata}}. previous holds the values the record set had just before "
     f"the delete; keep it to recreate the record set. {_DATA_NOTE}",
     "To check, call azure.network.dns.recordset.show: it must answer not_found. To bring the "
-    "record set back, call azure.network.dns.recordset.upsert with the values of previous.",
+    "record set back, call azure.network.dns.recordset.upsert with the ttl, records and "
+    "metadata of previous.",
     preconditions=(
         "A person must approve the call. The login needs DNS Zone Contributor on the zone's "
         "resource group. Read the record set first with azure.network.dns.recordset.show and "
@@ -229,8 +236,8 @@ OPS: tuple[AzureTypedOp, ...] = (
         summary="Create a DNS record set, or change one, after a person approves.",
         description=(
             "PUTs one record set of a public DNS zone. Without etag it only creates "
-            "(If-None-Match: *). With an etag it replaces that version's records and TTL "
-            "(If-Match). Types: A, AAAA, CAA, CNAME, MX, PTR, SRV, TXT. The approval card "
+            "(If-None-Match: *). With an etag it replaces that version's records, TTL and "
+            "metadata (If-Match). Types: A, AAAA, CAA, CNAME, MX, PTR, SRV, TXT. The approval card "
             "shows the current and the new values."
         ),
         parameter_schema=dns_schemas.RECORD_SET_UPSERT_PARAMS,

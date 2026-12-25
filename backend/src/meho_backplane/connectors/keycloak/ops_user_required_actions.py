@@ -25,10 +25,15 @@ step the update ops use
 (:func:`~meho_backplane.connectors.keycloak.ops_write_merge.read_merge_write`).
 The list is built from the read that is written, so no second read can
 bring in actions the new list does not have.
-Each name to add must be an **enabled** required action of the realm
-(``GET .../authentication/required-actions``). An unknown or disabled name
-is refused before anything is written, and the error lists the allowed names.
-When the list would not change, nothing is written.
+Each name to add must be a required action that this Keycloak knows: one of
+the realm (``GET .../authentication/required-actions``), also one that is
+turned off there, or one the server has but the realm does not list
+(``GET .../authentication/unregistered-required-actions``). Keycloak ignores
+every other name without an error, so MEHO refuses it before anything is
+written, and the error lists the allowed names. A user can hold an action
+that is turned off in the realm. Keycloak keeps it on the user and does not
+ask for it, so the card and the answer name such an action
+(``not_enabled_in_realm``). When the list would not change, nothing is written.
 
 After approval, the op acts on the user id shown on the approval card. It
 does not look the username up again, so a name that moved to another
@@ -83,6 +88,7 @@ import httpx
 
 from meho_backplane.connectors.keycloak._paths import (
     _REQUIRED_ACTIONS_PATH,
+    _UNREGISTERED_REQUIRED_ACTIONS_PATH,
     _USER_CREDENTIALS_PATH,
     _USER_PATH,
     _USERS_PATH,
@@ -159,7 +165,10 @@ _UPDATE_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {"type": "string", "minLength": 1},
             "maxItems": 20,
-            "description": "Required action names to add, for example ['CONFIGURE_TOTP'].",
+            "description": (
+                "Required action names to add, for example ['CONFIGURE_TOTP']. A name that is "
+                "turned off in the realm is stored, but Keycloak does not ask for it."
+            ),
         },
         "remove": {
             "type": "array",
@@ -185,6 +194,14 @@ _UPDATE_RESPONSE_SCHEMA: dict[str, Any] = {
         "changed": {"type": "boolean", "description": "False when nothing had to be written."},
         "added": {"type": "array", "items": {"type": "string"}},
         "removed": {"type": "array", "items": {"type": "string"}},
+        "not_enabled_in_realm": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Names in 'add' that are not enabled in the realm: Keycloak keeps them on "
+                "the user and does not ask for them."
+            ),
+        },
         "required_actions": {
             "type": ["array", "null"],
             "items": {"type": "string"},
@@ -281,8 +298,8 @@ USER_REQUIRED_ACTION_OPS: tuple[KeycloakOp, ...] = (
         summary="Add or remove required actions on one Keycloak user (approval-gated).",
         description=(
             "Adds or removes named required actions on one user; other actions "
-            "stay. A name to add must be an enabled action of the realm, else it "
-            "is refused and the error lists the allowed names. Add "
+            "stay. An unknown name is refused, and the error lists the allowed names. "
+            "An action turned off in the realm is stored, but not asked for. Add "
             "``CONFIGURE_TOTP`` for a one-time code at next login. "
             "requires_approval=True."
         ),
@@ -300,8 +317,8 @@ USER_REQUIRED_ACTION_OPS: tuple[KeycloakOp, ...] = (
                 "to take a pending required action off a user."
             ),
             "preconditions": (
-                "The user exists in the target's realm, and each name to add is an "
-                "enabled required action of that realm. A second person must approve."
+                "The user exists in the target's realm, and this Keycloak has each "
+                "required action to add. A second person must approve."
             ),
             "parameter_hints": {
                 "id": "User internal UUID (from keycloak.user.list).",
@@ -313,8 +330,8 @@ USER_REQUIRED_ACTION_OPS: tuple[KeycloakOp, ...] = (
                 "remove": "Names to take off the user.",
             },
             "output_shape": (
-                "``{id, username, realm, changed, added, removed, required_actions, "
-                "unrequested_changes, read_back_checked}``. No credential data."
+                "``{id, username, realm, changed, added, removed, not_enabled_in_realm, "
+                "required_actions, unrequested_changes, read_back_checked}``. No credential data."
             ),
             "next_step": "Run keycloak.user.otp_status to see who has a one-time code.",
         },
@@ -405,21 +422,34 @@ def _string_list(value: Any) -> list[str] | None:
     return None
 
 
-async def _enabled_required_actions(
-    self: KeycloakConnector, operator: Operator, target: KeycloakTargetLike, realm: str
-) -> list[str]:
-    """Aliases of the realm's enabled required actions (sorted)."""
-    rows = await self._get_admin_list(
-        target,
-        fill_path(_REQUIRED_ACTIONS_PATH, {"realm": realm}),
-        operator=operator,
-        strict=True,
-    )
-    return sorted(
-        str(row["alias"])
-        for row in rows
-        if isinstance(row, dict) and row.get("enabled") is True and row.get("alias")
-    )
+async def _known_required_actions(
+    self: KeycloakConnector,
+    operator: Operator,
+    target: KeycloakTargetLike,
+    realm: str,
+    add: list[str],
+) -> dict[str, bool]:
+    """The required actions this Keycloak has: ``{name: enabled in the realm}``.
+
+    The actions the realm does not list are read only when *add* has a name
+    the realm does not list. A read that fails is raised.
+    """
+
+    async def _rows(path: str) -> list[Any]:
+        return await self._get_admin_list(
+            target, fill_path(path, {"realm": realm}), operator=operator, strict=True
+        )
+
+    known = {
+        str(row["alias"]): row.get("enabled") is True
+        for row in await _rows(_REQUIRED_ACTIONS_PATH)
+        if isinstance(row, dict) and row.get("alias")
+    }
+    if any(name not in known for name in add):
+        for row in await _rows(_UNREGISTERED_REQUIRED_ACTIONS_PATH):
+            if isinstance(row, dict) and row.get("providerId"):
+                known.setdefault(str(row["providerId"]), False)
+    return known
 
 
 def _parse_change(params: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -456,17 +486,20 @@ async def _refuse_unusable_names(
     operator: Operator,
     target: KeycloakTargetLike,
     add: list[str],
-) -> None:
-    """Raise :exc:`ValueError` unless every name in *add* is an enabled required action."""
+) -> list[str]:
+    """Raise :exc:`ValueError` unless this Keycloak has every required action in *add*.
+
+    Returns the names in *add* that are not enabled in the realm.
+    """
     realm = resolve_realm_config(target).managed_realm
-    allowed = await _enabled_required_actions(self, operator, target, realm)
-    unknown = [name for name in add if name not in allowed]
+    known = await _known_required_actions(self, operator, target, realm, add)
+    unknown = [name for name in add if name not in known]
     if unknown:
         raise ValueError(
-            f"{REQUIRED_ACTIONS_UPDATE_OP_ID}: {unknown} "
-            f"{'is' if len(unknown) == 1 else 'are'} not enabled required actions "
-            f"in realm {realm!r}. Allowed names: {allowed}"
+            f"{REQUIRED_ACTIONS_UPDATE_OP_ID}: unknown required action {unknown}. "
+            f"Allowed names: {sorted(known)}"
         )
+    return [name for name in add if not known[name]]
 
 
 async def keycloak_user_required_actions_update(
@@ -479,13 +512,12 @@ async def keycloak_user_required_actions_update(
 
     Op-id: ``keycloak.user.required_actions.update``. Raises
     :exc:`ValueError` for no change asked, a name in both lists, or an
-    added name that is not an enabled required action of the realm.
+    added name that this Keycloak has no required action for.
     Raises :exc:`KeycloakUserNotFoundError` for a user that does not exist.
     """
     realm = resolve_realm_config(target).managed_realm
     add, remove = _parse_change(params)
-    if add:
-        await _refuse_unusable_names(self, operator, target, add)
+    not_enabled = await _refuse_unusable_names(self, operator, target, add) if add else []
     uuid, path, user = await _read_user(self, operator, target, params)
     current = _string_list(user.get("requiredActions"))
     if current is None:
@@ -500,6 +532,7 @@ async def keycloak_user_required_actions_update(
         "changed": resulting != current,
         "added": [name for name in add if name not in current],
         "removed": [name for name in remove if name in current],
+        "not_enabled_in_realm": not_enabled,
         "required_actions": resulting,
         "unrequested_changes": [],
         "read_back_checked": False,
@@ -649,6 +682,7 @@ async def _required_actions_update_preview(ctx: PreviewContext) -> dict[str, Any
 
     if not isinstance(connector, KeycloakConnector):
         return preview
+    preview.update(await _not_enabled_lines(connector, ctx, add))
     try:
         realm = resolve_realm_config(target).managed_realm
         uuid = preview["id"]
@@ -680,6 +714,35 @@ async def _required_actions_update_preview(ctx: PreviewContext) -> dict[str, Any
     return preview
 
 
+async def _not_enabled_lines(
+    connector: KeycloakConnector, ctx: PreviewContext, add: list[str]
+) -> dict[str, Any]:
+    """Card lines for the names in *add* that are not enabled in the realm.
+
+    A failed read is shown as unknown (``None``), never as "all enabled".
+    """
+    if not add:
+        return {}
+    try:
+        realm = resolve_realm_config(ctx.target).managed_realm
+        known = await _known_required_actions(connector, ctx.operator, ctx.target, realm, add)
+    except Exception:
+        return {
+            "not_enabled_in_realm": None,
+            "not_enabled_note": "MEHO could not read which required actions the realm has.",
+        }
+    names = [name for name in add if not known.get(name, False)]
+    if not names:
+        return {}
+    return {
+        "not_enabled_in_realm": names,
+        "not_enabled_note": (
+            "Keycloak keeps these actions on the user, but does not ask for them while "
+            "they are not enabled in the realm."
+        ),
+    }
+
+
 def _is_login_realm(realm: str | None) -> bool:
     """Whether *realm* is a realm MEHO's own sign-in uses."""
     return realm is not None and realm.casefold() in {
@@ -707,7 +770,7 @@ def _sign_in_lines(realm: str | None, add: list[str], remove: list[str]) -> list
 
 
 async def _refuse_unknown_names(ctx: PreviewContext) -> str | None:
-    """Refuse a name in ``add`` that is not an enabled required action of the realm.
+    """Refuse a name in ``add`` that this Keycloak has no required action for.
 
     Runs before the request waits for approval, after the shared user check
     (one user, and not the user the target signs in with). The reason names
@@ -723,11 +786,11 @@ async def _refuse_unknown_names(ctx: PreviewContext) -> str | None:
     if not add:
         return None
     realm = resolve_realm_config(target).managed_realm
-    allowed = await _enabled_required_actions(connector, ctx.operator, target, realm)
-    if any(name not in allowed for name in add):
+    known = await _known_required_actions(connector, ctx.operator, target, realm, add)
+    if any(name not in known for name in add):
         return (
-            f"{REQUIRED_ACTIONS_UPDATE_OP_ID}: a name in 'add' is not an enabled required "
-            f"action of realm {realm!r}. Allowed names: {allowed}. Nothing was changed."
+            f"{REQUIRED_ACTIONS_UPDATE_OP_ID}: this Keycloak has no required action for a name "
+            f"in 'add' (realm {realm!r}). Allowed names: {sorted(known)}. Nothing was changed."
         )
     return None
 

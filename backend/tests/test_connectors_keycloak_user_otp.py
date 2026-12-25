@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -55,6 +55,7 @@ from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
+from meho_backplane.operations._preview import _PREVIEW_BUILDERS, PreviewContext
 from meho_backplane.operations.approval_queue import (
     RightsChangeApprovalError,
     approve_request,
@@ -84,6 +85,7 @@ _ADMIN_REALM = "master"
 _USER_UUID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _USER_PATH = f"/admin/realms/{_REALM}/users/{_USER_UUID}"
 _ACTIONS_PATH = f"/admin/realms/{_REALM}/authentication/required-actions"
+_UNREGISTERED_PATH = f"/admin/realms/{_REALM}/authentication/unregistered-required-actions"
 _TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000003852")
 
 
@@ -175,6 +177,10 @@ _ALLOWED = [
 ]
 
 
+#: What the server has and the realm does not list.
+_UNREGISTERED = [{"providerId": "UPDATE_EMAIL", "name": "Update Email"}]
+
+
 def _user(actions: list[str]) -> dict[str, Any]:
     return {
         "id": _USER_UUID,
@@ -198,6 +204,7 @@ def _mount(
         200, json=[{"id": _USER_UUID, "username": "event-guest"}]
     )
     mock.get(_ACTIONS_PATH).respond(200, json=_ALLOWED)
+    mock.get(_UNREGISTERED_PATH).respond(200, json=_UNREGISTERED)
     put = mock.put(_USER_PATH).respond(204)
 
     def _answer(_request: httpx.Request) -> httpx.Response:
@@ -307,6 +314,7 @@ async def test_add_keeps_the_other_required_actions(kc: KeycloakConnector) -> No
         "changed": True,
         "added": ["CONFIGURE_TOTP"],
         "removed": [],
+        "not_enabled_in_realm": [],
         "required_actions": ["VERIFY_EMAIL", "CONFIGURE_TOTP"],
         "unrequested_changes": [],
         "read_back_checked": True,
@@ -347,8 +355,8 @@ async def test_nothing_to_change_writes_nothing(kc: KeycloakConnector) -> None:
     assert result["result"]["removed"] == []
 
 
-@pytest.mark.parametrize("name", ["CONFIGURE_TOTP_TYPO", "TERMS_AND_CONDITIONS", "configure_totp"])
-async def test_unknown_or_disabled_name_is_refused_and_lists_allowed_names(
+@pytest.mark.parametrize("name", ["CONFIGURE_TOTP_TYPO", "configure_totp"])
+async def test_unknown_name_is_refused_and_lists_allowed_names(
     kc: KeycloakConnector, name: str
 ) -> None:
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
@@ -358,9 +366,35 @@ async def test_unknown_or_disabled_name_is_refused_and_lists_allowed_names(
     text = str(result)
     assert name in text
     assert (
-        "['CONFIGURE_TOTP', 'UPDATE_PASSWORD', 'VERIFY_EMAIL', 'webauthn-register-passwordless']"
-        in text
+        "['CONFIGURE_TOTP', 'TERMS_AND_CONDITIONS', 'UPDATE_EMAIL', 'UPDATE_PASSWORD', "
+        "'VERIFY_EMAIL', 'webauthn-register-passwordless']" in text
     )
+    assert not put.called
+
+
+@pytest.mark.parametrize("name", ["TERMS_AND_CONDITIONS", "UPDATE_EMAIL"])
+async def test_an_action_that_is_not_enabled_in_the_realm_can_be_set_back(
+    kc: KeycloakConnector, name: str
+) -> None:
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _, put = _mount(mock, ["VERIFY_EMAIL"], after=["VERIFY_EMAIL", name])
+        result = await _run(_OP_ID, {"id": _USER_UUID, "add": [name, "VERIFY_EMAIL"]})
+        sent = json.loads(put.calls.last.request.content)
+    assert result["status"] == "ok", result
+    assert sent["requiredActions"] == ["VERIFY_EMAIL", name]
+    assert result["result"]["required_actions"] == ["VERIFY_EMAIL", name]
+    assert result["result"]["not_enabled_in_realm"] == [name]
+
+
+@pytest.mark.parametrize("path_name", ["realm", "unregistered"])
+async def test_a_failed_read_of_the_actions_writes_nothing(
+    kc: KeycloakConnector, path_name: str
+) -> None:
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _, put = _mount(mock, [])
+        mock.get(_ACTIONS_PATH if path_name == "realm" else _UNREGISTERED_PATH).respond(403)
+        result = await _run(_OP_ID, {"id": _USER_UUID, "add": ["UPDATE_EMAIL"]})
+    assert result["status"] != "ok"
     assert not put.called
 
 
@@ -474,6 +508,29 @@ async def test_write_waits_for_approval_and_the_card_shows_the_change(
             )
     assert resumed.status == "ok", resumed
     assert put.call_count == 1
+
+
+async def test_the_card_says_when_an_added_action_is_not_enabled(kc: KeycloakConnector) -> None:
+    ctx = PreviewContext(
+        descriptor=cast("Any", None),
+        connector_instance=kc,
+        operator=_operator(),
+        target=await _target(),
+        params={"id": _USER_UUID, "add": ["TERMS_AND_CONDITIONS", "CONFIGURE_TOTP"]},
+    )
+    build = _PREVIEW_BUILDERS[_OP_ID]
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount(mock, [])
+        card = await build(ctx)
+        mock.get(_ACTIONS_PATH).respond(503)
+        unread = await build(ctx)
+    assert card is not None and unread is not None
+    assert card["not_enabled_in_realm"] == ["TERMS_AND_CONDITIONS"]
+    assert "does not ask for them" in card["not_enabled_note"]
+    # A failed read is "unknown", and the card still shows the change.
+    assert unread["not_enabled_in_realm"] is None
+    assert "could not read" in unread["not_enabled_note"]
+    assert unread["resulting_required_actions"] == ["TERMS_AND_CONDITIONS", "CONFIGURE_TOTP"]
 
 
 _OTHER_UUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"

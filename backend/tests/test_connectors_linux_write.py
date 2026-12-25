@@ -33,10 +33,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import shlex
+import subprocess
 import types
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -60,6 +62,7 @@ from meho_backplane.connectors.linux.ops_write import (
     _linux_script_run_preview,
     _resolve_secret_env,
     _validate_secret_env,
+    _validate_sysctl_value,
     bound_firewall_backend,
     bound_service_action,
     build_file_write_script,
@@ -77,6 +80,7 @@ from meho_backplane.connectors.linux.ops_write import (
     parse_file_write_output,
 )
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS, has_blast_radius_preview
+from meho_backplane.operations._validate import validate_params
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer, _detect_collection
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.settings import get_settings
@@ -399,6 +403,48 @@ def test_sysctl_write_script_shape() -> None:
     assert "/etc/sysctl.d/60-meho-net.ipv4.ip_forward.conf" in script
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "4096\t131072\t6291456",
+        "|/usr/lib/dump -P %P -s '%s' \"$HOME\" `id` ; #",
+        "",
+    ],
+)
+def test_sysctl_write_sets_back_a_value_as_the_kernel_shows_it(value: str, tmp_path: Path) -> None:
+    """The rendered script runs in a real shell, with a stand-in for ``sysctl``."""
+    schema = next(op for op in WRITE_OPS if op.op_id == "linux.sysctl.write").parameter_schema
+    assert validate_params(schema, {"key": "kernel.core_pattern", "value": value}) == []
+    seen, dropin = tmp_path / "seen", tmp_path / "60-meho-kernel.core_pattern.conf"
+    fake = tmp_path / "sysctl"
+    fake.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {seen}\n")
+    fake.chmod(0o755)
+    script = build_sysctl_write_script(
+        "kernel.core_pattern", _validate_sysctl_value(value), str(dropin)
+    )
+    subprocess.run(
+        ["/bin/bash", "-c", script], check=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin"}
+    )
+    assert seen.read_text() == f"-w\nkernel.core_pattern={value}\n"
+    assert dropin.read_text() == f"kernel.core_pattern = {value}\n"
+
+
+@pytest.mark.parametrize(
+    "value", ["1\n", "1\nkernel.modprobe = /tmp/x", "1\r", "a\x00b", "\x7f", "é"]
+)
+def test_sysctl_write_refuses_a_value_that_is_not_one_plain_line(value: str) -> None:
+    schema = next(op for op in WRITE_OPS if op.op_id == "linux.sysctl.write").parameter_schema
+    assert validate_params(schema, {"key": "kernel.core_pattern", "value": value}) != []
+    with pytest.raises(LinuxWriteSafetyError):
+        _validate_sysctl_value(value)
+
+
+@pytest.mark.parametrize("value", [None, 1, ["1"]])
+def test_sysctl_write_refuses_a_value_that_is_not_text(value: Any) -> None:
+    with pytest.raises(LinuxWriteSafetyError):
+        _validate_sysctl_value(value)
+
+
 def test_firewall_load_script_validates_before_apply() -> None:
     ruleset = "table inet filter { chain input { type filter hook input priority 0; } }"
     nft = build_firewall_load_script(ruleset, "nft")
@@ -648,7 +694,9 @@ async def test_sysctl_write_rejects_bad_value_no_ssh() -> None:
         pytest.raises(LinuxWriteSafetyError),
     ):
         await linux_sysctl_write(
-            connector, _TARGET, {"key": "net.ipv4.ip_forward", "value": "1; rm -rf /"}
+            connector,
+            _TARGET,
+            {"key": "net.ipv4.ip_forward", "value": "1\nkernel.modprobe = /tmp/x"},
         )
     run_mock.assert_not_awaited()
 

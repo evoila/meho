@@ -453,8 +453,6 @@ def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     The three handles that the app stop always awaits are tasks that only
     wait to be cancelled, so the full start and stop work.
     """
-    import asyncio
-
     from meho_backplane import main as main_module
 
     def _idle() -> asyncio.Task[Any]:

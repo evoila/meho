@@ -29,7 +29,9 @@ product the imported entries POST.
 from __future__ import annotations
 
 import asyncio
+import html
 import io
+import json
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -809,6 +811,46 @@ def test_confirm_schema_invalid_entry_422_writes_nothing() -> None:
     # No partial import: neither the valid first row nor the bad second row landed.
     assert _count_targets(_TENANT_A) == 0
     assert _load_target(_TENANT_A, "valid-first") is None
+
+
+@pytest.mark.parametrize("path", ["/ui/connectors/import", "/ui/connectors/import/confirm"])
+@pytest.mark.parametrize("field", ["aliases", "auth_model", "host", "verify_tls", "vpn_required"])
+def test_null_for_a_required_field_is_refused_and_writes_nothing(field: str, path: str) -> None:
+    """The preview and the import both name the field, also for a good first entry.
+
+    Both tenants hold a target with the name of the entry. Neither changes.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    for tenant_id in (_TENANT_A, _TENANT_B):
+        _seed_target(tenant_id=tenant_id, name="held", host="old.example.test", aliases=["kept"])
+    entry = {"name": "held", "product": _PRODUCT, "host": "new.example.test", field: None}
+    good = {"name": "good-first", "product": _PRODUCT, "host": "good.example.test"}
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.post(
+            path,
+            headers=_form_headers(csrf),
+            data={"pasted": json.dumps({"targets": [good, entry]})},
+        )
+    finally:
+        mock.stop()
+
+    assert response.status_code == 422, response.text
+    assert "data-import-error" in response.text
+    message = html.unescape(response.text)
+    if field == "host":
+        assert "entry 'held': missing or non-string `host` field" in message
+    else:
+        assert f"entry 'held': {field}: " in message
+        assert f"{field} may not be null: leave the field out" in message
+    for tenant_id in (_TENANT_A, _TENANT_B):
+        assert _count_targets(tenant_id) == 1
+        stored = _load_target(tenant_id, "held")
+        assert stored is not None
+        assert (stored.host, stored.aliases) == ("old.example.test", ["kept"])
 
 
 def test_confirm_keycloak_entry_with_a_realm_that_is_not_plain_writes_nothing() -> None:

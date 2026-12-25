@@ -461,6 +461,13 @@ Migrations in `upgrade()` must be additive: `create_table`, `add_column`,
 (`drop_column`, `drop_table`, `rename_table`, `alter_column nullable=False`,
 raw `DROP …` / `RENAME …` / `SET NOT NULL` SQL) is forbidden in `upgrade()`.
 
+A new NOT NULL column needs a `server_default` (raw SQL: a `DEFAULT`). The old
+rows have no value for the new column, so on a table that holds rows the step
+fails without one. The check refuses it for `op.add_column`, for `add_column`
+in a `batch_alter_table` block, and for raw `ALTER TABLE … ADD COLUMN`. Write
+`sa.Column(...)` in the call: a column the check cannot read is refused too. A
+NOT NULL column inside `create_table` passes, because a new table has no rows.
+
 The CI script `scripts/ci/check_migration_compat.py` enforces this at the AST
 level. Production **never** runs `alembic downgrade` — rollback is
 image-revert plus forward-compatible schema discipline (`helm rollback`

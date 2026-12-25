@@ -778,7 +778,8 @@ answered. Both must be true:
 
 - its last probe failed: the stored `fingerprint` says `reachable: false`
   (a target that was never probed does not count);
-- no call that MEHO sent to it came back with success.
+- no call that MEHO sent to it came back with success, and it answered no
+  preview.
 
 A call that came back with success is an audit row of a run operation on
 the target in its tenant: `method` `DISPATCH` and
@@ -786,7 +787,17 @@ the target in its tenant: `method` `DISPATCH` and
 `legacy_request` for rows written before migration `0106`. A change that
 stays inside MEHO, such as an annotation on the map, writes another
 `method` and does not count. A request row (`GET`, `POST`, ...) does not
-count either. A result that a remote runner sent does not count. A target
+count either.
+
+A preview that the target answered counts: `method` `PREVIEW` and
+`payload["target_answered"]` true. Only the dry run of `k8s.apply` reads its
+target in a preview. The cluster answered when it checked at least one
+document, also when it refused it. `result_status` `ok` alone is not enough:
+the Kubernetes client can take the API list from a file on disk, so a dry run
+can end with every document `not_checked` while the cluster is down. Rows of
+older releases have no `target_answered` and do not count.
+
+A result that a remote runner sent does not count. A target
 that only a remote runner can reach keeps the warning. Create its checks
 with `force` (`--force` in the CLI).
 
@@ -800,9 +811,13 @@ probe that works removes it without a reload. Every way that makes a check
 on such a target refuses it unless it sets `force`: a sensor create (422
 `sensor_target_never_answered`, also named in a `sensor_connector_mismatch`
 refusal) and a dashboard file import (`dashboard_import_target_never_answered`)
-(`docs/codebase/sensor.md`). A sensor edit cannot change the target. Nothing
+(`docs/codebase/sensor.md`). The import compares targets, not names, so a
+stored sensor on an alias of the same target is not a move. It checks again
+under the lock of the write, so a sensor that another request deletes or
+moves during the import does not skip the warning. A sensor edit cannot change the target. Nothing
 blocks a call to the target. The warning goes away with the first good
-answer: a probe that works, or a call that works.
+answer: a probe that works, a call that works, or a preview that the target
+answered.
 
 ## Control flow — listing targets
 

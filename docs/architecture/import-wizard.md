@@ -230,7 +230,7 @@ changes the part in brackets.
 | Is the wizard one flow on the server, or a console feature? | One flow on the server. The console is the main face, and the CLI and REST do the same steps. (All steps) |
 | May MEHO still download an API file? | No, except from the library of API files. (Step 1) |
 | Does the rule hold for the imported connectors in the public image too? | Yes. (Step 7) |
-| May an import use the id of a hand-written connector? | No. (Step 3) |
+| May an import use the id of a hand-written connector? | No. (Step 3, and [connector-separation.md](connector-separation.md)) |
 | Does a package that declares every attribute still confirm a group? | Yes, when all nine answers of every operation match what the package declares. Its operations still come in off. (Step 7) |
 | Should a proposed category reach the policy before a person confirms it? | No. A rule can read it, so it could loosen the policy. (Step 7) |
 

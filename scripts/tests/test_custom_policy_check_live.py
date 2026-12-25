@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from custom_policy_check_fixture import (
+    ADMIN_SUB,
     BACKPLANE,
     FAR_FUTURE,
     MAKERS,
@@ -28,15 +29,19 @@ from custom_policy_check_fixture import (
     PERSON_SUB,
     POLICY_BEFORE,
     SERVICE_SUB,
+    TARGET_ID,
     WORK_REF,
     LiveRun,
     audit_id,
     good_answers,
     health,
+    queue,
     ready,
+    request,
     result_lines,
     rows,
     token_hash,
+    waiting,
     waiting_requests,
 )
 
@@ -179,7 +184,7 @@ class FullLiveRunTest(LiveTestCase):
         for step in sorted(MCP_STEPS):
             self.assertEqual(self.body(step)["params"]["arguments"]["target"], "web-a", step)
         self.assertEqual(self.body("c6-nopreview")["target"], "web-a")
-        self.assertNotIn("target_ids", self.body("c13-grant"))
+        self.assertEqual(self.body("c13-grant")["target_ids"], [TARGET_ID])
 
     def test_the_one_approve_call_is_the_service_logins_attempt(self) -> None:
         approves = [c for c in self.full_calls if (c.get("url") or "").endswith("/approve")]
@@ -229,6 +234,7 @@ class FullLiveRunTest(LiveTestCase):
             "c12-personal-safe": "CPC_PERSON_TOKEN",
             "c12-service-safe": "CPC_SERVICE_TOKEN",
             "c13-dangerous": "CPC_SERVICE_TOKEN",
+            "c13-target": "CPC_ADMIN_TOKEN",
             "c13-grant": "CPC_ADMIN_TOKEN",
             "c14-may-operator": "CPC_PERSON_TOKEN",
             "c14-may-admin": "CPC_ADMIN_TOKEN",
@@ -269,8 +275,14 @@ class FullLiveRunTest(LiveTestCase):
                 "principal_sub": SERVICE_SUB,
                 "connector_id": "k8s",
                 "op_id": "k8s.namespace.delete",
+                "target_ids": [TARGET_ID],
             },
         )
+        lookup = self.by_step("c13-target")[-1]
+        self.assertEqual(
+            (lookup["method"], lookup["url"]), ("GET", f"{BACKPLANE}/api/v1/targets/web-a")
+        )
+        self.assertLess(self.full_calls.index(lookup), self.full_calls.index(entry))
         self.assertEqual(self.by_step("c13-grant-revoke"), [])
         self.assertLess(
             self.full_calls.index(entry), self.full_calls.index(self.by_step("c13-destructive")[-1])
@@ -293,7 +305,7 @@ class FullLiveRunTest(LiveTestCase):
     def test_the_policy_steps_name_the_work_reference_of_the_import(self) -> None:
         run = re.search(r"this run's work reference: (\S+)", self.full_run.stdout)
         assert run is not None
-        for step in ("p18", "p19-caution", "p19-dangerous"):
+        for step in ("p18", "p19-caution", "p19-dangerous", "p-takeback"):
             self.assertIn(
                 f'"meho policy import --work-ref {run.group(1)}-{step} <file>"',
                 self.full_run.stdout,
@@ -462,6 +474,49 @@ class NoTerminalTest(LiveTestCase):
         self.assertEqual(revoke["auth"], token_hash(self.live.tokens["CPC_ADMIN_TOKEN"]))
         steps = [c["step"] for c in calls]
         self.assertLess(steps.index("c13-grant-revoke"), steps.index("c13-destructive"))
+
+    def test_a_destructive_call_without_a_target_asks_for_a_grant_without_one(self) -> None:
+        self.live.run(good_answers(), terminal=True, CPC_OP_DESTRUCTIVE="k8s k8s.namespace.delete")
+        calls = self.live.calls()
+        self.assertNotIn("c13-target", self.steps(calls))
+        grant = next(c for c in calls if c["step"] == "c13-grant")
+        self.assertEqual(json.loads(grant["body"])["target_ids"], [])
+
+    def test_a_run_that_a_failed_read_calls_executed_is_read_again(self) -> None:
+        answers: dict[str, Any] = good_answers()
+        failed = request("approved", result_state="executed", resume_outcome={"audit_id": "wrong"})
+        for step in ("c14-admin-run", "c16-run"):
+            answers[step] = [{**failed, "code": 503}, answers[step]]
+        result = self.live.run(answers, terminal=True)
+        self.assertNotIn("[FAIL]", result.stdout)
+        self.assertNotIn("audit row wrong", result.stdout)
+        for step in ("c14-admin-run", "c16-run"):
+            self.assertIn(
+                f"executed, audit row {audit_id(step)}",
+                result.stdout.replace("new requests of the service login: none, ", ""),
+            )
+            self.assertEqual(self.steps(self.live.calls()).count(step), 2, step)
+
+    def test_a_stop_after_the_import_that_puts_the_policy_file_back_withdraws_it(self) -> None:
+        # The Admin sent the import (HTTP 202: it waits) and stops the script
+        # at the take-back question, before anyone approved the import.
+        answers = good_answers()
+        answers["takeback-policy"] = {"code": 200, "body": POLICY_BEFORE + "agents: []\n"}
+        answers["takeback-queue"] = queue(
+            waiting(
+                "req-import", ADMIN_SUB, "meho.policy.import", work_ref=f"{WORK_REF}-p-takeback"
+            )
+        )
+        answers["withdraw-req-import-status"] = request("pending", ADMIN_SUB)
+        answers["withdraw-req-import"] = {"code": 200, "body": {"status": "withdrawn"}}
+        result = self.live.run(answers, terminal=True, stop_at_question="[person] Take back.")
+        self.assertEqual(result.returncode, STOPPED, result.stdout + result.stderr)
+        withdrawn = [
+            c for c in self.live.calls() if (c.get("url") or "").endswith("/req-import/withdraw")
+        ]
+        self.assertEqual(len(withdrawn), 1)
+        self.assertEqual(withdrawn[0]["auth"], token_hash(self.live.tokens["CPC_ADMIN_TOKEN"]))
+        self.assertEqual(self.left_lines(result), [self.POLICY_LEFT])
 
     def test_a_robot_login_left_on_by_a_stopped_run_is_named(self) -> None:
         result = self.live.run(good_answers(), terminal=True, CPC_STUB_STOP_AT="c17-call")

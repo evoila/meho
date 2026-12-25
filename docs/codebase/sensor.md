@@ -700,7 +700,8 @@ A Dashboard and its Sensors can move to another site as one JSON file
   target (`dashboard_import_connector_mismatch`, unless `force`), or a new
   Sensor, or a Sensor the file moves to another target, is on a target that
   has never answered (`dashboard_import_target_never_answered`, unless
-  `force`; a dry run says the same). Nothing is written then.
+  `force`; a dry run says the same; an alias of the same target is not a
+  move, and the write checks it again). Nothing is written then.
 - Then, in one transaction with the shared connector-usage lock, Sensors and
   the Dashboard are matched by name in the tenant. A missing one is created,
   a different one is updated (like an edit: due at once, the soft-state

@@ -79,6 +79,7 @@ from meho_backplane.operations._preview import (
     describe_preview_provenance,
     filter_restricted_direct_preview,
     preview_reads_target,
+    preview_target_answered,
     preview_target_read_audit_fields,
 )
 from meho_backplane.operations._preview_audit import write_target_read_row
@@ -261,6 +262,8 @@ async def _read_target_effect(ctx: PreviewContext) -> tuple[dict[str, Any] | Non
         descriptor=ctx.descriptor,
         target=ctx.target,
         result_status=status,
+        target_answered=status == "ok"
+        and preview_target_answered(ctx.descriptor.op_id, ctx.params, effect),
         duration_ms=(time.monotonic() - started) * 1000,
         fields=preview_target_read_audit_fields(ctx.descriptor.op_id, ctx.params),
     )

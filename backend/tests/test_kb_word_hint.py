@@ -46,7 +46,7 @@ _OLD_ANSWER_TEXT = (
     "or approval enforcement.\\n\\nMade-up page about a pump alarm.\\n"
     'END_UNTRUSTED_AGENT_TEXT>>","metadata":{{}},"fused_score":0.5,'
     '"bm25_score":0.4,"cosine_score":0.7,"bm25_rank":1,"cosine_rank":1,'
-    '"passages":[],"coverage":"partial"}}],"delivery":"complete",'
+    '"passages":[],"coverage":"partial"}}],"delivery":"complete","mode":"ranked",'
     f'"data_notice":"{DATA_NOTICE}"}}}}'
 )
 

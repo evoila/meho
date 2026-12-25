@@ -19,9 +19,9 @@
 # this value, so that the 3 tries and their 2 pauses fit into the time
 # limit of its step. The pull runs quiet and its output is thrown away:
 # the logs of this repository are public, and an error of Docker can name
-# a host. The script prints only the image name, the exit code and a line
-# when it tries again. When an image is still missing after 3 tries, the
-# script fails with a clear text.
+# a host. The script prints only the image name, the exit code and the
+# seconds of a failed try, and a line when it tries again. When an image is
+# still missing after 3 tries, the script fails with a clear text.
 set -uo pipefail
 
 tries=3
@@ -74,6 +74,7 @@ for image in "${unique[@]}"; do
   fi
   done_ok=0
   for ((try = 1; try <= tries; try++)); do
+    begin=$SECONDS
     timeout "$limit" docker pull --quiet "$image" >/dev/null 2>&1
     status=$?
     if [[ $status -eq 0 ]]; then
@@ -81,7 +82,7 @@ for image in "${unique[@]}"; do
       done_ok=1
       break
     fi
-    echo "Pull of ${image} failed with exit code ${status} (try ${try} of ${tries})."
+    echo "Pull of ${image} failed with exit code ${status} after $((SECONDS - begin)) s (try ${try} of ${tries})."
     if ((try < tries)); then
       echo "::warning title=Test image::Trying the pull of ${image} again in ${pause} s."
       sleep "$pause"

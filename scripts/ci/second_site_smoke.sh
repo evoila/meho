@@ -5,11 +5,15 @@
 # Checks one runner of the second or third runner site. The result decides
 # if CI may use the site, so it fails on every doubt.
 #
-# Usage: second_site_smoke.sh [--site <site>] --image <image>
+# Usage: second_site_smoke.sh [--site <site>] --test-images <ci.yml>
 #                             [--ubuntu-packages] <url>...
 #   --site   the site this runner must be on: site2 (the default) or site3
-#   --image  a public test image; `docker pull` must get it (on the site it
-#            comes through the site's own Docker Hub cache)
+#   --test-images
+#            the workflow file with the list of the test images. The one list
+#            is the step "Use the public test images" (&site2-public-images)
+#            of ci.yml. This runner must get every image of it the way a unit
+#            test shard does: with pull_test_images.sh and the shard's limits
+#            (on the site the images come through its own Docker Hub cache)
 #   --ubuntu-packages
 #            a unit test shard on this runner must get php and the GBK locale
 #            data: they are in the runner image, or the Ubuntu archive
@@ -24,7 +28,7 @@
 #            check needs a 2xx answer, after redirects. An error answer such
 #            as a 502 from a proxy does not count as reached.
 #
-# A public server can be slow for a moment. So each URL and the image pull get
+# A public server can be slow for a moment. So each URL and each image pull get
 # up to three tries, with a pause of 10 seconds between them. One failed try
 # does not fail the check. A failed try prints one line with its exit code.
 # The Ubuntu archive gets the same three tries when php or the locale data
@@ -52,9 +56,10 @@ set -uo pipefail
 connect_seconds=5
 deny_max_seconds=10
 reach_max_seconds=30
-# A pull that hangs is stopped here and counts as a failed try. With the URL
-# tries this keeps the whole check inside the job's limit of 15 minutes.
-pull_max_seconds=40
+# The limits of the step "Pull the test images" of the unit shards in ci.yml:
+# one try of one image, and all images together. A test compares them.
+pull_max_seconds=50
+pull_step_seconds=180
 tries=3
 pause_seconds=10
 
@@ -83,9 +88,9 @@ esac
 if [[ "${MEHO_CI_SITE:-}" != "${site}" ]]; then
   fail "MEHO_CI_SITE is not '${site}' on this runner, so this job did not reach the ${name} site."
 fi
-image=""
-if [[ "${1:-}" == "--image" ]]; then
-  image="${2:-}"
+images_file=""
+if [[ "${1:-}" == "--test-images" ]]; then
+  images_file="${2:-}"
   shift 2 || shift $#
 fi
 packages=""
@@ -93,8 +98,35 @@ if [[ "${1:-}" == "--ubuntu-packages" ]]; then
   packages="yes"
   shift
 fi
-if [[ ! "${image}" =~ ^docker\.io/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64})$ ]]; then
-  fail "No public docker.io test image to pull was given (--image)."
+if [[ ! -f "${images_file}" || ! -r "${images_file}" ]]; then
+  fail "No workflow file with the test images was given (--test-images)."
+fi
+# Reads the image lines of the step. `at` says where the loop is.
+images=()
+at="before"
+while IFS= read -r line || [[ -n "${line}" ]]; do
+  line="${line#"${line%%[![:space:]]*}"}"
+  case "${at}" in
+    before) [[ "${line}" == "- &site2-public-images" ]] && at="step" ;;
+    step)
+      # The next step starts, so this step has no list.
+      [[ "${line}" == "- "* ]] && break
+      [[ "${line}" == *"<<'IMAGES'" ]] && at="list"
+      ;;
+    list)
+      if [[ "${line}" == "IMAGES" ]]; then
+        at="end"
+        break
+      fi
+      if [[ ! "${line}" =~ ^[A-Z0-9_]+:\ PROXY/([A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64}))$ ]]; then
+        fail "Line $(( ${#images[@]} + 1 )) of the test image list (--test-images) is not 'NAME: PROXY/<image>'."
+      fi
+      images+=("docker.io/${BASH_REMATCH[1]}")
+      ;;
+  esac
+done <"${images_file}"
+if [[ "${at}" != "end" || "${#images[@]}" -eq 0 ]]; then
+  fail "The workflow file (--test-images) has no list of test images in the step &site2-public-images."
 fi
 if [[ $# -eq 0 ]]; then
   fail "No URL to reach was given."
@@ -252,25 +284,26 @@ if [[ -n "${packages}" ]]; then
   fi
 fi
 
-for (( try = 1; try <= tries; try++ )); do
-  timeout --kill-after=5 "${pull_max_seconds}" docker pull --quiet "${image}" >/dev/null 2>&1
-  code=$?
-  if [[ "${code}" -eq 0 ]]; then
-    break
+# One image at a time, so a stop at the limit of all images names the image
+# that did not arrive. The text without "docker.io/" names no registry host.
+pull_script="$(dirname "${BASH_SOURCE[0]}")/pull_test_images.sh"
+begin="${SECONDS}"
+for image in "${images[@]}"; do
+  left=$(( pull_step_seconds - (SECONDS - begin) ))
+  code=124
+  if (( left > 0 )); then
+    output="$(PULL_TIME_LIMIT="${pull_max_seconds}" timeout --kill-after=5 "${left}" \
+      bash "${pull_script}" "${image}" 2>&1)"
+    code=$?
+    echo "${output//docker.io\//}"
   fi
-  echo "try ${try} of ${tries}: docker pull ${image} failed (exit code ${code})"
-  if (( try < tries )); then
-    sleep "${pause_seconds}"
+  if [[ "${code}" -eq 124 || "${code}" -eq 137 ]]; then
+    fail "The test image ${image#docker.io/} did not arrive: all test images together may take ${pull_step_seconds} s, as in a unit test shard. This site must not count as online."
+  elif [[ "${code}" -ne 0 ]]; then
+    fail "The test image ${image#docker.io/} did not arrive in ${tries} tries of at most ${pull_max_seconds} s. Unit test shards pull it, so this site must not count as online."
   fi
 done
-if (( try > tries )); then
-  fail "docker pull ${image} failed (exit code ${code}). Unit test shards pull test images, so this site must not count as online."
-fi
-if (( try > 1 )); then
-  echo "pulled ${image} on try ${try} of ${tries}, after a retry"
-else
-  echo "pulled ${image}"
-fi
+echo "all ${#images[@]} test images are here after $(( SECONDS - begin )) s"
 
 bad=0
 # One try per address, never a retry: a single answer from such an address
@@ -305,7 +338,7 @@ if [[ "${bad}" -ne 0 ]]; then
   exit 1
 fi
 if [[ -n "${packages}" ]]; then
-  echo "${title} passed: ${#} URL(s) reached, Ubuntu packages from ${packages_from}, 1 test image pulled, ${total} address(es) timed out."
+  echo "${title} passed: ${#} URL(s) reached, Ubuntu packages from ${packages_from}, ${#images[@]} test image(s) pulled, ${total} address(es) timed out."
 else
-  echo "${title} passed: ${#} URL(s) reached, 1 test image pulled, ${total} address(es) timed out."
+  echo "${title} passed: ${#} URL(s) reached, ${#images[@]} test image(s) pulled, ${total} address(es) timed out."
 fi

@@ -1,0 +1,40 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Why a save or a restore of a kb entry was refused. Replaces
+  ``#kb-change-notice`` only, so the text field of the edit page stays as
+  the person left it. ``stale`` (KbStaleRevisionDetail or none) is set when
+  the entry changed meanwhile. Every value is escaped text.
+-#}
+<div id="kb-change-notice" role="alert" class="alert alert-warning flex-col items-start text-sm">
+  <p class="font-medium">{{ message }}</p>
+  {% if stale %}
+    {% if stale.cause == "gone" %}
+      <p>The entry was deleted. Copy your text if you need it.</p>
+    {% else %}
+      <p>
+        Current revision: {{ stale.current_revision_number }}{% if stale.changed_by %}, by {{ stale.changed_by }}{% endif %}{% if stale.changed_at %}, {{ stale.changed_at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}.
+        <a class="link" href="/ui/kb/{{ stale.slug }}" target="_blank" rel="noopener">Open the current text</a>
+      </p>
+      {% if stale.changed_metadata_keys %}
+        <p>Header fields that changed: {{ stale.changed_metadata_keys | join(", ") }}</p>
+      {% endif %}
+      {% if stale.body_diff %}
+        <p>What changed since the text you opened:</p>
+        <pre class="w-full max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-2 text-xs" data-stale-diff>{{ stale.body_diff }}</pre>
+      {% endif %}
+      {% if stale.body_diff_truncated %}
+        <p>The list of changes was cut. Open the current text to see all of them.</p>
+      {% endif %}
+      {% if edit %}
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" class="checkbox checkbox-sm" name="merged_revision" value="{{ stale.current_revision_id }}" />
+          <span>My text now includes these changes. Save it over revision {{ stale.current_revision_number }}.</span>
+        </label>
+      {% else %}
+        <p>Reload the page to see the current history.</p>
+      {% endif %}
+    {% endif %}
+  {% endif %}
+</div>

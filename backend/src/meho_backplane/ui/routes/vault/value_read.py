@@ -18,6 +18,8 @@ module never logs the envelope ``result``.
 The read runs only when the person's second sign-in is at most 5 minutes
 old (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`). Without it
 the read does not run, and the partial shows a link to sign in again.
+That sign-in comes back to the Vault page with the form filled in
+(:func:`~meho_backplane.ui.routes.vault.routes.vault_page_after_sign_in`).
 
 One try, one row. A try starts in the route body. From there on, every
 try writes exactly one ``secret_value.web_console`` audit row
@@ -66,17 +68,17 @@ from meho_backplane.ui.routes.vault.routes import (
     _MAX_PATH_LENGTH,
     _MAX_TARGET_LENGTH,
     _OP_READ,
+    _PAGE,
     _dispatch,
     _no_connector_error_context,
     _require_operator,
     _vault_connector_id,
+    vault_page_after_sign_in,
 )
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_vault_value_read_router"]
 
-#: The Vault page: where a whole-page open and the sign-in come back to.
-_PAGE: Final[str] = "/ui/vault"
 _TEMPLATE: Final[str] = "vault/_secret.html"
 
 
@@ -141,7 +143,7 @@ async def _render_read(
 
     def _late() -> HTMLResponse:
         # No value: the sign-in got too old.
-        late_context = {**context, "during_read": True, "sign_in_url": secret_sign_in_link(_PAGE)}
+        late_context = {**context, "during_read": True, "sign_in_url": _sign_in_url(context)}
         return get_templates().TemplateResponse(request, _TEMPLATE, late_context)
 
     try:
@@ -158,6 +160,13 @@ async def _render_read(
             late_answer=_late,
         )
     return response if written == attempt.reason else _late()
+
+
+def _sign_in_url(context: dict[str, Any]) -> str:
+    """The link to sign in again, which comes back with the form of this read."""
+    return secret_sign_in_link(
+        vault_page_after_sign_in(context["target"], context["mount"], context["path"])
+    )
 
 
 async def _try_read(
@@ -181,7 +190,7 @@ async def _try_read(
         return attempt.ends(render(_no_connector_error_context()), NO_CONNECTOR)
     # The read runs only with a fresh second sign-in.
     if not await has_fresh_secret_sign_in(operator, session.session_id):
-        sign_in = {**context, "sign_in_url": secret_sign_in_link(_PAGE)}
+        sign_in = {**context, "sign_in_url": _sign_in_url(context)}
         return attempt.ends(render(sign_in), SIGN_IN_TOO_OLD)
     with answer_scope() as mark:
         envelope = await _dispatch(

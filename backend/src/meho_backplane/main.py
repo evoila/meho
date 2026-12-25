@@ -127,6 +127,7 @@ from meho_backplane.api.v1.gateway import router as api_v1_gateway_router
 from meho_backplane.api.v1.health import router as api_v1_health_router
 from meho_backplane.api.v1.instance_settings import router as api_v1_instance_settings_router
 from meho_backplane.api.v1.kb import router as api_v1_kb_router
+from meho_backplane.api.v1.kb_history import router as api_v1_kb_history_router
 from meho_backplane.api.v1.memory import router as api_v1_memory_router
 from meho_backplane.api.v1.operation_overrides import (
     router as api_v1_operation_overrides_router,
@@ -1396,6 +1397,7 @@ app.include_router(api_v1_connector_detail_router)
 # ``kb.delete`` / ``kb.ingest`` -- bound via the ``audit_op_id`` /
 # ``audit_op_class`` contextvar overrides the chassis publisher honours.
 app.include_router(api_v1_kb_router)
+app.include_router(api_v1_kb_history_router)
 # G12.2-T3 (#1297) -- runbook template REST surface at
 # /api/v1/runbooks/templates*. Six routes (POST / GET / GET /{slug} /
 # PATCH /{slug} / POST /{slug}/publish / POST /{slug}/deprecate) that

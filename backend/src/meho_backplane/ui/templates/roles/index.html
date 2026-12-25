@@ -1,0 +1,80 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The "Roles" page (``GET /ui/roles``). It only reads.
+
+  Context contract:
+    * ``is_admin`` -- bool: the viewer may open the "People and roles" page.
+    * ``levels`` -- the risk levels, the lowest first.
+    * ``rows`` -- list[RoleRow]: the four default roles, the lowest first.
+    * ``policy_not_readable`` -- str: the stored policy whose approvals part
+                  cannot be read ("the install", "this tenant"), else empty.
+-#}
+
+{% extends "base.html" %}
+
+{% block page_title %}Roles &middot; MEHO Operator Console{% endblock %}
+
+{% macro yes_no(value) %}{% if value %}yes{% else %}<span class="text-muted">no</span>{% endif %}{% endmacro %}
+
+{% block content %}
+<section class="space-y-6" data-roles-page>
+  <header class="max-w-3xl space-y-1">
+    <h1 class="flex items-center gap-2 text-2xl font-semibold">Roles{% include "_maturity_badge.html" %}</h1>
+    <p class="text-sm text-muted">
+      A person gets one role per tenant from their login group in Keycloak.
+      A Platform Admin acts in every tenant.
+    </p>
+    {% if is_admin %}
+      <p class="text-sm"><a class="link" href="/ui/roles/people">People and roles</a></p>
+    {% endif %}
+  </header>
+
+  {% if policy_not_readable %}
+    <div role="alert" class="alert alert-error text-sm" data-roles-policy-not-readable>
+      <p>
+        The stored policy of {{ policy_not_readable }} cannot be read. Until a
+        Platform Admin stores it again, only a Platform Admin may approve.
+      </p>
+    </div>
+  {% endif %}
+
+  <div class="overflow-x-auto rounded-box border border-base-300">
+    <table class="table table-sm">
+      <thead>
+        <tr>
+          <th scope="col">Role</th>
+          <th scope="col">Login group ends with</th>
+          <th scope="col">Asks for changes</th>
+          {% for level in levels %}
+            <th scope="col">Approves <span class="font-mono">{{ level }}</span></th>
+          {% endfor %}
+          <th scope="col">Changes rights</th>
+          <th scope="col">Every tenant</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          <tr data-role="{{ row.name }}">
+            <th scope="row">{{ row.name }}</th>
+            <td class="font-mono text-xs">{{ row.groups | join(", ") }}</td>
+            <td>{{ yes_no(row.asks_for_changes) }}</td>
+            {% for yes in row.approves %}
+              <td data-approves="{{ levels[loop.index0] }}">{{ yes_no(yes) }}</td>
+            {% endfor %}
+            <td>{{ yes_no(row.changes_rights) }}</td>
+            <td>{{ yes_no(row.every_tenant) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <ul class="max-w-3xl list-disc space-y-1 pl-5 text-sm text-muted">
+    <li>"Approves" is about the request of another person. It includes the stricter approvals by risk level of the policy file. An entry for one operation can ask for a higher role.</li>
+    <li>In MEHO's own login realm, only a Platform Admin approves a change of rights.</li>
+    <li>An agent, a service login and a runner never approve.</li>
+  </ul>
+</section>
+{% endblock %}

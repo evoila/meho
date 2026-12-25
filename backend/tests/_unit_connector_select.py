@@ -266,6 +266,7 @@ WALKS_SOMETHING_ELSE: dict[str, str] = {
     "tests/test_unit_connector_select.py": "small fake trees",
     "tests/test_unit_shard_split.py": "the test files",
     "tests/test_unit_test_map.py": "the test files",
+    "tests/test_vendored_ui_files.py": "the vendored UI files",
     "tests/test_yolo_mode_console.py": "the console templates folder",
 }
 

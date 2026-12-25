@@ -86,6 +86,27 @@ def test_kit_exports_the_root_shell_mark() -> None:
     assert kit.declare_root_shell is declare_root_shell
 
 
+@pytest.mark.parametrize(
+    ("schema", "marked"),
+    [
+        (
+            {
+                "properties": {
+                    "peers": {"items": {"oneOf": [{}, {kit.CALLER_ADDRESS_MARKER: True}]}}
+                }
+            },
+            True,
+        ),
+        ({"properties": {"url": {kit.CALLER_ADDRESS_MARKER: "true"}}}, False),
+        ({}, False),
+        (None, False),
+        ("x-meho-caller-address", False),
+    ],
+)
+def test_kit_finds_the_address_mark_at_any_depth(schema: object, marked: bool) -> None:
+    assert kit.has_caller_address(schema) is marked
+
+
 def test_kit_exports_the_core_error_for_a_missing_sign_in() -> None:
     # A package raises the same class that the core and the scheduler catch.
     from meho_backplane.connectors._shared.vault_creds import OperatorTokenRequiredError
@@ -451,6 +472,14 @@ async def list_widgets(
         "secret_ref": target.secret_ref,
         "limit": params.get("limit"),
     }
+
+
+async def set_widget(
+    operator: kit.Operator, target: kit.Target, params: dict[str, Any]
+) -> dict[str, Any]:
+    path, field = kit.split_secret_ref(params.get("key_ref"), param="key_ref")
+    secret = await kit.read_param_secret(target, operator, path, param="key_ref", fields=(field,))
+    return {"set": bool(secret[field])}
 
 
 _TOKENS: kit.BaseTokenCache[dict[str, object], str] = kit.BaseTokenCache()

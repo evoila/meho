@@ -5665,6 +5665,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>The seven limits of large answers (<code>JSONFLUX_SAMPLE_BYTE_BUDGET</code>, <code>RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES</code>, <code>RESULT_HANDLE_MAX_SPILL_ROWS</code>, <code>RESULT_QUERY_MAX_OUTPUT_BYTES</code>, <code>RESULT_QUERY_MAX_OUTPUT_ROWS</code>, <code>RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES</code>, and <code>RESULT_QUERY_TIMEOUT_SECONDS</code>) are now fixed at their defaults (4096 bytes, 262144 bytes, 10000 rows, 262144 bytes, 500 rows, 2097152 bytes, and 10 s).</td>
+<td>Remove these variables from <code>extraEnv</code> if you set them.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>The switch <code>JSONFLUX_ANSWER_READY</code> is gone and its behaviour is now always on: a large answer that MEHO stores behind a handle also carries <code>counts</code> (how many rows have each value of a short column) and, when it fits, <code>items</code> (every row in 1 to 3 short columns, in place of the sample rows), and the handle has one short line on how to read more in place of two long texts. A credential-class operation keeps the old reply. MEHO no longer reads the variable; at start it writes a <code>removed_install_variable</code> warning when it is still set.</td>
 <td>Remove it from <code>extraEnv</code>.</td>
 </tr>
@@ -5862,6 +5867,11 @@ Rows of the next release are in this table at once.</p>
 <td><strong>v0.53.0</strong></td>
 <td>The server log events <code>vault_login_failed</code>, <code>vault_request_failed</code>, <code>vault_capability_preflight_failed</code> and <code>targets_discover_connector_failed</code> hold no text of the error and no traceback. They keep the error class; the three Vault events also keep the store's HTTP status and request id. <code>vault_login_failed</code> no longer logs the login mount, and names why a login failed in a new field <code>store_reason</code> only when the reason is on MEHO's list of login reasons (for example <code>token is expired</code>). The field <code>store_text</code> is gone.</td>
 <td>A log search or an alert that reads <code>store_text</code>, <code>login_mount</code> or <code>error</code> from these events reads <code>error_class</code>, <code>store_status</code> and <code>store_reason</code> instead. To see the store's own text, find the request id in the log of Vault or OpenBao.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
+<td>Spaces (<code>SPACES_ENABLED</code>, off by default), the record of who owns which system in a tenant, is gone with its seven operations. MEHO deletes the seven operation rows at the first start. The tables <code>space</code>, <code>space_member</code> and <code>resource_assignment</code> stay in the database with their rows, and MEHO does not read them any more.</td>
+<td>Remove <code>SPACES_ENABLED</code> from <code>extraEnv</code> if you set it, and delete each check that runs <code>spaces.drift</code>: it can only answer <code>unknown</code> now. To keep the records, export the three tables, for example with <code>pg_dump -t space -t space_member -t resource_assignment</code>.</td>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>

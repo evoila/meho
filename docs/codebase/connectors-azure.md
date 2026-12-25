@@ -385,7 +385,7 @@ constants, and the target check already allows only the cloud's Resource
 Manager host.
 
 **No redirects.** The Azure connector builds its HTTP client with
-`NoRedirectClient` (`_http.py`), which follows no redirect at all. The shared
+`NoRedirectClient` (`connectors/_shared/no_redirect_client.py`), which follows no redirect at all. The shared
 client follows a redirect on the same host, but on Azure every subscription
 shares one host, so such a redirect could carry the token to another
 subscription. Azure Resource Manager never redirects a call. A 3xx answer

@@ -76,8 +76,8 @@ The connector imports, and does not copy:
 
 - the login request (`fetch_client_credentials_token`, `LOGIN_HOSTS`);
 - the retry numbers (`MAX_ATTEMPTS`, `MAX_WAIT_SECONDS`, `BACKOFF_SECONDS`,
-  `THROTTLE_BACKOFF_SECONDS`), `retry_after_seconds` and `NoRedirectClient`
-  from `connectors/azure/_http.py`;
+  `THROTTLE_BACKOFF_SECONDS`) and `retry_after_seconds` from
+  `connectors/azure/_http.py`;
 - the paging limits and result shape (`PageLimits`, `PagedRows`) from
   `connectors/azure/_paging.py`;
 - the error-body reader (`azure_error_body`, which also filters secrets out
@@ -380,8 +380,10 @@ secret, so it reports `reachable=False`.
 
 - `connectors/_shared/microsoft_login.py`: the login request.
 - `connectors/azure/_http.py`, `_paging.py`, `_errors.py`: the retry numbers,
-  `Retry-After`, the client without redirects, the paging limits and result
-  shape, and the error-body reader.
+  `Retry-After`, the paging limits and result shape, and the error-body
+  reader.
+- `connectors/_shared/no_redirect_client.py`: the HTTP client that follows no
+  redirect.
 - `connectors/adapters/http.py`: pooled `httpx` client, blocking of private
   addresses, the response size cap and trace recording.
 - `connectors/_shared/vault_creds.py`: the secret read under the caller's

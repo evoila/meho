@@ -74,6 +74,7 @@ from meho_backplane.connectors._shared.fingerprint import (
     redact_fingerprint_error,
     unreachable_fingerprint,
 )
+from meho_backplane.connectors._shared.no_redirect_client import NoRedirectClient
 from meho_backplane.connectors._shared.typed_ops import register_typed_op_specs
 from meho_backplane.connectors._shared.url_safety import vendor_path
 from meho_backplane.connectors._shared.vault_creds import (
@@ -86,7 +87,6 @@ from meho_backplane.connectors.adapters.http import (
     ResponseTooLargeError,
     _read_capped_json_response,
 )
-from meho_backplane.connectors.azure._http import NoRedirectClient
 from meho_backplane.connectors.loki.answer import checked_labels, checked_query, checked_series
 from meho_backplane.connectors.loki.ops import LOKI_OPS, LOKI_WHEN_TO_USE_BY_GROUP
 from meho_backplane.connectors.loki.read_only import assert_loki_read_only

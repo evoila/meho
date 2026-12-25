@@ -53,6 +53,7 @@ from meho_backplane.connectors._shared.microsoft_login import (
     MicrosoftLoginError,
     fetch_client_credentials_token,
 )
+from meho_backplane.connectors._shared.no_redirect_client import NoRedirectClient
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
@@ -69,7 +70,7 @@ from meho_backplane.connectors.entra._errors import (
     EntraPermissionError,
     EntraUrlRefusedError,
 )
-from meho_backplane.connectors.entra._http import NoRedirectClient, send
+from meho_backplane.connectors.entra._http import send
 from meho_backplane.connectors.entra._paths import ORGANIZATION_PATH, ORGANIZATION_PERMISSION
 from meho_backplane.connectors.entra.session import (
     EntraCredentialsLoader,

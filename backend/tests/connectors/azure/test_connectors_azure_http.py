@@ -19,6 +19,7 @@ import httpx
 import pytest
 import respx
 
+from meho_backplane.connectors._shared.no_redirect_client import NoRedirectClient
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.azure import AzureConnector, _http
 from meho_backplane.connectors.azure._errors import (
@@ -512,7 +513,7 @@ async def test_a_redirect_is_never_followed(clock: _Clock, location: str) -> Non
 
 
 def test_the_azure_client_follows_no_redirect() -> None:
-    assert AzureConnector._client_class is _http.NoRedirectClient
+    assert AzureConnector._client_class is NoRedirectClient
 
 
 @pytest.mark.asyncio

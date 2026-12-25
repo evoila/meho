@@ -218,10 +218,10 @@ async def test_the_password_stays_hidden_when_the_login_is_kept(folder: Path) ->
         assert (await execute_work_item(item)).status == "ok"
         (folder / _NAME).unlink()
         router.get(url__startswith=_QUOTAS).mock(
-            return_value=httpx.Response(500, text=f"no {_PASSWORD}")
+            return_value=httpx.Response(200, json=[{"id": 1, "ref": {"name": f"p {_PASSWORD}"}}])
         )
         result = await execute_work_item(item)
-    assert result.status == "error"
+    assert result.status == "ok"
     assert _PASSWORD not in result.model_dump_json()
 
 

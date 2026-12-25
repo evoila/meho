@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import hvac.exceptions
@@ -25,7 +25,8 @@ from sqlalchemy import select
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors._shared import vault_creds
+from meho_backplane.connectors._shared import credential_backend, vault_creds
+from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerBackend
 from meho_backplane.connectors._shared.param_secret import SecretRefFieldError
 from meho_backplane.connectors._shared.vault_creds import SecretRefReadError, SecretRefScopeError
 from meho_backplane.connectors.registry import clear_registry
@@ -51,7 +52,13 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    for name in ("VAULT_NAMESPACE", "VAULT_KV_TENANT_SCOPE_PREFIX", "CREDENTIAL_BACKEND"):
+    for name in (
+        "VAULT_NAMESPACE",
+        "VAULT_KV_TENANT_SCOPE_PREFIX",
+        "CREDENTIAL_BACKEND",
+        "GSM_PARAM_ALLOWED_PROJECTS",
+        "GSM_IMPERSONATE_SA",
+    ):
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     reset_dispatcher_caches()
@@ -180,6 +187,39 @@ async def test_no_mount_means_the_default_mount(
     assert fake.secrets.kv.v2.read_calls[-1]["mount_point"] == "secret"
 
 
+async def test_a_given_mount_is_the_mount_of_the_check_and_of_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAULT_KV_TENANT_SCOPE_PREFIX", "team-kv/tenants/{tenant_id}/")
+    get_settings.cache_clear()
+    fake = install_fake_client(monkeypatch, secret={"password": "x"})
+
+    async def read(tenant: UUID, mount: str | None) -> dict[str, str]:
+        return await kit.read_param_secret(
+            _Target(), _operator(tenant), _OWN, param=_PARAM, fields=("password",), mount=mount
+        )
+
+    assert await read(_TENANT_A, " team-kv ") == {"password": "x"}
+    for tenant, mount in ((_TENANT_B, "team-kv"), (_TENANT_A, "secret"), (_TENANT_A, None)):
+        with pytest.raises(SecretRefScopeError):
+            await read(tenant, mount)
+    assert fake.secrets.kv.v2.read_calls == [{"path": _OWN, "mount_point": "team-kv"}]
+
+
+@pytest.mark.parametrize("mount", [False, True, 0, 123, [], ["kv"], {}, b"", b"kv"])
+async def test_a_mount_that_is_not_text_is_refused_before_any_read(
+    monkeypatch: pytest.MonkeyPatch, mount: Any
+) -> None:
+    fake = install_fake_client(monkeypatch, secret={"password": _MADE_UP_SECRET})
+    with pytest.raises(kit.ConnectorInvalidParamsError, match="mount") as refused:
+        await kit.read_param_secret(
+            _Target(), _operator(), _OWN, param=_PARAM, fields=("password",), mount=mount
+        )
+    assert refused.value.param == _PARAM
+    assert fake.auth.jwt.login_calls == []
+    assert fake.secrets.kv.v2.read_calls == []
+
+
 @pytest.mark.parametrize(
     "stored",
     [
@@ -276,10 +316,81 @@ async def test_a_failed_read_raises_and_hides_the_path(
     assert _OWN not in str(refused.value)
 
 
+@pytest.mark.parametrize("inner", [None, [], _MADE_UP_SECRET])
+async def test_a_deleted_or_broken_secret_is_an_error_of_the_input(
+    monkeypatch: pytest.MonkeyPatch, inner: Any
+) -> None:
+    # Vault answers a read of a deleted version with ``data.data`` = null.
+    fake = install_fake_client(monkeypatch)
+    fake.secrets.kv.v2.secret = inner
+    with pytest.raises(SecretRefReadError) as refused:
+        await kit.read_param_secret(
+            _Target(), _operator(), _OWN, param=_PARAM, fields=("password",)
+        )
+    assert refused.value.param == _PARAM
+    assert refused.value.cause_class == "VaultCredentialsReadError"
+    assert _OWN not in str(refused.value)
+    assert _MADE_UP_SECRET not in "".join(traceback.format_exception(refused.value))
+
+
+async def test_a_path_in_the_api_form_is_an_error_of_the_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAULT_KV_TENANT_SCOPE_PREFIX", "")
+    get_settings.cache_clear()
+    fake = install_fake_client(monkeypatch, secret={"password": _MADE_UP_SECRET})
+    with pytest.raises(SecretRefReadError) as refused:
+        await kit.read_param_secret(
+            _Target(), _operator(), "secret/data/team/db", param=_PARAM, fields=("password",)
+        )
+    assert refused.value.param == _PARAM
+    assert "team/db" not in str(refused.value)
+    assert fake.secrets.kv.v2.read_calls == []
+
+
+@pytest.mark.parametrize("payload", [_MADE_UP_SECRET.encode(), b'["made-up-262-kY7pQ"]', b""])
+async def test_a_broken_google_secret_is_an_error_of_the_input(
+    monkeypatch: pytest.MonkeyPatch, payload: bytes
+) -> None:
+    monkeypatch.setenv("GSM_PARAM_ALLOWED_PROJECTS", "proj-a")
+    get_settings.cache_clear()
+    client = MagicMock()
+    client.access_secret_version.return_value.payload.data = payload
+    backend = GcpSecretManagerBackend(
+        adc_loader=lambda **_: (object(), "proj-a"),
+        client_factory=lambda **_: client,
+        impersonate_sa="",
+    )
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "gsm", backend)
+    with pytest.raises(SecretRefReadError) as refused:
+        await kit.read_param_secret(
+            _Target(), _operator(), "gsm:proj-a/db", param=_PARAM, fields=("password",)
+        )
+    client.access_secret_version.assert_called_once()
+    assert refused.value.param == _PARAM
+    assert refused.value.cause_class == "GcpSecretManagerReadError"
+    assert "proj-a/db" not in str(refused.value)
+    assert _MADE_UP_SECRET not in "".join(traceback.format_exception(refused.value))
+
+
+async def test_a_call_with_no_sign_in_keeps_its_own_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The scheduler catches this class, so the reader must not change it.
+    fake = install_fake_client(monkeypatch, secret={"password": _MADE_UP_SECRET})
+    nobody = _operator().model_copy(update={"raw_jwt": ""})
+    with pytest.raises(kit.OperatorTokenRequiredError):
+        await kit.read_param_secret(_Target(), nobody, _OWN, param=_PARAM, fields=("password",))
+    assert fake.auth.jwt.login_calls == []
+
+
 @pytest.mark.parametrize(
     ("names", "error"),
     [
         ({"fields": "password"}, TypeError),
+        ({"fields": b"password"}, TypeError),
+        ({"fields": bytearray(b"password")}, TypeError),
+        ({"fields": ("password",), "optional": b"domain"}, TypeError),
         ({"fields": ("password",), "optional": "domain"}, TypeError),
         ({"fields": ()}, ValueError),
     ],
@@ -375,4 +486,19 @@ async def test_the_caller_and_the_audit_row_get_the_reason_and_no_secret(
     rows = await _audit_rows(_TENANT_A)
     assert len(rows) == 1
     assert _MADE_UP_SECRET not in repr(rows[0].payload)
+    assert await _audit_rows(_TENANT_B) == []
+
+
+async def test_a_deleted_secret_is_not_reported_as_the_targets_own_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = install_fake_client(monkeypatch)
+    fake.secrets.kv.v2.secret = None  # type: ignore[assignment]
+    result = await _dispatch(f"{_OWN}#password")
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "vault_credentials_read_error"
+    assert result.extras["param"] == _PARAM
+    assert _OWN not in repr(result.model_dump())
+    assert len(await _audit_rows(_TENANT_A)) == 1
     assert await _audit_rows(_TENANT_B) == []

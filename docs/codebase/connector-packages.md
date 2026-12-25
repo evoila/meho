@@ -978,7 +978,9 @@ and the reader for a secret that an input names
 - `read_param_secret` reads one or more fields through
   `load_param_secret_data`, so the caller's identity and the tenant check of
   the reference apply. A field with no text raises `SecretRefFieldError`, a
-  `SecretRefReadError`: the caller gets `vault_credentials_read_error`. It
+  `SecretRefReadError`: the caller gets `vault_credentials_read_error`. A
+  deleted secret, a path in the store's API form and a broken Google secret
+  give the same error, so the answer never blames the target's own login. It
   does not check the target's TLS setting. A package calls
   `require_authenticated_tls` first.
 

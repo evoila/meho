@@ -433,9 +433,10 @@ because a caller may have sent the password itself by mistake.
 `read_param_secret` reads the secret as the caller, after MEHO checks that
 the caller may name it. Give the names of all `fields` you need: they come
 from one read. A field in `optional` is in the answer only when it is set.
-When your operation takes the KV mount as an input, pass it as `mount`.
-The caller gets `vault_credentials_read_error` when the secret cannot be
-read, or when a field holds no text. A number does not count as text. The
+When your operation takes the KV mount as an input, pass it as `mount`. A
+mount that is not text gives `invalid_params`. The caller gets
+`vault_credentials_read_error` when the secret cannot be read or is
+deleted, or when a field holds no text. A number does not count as text. The
 target's own login is never read, also when the reference is empty.
 
 Read the secret before you change anything on the target.

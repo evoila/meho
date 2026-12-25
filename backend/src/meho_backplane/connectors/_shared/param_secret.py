@@ -21,9 +21,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
 from meho_backplane.connectors._shared.vault_creds import (
     DEFAULT_KV_MOUNT,
     BasicCredentialsTargetLike,
+    OperatorTokenRequiredError,
     SecretRefReadError,
     VaultCredentialsReadError,
     load_param_secret_data,
@@ -100,12 +102,16 @@ async def read_param_secret(
     The target's own login is never read, also when *secret_ref* is empty.
 
     Raises:
-        ConnectorInvalidParamsError: *secret_ref* is empty or not text.
+        ConnectorInvalidParamsError: *secret_ref* is empty or not text, or
+            *mount* is not text.
+        OperatorTokenRequiredError: the call has no person's token to read with.
         SecretRefReadError: the caller may not name the secret, the store
-            refused or failed, or a field holds no text (a number, a list
-            and an empty text do not count as text).
+            refused or failed, the secret is deleted or has a wrong shape, or
+            a field holds no text (a number, a list and an empty text do not
+            count as text).
     """
-    if isinstance(fields, str) or isinstance(optional, str):
+    one_text = (str, bytes, bytearray)
+    if isinstance(fields, one_text) or isinstance(optional, one_text):
         raise TypeError("fields and optional take a tuple of field names, not one text")
     if not fields:
         raise ValueError("name at least one field to read")
@@ -113,13 +119,22 @@ async def read_param_secret(
         raise ConnectorInvalidParamsError(
             f"{param} is empty: name the path of the stored secret", param=param
         )
+    if mount is not None and not isinstance(mount, str):
+        raise ConnectorInvalidParamsError(f"the mount of {param} must be text", param=param)
     ref = secret_ref.strip()
-    data = await load_param_secret_data(
-        _RefTarget(name=str(target.name), host=str(target.host), secret_ref=ref),
-        operator,
-        param=param,
-        mount=(mount or "").strip() or DEFAULT_KV_MOUNT,
-    )
+    try:
+        data = await load_param_secret_data(
+            _RefTarget(name=str(target.name), host=str(target.host), secret_ref=ref),
+            operator,
+            param=param,
+            mount=(mount or "").strip() or DEFAULT_KV_MOUNT,
+        )
+    except (SecretRefReadError, OperatorTokenRequiredError):
+        raise
+    except CredentialsReadError as exc:
+        # A deleted secret, a path in the store's API form or a bad Google
+        # payload. The store's text blames the target and can hold the path.
+        raise SecretRefReadError(param=param, secret_ref=ref, cause=exc) from exc
     found: dict[str, str] = {}
     for field in (*fields, *optional):
         raw = data.get(field)

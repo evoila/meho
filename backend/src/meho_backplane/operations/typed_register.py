@@ -2224,7 +2224,7 @@ async def register_composite_operation(
     composite's audit row via ``audit_log.parent_audit_id`` (the
     G0.6-T7 #398 contract); the per-task ``composite_depth_var``
     contextvar enforces the recursion cap
-    (:attr:`Settings.composite_max_depth`, default 8).
+    (:data:`~meho_backplane.operations.composite.MAX_DEPTH`).
     """
     _validate_op_id(op_id)
     _validate_safety_level(safety_level)

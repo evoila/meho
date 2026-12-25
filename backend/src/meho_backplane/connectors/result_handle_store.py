@@ -118,7 +118,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 import msgspec
@@ -127,9 +127,10 @@ import structlog
 from prometheus_client import Counter, Gauge
 
 from meho_backplane.jsonflux.query.contract import QueryContractError
-from meho_backplane.settings import Settings, get_settings
+from meho_backplane.settings import get_settings
 
 __all__ = [
+    "MAX_RECORD_BYTES",
     "SOURCE_KEY_METADATA",
     "ResultHandleStore",
     "ResultRecordKindError",
@@ -145,6 +146,10 @@ __all__ = [
     "result_profile_scope",
     "result_profile_var",
 ]
+
+#: The largest stored result, measured on the encoded record: 16 MiB. A
+#: write keeps the rows that fit; a read refuses a larger old record.
+MAX_RECORD_BYTES: Final = 16 * 1024 * 1024
 
 #: The MCP tool profile of the session whose call is running (#6099), or
 #: ``None``. The MCP ``tools/call`` handler sets it; every record written
@@ -463,12 +468,9 @@ class ResultHandleStore:
         self._client = client
         self._dedicated = dedicated_client if dedicated_client is not None else client
         self._writer_enabled = writer_enabled
-        # The read-side record cap. ``None`` uses the setting's default, so a
-        # store built directly (tests, scripts) needs no loaded settings.
+        # The read-side record cap; ``None`` means :data:`MAX_RECORD_BYTES`.
         self._read_max_record_bytes = (
-            read_max_record_bytes
-            if read_max_record_bytes is not None
-            else Settings.model_fields["result_handle_max_record_bytes"].default
+            read_max_record_bytes if read_max_record_bytes is not None else MAX_RECORD_BYTES
         )
 
     def _write_target(self, tenant_id: UUID, handle_id: UUID) -> tuple[str, redis.Redis, str]:
@@ -562,7 +564,7 @@ class ResultHandleStore:
         if not rows or ttl_seconds <= 0 or max_rows <= 0:
             return SpillResult(stored_rows=0)
         if max_record_bytes is None:
-            max_record_bytes = get_settings().result_handle_max_record_bytes
+            max_record_bytes = MAX_RECORD_BYTES
         if max_record_bytes <= 0:
             return SpillResult(stored_rows=0)
         namespace, target, key = self._write_target(tenant_id, handle_id)
@@ -654,7 +656,7 @@ class ResultHandleStore:
         if ttl_seconds <= 0:
             return False
         if max_record_bytes is None:
-            max_record_bytes = get_settings().result_handle_max_record_bytes
+            max_record_bytes = MAX_RECORD_BYTES
         namespace, target, key = self._write_target(tenant_id, handle_id)
         record = _StoredPayload(
             operator_sub=operator_sub,
@@ -720,9 +722,8 @@ class ResultHandleStore:
         leaks no existence signal across the operator boundary (the #304
         isolation contract).
 
-        A record over the read cap (``result_handle_max_record_bytes``) is
-        also a miss. The
-        byte length is checked here, before any decode, so an oversized
+        A record over the read cap (:data:`MAX_RECORD_BYTES`) is also a
+        miss. The byte length is checked here, before any decode, so an oversized
         record (written before the per-record cap existed) never reaches the
         decoder or the worker pool.
         """
@@ -955,7 +956,6 @@ def get_result_handle_store() -> ResultHandleStore:
             shared,
             dedicated_client=dedicated,
             writer_enabled=settings.result_cache_writer_enabled,
-            read_max_record_bytes=settings.result_handle_max_record_bytes,
         )
     return _STORE
 

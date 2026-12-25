@@ -96,7 +96,7 @@ def stub_dispatch_seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]
     monkeypatch.setattr(
         call_checks,
         "get_settings",
-        lambda: SimpleNamespace(dispatch_concurrency_slot_ttl_seconds=3600),
+        SimpleNamespace,
     )
     # Both writers answer with the id of the row they committed (#4669).
     audit = AsyncMock(return_value=_RECEIPT)

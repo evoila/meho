@@ -8,7 +8,7 @@ read cores in :mod:`meho_backplane.operations.result_query` against the
 production store over an in-memory client (no Valkey), and checks the error
 mapping on the MCP tool and the REST route. What these tests pin:
 
-* the dedicated pool is sized from ``result_query_executor_workers``
+* the dedicated pool has ``EXECUTOR_WORKERS`` threads
 * admission runs before the store is read: a refused read makes no fetch
 * the per-tenant cap and the per-principal rate check refuse extra reads
 * one deadline covers the store fetch on every read path (paging, query,
@@ -173,22 +173,16 @@ def _state() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Dedicated pool sized from settings
+# Dedicated pool of a fixed size
 # ---------------------------------------------------------------------------
 
 
-def test_executor_size_matches_setting() -> None:
-    settings = _settings(result_query_executor_workers=6)
-    admission.configure_result_read_admission(settings)
-    executor = admission.get_result_read_executor()
-    assert executor._max_workers == settings.result_query_executor_workers
-    assert _state().gate.capacity == 6
-
-
-def test_unconfigured_pool_uses_the_setting_default() -> None:
-    default = Settings.model_fields["result_query_executor_workers"].default
-    assert default == 4
-    assert admission.get_result_read_executor()._max_workers == default
+@pytest.mark.parametrize("configured", [True, False])
+def test_the_pool_always_has_four_threads(configured: bool) -> None:
+    if configured:
+        admission.configure_result_read_admission(_settings())
+    assert admission.get_result_read_executor()._max_workers == admission.EXECUTOR_WORKERS == 4
+    assert _state().gate.capacity == 4
 
 
 async def test_query_runs_on_the_dedicated_pool(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,9 +251,8 @@ async def test_paging_overflow_is_refused_before_fetch_window(
 async def test_tenant_cap_admits_four_and_refuses_the_fifth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    admission.configure_result_read_admission(
-        _settings(result_query_executor_workers=8, result_query_tenant_concurrency=4)
-    )
+    monkeypatch.setattr(admission, "EXECUTOR_WORKERS", 8)
+    admission.configure_result_read_admission(_settings(result_query_tenant_concurrency=4))
     gate = asyncio.Event()
     store = _store(gate)
     _install(monkeypatch, store)
@@ -569,9 +562,7 @@ async def test_timed_out_query_returns_at_once_and_drains_later(
 async def test_draining_worker_renews_its_tenant_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(admission, "_TENANT_LEASE_TTL_SECONDS", 0.2)
     monkeypatch.setattr(admission, "_TENANT_LEASE_RENEW_SECONDS", 0.05)
-    admission.configure_result_read_admission(
-        _settings(result_query_executor_workers=4, result_query_tenant_concurrency=1)
-    )
+    admission.configure_result_read_admission(_settings(result_query_tenant_concurrency=1))
     _install(monkeypatch, _store())
     started, release = _blocking_execute(monkeypatch)
     task = asyncio.create_task(rq.run_result_query(_operator(), uuid.uuid4(), ResultQuerySpec()))

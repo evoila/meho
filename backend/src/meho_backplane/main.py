@@ -1171,7 +1171,7 @@ app.add_middleware(UISessionMiddleware)
 app.add_middleware(FragmentNavigationMiddleware)
 app.add_middleware(UIFramingHeadersMiddleware)
 # ``RequestBodyLimitMiddleware`` is the outermost layer: a request body
-# above ``HTTP_MAX_REQUEST_BODY_BYTES`` gets a 413 before any inner
+# above 32 MiB (``MAX_BODY_BYTES``) gets a 413 before any inner
 # middleware or handler reads it. Header-only on the way in, so its
 # position relative to the chain below is not load-bearing beyond
 # "outside everything that buffers a body".

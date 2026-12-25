@@ -29,7 +29,7 @@ hits first:
   *before* the child run starts, so an over-depth invocation never spends. This
   mirrors the composite-recursion cap exactly
   (:data:`~meho_backplane.operations.composite.composite_depth_var` +
-  :attr:`Settings.composite_max_depth`).
+  :data:`~meho_backplane.operations.composite.MAX_DEPTH`).
 * **Budget** -- the *total turn count* across the whole cascade. The child run
   is driven with ``usage=ctx.usage`` (Pydantic AI's budget-propagation knob),
   so the parent's :class:`~pydantic_ai.usage.RunUsage` accumulator is shared

@@ -402,8 +402,8 @@ ingress:
   # cert-manager / ingress-controller-specific annotations as needed (e.g.
   # `cert-manager.io/cluster-issuer: letsencrypt-prod`).
   #
-  # The backplane refuses a request body above 32 MiB with a 413
-  # (`HTTP_MAX_REQUEST_BODY_BYTES`). Set the matching cap on the ingress
+  # The backplane refuses a request body above 32 MiB with a 413. The
+  # size is fixed. Set the matching cap on the ingress
   # controller too, so an oversized body is dropped at the edge. The
   # annotation name depends on the controller; for ingress-nginx it is
   # `nginx.ingress.kubernetes.io/proxy-body-size: "32m"`.

@@ -230,6 +230,7 @@ with `gcloud`, which left no MEHO approval and no audit row.
 | `gcloud.storage.buckets.update_settings` | `GET`, then `PATCH /storage/v1/b/<bucket>?ifMetagenerationMatch=<n>` | dangerous (a person must approve) |
 | `gcloud.storage.buckets.read` | `GET /b/<bucket>` and `GET /b/<bucket>/iam` | safe |
 | `gcloud.storage.buckets.access.add` | `GET /b/<bucket>`, `GET .../iam`, add one member, `PUT .../iam` with the read `etag` | dangerous (a person must approve) |
+| `gcloud.storage.buckets.access.remove` | the same calls, take one member out | dangerous (a person must approve) |
 | `gcloud.iam.service_accounts.create` | `POST /v1/projects/<id>/serviceAccounts` | dangerous (a person must approve) |
 
 Source: metadata in `ops_backup_bucket.py` (`BACKUP_BUCKET_OPS`, appended
@@ -247,8 +248,8 @@ How they behave:
 - **Name already used.** Bucket names are global. On `409` the create fails
   with a clear message and changes nothing. A bucket in another project
   cannot be read, so MEHO does not guess who owns it.
-- **Only buckets of the target's project.** Read, settings update and
-  access add first read the bucket and the target's project
+- **Only buckets of the target's project.** Read, settings update, access
+  add and access remove first read the bucket and the target's project
   (`GET cloudresourcemanager/v1/projects/<id>`). When the bucket's
   `projectNumber` is not the project's number, or either is missing, the
   call fails before it shows or changes anything. The account MEHO uses
@@ -269,6 +270,14 @@ How they behave:
   member already there sends nothing (`added: false`). A stale etag (`409`
   or `412`) raises `GcloudPolicyChangedError` without a retry. `allUsers`,
   `allAuthenticatedUsers` and `deleted:` members are refused.
+- **Access remove** is the way back from an access add. It takes the member
+  out of the binding without a condition, with the same `etag` rule. A member
+  that is not there sends nothing (`removed: false`). It refuses the members
+  the add refuses, a member that holds the role only through a condition, and
+  the service account MEHO signs in with for the target. When a condition
+  still gives the member the role, `still_has_role_with_condition` is true.
+  MEHO cannot see whether its own login gets access through a group, so the
+  op's text warns about that.
 - **Service account create** makes no key. An ID that exists (`409`) shows
   that account (`already_existed: true`).
 - **No check before approval yet.** These ops have no permission check that
@@ -545,7 +554,7 @@ Key tests:
 | `test_gcloud_e2e_iam_service_account_keys_list_requires_email` | Missing/blank `service_account_email` raises before any HTTP call |
 | `test_gcloud_e2e_iam_service_account_keys_list_forwards_key_types_filter` | `key_types` → repeated `keyTypes[]` query filter |
 | `test_gcloud_e2e_audit_params_hash_field_present_in_all_ops` | All 9 handlers return non-None results |
-| `test_gcloud_e2e_all_ops_have_op_id_registered` | All 23 op IDs in `GCLOUD_OPS`, handler methods exist |
+| `test_gcloud_e2e_all_ops_have_op_id_registered` | All 24 op IDs in `GCLOUD_OPS`, handler methods exist |
 | `test_gcloud_live_integration_about` _(gated)_ | Live GCP probe; skips unless `CI_GCLOUD_CREDENTIALS_PRESENT=1` |
 | `test_gcloud_live_integration_all_9_ops_return_ok_status` _(gated)_ | Live 9-ops sweep |
 

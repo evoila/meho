@@ -305,6 +305,7 @@ async def test_change_by_names_keeps_every_other_field(kc: KeycloakConnector) ->
         "mapper_id": _MAPPER_UUID,
         "mapper_name": _MAPPER_NAME,
         "changed_fields": ["config"],
+        "removed_config_keys": [],
         "unrequested_changes": [],
         "read_back_checked": True,
     }
@@ -314,6 +315,63 @@ async def test_change_by_names_keeps_every_other_field(kc: KeycloakConnector) ->
     # Only claim.value changed; the other config keys and fields are as read.
     assert json.loads(put.calls.last.request.content) == after
     assert _NEW_VALUE not in str(result)
+
+
+def _with_key(key: str, value: str = "true") -> dict[str, Any]:
+    """The mapper after a call that added one config key."""
+    return {**_mapper(), "config": {**_mapper()["config"], key: value}}
+
+
+_BY_IDS = {"scope_id": _SCOPE_UUID, "mapper_id": _MAPPER_UUID}
+
+
+async def test_null_takes_out_a_config_key_an_earlier_call_added(kc: KeycloakConnector) -> None:
+    change = {"config": {"userinfo.token.claim": None, "claim.value": _NEW_VALUE}}
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        mock.get(_MAPPER_PATH).mock(
+            side_effect=[
+                httpx.Response(200, json=_with_key("userinfo.token.claim")),
+                httpx.Response(200, json=_mapper(_NEW_VALUE)),
+            ]
+        )
+        put = mock.put(_MAPPER_PATH).respond(204)
+        result = await _run(_OP, {**_BY_IDS, "representation": change})
+    assert result["status"] == "ok", result
+    # The whole mapper as it was before the key was added, with the new value.
+    assert json.loads(put.calls[0].request.content) == _mapper(_NEW_VALUE)
+    assert result["result"]["changed_fields"] == ["config"]
+    assert result["result"]["removed_config_keys"] == ["userinfo.token.claim"]
+    assert result["result"]["unrequested_changes"] == []
+
+
+async def test_null_for_a_key_that_is_not_there_changes_nothing(kc: KeycloakConnector) -> None:
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        mock.get(_MAPPER_PATH).respond(200, json=_mapper())
+        put = mock.put(_MAPPER_PATH).respond(204)
+        result = await _run(
+            _OP, {**_BY_IDS, "representation": {"config": {"userinfo.token.claim": None}}}
+        )
+    assert result["status"] == "ok", result
+    assert json.loads(put.calls[0].request.content) == _mapper()
+    assert result["result"]["removed_config_keys"] == []
+
+
+async def test_a_key_that_is_still_there_after_the_write_is_an_error(
+    kc: KeycloakConnector,
+) -> None:
+    stored = _with_key("userinfo.token.claim", "made-up-value-71c2")
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        _mount_token(mock)
+        mock.get(_MAPPER_PATH).respond(200, json=stored)
+        mock.put(_MAPPER_PATH).respond(204)
+        result = await _run(
+            _OP, {**_BY_IDS, "representation": {"config": {"userinfo.token.claim": None}}}
+        )
+    assert result["status"] != "ok"
+    assert "still has the config keys" in str(result)
+    assert "made-up-value-71c2" not in str(result)
 
 
 async def test_change_by_ids_skips_the_lookups_and_shows_stored_names(
@@ -966,6 +1024,33 @@ async def test_card_shows_the_mapper_now_and_the_old_and_new_values(
     assert "s3cr3t-old" not in json.dumps(card)
     assert "s3cr3t-new" not in json.dumps(card)
     assert card["mapper_content_hash"]
+
+
+async def test_card_names_the_config_keys_to_remove_and_the_approved_run_removes_them(
+    kc: KeycloakConnector,
+) -> None:
+    stored = _with_key("secret", "s3cr3t-old")
+    change = {"config": {"secret": None, "not.there": None}}
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        put = _mount_all(mock)
+        mock.get(_MAPPER_PATH).respond(200, json=stored)
+        call = await _park({**_BY_NAMES, "representation": change})
+        assert call["status"] == "awaiting_approval", call
+        assert not put.called
+        request_id = uuid.UUID(call["extras"]["approval_request_id"])
+        card = await _card(request_id)
+        # The mapper Keycloak shows: with the key until the write, without it after.
+        mock.get(_MAPPER_PATH).mock(
+            side_effect=lambda _request: httpx.Response(
+                200, json=_mapper() if put.called else stored
+            )
+        )
+        resumed = await _approve_and_resume(request_id)
+    assert card["config_keys_to_remove"] == ["secret"]
+    assert "s3cr3t-old" not in json.dumps(card)
+    assert resumed.status == "ok", resumed
+    assert json.loads(put.calls[0].request.content) == _mapper()
+    assert "s3cr3t-old" not in str(resumed.model_dump(mode="json"))
 
 
 @pytest.mark.parametrize(

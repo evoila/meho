@@ -3,7 +3,7 @@
 
 """The operations of ``gcloud-rest-1.0`` that set up a backup bucket and its service account.
 
-Five operations. The three bucket changes and the service account create
+Six operations. The four bucket changes and the service account create
 wait for a person to approve them:
 
 * ``gcloud.storage.buckets.create`` -- make a bucket with uniform access and
@@ -14,6 +14,8 @@ wait for a person to approve them:
   the retention policy is locked (safe).
 * ``gcloud.storage.buckets.access.add`` -- one member on one role of one
   bucket (dangerous).
+* ``gcloud.storage.buckets.access.remove`` -- takes that member out of the
+  role again (dangerous).
 * ``gcloud.iam.service_accounts.create`` -- a service account with no key
   (dangerous).
 
@@ -481,6 +483,117 @@ _ACCESS_ADD_OP = GcloudOp(
         ),
         "next_step": (
             "If Google refuses because the policy changed after MEHO read it, MEHO does not "
+            "retry: read the bucket with gcloud.storage.buckets.read and call again. To take the "
+            "member out again, call gcloud.storage.buckets.access.remove."
+        ),
+    },
+)
+
+_ACCESS_REMOVE_OP = GcloudOp(
+    op_id="gcloud.storage.buckets.access.remove",
+    handler_attr="gcloud_bucket_access_remove",
+    summary="Take one member out of one role on a bucket's IAM policy.",
+    description=(
+        "Reads the bucket policy, takes only the named member out of the named role and sends "
+        "setIamPolicy with the etag it read. If the policy changed in between, nothing is "
+        "changed. Public and deleted: members, and the service account MEHO signs in with, are "
+        "refused. Waits for approval."
+    ),
+    parameter_schema={
+        "type": "object",
+        "properties": {
+            "bucket": _BUCKET_PROP,
+            "role": {
+                "type": "string",
+                "pattern": ROLE_PATTERN,
+                "description": "The role as in the policy, e.g. roles/storage.objectAdmin.",
+            },
+            "member": {
+                "type": "string",
+                "pattern": MEMBER_PATTERN,
+                "maxLength": 1024,
+                "description": (
+                    "The member to take out, exactly as in the policy, e.g. serviceAccount:..., "
+                    "user:... or group:.... allUsers, allAuthenticatedUsers and deleted: members "
+                    "are refused, because MEHO could not add them again."
+                ),
+            },
+        },
+        "required": ["bucket", "role", "member"],
+        "additionalProperties": False,
+        "examples": [
+            {
+                "bucket": _EXAMPLE_BUCKET,
+                "role": "roles/storage.objectAdmin",
+                "member": _EXAMPLE_MEMBER,
+            }
+        ],
+    },
+    response_schema={
+        "type": "object",
+        "properties": {
+            "bucket": {"type": "string", "description": "The bucket."},
+            "role": {"type": "string", "description": "The role."},
+            "member": {"type": "string", "description": "The member."},
+            "removed": {
+                "type": "boolean",
+                "description": "True when the member was taken out; false when it was not there.",
+            },
+            "members_with_role": {
+                "type": "integer",
+                "description": "How many members hold the role without a condition now.",
+            },
+            "still_has_role_with_condition": {
+                "type": "boolean",
+                "description": (
+                    "True when the member still holds the role through a binding with a "
+                    "condition. MEHO does not change such a binding."
+                ),
+            },
+            "etag": {"type": ["string", "null"], "description": "The policy etag after the call."},
+        },
+        "required": [
+            "bucket",
+            "role",
+            "member",
+            "removed",
+            "members_with_role",
+            "still_has_role_with_condition",
+        ],
+        "additionalProperties": False,
+    },
+    group_key=GROUP_STORAGE,
+    tags=(*_TAGS, "policy"),
+    safety_level="dangerous",
+    requires_approval=True,
+    changes_rights=True,
+    effect="change",
+    deletes=True,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
+    credential="none",
+    caller_address=False,
+    llm_instructions={
+        "when_to_call": (
+            "Call to take one identity's role on a bucket away, for example to undo an earlier "
+            "gcloud.storage.buckets.access.add."
+        ),
+        "preconditions": (
+            "A person must approve the call. The bucket must exist and the login needs "
+            "storage.buckets.getIamPolicy and storage.buckets.setIamPolicy on it. Only the "
+            "binding without a condition is changed; a member that holds the role only through a "
+            "condition is refused. If MEHO's own login gets its access through a group, do not "
+            "take that group out: MEHO cannot see this and could lose its access."
+        ),
+        "output_shape": (
+            "{bucket, role, member, removed, members_with_role, still_has_role_with_condition, "
+            "etag}. removed=false means the member did not hold the role; nothing was sent."
+        ),
+        "next_step": (
+            "To give the role back, call gcloud.storage.buckets.access.add with the same values. "
+            "If Google refuses because the policy changed after MEHO read it, MEHO does not "
             "retry: read the bucket with gcloud.storage.buckets.read and call again."
         ),
     },
@@ -562,11 +675,12 @@ _SA_CREATE_OP = GcloudOp(
     },
 )
 
-#: The five operations, in the order they are registered.
+#: The six operations, in the order they are registered.
 BACKUP_BUCKET_OPS: Final[tuple[GcloudOp, ...]] = (
     _BUCKET_CREATE_OP,
     _BUCKET_UPDATE_OP,
     _BUCKET_READ_OP,
     _ACCESS_ADD_OP,
+    _ACCESS_REMOVE_OP,
     _SA_CREATE_OP,
 )

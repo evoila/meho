@@ -28,8 +28,10 @@
 Before a token goes to a URL that came from Azure (a next page or a poll
 URL), :func:`check_azure_url` checks it. Any other URL is refused, and no
 request is sent. The Azure client follows no redirects at all
-(:class:`NoRedirectClient`): a 3xx answer fails the call, so a redirect on
-the same host can never carry the token to another subscription.
+(:class:`~meho_backplane.connectors._shared.no_redirect_client.NoRedirectClient`):
+every subscription shares one host, so a redirect on the same host could carry
+the token to another subscription. Azure Resource Manager never redirects a
+call, so a 3xx answer comes back as it is and :func:`send` fails on it.
 
 ``docs/codebase/connectors-azure.md`` describes the numbers and why they were
 chosen.
@@ -54,9 +56,6 @@ from meho_backplane.connectors.adapters.http import (
     SsrfBlockedError,
     _read_capped_json_response,
 )
-from meho_backplane.connectors.adapters.http import (
-    _SameOriginRedirectClient as _SharedClient,
-)
 from meho_backplane.connectors.azure._errors import (
     AzureUnauthorizedError,
     AzureUrlRefusedError,
@@ -76,7 +75,6 @@ __all__ = [
     "MAX_WAIT_SECONDS",
     "RESOURCE_GRAPH_CALLS_PER_WINDOW",
     "RESOURCE_GRAPH_WINDOW_SECONDS",
-    "NoRedirectClient",
     "check_azure_url",
     "retry_after_seconds",
     "send",
@@ -120,28 +118,6 @@ _monotonic = time.monotonic
 _sleep = asyncio.sleep
 
 Login = tuple[str, str]
-
-
-class NoRedirectClient(_SharedClient):
-    """The shared pooled client, but it follows no redirect at all.
-
-    The shared client follows a redirect on the same origin. On Azure the
-    origin is one host for every subscription, so such a redirect could carry
-    the token to another subscription. Azure Resource Manager never redirects
-    a call, so the answer is returned as it is and :func:`send` fails on it.
-    """
-
-    async def send(
-        self,
-        request: httpx.Request,
-        *,
-        stream: bool = False,
-        auth: Any = httpx.USE_CLIENT_DEFAULT,
-        follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
-    ) -> httpx.Response:
-        return await httpx.AsyncClient.send(
-            self, request, stream=stream, auth=auth, follow_redirects=False
-        )
 
 
 # ----------------------------------------------------------------------

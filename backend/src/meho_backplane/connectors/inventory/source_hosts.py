@@ -46,6 +46,7 @@ from meho_backplane.connectors.inventory.adapter_kit import (
     InventoryBuilder,
     bytes_to_gb,
     bytes_to_mb,
+    os_family,
     read_child,
     record_with_reasons,
     rows_of,
@@ -60,7 +61,6 @@ from meho_backplane.connectors.inventory.contracts import (
     OperatingSystem,
     ServerRecord,
 )
-from meho_backplane.connectors.inventory.source_hyperv import os_family
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator

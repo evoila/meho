@@ -38,7 +38,8 @@ Source: `backend/src/meho_backplane/connectors/loki/`.
   names the `push` ingest or any `delete*` endpoint (in any case), a decoded
   segment that is `.` or `..` or still holds `%2e`, and a decoded segment that
   holds a slash. A dot inside a segment, such as `app.v1`, is fine.
-  `LokiConnector` uses the no-redirect HTTP client, so a Loki read follows no
+  `LokiConnector` uses the no-redirect HTTP client
+  (`connectors/_shared/no_redirect_client.py`), so a Loki read follows no
   redirect: a redirect answer ends the call as an error.
 - **`LokiTenantRequiredError`** (`connector.py`) — raised when a query returns
   `401` and no `tenant` was supplied (Loki's `auth_enabled` "no org id" case),

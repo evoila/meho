@@ -19,6 +19,7 @@ stores it. This module holds what all adapters share:
   part, never counts as a match.
 * :func:`usable_bios_uuid` cleans a BIOS UUID and drops placeholders
   (all zero, all ``f``), which are not the identity of one machine.
+* :func:`os_family` sorts an OS name into Windows, Linux or other.
 * :func:`record_with_reasons` fills ``missing`` for every null field that
   has no reason yet, so each adapter names only its special cases.
 * :func:`store_inventory` stores the envelope whole and returns the short
@@ -38,7 +39,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 from uuid import uuid4
 
 from meho_backplane.connectors.inventory.contracts import (
@@ -71,6 +72,7 @@ __all__ = [
     "bytes_to_gb",
     "bytes_to_mb",
     "gather_limited",
+    "os_family",
     "read_child",
     "record_with_reasons",
     "rows_of",
@@ -165,6 +167,19 @@ def bytes_to_mb(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
         return None
     return int(value // _MIB)
+
+
+def os_family(name: str | None) -> Literal["windows", "linux", "other"] | None:
+    """``windows`` / ``linux`` / ``other`` from an OS name; ``None`` without a name."""
+    if not name:
+        return None
+    lowered = name.lower()
+    if "windows" in lowered:
+        return "windows"
+    linux_words = ("linux", "ubuntu", "debian", "red hat", "centos", "suse", "rocky", "alma")
+    if any(word in lowered for word in linux_words):
+        return "linux"
+    return "other"
 
 
 def target_name(target: Any) -> str:

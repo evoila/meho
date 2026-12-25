@@ -38,7 +38,7 @@ package, not in this repository.
 | 7 | keycloak | `keycloak/connector.py` `auth_headers` | OAuth2 client-credentials form grant `POST /realms/{r}/protocol/openid-connect/token` → cached Bearer (target-relative by default; an optional external `token_url` + `scope`/`audience` covers an issuer on a separate host, #3571) | `client_id`, `client_secret` | `dict[str,str]` (Bearer) | **`oauth2_mint`** |
 | 8 | vcf_logs (vRLI) (VMware package) | `vcf_logs/connector.py` `auth_headers` | Session login `POST /api/v2/sessions` (JSON `{username,password,provider}`) → `sessionId` → cached Bearer | `username`, `password` | `dict[str,str]` (Bearer) | **`session_login`** |
 | 9 | vmware_rest (VMware package) | `vmware_rest/connector.py` `_establish_session` | Session login `POST /api/session` (HTTP Basic, no body) → raw JSON-string token from body → cached, sent in `vmware-api-session-id` header | `username`, `password` | `dict[str,str]` (raw `vmware-api-session-id`) | **`session_login_basic`** |
-| 10 | github | `github/connector.py` `auth_headers` | App-JWT: mint RS256 JWT → exchange for installation token (or PAT passthrough) | `app_id`, `private_key_pem`, `installation_id` (or `token`) | `dict[str,str]` (Bearer) | **RESERVED** `github_app_jwt` |
+| 10 | github | `github/connector.py` `auth_headers` | App-JWT: mint RS256 JWT → exchange for installation token (or PAT passthrough) | `app_id`, `private_key`, `installation_id` (or `token`) | `dict[str,str]` (Bearer) | **RESERVED** `github_app_jwt` |
 | 11 | gcloud | `gcloud/connector.py` `auth_headers` | ADC + `impersonated_credentials` for `target.gcp_impersonate_sa` → refreshed token | ADC source + impersonation target (no static secret) | `dict[str,str]` (Bearer) | **RESERVED** `gcp_sa_impersonation` |
 | 12 | vault | `vault/connector.py` (`vault_client_for_operator`) | Operator-context OIDC JWT forward; no per-call header dict | operator `raw_jwt` | not a header dict | **RESERVED** `operator_jwt_forward` |
 | 13 | kubernetes | `kubernetes/connector.py` | kubeconfig loaded from Vault → cert/token embedded in `ApiClient` | kubeconfig payload | embedded in `ApiClient` | **RESERVED** `kubeconfig` |
@@ -238,11 +238,13 @@ user.
 
 This is the meho-automation add-on connector's shape — see
 `docs/codebase/connectors-meho-automation.md` for the full registration
-recipe and the operator decision that launch / validate / gate all ride
-`caution` without a backplane approval park (validate is a read-side dry-run
-that still rides `caution` because an ingested POST never sits below the
-caution floor). The connector's op set is **closed** to exactly those three
-ops even though the add-on's `/openapi.json` publishes its full API: a
+recipe. Its four writes (launch a run, validate a blueprint, decide a gate,
+resume a run node) are `caution` with no approval flag of their own. Only a
+person in the web console runs them at once, and only after a person
+confirmed the facts of the operation's group; that page says what every
+other caller gets. The connector's op set is **closed** to seven ops, these
+four writes and three reads, even though the add-on's `/openapi.json`
+publishes its full API: a
 declarative catalog `op_allowlist` drops every other route before persistence
 (see that doc's "Ingest op allowlist" section).
 

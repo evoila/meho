@@ -63,7 +63,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     # A configured profile is read-only unless it says otherwise.
     profiles = {"watch": {"tools": "operate", "connectors": ["vault"]}}
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))

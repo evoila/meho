@@ -78,8 +78,7 @@ when that profile has a connector list. A read names the profile of the
 reading session, and a record made under another profile, or under no
 profile, is a miss. So a result stored under one such profile cannot be
 read under another profile of the same person. A session without a
-profile, a built-in profile, or any session while the
-``MCP_PROFILE_CONNECTOR_LISTS`` switch is off keeps and reads ``None``
+profile, or with a built-in profile, keeps and reads ``None``
 (:func:`result_profile_scope`), so these sessions read the same results
 as before, also records written before the field existed.
 
@@ -118,7 +117,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 import msgspec
@@ -127,9 +126,10 @@ import structlog
 from prometheus_client import Counter, Gauge
 
 from meho_backplane.jsonflux.query.contract import QueryContractError
-from meho_backplane.settings import Settings, get_settings
+from meho_backplane.settings import get_settings
 
 __all__ = [
+    "MAX_RECORD_BYTES",
     "SOURCE_KEY_METADATA",
     "ResultHandleStore",
     "ResultRecordKindError",
@@ -146,6 +146,10 @@ __all__ = [
     "result_profile_var",
 ]
 
+#: The largest stored result, measured on the encoded record: 16 MiB. A
+#: write keeps the rows that fit; a read refuses a larger old record.
+MAX_RECORD_BYTES: Final = 16 * 1024 * 1024
+
 #: The MCP tool profile of the session whose call is running (#6099), or
 #: ``None``. The MCP ``tools/call`` handler sets it; every record written
 #: while it is set keeps it, so only a read under the same profile finds it.
@@ -161,14 +165,10 @@ result_connector_scope_var: ContextVar[list[str] | None] = ContextVar(
 def result_profile_scope(profile: str | None) -> str | None:
     """The profile a stored result keeps for a session of *profile* (#6099).
 
-    Only a profile with a connector list, while the switch is on, keeps
-    its results apart. Every other session gets ``None``, so it reads the
-    same results as before the switch existed.
+    Only a profile with a connector list keeps its results apart. Every
+    other session gets ``None``.
     """
-    if profile is None:
-        return None
-    settings = get_settings()
-    if not settings.mcp_profile_connector_lists or profile not in settings.mcp_connector_profiles:
+    if profile is None or profile not in get_settings().mcp_connector_profiles:
         return None
     return profile
 
@@ -465,12 +465,9 @@ class ResultHandleStore:
     ) -> None:
         self._client = client
         self._dedicated = dedicated_client if dedicated_client is not None else client
-        # The read-side record cap. ``None`` uses the setting's default, so a
-        # store built directly (tests, scripts) needs no loaded settings.
+        # The read-side record cap; ``None`` means :data:`MAX_RECORD_BYTES`.
         self._read_max_record_bytes = (
-            read_max_record_bytes
-            if read_max_record_bytes is not None
-            else Settings.model_fields["result_handle_max_record_bytes"].default
+            read_max_record_bytes if read_max_record_bytes is not None else MAX_RECORD_BYTES
         )
 
     def _write_target(self, tenant_id: UUID, handle_id: UUID) -> tuple[str, redis.Redis, str]:
@@ -567,7 +564,7 @@ class ResultHandleStore:
         if not rows or ttl_seconds <= 0 or max_rows <= 0:
             return SpillResult(stored_rows=0)
         if max_record_bytes is None:
-            max_record_bytes = get_settings().result_handle_max_record_bytes
+            max_record_bytes = MAX_RECORD_BYTES
         if max_record_bytes <= 0:
             return SpillResult(stored_rows=0)
         namespace, target, key = self._write_target(tenant_id, handle_id)
@@ -659,7 +656,7 @@ class ResultHandleStore:
         if ttl_seconds <= 0:
             return False
         if max_record_bytes is None:
-            max_record_bytes = get_settings().result_handle_max_record_bytes
+            max_record_bytes = MAX_RECORD_BYTES
         namespace, target, key = self._write_target(tenant_id, handle_id)
         record = _StoredPayload(
             operator_sub=operator_sub,
@@ -725,9 +722,8 @@ class ResultHandleStore:
         leaks no existence signal across the operator boundary (the #304
         isolation contract).
 
-        A record over the read cap (``result_handle_max_record_bytes``) is
-        also a miss. The
-        byte length is checked here, before any decode, so an oversized
+        A record over the read cap (:data:`MAX_RECORD_BYTES`) is also a
+        miss. The byte length is checked here, before any decode, so an oversized
         record (written before the per-record cap existed) never reaches the
         decoder or the worker pool.
         """
@@ -959,7 +955,6 @@ def get_result_handle_store() -> ResultHandleStore:
         _STORE = ResultHandleStore(
             shared,
             dedicated_client=dedicated,
-            read_max_record_bytes=settings.result_handle_max_record_bytes,
         )
     return _STORE
 

@@ -31,7 +31,6 @@ from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.mcp.registry import tool_for_settings
 from meho_backplane.mcp.tools._preview_typed_writes_text import (
     PREVIEW_OPERATION_TYPED_WRITES_SHORT,
-    TYPED_WRITE_TEXT_SWAPS,
 )
 from meho_backplane.mcp.tools._short_tool_texts import PREVIEW_OPERATION_SHORT
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
@@ -399,44 +398,27 @@ def _shown_preview_tool() -> dict[str, Any]:
     return tool_for_settings(definition, build_operator()).to_wire()
 
 
-@pytest.mark.parametrize("short", [False, True], ids=["full-text", "short-text"])
-def test_switch_off_tool_text_is_unchanged(monkeypatch: pytest.MonkeyPatch, short: bool) -> None:
+def test_switch_off_tool_text_names_no_new_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     # Off: the dry run of ``k8s.apply`` (on by default) changes the same tool text.
     _switch(monkeypatch, "K8S_APPLY_PREVIEW_DRY_RUN", False)
-    _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", short)
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
-    registered = mcp_registry._TOOLS["preview_operation"][0]
 
     description = _shown_preview_tool()["description"]
 
-    if short:
-        assert description.endswith(PREVIEW_OPERATION_SHORT.description)
-    else:
-        assert description == registered.description
+    assert description.endswith(PREVIEW_OPERATION_SHORT.description)
     assert "except a write" not in description
     assert "keycloak.user.reset_password" not in description
 
 
-@pytest.mark.parametrize("short", [False, True], ids=["full-text", "short-text"])
-def test_switch_on_tool_text_says_the_new_rule(
-    monkeypatch: pytest.MonkeyPatch, short: bool
-) -> None:
+def test_switch_on_tool_text_says_the_new_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     # Off: the dry run of ``k8s.apply`` (on by default) changes the same tool text.
     _switch(monkeypatch, "K8S_APPLY_PREVIEW_DRY_RUN", False)
-    _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", short)
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", True)
-    registered = mcp_registry._TOOLS["preview_operation"][0]
 
     shown = _shown_preview_tool()
 
-    if short:
-        assert shown["description"].endswith(PREVIEW_OPERATION_TYPED_WRITES_SHORT.description)
-        assert "except a write" in shown["description"]
-    else:
-        for old, new in TYPED_WRITE_TEXT_SWAPS:
-            assert old in registered.description
-            assert old not in shown["description"]
-            assert new in shown["description"]
+    assert shown["description"].endswith(PREVIEW_OPERATION_TYPED_WRITES_SHORT.description)
+    assert "except a write" in shown["description"]
     # Only the text changes: the input schema is the same in both states.
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
     assert shown["inputSchema"] == _shown_preview_tool()["inputSchema"]
@@ -452,7 +434,6 @@ _INGESTED_CREDENTIAL_WRITE_TEXT = (
 def test_short_text_says_how_each_kind_of_credential_write_previews(
     monkeypatch: pytest.MonkeyPatch, switch_on: bool
 ) -> None:
-    _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", True)
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", switch_on)
 
     description = _shown_preview_tool()["description"]
@@ -473,27 +454,3 @@ def test_short_text_says_how_each_kind_of_credential_write_previews(
         'level stays `status="unavailable"` too.'
     )
     assert description.endswith(_INGESTED_CREDENTIAL_WRITE_TEXT + typed_rule)
-
-
-@pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
-def test_full_text_names_the_destructive_credential_write(
-    monkeypatch: pytest.MonkeyPatch, switch_on: bool
-) -> None:
-    _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", False)
-    _switch(monkeypatch, "PREVIEW_TYPED_WRITES", switch_on)
-
-    description = _shown_preview_tool()["description"]
-
-    rule = (
-        'One with no safe preview of its own stays `status="unavailable"`, unless it is '
-        "destructive."
-        if switch_on
-        else "An approval-gated typed/composite op that writes, makes, reads or uses a "
-        "credential and is not destructive (for example `vault.kv.put`) is NOT previewable"
-    )
-    assert rule in description
-    plan_rule = (
-        "It shows `proposed_effect` only when that preview builds a plan; otherwise "
-        "`plan_shown` is false."
-    )
-    assert (plan_rule in description) is switch_on

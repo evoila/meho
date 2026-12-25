@@ -87,7 +87,6 @@ from meho_backplane.connectors.adapters.http import (
     _build_ca_pinned_ssl_context,
     _ca_pin_digest,
     _effective_scheme,
-    _resolve_max_response_bytes,
     _retryable,
     _same_origin,
     _SameOriginRedirectClient,
@@ -628,22 +627,6 @@ async def test_request_json_204_no_content_returns_empty_payload() -> None:
 # ---------------------------------------------------------------------------
 # Response-body byte cap — reject oversize before buffer+parse
 # ---------------------------------------------------------------------------
-
-
-def test_resolve_max_response_bytes_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The cap honours a positive env override and fails safe on garbage."""
-    monkeypatch.setenv("MEHO_CONNECTOR_MAX_RESPONSE_BYTES", "4096")
-    assert _resolve_max_response_bytes() == 4096
-
-    # Non-integer and non-positive values fall back to the default, so a
-    # typo never silently disables the guard.
-    default = http_adapter._DEFAULT_MAX_RESPONSE_BYTES
-    monkeypatch.setenv("MEHO_CONNECTOR_MAX_RESPONSE_BYTES", "not-a-number")
-    assert _resolve_max_response_bytes() == default
-    monkeypatch.setenv("MEHO_CONNECTOR_MAX_RESPONSE_BYTES", "0")
-    assert _resolve_max_response_bytes() == default
-    monkeypatch.delenv("MEHO_CONNECTOR_MAX_RESPONSE_BYTES", raising=False)
-    assert _resolve_max_response_bytes() == default
 
 
 def test_oversize_error_is_connector_error_shaped_and_not_retryable() -> None:

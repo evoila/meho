@@ -1072,7 +1072,7 @@ whichever it hits first:
   `INVOKE_MAX_DEPTH` (4, fixed in `agent/limits.py`)
   *before* the child run starts, so an over-depth invocation never spends. This
   mirrors the composite-recursion cap exactly (`composite_depth_var` +
-  `Settings.composite_max_depth`).
+  `MAX_DEPTH`).
 - **Budget** — the *total turn count* across the whole cascade. The child loop
   is driven with `usage=ctx.usage` (Pydantic AI's budget-propagation knob), so
   the parent's `RunUsage` accumulator is shared with the child. The shared
@@ -1886,5 +1886,5 @@ the architecture grounding it links back to.
   (`call_operation`, `list_operation_groups`, `search_operations`),
   `mcp/registry.py` (`role_at_least`), `auth/operator.py`; composition cap
   precedent `operations/composite.py` (`composite_depth_var` +
-  `Settings.composite_max_depth`) and `operations/agent_run.py`
+  `MAX_DEPTH`) and `operations/agent_run.py`
   (`create_run(parent_run_id=...)`).

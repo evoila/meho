@@ -422,8 +422,7 @@ GCP REST APIs return HTTP 401 when a bearer token has expired.
 ### Bounded answers and paging
 
 Every GET in `_get_json_abs` reads the answer with the shared byte cap
-(`_read_capped_json_response`, `MEHO_CONNECTOR_MAX_RESPONSE_BYTES`, 100 MiB
-by default). Changes go through `HttpConnector._send_traced`, which uses the
+(`_read_capped_json_response`, 100 MiB, fixed). Changes go through `HttpConnector._send_traced`, which uses the
 same capped read. An answer over the cap raises `ResponseTooLargeError`;
 `probe()` and `fingerprint()` show it as not reachable. A body that is
 valid JSON but not a JSON object (`[]`, `null`, a string, a number) raises

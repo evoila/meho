@@ -25,6 +25,7 @@ a target) and then asks over a real route:
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -292,7 +293,7 @@ async def test_the_call_routes_let_a_readers_agent_run_a_safe_read(
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
                 headers={**headers, "Mcp-Session-Id": init.headers["mcp-session-id"]},
             )
-            content = response.json()["result"]["structuredContent"]
+            content = json.loads(response.json()["result"]["content"][0]["text"])
             assert content["status"] == "ok", content
     assert len(await _rows(op_id)) == 1
 

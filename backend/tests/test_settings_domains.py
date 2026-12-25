@@ -106,7 +106,7 @@ def test_a_missing_required_setting_still_stops_the_start(
         ("APPROVAL_PRESENCE_TOUCH", "maybe"),  # approvals validator
         ("VAULT_KV_TENANT_SCOPE_PREFIX", "secret/tenants/"),  # credentials validator
         ("MCP_CONNECTOR_PROFILES", "{not json"),  # agent surface validator
-        ("RESULT_QUERY_EXECUTOR_WORKERS", "0"),  # limits validator
+        ("RESULT_QUERY_TENANT_CONCURRENCY", "0"),  # limits validator
     ],
 )
 def test_a_domain_validator_still_runs_on_the_flat_model(

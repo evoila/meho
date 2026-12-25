@@ -42,10 +42,10 @@ for example the handoff of ``secret.handoff.export``), asked without
 one other entry (:func:`run_approved_call_for_requester`): approving runs
 nothing, and the one who asked sends the same call once more with
 ``run_approved_request`` (``POST /api/v1/operations/call``,
-``meho operation call --approval <id>``, or MCP ``call_operation`` with
-``MCP_RUN_APPROVED_REQUEST`` on). A hosted agent run that still waits runs
-it in its wait. It runs once, under the login of the one who asked, and the
-whole answer goes only to them. Each try writes one
+``meho operation call --approval <id>``, or MCP ``call_operation``). A
+hosted agent run that still waits runs it in its wait. It runs once, under
+the login of the one who asked, and the whole answer goes only to them.
+Each try writes one
 ``approval.requester_run`` audit row that names the request. Every stored
 copy of the answer holds the fixed mark in place of the caller-only field.
 The stored request decides the way: a request stored with

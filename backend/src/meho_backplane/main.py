@@ -862,18 +862,10 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     # Always on: once a day, old stored run answers and approval copies are
     # replaced with a stub (OPERATION_RESULT_RETENTION_DAYS, 0 = keep).
     stored_answer_retention = start(start_stored_answer_retention)
-    # G11.2-T6 #819 — gated on GRANT_EXPIRY_ENABLED so operators using
-    # an external cleanup mechanism don't double-sweep.
-    grant_expiry: asyncio.Task[None] | None = None
-    if settings.grant_expiry_enabled:
-        grant_expiry = start(start_grant_expiry_sweeper)
-    # #2322 (G0.31 #2364) — approval-TTL sweeper. Gated on
-    # APPROVAL_EXPIRY_ENABLED so operators running an external sweep don't
-    # double-expire. Drives ``expire_stale_requests`` per tenant so parked
-    # approvals actually age out (the lifecycle was inert before #2322).
-    approval_expiry: asyncio.Task[None] | None = None
-    if settings.approval_expiry_enabled:
-        approval_expiry = start(start_approval_expiry_sweeper)
+    # Always on: time-bounded permission elevations end on time (#819).
+    grant_expiry = start(start_grant_expiry_sweeper)
+    # Always on: waiting approvals end on time (#2322), per tenant.
+    approval_expiry = start(start_approval_expiry_sweeper)
     # #6214 -- always on: once a day, delete passkey touch challenges that
     # were never used and are older than 14 days.
     approval_presence_cleanup = start(start_presence_challenge_cleanup)
@@ -883,22 +875,12 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     sensor_runner = start(start_sensor_runner)
     # #2763 — evaluation-loop watchdog (always on alongside the runner).
     sensor_watchdog = start(start_checks_watchdog)
-    # G11.3-T4 #825 — gated on AGENT_RUN_REAPER_ENABLED so operators
-    # running an external lease-reclaim mechanism (DBOS Transact, a
-    # workflow engine) can disable the in-tree reaper without
-    # patching code.
-    agent_run_reaper: asyncio.Task[None] | None = None
-    if settings.agent_run_reaper_enabled:
-        agent_run_reaper = start(start_agent_run_reaper)
-    # #3079 — async governed dispatch reaper. Gated on
-    # OPERATION_RUN_REAPER_ENABLED so operators running an external
-    # lease-reclaim mechanism can disable the in-tree reaper. Reclaims a
-    # governed dispatch whose worker died mid-flight, driving it to
-    # ``failed`` (never re-dispatched — a governed op can wrap a
-    # non-idempotent vendor write).
-    operation_run_reaper: asyncio.Task[None] | None = None
-    if settings.operation_run_reaper_enabled:
-        operation_run_reaper = start(start_operation_run_reaper)
+    # Always on: takes back an agent run whose worker died (#825).
+    agent_run_reaper = start(start_agent_run_reaper)
+    # Always on: ends a governed dispatch whose worker died (#3079). It never
+    # runs the operation again, because it can wrap a write that is not safe
+    # to repeat.
+    operation_run_reaper = start(start_operation_run_reaper)
     # #3212 — dispatch flight-recorder retention reaper. Gated on
     # FLIGHT_RECORDER_REAPER_ENABLED so operators with an external retention
     # mechanism can disable the in-tree sweep. Deletes expired trace headers +
@@ -908,23 +890,13 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
         flight_recorder_reaper = start(start_flight_recorder_reaper)
     # G11.3-T3 #824 — event-outbox drain loop (always on).
     event_drain = start(start_event_drain)
-    # Initiative #2415 (#2501) — gateway runner dead-man switch. Gated on
-    # GATEWAY_DEADMAN_ENABLED; default-on is what "mandatory" means (a
-    # runner cannot opt out of heartbeating — the stamp is a request side
-    # effect — so central enforcement is on by default). Operators running
-    # an external liveness sweep can disable the in-tree one via the flag.
-    gateway_deadman: asyncio.Task[None] | None = None
-    if settings.gateway_deadman_enabled:
-        gateway_deadman = start(start_gateway_deadman_sweeper)
-    # Initiative #2901 (#3193) — un-reported-mint security alarm. A separate
-    # sweeper from the dead-man switch above: it flags a minted remote-write
-    # capability whose effect went unreported past ``expires_at`` (threat T4), a
-    # security condition distinct from the liveness ``stale_at`` flip. Gated on
-    # GATEWAY_UNREPORTED_MINT_ENABLED (default-on); an external monitor can
-    # disable the in-tree sweep.
-    gateway_unreported_mint: asyncio.Task[None] | None = None
-    if settings.gateway_unreported_mint_enabled:
-        gateway_unreported_mint = start(start_gateway_unreported_mint_sweeper)
+    # Always on: an alarm when a satellite runner stops reporting (#2501). A
+    # runner cannot opt out, and an install cannot turn the check off.
+    gateway_deadman = start(start_gateway_deadman_sweeper)
+    # Always on: a security alarm when a remote write that MEHO allowed never
+    # reported back by ``expires_at`` (#3193). This is not the alarm above: a
+    # live runner can still leave one write unreported.
+    gateway_unreported_mint = start(start_gateway_unreported_mint_sweeper)
     return _BackgroundTasks(
         topology_scheduler=topology_scheduler,
         memory_expiry=memory_expiry,
@@ -1199,7 +1171,7 @@ app.add_middleware(UISessionMiddleware)
 app.add_middleware(FragmentNavigationMiddleware)
 app.add_middleware(UIFramingHeadersMiddleware)
 # ``RequestBodyLimitMiddleware`` is the outermost layer: a request body
-# above ``HTTP_MAX_REQUEST_BODY_BYTES`` gets a 413 before any inner
+# above 32 MiB (``MAX_BODY_BYTES``) gets a 413 before any inner
 # middleware or handler reads it. Header-only on the way in, so its
 # position relative to the chain below is not load-bearing beyond
 # "outside everything that buffers a body".

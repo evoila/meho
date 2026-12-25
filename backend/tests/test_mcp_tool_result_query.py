@@ -69,10 +69,7 @@ def _call(client: TestClient, args: dict[str, Any]) -> Any:
 
 
 def _structured(result: dict[str, Any]) -> dict[str, Any]:
-    """Read a tool result's payload (structuredContent or the text JSON)."""
-    structured = result.get("structuredContent")
-    if structured is not None:
-        return structured
+    """Read a tool result's payload from its text JSON."""
     return json.loads(result["content"][0]["text"])
 
 
@@ -408,8 +405,8 @@ def test_input_schema_advertises_the_path_argument(
     ]
     path = schema["properties"]["query"]["properties"]["path"]
     assert path["type"] == "string"
-    assert "Cannot be combined" in path["description"]
-    assert "RFC 6901" in path["description"]
+    assert "JSON Pointer" in path["description"]
+    assert "Not with other `query` fields" in path["description"]
 
 
 def test_path_mode_pages_an_array_with_offset_and_limit(

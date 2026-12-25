@@ -77,6 +77,7 @@ from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     post_mcp,
+    registered_tools,
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
 
@@ -453,12 +454,7 @@ def test_admin_tool_descriptions_name_when_to_use_and_when_not(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
     """Descriptions follow the AI-engineering anchor: name use + non-use."""
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-    )
-    tools = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools = registered_tools()
 
     # Each admin tool's description must mention a positive use case
     # ("use when") and either a negative ("do not"/"DO NOT") or a

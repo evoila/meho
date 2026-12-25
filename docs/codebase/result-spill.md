@@ -268,8 +268,8 @@ recoverable `output_too_large` error, now carrying `delivery=unavailable`
 (MCP `data`, REST `detail`). Nothing is cut; the caller narrows the read.
 
 Because the spill itself is capped at 10000 rows (`answer_limits.STORED_ROWS`), and
-one stored record is capped at `RESULT_HANDLE_MAX_RECORD_BYTES` (default
-16 MiB, measured on the encoded record), a query may run over a subset of
+one stored record is capped at 16 MiB (`MAX_RECORD_BYTES`, fixed,
+measured on the encoded record), a query may run over a subset of
 the true collection. Under the byte cap the store keeps the longest run of
 rows from the start that fits. It never skips a row in the middle, and
 `stored_rows` says how many it kept. The result carries
@@ -357,7 +357,7 @@ checks live in
    Valkey. Paging and query share one counter.
    `RESULT_QUERY_RATE_PER_MINUTE` (default `0` = off, no Valkey call).
 2. **Worker slot** — a process-wide gate sized to the dedicated worker
-   pool, `RESULT_QUERY_EXECUTOR_WORKERS` (default 4). It does not queue:
+   pool of 4 threads (`EXECUTOR_WORKERS`, fixed). It does not queue:
    when every slot is busy the read is refused at once.
 3. **Tenant lease** — at most `RESULT_QUERY_TENANT_CONCURRENCY` (default
    4) reads of one tenant at the same time in this process. It only binds
@@ -410,7 +410,7 @@ the reducer keeps it **whole** as a document record under a handle:
   cannot push the summary past its bound.
 - `drill_in.example_call` uses `query={"path": "/<first field>"}`.
 - The record is written whole or not at all. Over
-  `RESULT_HANDLE_MAX_RECORD_BYTES` it is not stored
+  `MAX_RECORD_BYTES` it is not stored
   (`reason=result_store_unavailable`); over the admission work limit it
   is not stored either (`reason=admission_limit_exceeded`).
 - Credential-class ops and reduces without an `op_id` pass through
@@ -602,11 +602,11 @@ is how to read the rows; the receipt is how to prove the call ran.
      skip, reason `no_tenant_context`;
    - `ResultHandleStore.spill()` reports `stored_rows == 0` (Valkey
      unreachable, write rejected, not even the first row fits
-     `RESULT_HANDLE_MAX_RECORD_BYTES`, or the guard `ttl/max_rows <= 0` /
+     `MAX_RECORD_BYTES`, or the guard `ttl/max_rows <= 0` /
      empty rows) → skip, reason `result_store_unavailable`;
    - otherwise → `stored_rows` is the longest run of rows from the start
      that fits both `answer_limits.STORED_ROWS` (10000) and
-     `RESULT_HANDLE_MAX_RECORD_BYTES`.
+     `MAX_RECORD_BYTES`.
 3. `_assemble()` builds the inline summary + handle; the drill-in
    branch carries the outcome (`available` + `reason` + rationale).
 4. The tenant-context and store-unavailable spill skips log a structured
@@ -760,7 +760,7 @@ Metrics (aggregate only, no row content, keys, or vendor totals):
   without a dedicated store.
 
 A read checks the record's byte length against
-`RESULT_HANDLE_MAX_RECORD_BYTES` before it decodes it, so an older record
+`MAX_RECORD_BYTES` before it decodes it, so an older record
 over the cap is a "handle not readable" miss. Capacity numbers for this
 store and the telemetry rules are in [`result-delivery.md`](result-delivery.md).
 
@@ -825,14 +825,14 @@ expected value on purpose and say why in the commit.
   `RESULT_CACHE_REDIS_URL` for `v2` keys (the same client when the URL is
   unset). Both use 5 s socket timeouts and fail fast.
 - `answer_limits.STORED_ROWS` (10000, fixed) caps
-  the stored rows, and `RESULT_HANDLE_MAX_RECORD_BYTES` (default 16 MiB)
+  the stored rows, and `MAX_RECORD_BYTES` (16 MiB, fixed)
   caps the size of one record; `ttl_seconds` (reducer default 3600) bounds
   lifetime server-side.
 - `answer_limits.QUERY_ROWS` (500) / `QUERY_BYTES` (256 KB) /
   `QUERY_SECONDS` (10) bound a single query's output rows, serialized size,
   and wall time. They are fixed in the code.
-- `RESULT_QUERY_EXECUTOR_WORKERS` (4) / `RESULT_QUERY_TENANT_CONCURRENCY`
-  (4), validated `> 0`, and `RESULT_QUERY_RATE_PER_MINUTE` (0 = off),
+- `EXECUTOR_WORKERS` (4, fixed), `RESULT_QUERY_TENANT_CONCURRENCY` (4),
+  validated `> 0`, and `RESULT_QUERY_RATE_PER_MINUTE` (0 = off),
   validated `>= 0`, bound how many result reads run at once and how often
   one principal may read (#3640).
 - `answer_limits.QUERY_WIRE_BYTES` (2 MiB, fixed) bounds a whole read-back

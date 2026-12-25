@@ -402,8 +402,8 @@ ingress:
   # cert-manager / ingress-controller-specific annotations as needed (e.g.
   # `cert-manager.io/cluster-issuer: letsencrypt-prod`).
   #
-  # The backplane refuses a request body above 32 MiB with a 413
-  # (`HTTP_MAX_REQUEST_BODY_BYTES`). Set the matching cap on the ingress
+  # The backplane refuses a request body above 32 MiB with a 413. The
+  # size is fixed. Set the matching cap on the ingress
   # controller too, so an oversized body is dropped at the edge. The
   # annotation name depends on the controller; for ingress-nginx it is
   # `nginx.ingress.kubernetes.io/proxy-body-size: "32m"`.
@@ -749,20 +749,12 @@ config:
   # the operation parameters that wait behind this switch show to agents
   # and people and are accepted. See `docs/codebase/mcp.md`.
   fileRefParams: "false"
-  # -- `mcpShortToolTexts` is rendered into `MCP_SHORT_TOOL_TEXTS`. When
-  # `"true"`, the biggest tools on the default MCP tool list send a short
-  # text, and no tool sends an output schema. The inputs they accept stay
-  # the same. See `docs/codebase/mcp.md`.
-  mcpShortToolTexts: "false"
-  # -- `mcpProfileConnectorLists` is rendered into
-  # `MCP_PROFILE_CONNECTOR_LISTS`. When `"true"`, the profiles of
-  # `mcpConnectorProfiles` count: a session at `/mcp?profile=<name>` may use
-  # only the connectors of that profile. See `docs/codebase/mcp.md`.
-  mcpProfileConnectorLists: "false"
   # -- `mcpConnectorProfiles` is rendered into `MCP_CONNECTOR_PROFILES`: the
   # extra MCP tool profiles as one JSON object, for example
-  # `{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}`. Empty
-  # means none. A bad value stops the start. See `docs/codebase/mcp.md`.
+  # `{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}`. A
+  # session at `/mcp?profile=<name>` may use only the connectors of that
+  # profile. Empty means none. A bad value stops the start. See
+  # `docs/codebase/mcp.md`.
   mcpConnectorProfiles: ""
   # -- Tenants whose knowledge entries marked `shared` every tenant on
   # this instance can read. Comma-separated tenant ids. Rendered into

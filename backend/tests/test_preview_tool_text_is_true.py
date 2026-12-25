@@ -81,31 +81,15 @@ _CLASS_WORDS = {
 }
 _CREDENTIAL_KIND = "writes, makes, reads or uses a credential"
 
-#: What the text says, by switch value and text: each sentence must be in it.
-_TEXT_SAYS: dict[tuple[bool, bool], tuple[str, ...]] = {
-    (False, False): (
-        '`status="unavailable"` (no single literal HTTP request), except a destructive or '
-        'approval-gated one: it returns `status="ok"`',
-        f"An approval-gated typed/composite op that {_CREDENTIAL_KIND} and is not "
-        "destructive (for example `vault.kv.put`) is NOT previewable",
-    ),
-    (False, True): (
+#: What the text says, by switch value: each sentence must be in it.
+_TEXT_SAYS: dict[bool, tuple[str, ...]] = {
+    False: (
         'A typed operation gives `status="unavailable"`, except a destructive or '
         "approval-gated one:",
         f'A typed one that {_CREDENTIAL_KIND} stays `status="unavailable"`, unless it is '
         "destructive",
     ),
-    (True, False): (
-        '`status="unavailable"` (no single literal HTTP request), except a write or an '
-        'approval-gated one: it returns `status="ok"`',
-        f"A typed/composite op that {_CREDENTIAL_KIND} (for example "
-        '`keycloak.user.reset_password`) with its own safe preview returns `status="ok"`',
-        'One with no safe preview of its own stays `status="unavailable"`, unless it is '
-        "destructive.",
-        'A typed op marked `safe` that needs no approval stays `status="unavailable"`, also '
-        "when it writes.",
-    ),
-    (True, True): (
+    True: (
         'A typed operation gives `status="unavailable"`, except a write or an approval-gated one:',
         'A write marked `safe` that needs no approval stays `status="unavailable"`.',
         f"A typed one that {_CREDENTIAL_KIND} and has its own safe preview shows a `preview_hash`",
@@ -162,9 +146,7 @@ async def _agents_have_a_grant(_settings_env: None) -> None:
     await give_read_everything(_TENANT, "agent:preview")
 
 
-def _tool_text(monkeypatch: pytest.MonkeyPatch, *, short: bool) -> str:
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
-    get_settings.cache_clear()
+def _tool_text() -> str:
     # The import registers the tool.
     importlib.import_module("meho_backplane.mcp.tools.operations")
     definition = mcp_registry._TOOLS["preview_operation"][0]
@@ -260,17 +242,16 @@ async def _rows_and_texts(
 ) -> list[EndpointDescriptor]:
     """Set the switch, check the texts, and return every built-in operation."""
     monkeypatch.setenv("PREVIEW_TYPED_WRITES", "true" if switch_on else "false")
-    texts = {short: _tool_text(monkeypatch, short=short) for short in (False, True)}
-    for short, text in texts.items():
-        for sentence in _TEXT_SAYS[(switch_on, short)]:
-            assert sentence in text, (switch_on, short, sentence)
+    get_settings.cache_clear()
+    text = _tool_text()
+    for sentence in _TEXT_SAYS[switch_on]:
+        assert sentence in text, (switch_on, sentence)
     rows = await _rows_in_force()
     for row in rows:
         if preview_needs_switch(row.op_id):
             # The text names each such operation exactly while the switch is off.
             named = f'`{row.op_id}` at its built-in risk level stays `status="unavailable"` too.'
-            for text in texts.values():
-                assert (named in text) is not switch_on, (row.op_id, switch_on)
+            assert (named in text) is not switch_on, (row.op_id, switch_on)
     return rows
 
 

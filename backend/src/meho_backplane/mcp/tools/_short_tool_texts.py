@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The short texts of the biggest default-list tools (``MCP_SHORT_TOOL_TEXTS``).
+"""The short texts of the biggest default-list tools.
 
 Each text keeps what the tool is for, when to call it, its arguments, and
-the rules that stop wrong calls. The full text stays the registered one:
-the tool shows it while the switch is off. See
+the rules that stop wrong calls. The full text stays the registered one,
+for the hosted-run tools and the reference docs. See
 :mod:`meho_backplane.mcp.short_texts` and ``docs/codebase/mcp.md``.
 
 The ``add_to_knowledge`` text says nothing about the similar-entry check in

@@ -4,16 +4,12 @@
 """A short guide to the call flow in the session-start text (#4715).
 
 When a session starts, MEHO sends the MCP ``initialize.instructions``
-text. With the ``MCP_CALL_FLOW_GUIDE`` switch on, that text starts with
-this guide. It explains once, in order, how to find and call an
+text. That text starts with this guide. It explains once, in order, how to find and call an
 operation: connectors and targets, groups, search and the exact
 contract, preview, the call, result handles, and approval. The approval
 step also says the rule for ``reveal_secret: true``
 (:data:`~meho_backplane.operations.reveal_console_only.REVEAL_FLAG_TEXT`):
 such a call is refused and does not run.
-
-The switch is off by default. With it off, the session-start text does
-not change.
 
 The text is the same for every client. It names only tools the session
 can see: a step whose tools are not on the session's tool list is left

@@ -20,8 +20,7 @@ This module wires the registry primitives in
 * ``tools/call`` — :func:`handle_tools_call`. Validates arguments
   against the tool's ``inputSchema`` (jsonschema), dispatches to the
   registered handler, packs the result into the MCP ``content`` array
-  (plus ``structuredContent`` for tools declaring an ``outputSchema``,
-  #2774).
+  as JSON text.
 * ``resources/list`` — :func:`handle_resources_list`. Returns the
   list of concrete (non-templated) resources. v0.2 ships only templated
   resources, so this always returns an empty list — present for spec
@@ -126,7 +125,6 @@ from meho_backplane.mcp.registry import (
     tool_for_settings,
     tool_role_gate_met,
     tool_role_refusal,
-    tool_surface,
     tool_visible_for_settings,
 )
 from meho_backplane.mcp.server import (
@@ -135,7 +133,6 @@ from meho_backplane.mcp.server import (
     McpPermissionDeniedError,
     register_method,
 )
-from meho_backplane.mcp.short_texts import SHORT_TEXTS_VALUE
 from meho_backplane.mcp.tenant_gate import STATUS_TOOL
 from meho_backplane.mcp.work_ref_conflict import (
     WORK_REF_CONFLICT_REASON,
@@ -389,18 +386,10 @@ async def handle_tools_call(
 
     Handler return value is packed into the MCP ``content`` array as
     a single ``text`` block containing the JSON-serialised dict, per
-    spec §Tools/Tool Result. When the tool declares an ``outputSchema``,
-    the same dict is additionally emitted as ``structuredContent``
-    (#2774): MCP 2025-06-18 §Tools/Output Schema mandates that a tool
-    declaring an ``outputSchema`` "MUST return structured results that
-    conform to this schema", and Claude's frontend enforces it
-    client-side — without the field, every declaring tool hard-fails
-    in Claude Desktop with "Tool execution failed" while the server
-    logs 200. The text block stays alongside per the spec's
-    backwards-compatibility recommendation. Conformance of each
-    declaring handler's payload to its schema is machine-checked in
-    ``tests/test_mcp_output_schema_conformance.py`` (emission-time in
-    tests, not per-request in prod).
+    spec §Tools/Tool Result. No session gets an ``outputSchema`` (#4714),
+    so there is no ``structuredContent``. The registered tool keeps its
+    schema, and ``tests/test_mcp_output_schema_conformance.py`` checks each
+    declaring handler's payload against it.
 
     Audit row writing
     -----------------
@@ -434,10 +423,6 @@ async def handle_tools_call(
         "params_hash": "",
         "op_class": "unknown",
     }
-    # #6293: name the session's choice of short tool texts, so a later
-    # measurement can tell these sessions apart.
-    if operator.mcp_short_tool_texts:
-        audit_payload["tool_texts"] = SHORT_TEXTS_VALUE
     status_code = 500
     audit_name = name if isinstance(name, str) and name else "<empty>"
     #: Argument keys the resolved tool keeps off the broadcast feed (#3948).
@@ -534,7 +519,7 @@ async def handle_tools_call(
         # role-forbidden call still reports the role reason — so the
         # listing filter is enforced, not cosmetic: knowing the name of an
         # operator-plane tool can't bypass the mcp:admin elevation gate.
-        surface = tool_surface(defn)
+        surface = defn.surface
         if not surface_visible(operator, surface):
             _log.warning(
                 "mcp_tool_call_surface_forbidden",
@@ -668,28 +653,13 @@ async def handle_tools_call(
 
         # MCP §Tool Result: every successful tools/call response carries a
         # ``content`` array — a single text block with the JSON-serialised
-        # result. A tool that declares an ``outputSchema`` MUST also return
-        # the dict as ``structuredContent`` (MCP 2025-06-18 §Tools/Output
-        # Schema; #2774) — Claude's frontend enforces this client-side, so
-        # omitting it hard-fails every declaring tool in Claude Desktop
-        # while the server logs 200. The text block is kept alongside per
-        # the spec's backwards-compatibility recommendation. A session that
-        # asked for ``?results=structured`` (#4716) gets one short line as
-        # the text of a successful structured result, so the result is sent
-        # once. An error result keeps its text: some clients show the model
-        # only the text of an error.
-        is_error = _tool_result_is_error(name, result)
-        structured = defn.outputSchema is not None
-        structured_only = structured and operator.mcp_structured_results and not is_error
-        response: dict[str, Any] = {
-            "content": [
-                {"type": "text", "text": tool_result_text(result, structured_only=structured_only)}
-            ],
-            "isError": is_error,
+        # result. ``structuredContent`` is only for a tool that lists an
+        # ``outputSchema``, and no session gets one (``tool_for_settings``,
+        # #4714), so each result is sent once.
+        return {
+            "content": [{"type": "text", "text": tool_result_text(result)}],
+            "isError": _tool_result_is_error(name, result),
         }
-        if structured:
-            response["structuredContent"] = result
-        return response
     except McpInvalidParamsError as exc:
         # Class-wide audit-status correction (#1481). A tool handler can
         # raise ``McpInvalidParamsError`` *after* all the explicit

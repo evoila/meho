@@ -75,6 +75,7 @@ from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     post_mcp,
+    registered_tools,
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
 
@@ -549,9 +550,7 @@ def test_next_description_includes_load_bearing_text(
     asserted verbatim so a refactor that paraphrases or drops them
     surfaces here rather than as silently degraded agent UX.
     """
-    client, _op = client_with_operator
-    response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
 
     next_desc = tools_by_name["meho_runbook_next"]["description"]
     # The four load-bearing strings -- per the issue body's acceptance

@@ -289,34 +289,13 @@ What moved out:
 If the test fails, shorten the text first. Raise a limit only with a
 reason in the pull request.
 
-### Taking `query_topology` off the default list (#5980)
+### `query_topology` stays on the default list
 
-`query_topology` was the largest tool on the default list. Few sessions
-use it, so its text mostly takes up room. Two changes:
-
-- **Shorter description.** It went from 1,927 to about 1,050
-  characters. The tool's text as the size test counts it went from
-  5,537 to 4,655 characters. With its output schema, the whole
-  `tools/list` entry went from 13,572 to 12,688 characters.
-- **A switch to take it off the default list.** Set
-  `MCP_TOPOLOGY_OFF_DEFAULT_LIST=true` (`Settings.mcp_topology_off_default_list`,
-  default `false`). Then `query_topology` is on the operator surface:
-  only a session with the `mcp:admin` scope lists and calls it. A call
-  from another session gets the same answer as for any other operator
-  tool. The switch is off by default, so nothing changes until an
-  operator turns it on. On a Helm install, set it through `extraEnv`.
-
-How it works: `registry.tool_surface(defn)` returns the surface a tool
-is on in this deploy. It is `defn.surface`, except for `query_topology`
-when the switch is on. The `tools/list` filter (`all_tools_for`), the
-call-time check in `handlers.py` and the `surface_summary` of
-`meho_status` all use it, so they agree. The registered definition does
-not change, and the conformance test still pins the default list with
-`query_topology` on it. `tests/test_mcp_topology_off_default_list.py`
-covers the switch.
-
-The CLI (`meho topology ...`), the REST routes and hosted agents that
-name `query_topology` in their tool list are not affected.
+Every session lists `query_topology`, on every install. The switch that
+could move it to the operator surface is gone. Its registered description
+is about 1,050 characters (1,927 before #5980), and a session sees the
+short text of it (see "Short tool texts" below).
+`tests/cross/test_mcp_surface_conformance.py` pins the default list.
 
 ### Runbook family canonicalisation (#1612)
 
@@ -410,110 +389,33 @@ Two molds apply, by where the mismatch sits:
 The native key is never removed (the #1612 precedent keeps both), so a
 consumer reading either name keeps working.
 
-## Structured tool results (`structuredContent`, #2774)
+## Tool results: one JSON text, no `structuredContent`
 
-`handle_tools_call` (`mcp/handlers.py`) packs every successful result
-as a single JSON-serialised `text` content block. When the called
-tool's `ToolDefinition` declares an `outputSchema`, the handler's dict
-is **additionally** emitted as `structuredContent` — MCP 2025-06-18
-§Tools/Output Schema mandates that a declaring tool "MUST return
-structured results that conform to this schema", and Claude's frontend
-enforces it client-side: before #2774 every declaring tool hard-failed
-in Claude Desktop with a bare "Tool execution failed" while the server
-logged 200 and wrote its audit row (found by the #2666 Desktop smoke
-re-run; the third Anthropic-conformance class after #2644 and #2745).
-The text block stays alongside per the spec's backwards-compatibility
-recommendation. It holds the same JSON as the structured object, written
-compact (no space after `,` and `:`, #4716). Tools without
-an `outputSchema` get no `structuredContent` key — nothing to conform
-to, no wire bloat.
+`handle_tools_call` (`mcp/handlers.py`) sends every result as one `text`
+content block: the handler's dict as compact JSON (no space after `,` and
+`:`, #4716), plus `isError`. No session gets an `outputSchema`
+(`tool_for_settings` in `mcp/registry.py`, #4714), and no result has
+`structuredContent`. MCP asks for `structuredContent` only from a tool
+that lists an `outputSchema`, and Claude Desktop fails the call of such a
+tool without it (#2774). So the two always go together: MEHO sends neither.
 
-Conformance is validated at **emission time in tests, not per-request
-in prod**:
+A client reads the text block. The MCP URL has one option, `?profile=`.
+MEHO does not read other parameters, so an old `?texts=short` or
+`?results=structured` changes nothing.
 
-* `tests/test_mcp_structured_content.py` — emission rules, schema
-  well-formedness (valid Draft 2020-12, `type: object` root), the
-  pinned declaring-tool roster, and `to_wire` publishing the schema
-  verbatim.
-* `tests/test_mcp_output_schema_conformance.py` — every declaring
-  tool's **real handler payload** driven through the full dispatcher
-  and validated against its declared schema, including the non-happy
-  first-class shapes (`awaiting_approval` parked writes,
-  `status="unavailable"` previews, the `query_audit` `shape="tree"`
-  replay envelope — the drift #2774 actually found, fixed by widening
-  that schema to a `oneOf` flat|replay union). It also covers the
+A registered `ToolDefinition` can still declare an `outputSchema`. It is
+the written contract of the answer, and tests check it:
+
+* `tests/test_mcp_structured_content.py`: what a session gets, every
+  schema is well formed (valid Draft 2020-12, `type: object` root), and
+  the pinned list of declaring tools.
+* `tests/test_mcp_output_schema_conformance.py`: every declaring
+  tool's **real handler payload**, sent through the full dispatcher, fits
+  its declared schema. This includes the other good answers
+  (`awaiting_approval` for a waiting write, `status="unavailable"` for a
+  preview, the `query_audit` `shape="tree"` replay). It also covers the
   `list_targets` over-threshold page: a JSONFlux summary plus `handle`,
   with no inline `targets` (#3858, see [`targets.md`](targets.md)).
-
-### Each result once: `?results=structured` (#4716)
-
-A client that reads `structuredContent` can ask for each result once. It
-adds `?results=structured` to the MCP URL, for example
-`https://<meho-host>/mcp?results=structured`. It works with a profile:
-`?profile=operate&results=structured`. With `texts=short` no tool has an
-`outputSchema` (#4714), so every result keeps the full text and this
-option changes nothing.
-
-What that session gets:
-
-- A successful result of a tool with an `outputSchema`: `content` holds
-  one short line, `The result is in structuredContent.`
-  (`STRUCTURED_ONLY_TEXT` in `operations/delivery_budget.py`).
-  `structuredContent` holds the full result, as before.
-- A tool without an `outputSchema`: the full text, as before. It has no
-  `structuredContent`.
-- A result with `isError: true`: the full text and `structuredContent`,
-  as before. Claude Code shows the model only the text of an error
-  result.
-
-The default is off. Without the parameter, or with an empty `results=`,
-nothing changes. Any value other than `structured` (not case-sensitive)
-is refused with HTTP 400 before the body is read, like an unknown
-profile.
-
-How it is built:
-
-- The MCP route reads the parameter (`_apply_url_options` in
-  `mcp/server.py`, `parse_tool_results` in `mcp/structured_results.py`)
-  and sets `mcp_structured_results` on the request's `Operator`. Only
-  this route sets it.
-- `handle_tools_call` passes `structured_only` to `tool_result_text`.
-- There is no server-wide switch on purpose. One MEHO serves many
-  clients, and a client that reads only the text (for example Cursor)
-  would lose every result. Only the client knows which copy it reads.
-- It is a URL option, not a tool profile. A profile picks the tools and
-  connectors of a session. Which copy a client reads is a property of
-  the client, and it combines with any profile.
-
-**What each client gives the model.** Checked in November 2026, from the
-client source code or its public bug reports:
-
-| Client | Successful result with both copies | Result with `isError: true` | Source |
-|---|---|---|---|
-| Claude Code | `structuredContent` only | the text only | anthropics/claude-code issues 79944, 86032, 103396 |
-| Claude Desktop, Code tab and Cowork | `structuredContent` only | the text only | anthropics/claude-code issue 79944, anthropics/claude-ai-mcp issue 1132 |
-| Claude Desktop and claude.ai chat | not documented; the reports say chat reads the full result. `structuredContent` must be there for a tool with an `outputSchema` (#2774) | not documented | anthropics/claude-ai-mcp issue 1132 |
-| Codex | `structuredContent` only, as compact JSON text | `structuredContent` only | openai/codex, `codex-rs/protocol/src/models.rs`, `as_function_call_output_payload` |
-| pydantic-ai `MCPToolset` (the model scoring runner, #4253) | `structuredContent` only, when every `content` block is text | `structuredContent` | `pydantic_ai/mcp.py`, `_map_mcp_call_tool_result` (2.53) |
-| Cursor (through the `mcp-remote` shim) | the text only | the text only | Cursor forum, August 2026 |
-| `meho` CLI | not an MCP client: it uses REST, which sends the result once | | `cli/` |
-
-So the clients we checked already give the model one copy. The switch
-saves bytes on the wire and in the client. It saves model tokens only
-for a client that gives the model both copies. Do not use it with a
-client that reads only the text: that client then sees only the short
-line. The benchmark measures the saving before the switch is
-recommended to anyone.
-
-**Size check.** `sent_wire_bytes(result, structured_only=True)` counts
-the short line plus `structuredContent`, which is what such a session
-sends. The delivery ceilings do not use it. They use
-`measure_delivered_wire_bytes`, which counts both copies in every
-session, with the text as spaced JSON. So every session gets the same
-result, the ceilings decide as before the compact text, and a
-structured-only session only sends fewer bytes.
-
-Tests: `tests/test_mcp_structured_results.py`.
 
 A tool that cannot honestly declare its output shape should drop the
 declaration (spec-legal — proven by the ~60 non-declaring tools)
@@ -556,7 +458,7 @@ try again. MEHO never retries on its own.
 This follows MCP 2025-06-18 §Tools/Error Handling: a failure the tool
 caught (API failure, business rule) is a tool execution error, reported
 inside a normal JSON-RPC result with `isError: true`. The
-`structuredContent` and the text block are sent either way, so the
+text block is sent either way, so the
 caller still reads `extras`. A call that waits for approval
 (`awaiting_approval`) is a successful hand-off: the request is stored
 and audited, so it is not an error and must not be retried. Every other
@@ -629,14 +531,12 @@ Tests: `tests/test_mcp_call_operation_audit_status.py`.
 A completed `call_operation` response is also checked against a wire ceiling,
 256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`). The value is fixed in the code. The size is measured
 on the `tools/call` wire by `measure_delivered_wire_bytes`
-(`operations/delivery_budget.py`): the encoded text block plus the encoded
-`structuredContent` copy, escaping included. It measures
-both copies also for a `?results=structured` session, so every session gets
-the same result. It is a byte count, not a token
-count. The text block that is sent is compact JSON; the count uses the
-same JSON with a space after `,` and `:`. That count is never smaller than
-what is sent, and it keeps the decisions of the ceiling as they were before
-the text became compact.
+(`operations/delivery_budget.py`). It is a byte count, not a token count,
+and it is higher than what is sent. It counts the text block with a space
+after `,` and `:`, escaping included, and for a tool that declares an
+`outputSchema` a second copy of the result. MEHO sends one compact copy.
+The count stays this way so the ceiling decides as it always did: the same
+answers fit, and the same answers are cut.
 
 When an `ok` response is over the ceiling, `bound_complete_response` drops the
 inline `result` and the extras and keeps the status `ok`:
@@ -1420,11 +1320,8 @@ rules. The built-in profile only makes the tool list shorter.
 ### Profiles with a connector list (#6099)
 
 An admin can add profiles that also limit what a session may do, on the
-server. Two settings, both off by default:
+server. There are none by default:
 
-- `MCP_PROFILE_CONNECTOR_LISTS` (`true` / `false`, default `false`) is
-  the switch. When it is off, MEHO does not know the extra profile names.
-  It stays off until a model test and a sandbox run show it helps.
 - `MCP_CONNECTOR_PROFILES` is one JSON object of profiles. A bad value
   stops the start (`mcp_profile_config.py`):
 
@@ -1535,9 +1432,7 @@ What such a profile does (`mcp/profiles.py`):
   recorded profile and the connector list a hosted agent's request
   stored. The approval runs outside the MCP session, so its result is
   stored without the profile.
-- `/ready` says only whether `MCP_PROFILE_CONNECTOR_LISTS` is on
-  (`profile_connector_lists`). It needs no login, so it does not name
-  the profiles.
+- `/ready` says nothing about these profiles: it needs no login.
 
 Not filtered: the MCP resources (`resources/list`, `resources/read`).
 They hold tenant info, conventions, knowledge and memory, and no
@@ -1737,7 +1632,7 @@ add-on-family gate.
 | `meho_runbook_start` | operator | — | Start a new runbook run (self-assigned). |
 | `meho_status` | read_only | — | Return caller identity + backplane dependency status, plus `granted_scopes` and `surface_summary` (#3666); since #4830 also the database migration revision (`db.revision` / `db.head`), the `/ready` checks (`readiness`), the approval settings in force (`approvals`) and the gated features (`features`). Since #5239 also the person's tenants with the role in each (`operator.tenants`); it is the one tool a session without a current tenant may call. Since #5504 also the server's time now in UTC (`server_time`, ISO 8601 to the second, for example `2026-10-31T14:34:28Z`), so an agent with no shell can write down a correct time. |
 | `preview_operation` | read_only | — | Preview an operation without running it. The policy gate decides, also for a Reader. |
-| `query_topology` | operator | — | Query the topology graph (dependents, blast radius, timeline). With `MCP_TOPOLOGY_OFF_DEFAULT_LIST=true` it moves to the operator surface (#5980). |
+| `query_topology` | operator | — | Query the topology graph (dependents, blast radius, timeline). |
 | `read_docs` | operator | `meho-docs` | Read the text around a docs hit, its whole page or its section, through the hit's `read_handle` (#3948). |
 | `result_query` | operator | — | Read rows back from a JSONFlux result handle: page a window, or run a bounded structured query (filter / project / group / aggregate) server-side. |
 | `search_docs` | operator | `meho-docs` | Search a vendor-document collection for an authoritative fact. |
@@ -2249,19 +2144,15 @@ The policy parts below have no switch. Every install shows them:
 
 No new MCP tool: the default working surface stays the same.
 
-Another switch works the other way: `MCP_SHORT_TOOL_TEXTS` (off by
-default) gives the biggest tools a short text while it is on. One session
-can also ask for these texts. See "Short tool texts" below.
-
-A fourth switch adds an input while it is on: `MCP_OWN_REQUEST_STATUS`
+A third switch adds an input while it is on: `MCP_OWN_REQUEST_STATUS`
 (off by default). With it on, `call_operation` has the input
 `approval_request_id` and a paragraph about it, added after the short
-text, so both switches can be on. The input reads the state of the
+text. The input reads the state of the
 caller's own approval request. With it off, the tool is the registered
 one and a call that sends the input is refused with `-32602`. See
 "Reading the state of your own approval request" below.
 
-A fifth switch changes an answer: `APPROVAL_SAME_CALL_REUSE` (on by
+A fourth switch changes an answer: `APPROVAL_SAME_CALL_REUSE` (on by
 default). With it on, a call that must wait for approval gets the request
 that already waits, when the same login in the same tenant sent the same
 call. The answer has that request's `approval_request_id` and
@@ -2272,13 +2163,13 @@ request while the switch was on keeps finding that request after it is
 turned off. No tool and no input changes. See
 [approvals.md](approvals.md#the-same-call-without-the-same-key-approval_same_call_reuse-on-by-default).
 
-A sixth switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_ROW`
+A fifth switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_ROW`
 (on by default). With it on, a retry with the same `idempotency_key` that
 gets the waiting request writes its own audit row, and the answer's
 `audit_id` is that row, not the first call's. No tool and no input changes.
 See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
 
-A seventh switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
+A sixth switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
 default). It decides only the answer of a change (PUT, POST, PATCH,
 DELETE) that ends on a redirect MEHO does not follow, and the error of a
 login that ends on such a redirect. With it off, the answer is the generic
@@ -2302,21 +2193,13 @@ The issue "measure the switch REDIRECT_ON_CHANGE_RESULT and decide its
 default" tracks the measurement. See the `HttpConnector` row in
 [backend.md](backend.md).
 
-An eighth switch adds an input while it is on: `MCP_RUN_APPROVED_REQUEST`
-(off by default). With it on, `call_operation` has the input
-`run_approved_request` and a paragraph about it, added after the short
-text. With it off, the tool is the registered one and a call that sends
-the input is refused with `-32602`. See "Running your own approved
-request on MCP" below. The issue "measure the MCP input that runs an
-approved call, then decide its default" tracks the measurement.
-
-## Running your own approved request on MCP (`MCP_RUN_APPROVED_REQUEST`, off by default)
+## Running your own approved request on MCP
 
 An operation whose answer has a field that only the caller gets (for
 example the handoff of `secret.handoff.export`) waits for a second
 person's approval, and the approval runs nothing. The person who asked
 then runs it once
-([approvals.md](approvals.md)). On MCP, with the switch on, the caller sends:
+([approvals.md](approvals.md)). On MCP, the caller sends:
 
 ```
 call_operation(connector_id, op_id, run_approved_request)
@@ -2331,15 +2214,11 @@ call_operation(connector_id, op_id, run_approved_request)
 - The rest is `run_approved_call_for_requester`: the same login and
   tenant, the same operation, once, within the time after the approval.
   Each try writes one `approval.requester_run` audit row.
-- While the switch is on, the answer of the first call has
-  `extras.requester_runs_once: true`, and its `extras.next_step` names
-  `run_approved_request`. With the switch off, the answer has no
-  `extras.requester_runs_once`, and its `extras.next_step` says that this
-  tool cannot collect the answer, and that the person who asked can send
-  the call again on the command line or over REST. The status read of
-  `MCP_OWN_REQUEST_STATUS` follows the same rule. It names the step only
-  before the claim: once the call of the one who asked runs, it says that
-  only that call gets the answer.
+- The answer of the first call has `extras.requester_runs_once: true`, and
+  its `extras.next_step` names `run_approved_request`. The status read of
+  `MCP_OWN_REQUEST_STATUS` names the step only before the claim: once the
+  call of the one who asked runs, it says that only that call gets the
+  answer.
 - The answer goes through the response size limit of `call_operation`.
   Over it, the caller gets the fixed receipt (`delivery: "unavailable"`,
   no part of the answer) and a step that says to ask again with a new
@@ -2529,72 +2408,21 @@ form: `delivery` of `call_operation`.
   each of the 11 tools with `null` and with the field left out. Only the call
   below the handler (service or database) is a stand-in.
 
-## Short tool texts (`MCP_SHORT_TOOL_TEXTS`, off by default)
+## Short tool texts
 
-The biggest tools on the default list have a short text. A session sees it
-when the `MCP_SHORT_TOOL_TEXTS` switch is on (Helm:
-`config.mcpShortToolTexts`), or when the session asks for it (see "One
-session asks for the short texts" below). The switch stays off until a
-model test shows it helps: a small model scores better, and Claude does
-not score worse.
+17 of the biggest tools on the default list have a short text: a short
+description and short input texts. Every session sees it. The whole
+default list went from 68,280 to 43,176 characters (37% less).
 
-- **Off (default):** every tool shows its full text, byte for byte as
-  before, unless the session asks for the short texts.
-- **On:** 17 tools show a short description and short input texts, in
-  every session. The whole default list goes from 68,280 to 43,176
-  characters (37% less). No tool sends an output schema (#4714, see
-  "Lean tool profiles under 6,000 tokens" below). Nothing else changes.
-
-### One session asks for the short texts (#6293)
-
-A client adds `?texts=short` to the MCP URL, for example
-`https://<meho-host>/mcp?texts=short`. That session then sees the short
-texts, also while the switch is off. Other sessions keep the full texts.
-This lets a person try the short texts in daily work without changing
-them for everyone.
-
-- The MCP route reads the `texts` URL parameter (`_apply_url_options`
-  in `mcp/server.py`, `parse_tool_texts` in `mcp/short_texts.py`) and
-  sets `mcp_short_tool_texts` on the request's `Operator`. Only this
-  route sets it.
-- `short_texts_shown(operator)` is true when the switch is on or the
-  session asked. Every `for_settings` function gets the session's
-  `Operator` (`tool_for_settings(definition, operator)` in
-  `mcp/registry.py`). So `tools/list` and the `tools/call` input check
-  use the same texts.
-- No `texts`, or an empty `texts=`, gives the default texts. Any value
-  other than `short` (not case-sensitive) is refused with HTTP 400
-  before the body is read, like an unknown profile. There is no
-  `texts=full`: with the switch on, every session sees the short texts.
-- It works with a profile: `?profile=operate&texts=short`.
-- The `tools/call` audit row of such a session has
-  `"tool_texts": "short"` in its payload, so a measurement can tell these
-  sessions apart. Other rows do not have the key.
-- The request usage event of every request of such a session has
-  `tool_texts = short` (column added by migration `0158`). With
-  request counting on, a read or `call_operation` writes no
-  audit row, so this event is then the record of the choice. See
-  [request-usage.md](request-usage.md).
-- Like the profile, the parameter is read on each request. A client
-  sends the same URL with every request, so the whole session sees the
-  same texts.
-
-What stays the same in both states:
-
-- The tools on the list, in every profile and surface.
-- The inputs each tool accepts. Only `description` strings change. Every
-  property, type, enum, default, limit and `required` list stays, so the
-  `tools/call` input check accepts and refuses the same calls.
-- The annotations.
-- The result of each call. The text block holds the same JSON.
-
-What changes besides the texts: no tool sends an `outputSchema`, and so
-no `tools/call` result has `structuredContent` (#4714).
+A short text changes only `description` strings. Every property, type,
+enum, default, limit and `required` list stays, so the `tools/call` input
+check accepts and refuses the same calls. The tools on the list, the
+annotations and the results are the same too.
 
 What a short text keeps: what the tool is for, when to call it, its
 arguments, and the rules that stop wrong calls. What it leaves out:
-return-shape details the output schema or the answer already gives,
-examples, and background. The full text stays the registered one, so
+return-shape details that the answer already gives, examples, and
+background. The full text stays the registered one, so
 the reference docs and the hosted-run tools keep it.
 
 How it works:
@@ -2639,10 +2467,9 @@ larger because their input schemas are large.
 
 ### Lean tool profiles under 6,000 tokens (#4714)
 
-A session with a tool profile and the short texts
-(`?profile=investigate&texts=short`, or `?profile=operate&texts=short`)
-gets a lean tool list. Each lean profile is under 6,000 tokens, and
-`query_topology` is under 6,000 bytes.
+A session with a tool profile (`?profile=investigate` or
+`?profile=operate`) gets a lean tool list. Each profile is under 6,000
+tokens, and `query_topology` is under 6,000 bytes.
 
 What the model sees depends on the client. A client turns each MCP tool
 into a tool for the model: name, description and input schema. The
@@ -2651,16 +2478,11 @@ schema, so most clients do not show it to the model. A client may still
 put it in the context in another way. The size check therefore counts
 the whole `tools/list` entry, output schema included.
 
-So the short texts also leave out every `outputSchema`. The MCP spec
-makes the output schema optional. A tool that declares one must return
-`structuredContent`, or Claude Desktop fails the call (#2774). The
-`tools/call` handler uses the tool as the session lists it
-(`tool_for_settings` in `mcp/registry.py`), so a session without output
-schemas also gets no `structuredContent`. The text block still holds the
-whole JSON result. Claude Desktop and Claude Code read it as before.
+So a session gets no `outputSchema` (see "Tool results" above).
 
 Sizes are UTF-8 bytes of the whole `tools/list` entry as compact JSON.
-"Before" is the full text, "after" the short text.
+"Before" is the registered tool, with its full text and output schema.
+"After" is what a session gets.
 
 | Tool | Before | After |
 | --- | ---: | ---: |
@@ -2687,7 +2509,7 @@ Sizes are UTF-8 bytes of the whole `tools/list` entry as compact JSON.
 
 The tokens are counted on the list as one compact JSON text. The byte
 count divided by 4 is a little higher than every tokenizer count.
-`tests/test_mcp_tool_text_budget.py` fails when a lean profile is over
+`tests/test_mcp_tool_text_budget.py` fails when a profile is over
 6,000 tokens of the test model (Qwen2.5), over 24,000 bytes (6,000
 tokens at 4 bytes per token), or when `query_topology` is over 6,000
 bytes. The test downloads the Qwen2.5 tokenizer file from Hugging Face at
@@ -2697,38 +2519,20 @@ skipped.
 
 Tests:
 
-- `tests/test_mcp_short_tool_texts.py`: with the switch off, every listed
-  tool equals the tool as listed before; with it on, each changed tool is
-  shorter and takes the same inputs, and no other tool changes.
-- `tests/test_mcp_tool_text_budget.py`: with the switch on, the whole
-  default list is at most 47,000 characters and at least 30% smaller;
-  each tool profile is at most 6,000 tokens of the test model and at most
-  24,000 bytes; `query_topology` is at most 6,000 bytes.
-- `tests/test_mcp_structured_content.py`: with the switch on, `tools/list`
-  has no output schema and `tools/call` returns no `structuredContent`.
-- `tests/cross/test_mcp_surface_conformance.py` runs every test in both states.
-- `tests/test_mcp_tool_profiles.py`: a profile shows the short texts only
-  with the switch on.
-- `tests/test_mcp_short_tool_texts_session.py`: `?texts=short` gives one
-  session the short texts while the switch is off; two sessions at the
-  same time each see their own texts; `tools/call` uses the same texts
-  and its audit row names the choice; the usage event names the choice
-  also when no audit row is written; an unknown value is refused.
-- `/ready` shows the switch as `features.mcp.short_tool_texts`.
+- `tests/test_mcp_short_tool_texts.py`: each changed tool is shorter than
+  its registered text and takes the same inputs, and no other tool
+  changes.
+- `tests/test_mcp_tool_text_budget.py`: the whole default list is at most
+  47,000 characters; each tool profile is at most 6,000 tokens of the
+  test model and at most 24,000 bytes; `query_topology` is at most 6,000
+  bytes.
+- `tests/test_mcp_structured_content.py`: `tools/list` has no output
+  schema and `tools/call` returns no `structuredContent`.
 
-How to measure it: run the same benchmark task set twice against one
-build, once with `MCP_SHORT_TOOL_TEXTS=false` and once with `true`, with a
-small model and with Claude. `/ready` tells which state a run used.
-Compare the task scores and the tokens used before the first answer. Do
-it for the full list and for each tool profile (`?profile=investigate`,
-`?profile=operate`). Then one live run on the sandbox MEHO with
-`?profile=operate&texts=short` through Claude Desktop and Claude Code:
-call every tool of the profile once and check that no call fails.
+## A guide to the call flow in the session-start text (#4715)
 
-## A guide to the call flow in the session-start text (`MCP_CALL_FLOW_GUIDE`, off by default, #4715)
-
-With the `MCP_CALL_FLOW_GUIDE` switch on, the session-start text (the
-`instructions` of `initialize`) starts with a short guide. It explains
+The session-start text (the `instructions` of `initialize`) starts with a
+short guide. It explains
 once, in order, how to find and call an operation:
 
 1. connectors and targets (`meho_connector_list`, `list_targets`; a
@@ -2744,8 +2548,7 @@ once, in order, how to find and call an operation:
    `reveal_secret: true` is refused and does not run: the step says the
    one rule (`REVEAL_FLAG_TEXT`), and names no way to a value.
 
-- **Off (default):** the session-start text does not change.
-- **On:** the guide comes first, before the other bands. The full guide
+- The guide comes first, before the other bands. The full guide
   is about 235 words, 435 tokens by the same estimate the
   `mcp_preamble_receipt` log uses (`estimate_tokens`). A test keeps it at
   450 or less.
@@ -2758,13 +2561,6 @@ once, in order, how to find and call an operation:
   carries the rules a correct call needs. The guide adds the overview.
 - Code: `mcp/call_flow_guide.py`, used by `_session_call_flow_guide` in
   `mcp/server.py`. Tests: `tests/test_mcp_call_flow_guide.py`.
-
-How to measure it: run the same benchmark task set twice against one
-build, once with `MCP_CALL_FLOW_GUIDE=false` and once with `true`, with a
-small model and with Claude. Compare the steps and the tokens to the
-first correct call. Then do one live run on the sandbox MEHO with the
-switch on. The switch goes on by default only in a later pull request
-that links this measurement.
 
 ## Empty optional text on read tools (#4110)
 

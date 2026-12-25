@@ -362,10 +362,8 @@ def _audit_replay_block(settings: Settings) -> dict[str, Any]:
 def _mcp_block(settings: Settings) -> dict[str, Any]:
     """MCP-layer runtime visibility for ``/ready``.
 
-    ``short_tool_texts`` is the ``MCP_SHORT_TOOL_TEXTS`` switch (#4172), so
-    a benchmark knows its state. ``profile_connector_lists`` is the
-    ``MCP_PROFILE_CONNECTOR_LISTS`` switch (#6099). ``/ready`` needs no
-    login, so it does not name the profiles of ``MCP_CONNECTOR_PROFILES``.
+    ``/ready`` needs no login, so the block does not name the profiles of
+    ``MCP_CONNECTOR_PROFILES``.
     ``client_per_tool_kind`` is always ``True``: Claude Code and Claude
     Desktop sign in with their own login client, and ``/ready`` adds
     ``tool_clients`` (:func:`~meho_backplane.auth.tool_clients.tool_clients_report`:
@@ -405,8 +403,6 @@ def _mcp_block(settings: Settings) -> dict[str, Any]:
     return {
         "configured": True,
         "protocol_version": PROTOCOL_VERSION,
-        "short_tool_texts": settings.mcp_short_tool_texts,
-        "profile_connector_lists": settings.mcp_profile_connector_lists,
         "client_per_tool_kind": True,
         "missing_env": [],
     }
@@ -571,8 +567,7 @@ def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
                                  "docs": "docs/codebase/connectors-vault-tenant-scope.md",
                                  "maturity": "ga"},
           "mcp":            {"configured": true,   "protocol_version": "...",
-                             "short_tool_texts": <bool>,
-                             "profile_connector_lists": <bool>, "missing_env": []}
+                             "missing_env": []}
         }
     """
     block: dict[str, dict[str, Any]] = {

@@ -104,7 +104,7 @@ async def _seed_targets(tenant_id: UUID, slug: str, count: int) -> list[str]:
 
 
 def _call(client: TestClient, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """Run one ``tools/call``; return ``(structuredContent, text block)``."""
+    """Run one ``tools/call``; return ``(payload, text block)``."""
     response = post_mcp(
         client,
         {
@@ -168,8 +168,7 @@ async def test_default_page_over_threshold_returns_handle_not_inline_rows(
     assert handle["fetch_more"]["drill_in"]["available"] is True
     assert handle["fetch_more"]["drill_in"]["mcp_tool"] == "result_query"
     assert handle["fetch_more"]["native_pagination"]["example_next_call"]["tool"] == "list_targets"
-    # Inline, these 89 short fixture rows serialize to ~13 KB (and the
-    # dispatcher emits the payload twice: text block + structuredContent).
+    # Inline, these 89 short fixture rows serialize to ~13 KB.
     assert len(text) < 4096
 
 

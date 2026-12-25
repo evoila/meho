@@ -1,17 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Short tool texts behind the ``MCP_SHORT_TOOL_TEXTS`` switch (#4172).
+"""Short tool texts: what every MCP session sees for the biggest tools (#4172).
 
 These tests check:
 
-* the switch is off by default, and with it off every listed tool is the
-  same as before the short texts existed;
-* with it on, each tool with a short text is shorter, shows that text with
-  its maturity label, and accepts exactly the same inputs (the schema
-  without its ``description`` strings is unchanged);
-* with it on, no tool sends an ``outputSchema`` (#4714), and no other tool
-  changes;
+* each tool with a short text is shorter than its registered text, shows
+  the short text with its maturity label, and accepts exactly the same
+  inputs (the schema without its ``description`` strings is unchanged);
+* no tool lists an ``outputSchema`` (#4714), and no other tool changes;
+* MEHO no longer reads ``MCP_SHORT_TOOL_TEXTS``: ``false`` changes nothing;
 * every input path of a short text names a real input of its tool;
 * the short ``add_to_knowledge`` text still follows ``KB_SIMILAR_CHECK``;
 * the short texts hold no issue numbers or planning codes;
@@ -38,6 +36,7 @@ from meho_backplane.mcp.short_texts import (
     with_short_text,
 )
 from meho_backplane.mcp.tools import _short_tool_texts as texts
+from meho_backplane.mcp.tools._call_operation_run_approved import with_run_approved_input
 from meho_backplane.mcp.tools._group_operations import group_operations_for_settings
 from meho_backplane.mcp.tools._include_raw import include_raw_for_settings
 from meho_backplane.mcp.tools._kb_similar_text import similar_check_for_settings
@@ -79,8 +78,9 @@ _SHORT_KEYS = {"description", "inputSchema", "outputSchema"}
 _OTHER_SWITCHES = [pytest.param(False, id="other-switches-off"), pytest.param(True, id="on")]
 
 
-def _set_switches(monkeypatch: pytest.MonkeyPatch, *, short: bool, others: bool) -> None:
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
+def _set_switches(monkeypatch: pytest.MonkeyPatch, *, others: bool) -> None:
+    # MEHO no longer reads this variable: every test here runs with it "false".
+    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "false")
     monkeypatch.setenv("KB_SIMILAR_CHECK", "true" if others else "false")
     monkeypatch.setenv("TEAM_KNOWLEDGE_RECALL", "true" if others else "false")
     monkeypatch.setenv("SEARCH_HIT_CALL_HINTS", "true" if others else "false")
@@ -116,12 +116,14 @@ def _registered(name: str) -> ToolDefinition:
 
 
 def _before(name: str) -> dict[str, Any]:
-    """The tool as it was listed before the short texts, under the current settings."""
+    """The registered tool with its full text, under the current settings."""
     definition = _registered(name)
     if name == "add_to_knowledge":
         definition = similar_check_for_settings(definition)
     if name in {"call_operation", "preview_operation"}:
         definition = recall_schema_for_settings(definition)
+    if name == "call_operation":
+        definition = with_run_approved_input(definition)
     if name == "search_operations":
         definition = call_hints_schema_for_settings(definition)
     if name in {"search_operations", "list_operation_groups"}:
@@ -131,6 +133,14 @@ def _before(name: str) -> dict[str, Any]:
     if name == "list_targets":
         definition = _list_targets_schema_for_settings(definition)
     return definition.to_wire()
+
+
+def _added_text(name: str) -> str:
+    """The paragraph about ``run_approved_request``: ``call_operation`` gets it after its text."""
+    if name != "call_operation":
+        return ""
+    definition = _registered(name)
+    return with_run_approved_input(definition).description.removeprefix(definition.description)
 
 
 def _size(tool: dict[str, Any]) -> int:
@@ -152,43 +162,26 @@ def _label(name: str) -> str:
     return description[: description.index("] ") + 2] if description.startswith("[") else ""
 
 
-def test_switch_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MCP_SHORT_TOOL_TEXTS", raising=False)
-    get_settings.cache_clear()
-    assert get_settings().mcp_short_tool_texts is False
-
-
 @pytest.mark.parametrize("others", _OTHER_SWITCHES)
-async def test_switch_off_lists_every_tool_as_before(
+async def test_each_changed_tool_is_shorter_with_the_same_inputs(
     monkeypatch: pytest.MonkeyPatch, others: bool
 ) -> None:
-    _set_switches(monkeypatch, short=False, others=others)
-    listed = await _listed()
-    assert set(SHORT_TEXTS) <= set(listed)
-    for name, tool in listed.items():
-        assert tool == _before(name), f"{name} changed with the switch off"
-
-
-@pytest.mark.parametrize("others", _OTHER_SWITCHES)
-async def test_switch_on_each_changed_tool_is_shorter_with_the_same_inputs(
-    monkeypatch: pytest.MonkeyPatch, others: bool
-) -> None:
-    _set_switches(monkeypatch, short=True, others=others)
+    _set_switches(monkeypatch, others=others)
     listed = await _listed()
     for name, short in SHORT_TEXTS.items():
         tool, before = listed[name], _before(name)
         assert _size(tool) < _size(before), name
-        assert tool["description"] == _label(name) + short.description
+        assert tool["description"] == _label(name) + short.description + _added_text(name)
         assert _without_descriptions(tool["inputSchema"]) == _without_descriptions(
             before["inputSchema"]
-        ), f"{name} accepts other inputs with the switch on"
+        ), f"{name} accepts other inputs with its short text"
         assert {k: v for k, v in tool.items() if k not in _SHORT_KEYS} == {
             k: v for k, v in before.items() if k not in _SHORT_KEYS
         }
 
 
-async def test_switch_on_changes_no_other_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    _set_switches(monkeypatch, short=True, others=False)
+async def test_no_other_tool_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_switches(monkeypatch, others=False)
     listed = await _listed()
     changed = {name for name, tool in listed.items() if tool != _before(name)}
     with_output_schema = {name for name in listed if "outputSchema" in _before(name)}
@@ -199,11 +192,8 @@ async def test_switch_on_changes_no_other_tool(monkeypatch: pytest.MonkeyPatch) 
         assert listed[name] == before, f"{name} changed more than its output schema"
 
 
-async def test_switch_on_lists_no_output_schema(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The short texts leave out every output schema (#4714); off, they stay."""
-    _set_switches(monkeypatch, short=False, others=False)
-    assert any("outputSchema" in tool for tool in (await _listed()).values())
-    _set_switches(monkeypatch, short=True, others=False)
+async def test_no_tool_lists_an_output_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_switches(monkeypatch, others=False)
     assert not [name for name, tool in (await _listed()).items() if "outputSchema" in tool]
 
 
@@ -229,13 +219,13 @@ async def test_short_add_to_knowledge_follows_the_similar_check_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With the check on, ``create_anyway`` carries the check's short text; off, no word of it."""
-    _set_switches(monkeypatch, short=True, others=True)
+    _set_switches(monkeypatch, others=True)
     on = (await _listed())["add_to_knowledge"]
     create_anyway = on["inputSchema"]["properties"]["create_anyway"]
     assert create_anyway["description"] == texts.ADD_TO_KNOWLEDGE_SHORT.inputs["create_anyway"]
     assert "similar entries" in create_anyway["description"]
 
-    _set_switches(monkeypatch, short=True, others=False)
+    _set_switches(monkeypatch, others=False)
     listed = await _listed()
     for name, tool in listed.items():
         text = str(tool)
@@ -316,9 +306,7 @@ def test_apply_short_text_keeps_the_maturity_label() -> None:
     assert shown.description == labelled.description.split("] ")[0] + "] Short."
 
 
-def test_with_short_text_runs_the_other_step_first_in_both_states(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_with_short_text_runs_the_other_step_first() -> None:
     def drop_name(definition: ToolDefinition) -> ToolDefinition:
         schema = {**definition.inputSchema, "properties": {"query": {"type": "object"}}}
         return definition.model_copy(update={"inputSchema": schema})
@@ -326,9 +314,6 @@ def test_with_short_text_runs_the_other_step_first_in_both_states(
     for_settings = with_short_text(
         ShortText(description="Short.", inputs={"name": "Name."}), then=drop_name
     )
-    for short in (False, True):
-        monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
-        get_settings.cache_clear()
-        shown = for_settings(_tool(), _operator())
-        assert "name" not in shown.inputSchema["properties"]
-        assert shown.description == ("Short." if short else "Long text.")
+    shown = for_settings(_tool(), _operator())
+    assert "name" not in shown.inputSchema["properties"]
+    assert shown.description == "Short."

@@ -400,3 +400,14 @@ async def test_a_caller_uses_only_the_login_made_from_the_secret_its_target_name
     await conn.invalidate_credentials(new)  # type: ignore[arg-type]
     assert conn._connections == {}
     assert all(login.closed for login in logins)
+
+
+def test_a_satellite_runner_has_its_own_slot_for_the_same_sub() -> None:
+    """A session opened with a password kept at a site serves only the runner."""
+    target = _Target(secret_ref="local:site-host")
+    runner = _no_token_caller("alice").model_copy(update={"in_code_kind": "runner"})
+    others = (_person("alice"), _no_token_caller("alice"), _check_runner("alice"), None)
+
+    keys = [_pool_key(target, caller) for caller in others]
+
+    assert _pool_key(target, runner) not in keys

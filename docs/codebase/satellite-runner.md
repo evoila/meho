@@ -529,6 +529,39 @@ fails closed) and optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise); the
 unwrap timeout is fixed at 10 s. Wrapped brokering is a Vault
 feature; a Vault-free (`gsm`) deployment has no wrapped-brokering path yet.
 
+## Passwords kept at the site — `local:<name>`
+
+The decision is in `docs/decisions/satellite-write-path.md`, "Change on
+18 November 2026". The operator steps are in
+`docs-site/guides/satellite-gateway.md`, "Passwords kept at the site".
+
+- **Backend** (`connectors/_shared/local_creds.py`, kind `local` on the shared
+  credential seam). It reads one JSON file from the folder
+  `MEHO_RUNNER_LOCAL_SECRETS_DIR` and returns its fields. No connector changes:
+  `load_basic_credentials` and `load_vault_secret_data` reach it.
+- **Runner only.** It reads for an operator with `in_code_kind="runner"`, which
+  only `executor._build_operator` sets. Every other caller gets
+  `LocalSecretKeptAtSiteError`, also when the setting and the file are there.
+  The hourly topology refresh counts that error as an expected skip.
+- **No token needed.** A connector asks `credential_backend.needs_operator_token`
+  before it uses a kept login. A runner's read of a `local:` reference is the
+  one call with no person's token that may go on. A connector package that
+  still checks `operator.raw_jwt` itself refuses the call
+  (`OperatorTokenRequiredError`) until it uses this function.
+- **Fails closed.** A bad name, a link out of the folder, a file that others can
+  use, a file over 1 MiB, content that is not a JSON object, or a field with no
+  value raises `LocalSecretError`. No error text holds a value from the file.
+- **A missing file** gives the result the `error_code` `local_secret_missing`.
+  Central shows the check as `unknown` with the reason "password missing at the
+  site" (`gateway/runner_checks.py::_outcome_for`).
+- **The value stays at the site.** `executor._invoke` opens the call's list of
+  secrets, as the central dispatcher does, and takes the login secret out of the
+  answer and the error text. So a system that repeats the password does not
+  bring it into a log line, the retry spool or a post.
+- **Reads only.** A `remote-write` item with a `local:` reference is refused by
+  `screen_remote_write_credential`. An operation parameter may not name a
+  `local:` reference (`check_param_secret_ref`).
+
 ## Store-and-forward effect audit + un-reported-mint alarm — mechanism 4 (#3193)
 
 Mechanism 4 of the composed write-tier gate (decision
@@ -607,9 +640,8 @@ one-way `gateway_command.unreported_alarm_at` latch (migration `0094`) under a
 This is a **security** monitor, deliberately **distinct** from the #2501 dead-man
 switch's **liveness** flip (`gateway.runner.stale`): a runner can be perfectly
 live and still execute-but-not-report one write — the exact gap the liveness
-monitor cannot see. Gated on `GATEWAY_UNREPORTED_MINT_ENABLED` (default on),
-cadence `GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS` (default 60), registered
-in `main.lifespan` alongside the dead-man sweeper.
+monitor cannot see. It always runs, every 60 s; no setting turns it off. It is
+started in `main.lifespan` alongside the dead-man sweeper.
 
 **Residual (bounded, not eliminated).** A fully compromised runner holds its own
 genesis and can fabricate a *self-consistent* alternate chain. Tamper evidence
@@ -1135,11 +1167,10 @@ ORM row via `from_attributes`, so the CLI `runner-principal list` /
 `GET /api/v1/runner-principals` responses carry it too. Read-only: register
 / revoke stay on `meho runner-principal` (#2502).
 
-**Settings.** `GATEWAY_DEADMAN_ENABLED` (default `true` — that is what
-"mandatory" means: a runner cannot opt out of heartbeating because the
-stamp is a request side effect, and central enforcement is on by
-default), `GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS` (default 30),
-`GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER` (default 3).
+**Always on.** The dead-man check always runs, every 30 s, and no setting
+turns it off. A runner cannot opt out either, because the stamp is a side
+effect of each request. **Setting:** `GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER`
+(default 3).
 
 ## Runner login with a key pair made at the site
 
@@ -1385,6 +1416,9 @@ request.
   deleted.
 - **A private CA** goes in through `SSL_CERT_FILE`, which `httpx` and Python's
   `ssl` read. It replaces the public CAs.
+- **Passwords kept at the site** come in through `extraVolumes`,
+  `extraVolumeMounts` and `extraEnv`; the compose example has the same two
+  lines as comments. A render test reads the values from the guide.
 - **CI.** `.github/workflows/runner-packages.yml` starts both packages against
   `scripts/ci/runner_test_centre.py`, a stand-in for a central MEHO that takes
   the enrollment code for one key only. The job then takes the code away and

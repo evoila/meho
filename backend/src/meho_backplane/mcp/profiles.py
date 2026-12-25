@@ -19,8 +19,7 @@ A built-in profile does not change what the person may do.
 the approval rules. The profile only makes the tool list shorter, so a
 small model keeps more of its context window for the job.
 
-Profiles with a connector list (#6099). With the
-``MCP_PROFILE_CONNECTOR_LISTS`` switch on, an admin can add profiles in
+Profiles with a connector list (#6099). An admin can add profiles in
 ``MCP_CONNECTOR_PROFILES`` (:mod:`meho_backplane.mcp_profile_config`). Such
 a profile also limits what the session may do, on top of the person's
 rules:
@@ -121,11 +120,8 @@ _MAX_SHOWN_CHARS: Final[int] = 64
 
 
 def _configured_profiles() -> dict[str, ConnectorProfile]:
-    """Return the profiles with a connector list, or none when the switch is off."""
-    settings = get_settings()
-    if not settings.mcp_profile_connector_lists:
-        return {}
-    return settings.mcp_connector_profiles
+    """Return the profiles with a connector list, from ``MCP_CONNECTOR_PROFILES``."""
+    return get_settings().mcp_connector_profiles
 
 
 def _known_profile_names() -> list[str]:

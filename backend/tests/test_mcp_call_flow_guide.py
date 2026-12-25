@@ -9,10 +9,9 @@ These tests check:
 * every tool the guide names exists, and each step lists the tools it names;
 * a step is left out when the session cannot see its tools, and a session
   without ``call_operation`` gets no guide;
-* with the ``MCP_CALL_FLOW_GUIDE`` switch off, the session-start text does
-  not change;
-* with the switch on, the text starts with the guide, and the guide names
-  only tools on the session's tool list;
+* the session-start text starts with the guide, and the guide names only
+  tools on the session's tool list;
+* MEHO no longer reads ``MCP_CALL_FLOW_GUIDE``: ``false`` changes nothing;
 * the approval step says the rule for ``reveal_secret: true``: the call is
   refused and does not run. It never says how to get a value.
 """
@@ -65,11 +64,6 @@ def _operator(role: TenantRole, *, profile: str | None = None) -> Operator:
 def _named_tools(text: str) -> set[str]:
     """The registered tools that *text* names in backticks."""
     return {name for name in _CODE.findall(text) if get_tool(name) is not None}
-
-
-def _set_switch(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
-    monkeypatch.setenv("MCP_CALL_FLOW_GUIDE", "true" if on else "false")
-    get_settings.cache_clear()
 
 
 async def _instructions(operator: Operator) -> str | None:
@@ -126,22 +120,6 @@ def test_a_step_without_its_tools_is_left_out() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("role", [TenantRole.READ_ONLY, TenantRole.OPERATOR])
-async def test_switch_off_leaves_the_text_unchanged(
-    monkeypatch: pytest.MonkeyPatch,
-    role: TenantRole,
-) -> None:
-    _set_switch(monkeypatch, on=False)
-    off = await _instructions(_operator(role))
-    monkeypatch.delenv("MCP_CALL_FLOW_GUIDE")
-    get_settings.cache_clear()
-    unset = await _instructions(_operator(role))
-    assert off == unset
-    assert off is not None
-    assert CALL_FLOW_BLOCK_START not in off
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("role", "profile"),
     [
@@ -152,37 +130,34 @@ async def test_switch_off_leaves_the_text_unchanged(
         (TenantRole.OPERATOR, "operate"),
     ],
 )
-async def test_switch_on_names_only_listed_tools(
-    monkeypatch: pytest.MonkeyPatch,
-    role: TenantRole,
-    profile: str | None,
+async def test_the_guide_comes_first_and_names_only_listed_tools(
+    monkeypatch: pytest.MonkeyPatch, role: TenantRole, profile: str | None
 ) -> None:
-    _set_switch(monkeypatch, on=False)
-    without = await _instructions(_operator(role, profile=profile))
-    _set_switch(monkeypatch, on=True)
+    monkeypatch.setenv("MCP_CALL_FLOW_GUIDE", "false")
+    get_settings.cache_clear()
     operator = _operator(role, profile=profile)
     instructions = await _instructions(operator)
     assert instructions is not None
     listed = {defn.name for defn in all_tools_for(operator)}
     guide = call_flow_guide(listed)
     if "call_operation" not in listed:
-        assert instructions == without
+        assert guide == ""
+        assert CALL_FLOW_BLOCK_START not in instructions
         return
-    assert instructions == f"{guide}\n\n{without}"
+    assert instructions.startswith(f"{guide}\n\n")
+    assert instructions.count(CALL_FLOW_BLOCK_START) == 1
     assert _named_tools(guide) <= listed
 
 
 @pytest.mark.asyncio
-async def test_operator_session_gets_every_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    _set_switch(monkeypatch, on=True)
+async def test_operator_session_gets_every_step() -> None:
     instructions = await _instructions(_operator(TenantRole.OPERATOR))
     assert instructions is not None
     assert instructions.startswith(call_flow_guide(ALL_GUIDE_TOOLS))
 
 
 @pytest.mark.asyncio
-async def test_investigate_profile_has_no_preview_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    _set_switch(monkeypatch, on=True)
+async def test_investigate_profile_has_no_preview_step() -> None:
     instructions = await _instructions(_operator(TenantRole.OPERATOR, profile="investigate"))
     assert instructions is not None
     assert instructions.startswith(CALL_FLOW_BLOCK_START)
@@ -195,10 +170,7 @@ def _approval_step(guide: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_the_approval_step_says_a_reveal_call_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_switch(monkeypatch, on=True)
+async def test_the_approval_step_says_a_reveal_call_is_refused() -> None:
     operator = _operator(TenantRole.OPERATOR)
     instructions = await _instructions(operator)
     assert instructions is not None

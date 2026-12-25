@@ -234,14 +234,11 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   APPROVAL_DECIDE_LIMIT: {{ .Values.config.approvalDecideLimit | quote }}
   # Switches for what the agent sees, off by default until model tests
   # show they help: team knowledge before an operation and in the start
-  # text, the similar-entry check on a new knowledge entry, and short
-  # texts for the biggest tools on the MCP tool list.
+  # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: {{ .Values.config.teamKnowledgeRecall | quote }}
   KB_SIMILAR_CHECK: {{ .Values.config.kbSimilarCheck | quote }}
   FILE_REF_PARAMS: {{ .Values.config.fileRefParams | quote }}
-  MCP_SHORT_TOOL_TEXTS: {{ .Values.config.mcpShortToolTexts | quote }}
-  # Tool profiles with a connector list. Off by default.
-  MCP_PROFILE_CONNECTOR_LISTS: {{ .Values.config.mcpProfileConnectorLists | quote }}
+  # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: {{ .Values.config.mcpConnectorProfiles | quote }}
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing

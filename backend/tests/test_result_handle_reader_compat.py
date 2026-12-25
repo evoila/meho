@@ -220,7 +220,7 @@ async def test_oversized_legacy_record_surfaces_the_typed_not_readable_result(
     assert "app-00000-web" not in str(caught.value)
 
 
-async def test_production_store_reads_with_the_configured_record_cap(
+async def test_production_store_reads_with_the_fixed_record_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import meho_backplane.broadcast.client as broadcast_client
@@ -230,7 +230,7 @@ async def test_production_store_reads_with_the_configured_record_cap(
     raw = _legacy_record([_vm_row(i) for i in range(2)])
     shared.values[_key(_TENANT, handle_id)] = raw
     monkeypatch.delenv("RESULT_CACHE_REDIS_URL", raising=False)
-    monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", str(len(raw) - 1))
+    monkeypatch.setattr(store_module, "MAX_RECORD_BYTES", len(raw) - 1)
     monkeypatch.setattr(broadcast_client, "get_broadcast_client", lambda: shared)
     get_settings.cache_clear()
     store_module.reset_result_handle_store_for_testing()

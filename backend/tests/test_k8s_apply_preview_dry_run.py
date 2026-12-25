@@ -535,7 +535,6 @@ def test_an_operator_whom_the_policy_refuses_gets_no_dry_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switch_on(monkeypatch)
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv(
         "MCP_CONNECTOR_PROFILES",
         json.dumps({"k8s-read": {"tools": "operate", "connectors": ["k8s"]}}),

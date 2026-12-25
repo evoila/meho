@@ -215,7 +215,7 @@ def _mcp(client: TestClient, op_id: str) -> str:
         },
     )
     assert response.status_code == 200, response.text
-    return json.dumps(response.json()["result"]["structuredContent"])
+    return json.dumps(json.loads(response.json()["result"]["content"][0]["text"]))
 
 
 _DOORS = pytest.mark.parametrize("door", [_rest, _mcp], ids=["rest", "mcp"])

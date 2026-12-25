@@ -115,16 +115,6 @@ class ApprovalSettings(BaseModel):
         the tool has no text about this and refuses the input. The
         measurement that must come before it goes on is tracked in
         evoila/meho#6803. Env ``MCP_OWN_REQUEST_STATUS``.
-    mcp_run_approved_request:
-        Off by default. When on, ``call_operation`` on MCP takes
-        ``run_approved_request``: the one who asked for an operation whose
-        answer has a field only the caller gets runs the approved request
-        once, and only they get the answer
-        (:mod:`meho_backplane.mcp.tools._call_operation_run_approved`). When
-        off, the tool has no text about this and refuses the input; the
-        answer of such a call names the command line and REST ways. The
-        issue "measure the MCP input that runs an approved call, then decide
-        its default" tracks the measurement. Env ``MCP_RUN_APPROVED_REQUEST``.
     mcp_approval_exit_code:
         Off by default. When on, the ``resume_outcome`` of an approval on the
         MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has
@@ -179,14 +169,6 @@ class ApprovalSettings(BaseModel):
         Env ``REDIRECT_ON_CHANGE_RESULT``.
     """
 
-    # G11.2-T6 #819 — grant-expiry sweeper knobs. ``GRANT_EXPIRY_ENABLED``
-    # follows the same opt-out shape as ``MEMORY_EXPIRY_ENABLED``.
-    # ``GRANT_EXPIRY_TICK_INTERVAL_SECONDS`` defaults to 300 (5 minutes)
-    # so a change-window elevation expires within one tick of its nominal
-    # end time — much tighter than the 24-hour memory-expiry cadence because
-    # elevation windows are typically hours, not days.
-    grant_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
-    grant_expiry_enabled: bool = True
     # Test mode for a test install: the named robot login approves in the
     # console, and no fresh sign-in is asked from it. Both read at boot only.
     yolo_mode: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -216,14 +198,8 @@ class ApprovalSettings(BaseModel):
     # approval. The default TTL is the single knob -- there is deliberately
     # no per-op TTL policy (substrate minimalism, #1177). The periodic
     # sweeper (``operations.approval_expiry``) drives
-    # ``expire_stale_requests`` per tenant on its own cadence; gated on
-    # APPROVAL_EXPIRY_ENABLED so an operator running an external sweep does
-    # not double-expire, and the 300s (5 min) default cadence matches the
-    # sibling GRANT_EXPIRY sweeper so a just-past-deadline row leaves the
-    # pending view within one tick.
+    # ``expire_stale_requests`` per tenant every 5 minutes.
     approval_default_ttl_seconds: int = Field(default=14 * 24 * 3600, ge=60)
-    approval_expiry_enabled: bool = True
-    approval_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
     # #5026 -- an approved run that started and stored no result after this
     # many minutes is listed for operators to check ("outcome unknown").
     approval_outcome_unknown_after_minutes: int = Field(default=15, ge=1, le=1440)
@@ -232,7 +208,6 @@ class ApprovalSettings(BaseModel):
     # (``operations.approved_reveal``).
     approval_reveal_fetch_window_seconds: int = Field(default=900, ge=60, le=86400)
     mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    mcp_run_approved_request: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_same_call_reuse: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     approval_retry_own_audit_row: bool = Field(default=True, json_schema_extra=AGENT_FACING)
@@ -277,12 +252,6 @@ def _chatops_hosts_env() -> tuple[tuple[str, str, str], ...]:
 def approval_env() -> dict[str, Any]:
     """Read the fields of :class:`ApprovalSettings` from the environment."""
     return env_kwargs(
-        grant_expiry_tick_interval_seconds=int(
-            os.environ.get("GRANT_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
-        ),
-        grant_expiry_enabled=parse_bool_env(
-            os.environ.get("GRANT_EXPIRY_ENABLED", "true"),
-        ),
         # Test mode is off unless YOLO_MODE is set; the boot step in
         # ``meho_backplane.yolo_mode`` refuses an empty robot login.
         yolo_mode=parse_bool_env(os.environ.get("YOLO_MODE", "false")),
@@ -309,15 +278,9 @@ def approval_env() -> dict[str, Any]:
         approval_chatops_private_ranges=tuple(
             _tenant_entries_env("APPROVAL_CHATOPS_PRIVATE_RANGES")
         ),
-        # #2322 — approval-TTL default + sweeper knobs.
+        # #2322 — approval-TTL default.
         approval_default_ttl_seconds=int(
             os.environ.get("APPROVAL_DEFAULT_TTL_SECONDS", str(14 * 24 * 3600)),
-        ),
-        approval_expiry_enabled=parse_bool_env(
-            os.environ.get("APPROVAL_EXPIRY_ENABLED", "true"),
-        ),
-        approval_expiry_tick_interval_seconds=int(
-            os.environ.get("APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
         ),
         # #5026 -- when a started run with no result counts as outcome unknown.
         approval_outcome_unknown_after_minutes=int(
@@ -325,9 +288,6 @@ def approval_env() -> dict[str, Any]:
         ),
         mcp_own_request_status=parse_bool_env(
             os.environ.get("MCP_OWN_REQUEST_STATUS"),
-        ),
-        mcp_run_approved_request=parse_bool_env(
-            os.environ.get("MCP_RUN_APPROVED_REQUEST"),
         ),
         mcp_approval_exit_code=parse_bool_env(
             os.environ.get("MCP_APPROVAL_EXIT_CODE"),

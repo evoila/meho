@@ -273,8 +273,7 @@ async def test_document_over_the_record_cap_is_not_stored(
     redis: _FakeRedis,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", "5000")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.connectors.result_handle_store.MAX_RECORD_BYTES", 5000)
     payload = {"blob": "q" * 20_000, "name": "big"}
 
     reduced, handle = await _document_handle(result_reducer_cls, store, payload)
@@ -664,8 +663,7 @@ async def test_rationale_does_not_promise_a_path_read_the_store_dropped(
     kept beside them. The drill-in rationale must say so instead of naming a
     ``path`` read that fails.
     """
-    monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", "2000")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.connectors.result_handle_store.MAX_RECORD_BYTES", 2000)
     reducer = result_reducer_cls(store=store)
     payload = {
         "stdout": [{"line": f"l{i}"} for i in range(60)],

@@ -23,13 +23,13 @@ from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.db.models import Tenant
-from meho_backplane.mcp.registry import get_tool, tool_for_settings
+from meho_backplane.mcp.registry import get_tool
+from meho_backplane.mcp.tools.topology import _list_targets_schema_for_settings
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import AmbiguousTargetError, TargetNotFoundError
 from meho_backplane.targets.schemas import Target, TargetSummary
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
-    build_operator,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
@@ -158,14 +158,14 @@ def test_near_miss_rows_carry_the_mark_only_while_the_switch_is_on(
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_tools_list_shows_the_mark_fields_only_while_the_switch_is_on(
+def test_the_schema_has_the_mark_fields_only_while_the_switch_is_on(
     monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
     _switch(monkeypatch, on=on)
     registered = get_tool("list_targets")
     assert registered is not None
 
-    definition = tool_for_settings(registered[0], build_operator(TenantRole.OPERATOR))
+    definition = _list_targets_schema_for_settings(registered[0])
 
     assert definition.outputSchema is not None
     row = definition.outputSchema["properties"]["targets"]["items"]["properties"]
@@ -178,7 +178,7 @@ def test_rest_schema_and_list_targets_describe_the_source_with_one_sentence(
     _switch(monkeypatch, on=True)
     registered = get_tool("list_targets")
     assert registered is not None
-    definition = tool_for_settings(registered[0], build_operator(TenantRole.OPERATOR))
+    definition = _list_targets_schema_for_settings(registered[0])
     assert definition.outputSchema is not None
     row = definition.outputSchema["properties"]["targets"]["items"]["properties"]
     mcp_text = row["high_risk_source"]["description"]
@@ -202,7 +202,7 @@ def test_rest_schema_and_list_targets_describe_high_risk_with_one_sentence(
     _switch(monkeypatch, on=True)
     registered = get_tool("list_targets")
     assert registered is not None
-    definition = tool_for_settings(registered[0], build_operator(TenantRole.OPERATOR))
+    definition = _list_targets_schema_for_settings(registered[0])
     assert definition.outputSchema is not None
     row = definition.outputSchema["properties"]["targets"]["items"]["properties"]
     mcp_text = row["high_risk"]["description"]

@@ -60,7 +60,6 @@ _HIDE = "sees-nothing-here"
 
 @pytest.fixture(autouse=True)
 def _profiles(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv(
         "MCP_CONNECTOR_PROFILES",
         json.dumps({_HIDE: {"tools": "operate", "connectors": ["other-rest"], "read_only": False}}),

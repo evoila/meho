@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -287,7 +288,7 @@ def _call(client: TestClient, op_id: str) -> dict[str, Any]:
             },
         },
     ).json()
-    content: dict[str, Any] = body["result"]["structuredContent"]
+    content: dict[str, Any] = json.loads(body["result"]["content"][0]["text"])
     return content
 
 

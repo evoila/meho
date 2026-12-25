@@ -321,9 +321,9 @@ information a pass-through doesn't.
 ### Captured-result admission bounds
 
 Before threshold serialization, a detected collection causes the reducer to
-walk the complete captured payload with bounded work:
-`RESULT_REDUCTION_MAX_DECODED_BYTES` (default `67108864`), `RESULT_REDUCTION_MAX_DEPTH` (default
-`64`), and `RESULT_REDUCTION_MAX_NODES` (default `2000000`). The accounting
+walk the complete captured payload with bounded work: at most 67108864
+decoded bytes, 64 levels, and 2000000 values. The three limits are fixed in
+`AdmissionGuard` (`jsonflux/query/result_catalog.py`). The accounting
 is for catalog work (UTF-8 keys and strings plus JSON scalar/container work),
 not a claim about transport or heap limits. Cycles, non-JSON values, invalid
 UTF-8 strings, and any breached bound return an unprofiled handle with empty
@@ -476,8 +476,7 @@ TTL:   the handle's ttl_seconds (server-enforced)
 
 `record_kind` is `rows` or `document` (#3633). On a rows record,
 `document` holds the top-level fields kept with the rows, or is null.
-One record is also capped at `RESULT_HANDLE_MAX_RECORD_BYTES`
-(default 16 MiB): the store keeps the longest run of rows from the start
+One record is also capped at 16 MiB (`MAX_RECORD_BYTES`, fixed): the store keeps the longest run of rows from the start
 that fits, never a gap, and sets `storage_coverage` to `complete` or
 `partial`.
 

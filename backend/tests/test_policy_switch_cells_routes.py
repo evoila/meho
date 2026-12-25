@@ -32,6 +32,7 @@ of caller.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -200,7 +201,7 @@ async def _mcp(client: tuple[Any, Any], token: str, tool: str, arguments: dict[s
     assert response.status_code == 200, response.text
     answer = response.json()
     assert "error" not in answer, answer
-    return answer["result"]["structuredContent"]
+    return json.loads(answer["result"]["content"][0]["text"])
 
 
 _VERDICT = {"run": "auto-execute", "wait": "needs-approval"}

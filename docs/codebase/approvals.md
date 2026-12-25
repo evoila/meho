@@ -109,10 +109,8 @@ stamped a deadline — the machinery was shipped but inert):
 2. **Sweep periodically.** `operations/approval_expiry.py` runs a
    dedicated background sweeper (mirroring the sibling
    `agents/grant_expiry.py` and `memory/expiry.py` sweepers): a
-   lifespan-owned `asyncio` task on a fixed cadence
-   (`approval_expiry_tick_interval_seconds`, default 300s), gated on
-   `APPROVAL_EXPIRY_ENABLED` so an operator running an external sweep does
-   not double-expire. Each tick enumerates tenants and calls
+   lifespan-owned `asyncio` task that always runs, every 300 s
+   (`TICK_INTERVAL_SECONDS` in the module). No setting turns it off. Each tick enumerates tenants and calls
    `expire_stale_requests` under a per-tenant **system operator**
    (`system:approval-expiry`, `OPERATOR` role) — the same per-tenant
    system-operator shape `topology/scheduler.py` uses, required because
@@ -211,9 +209,8 @@ too. The expiry reuses the TTL path (`_expire_request`): one
 `approval.decision` audit row each, under `system:approval-expiry`, with
 `reason: "release_changed"`, `request_release` and `running_release` in
 the payload. A request already past its deadline expires as the TTL sweep
-would expire it, with no extra reason. This runs whether or not
-`APPROVAL_EXPIRY_ENABLED` is set: it is part of the approval rule, not the
-TTL clean-up. A failure is logged and the start goes on; the check below
+would expire it, with no extra reason. This is part of the approval rule,
+not the TTL clean-up. A failure is logged and the start goes on; the check below
 still stops any old approval from running. Right after it, the start-up
 clean-up above ends every approved request of another release that was
 never started, with the same reason.
@@ -3376,8 +3373,7 @@ for the person who asked, not a run. The code is in
     asked runs it once with its own input, `run_approved_request` (the
     approval request id): in the body of `POST /api/v1/operations/call`,
     with `meho operation call <connector> <op> --approval <id>`, or with
-    MCP `call_operation` while `MCP_RUN_APPROVED_REQUEST` is on (off by
-    default, `mcp/tools/_call_operation_run_approved.py`; see
+    MCP `call_operation` (`mcp/tools/_call_operation_run_approved.py`; see
     [mcp.md](mcp.md)). `approval_request_id` keeps its own meaning (the
     status read on MCP) and never runs a call.
   - **The checks.** All entries call `run_approved_call_for_requester`,
@@ -3419,8 +3415,7 @@ for the person who asked, not a run. The code is in
     answer was not collected and that the agent asks again with a new
     call. When the request is rejected, expires or is withdrawn during the
     wait, the answer has no step to run it and no
-    `extras.requester_runs_once`. On MCP, `extras.requester_runs_once`
-    shows only while `MCP_RUN_APPROVED_REQUEST` is on. The MCP status read
+    `extras.requester_runs_once`. The MCP status read
     names the step only before the claim; once the one who asked has
     claimed the run, it says that the operation is running and that only
     they get the answer. A run that won the claim and then ended with no
@@ -5365,7 +5360,7 @@ row. The row goes in one of three ways:
   request waits while its status is `pending` and its deadline has not
   passed. This is the rule of the approve path, which refuses a request
   past its deadline also while the status still says `pending` (for
-  example with `APPROVAL_EXPIRY_ENABLED=false`).
+  example before the next expiry run).
 
 A failed start and an approve of one request take turns. Keeping a
 failed start, dropping it and the approve's read-and-delete each first

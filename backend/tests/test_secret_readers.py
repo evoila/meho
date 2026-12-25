@@ -107,6 +107,20 @@ def test_the_check_runner_under_a_persons_sub_is_another_caller() -> None:
     assert readers.callers(target) == frozenset({("operator", "alice"), ("check-runner", "alice")})
 
 
+def test_a_satellite_runner_with_a_persons_sub_is_another_caller() -> None:
+    """A read by one never counts for the other, in either order."""
+    alice = _person("alice")
+    site_runner = alice.model_copy(update={"raw_jwt": "", "in_code_kind": "runner"})
+    assert caller_id(site_runner) == ("runner", "alice")
+
+    for first, second in ((alice, site_runner), (site_runner, alice)):
+        readers = SecretReaders()
+        target = _Target()
+        readers.record(target, first)
+        assert readers.has_read(target, first)
+        assert not readers.has_read(target, second)
+
+
 @pytest.mark.asyncio
 async def test_ensure_read_runs_the_read_once_per_caller() -> None:
     readers = SecretReaders()

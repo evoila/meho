@@ -803,8 +803,11 @@ async def test_search_knowledge_runs_under_the_run_tenant() -> None:
     assert result["hits"] == []
 
 
-def test_hosted_search_knowledge_has_the_texts_mcp_shows() -> None:
-    """A hosted run reads the order of the hits and the ``query`` hint as MCP shows them."""
+def test_hosted_search_knowledge_says_the_same_order_and_hint_as_mcp() -> None:
+    """A hosted run and an MCP session read the same order of the hits and ``query`` hint.
+
+    MCP shows the short text of the tool. A hosted run keeps the full one.
+    """
     registered = get_tool("search_knowledge")
     assert registered is not None
     definition = registered[0]
@@ -815,10 +818,12 @@ def test_hosted_search_knowledge_has_the_texts_mcp_shows() -> None:
     hosted = _tool("search_knowledge").tool_def
     hosted_query = hosted.parameters_json_schema["properties"]["query"]["description"]
 
-    assert hosted.description == on_mcp.description + toolset_discovery._HOSTED_READ_NOTE
-    assert hosted_query == mcp_query
-    assert "store hits and knowledge repo hits in turns" in hosted.description
-    assert hosted_query == QUERY_HINT
+    assert hosted.description is not None
+    assert hosted.description.endswith(toolset_discovery._HOSTED_READ_NOTE)
+    assert len(hosted.description) > len(on_mcp.description)
+    for text in (hosted.description, on_mcp.description):
+        assert "store hits and knowledge repo hits in turns" in text
+    assert hosted_query == mcp_query == QUERY_HINT
 
 
 async def test_search_memory_runs_under_the_run_operator() -> None:

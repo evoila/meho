@@ -902,7 +902,7 @@ def test_vault_check_runner_role_blank_normalises_to_none(
 def test_result_query_bounds_default_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unset → the documented defaults (4 / 4 / 0).
+    """Unset → the documented defaults (4 / 0).
 
     ``Settings`` is a plain ``BaseModel``, so a field only reads its env var
     if ``get_settings`` hand-maps it. This pins that each knob's default flows
@@ -910,7 +910,6 @@ def test_result_query_bounds_default_when_unset(
     """
     _base_env(monkeypatch)
     for var in (
-        "RESULT_QUERY_EXECUTOR_WORKERS",
         "RESULT_QUERY_TENANT_CONCURRENCY",
         "RESULT_QUERY_RATE_PER_MINUTE",
     ):
@@ -918,7 +917,6 @@ def test_result_query_bounds_default_when_unset(
     get_settings.cache_clear()
     try:
         settings = get_settings()
-        assert settings.result_query_executor_workers == 4
         assert settings.result_query_tenant_concurrency == 4
         assert settings.result_query_rate_per_minute == 0
     finally:
@@ -935,13 +933,11 @@ def test_result_query_bounds_read_from_env(
     the constructed ``Settings``.
     """
     _base_env(monkeypatch)
-    monkeypatch.setenv("RESULT_QUERY_EXECUTOR_WORKERS", "8")
     monkeypatch.setenv("RESULT_QUERY_TENANT_CONCURRENCY", "2")
     monkeypatch.setenv("RESULT_QUERY_RATE_PER_MINUTE", "120")
     get_settings.cache_clear()
     try:
         settings = get_settings()
-        assert settings.result_query_executor_workers == 8
         assert settings.result_query_tenant_concurrency == 2
         assert settings.result_query_rate_per_minute == 120
     finally:
@@ -951,7 +947,6 @@ def test_result_query_bounds_read_from_env(
 @pytest.mark.parametrize(
     "field",
     [
-        "result_query_executor_workers",
         "result_query_tenant_concurrency",
     ],
 )
@@ -964,32 +959,6 @@ def test_result_query_bounds_reject_non_positive(field: str) -> None:
             vault_addr="https://vault.test",
             database_url="sqlite+aiosqlite:///:memory:",
             **{field: 0},
-        )
-
-
-@pytest.mark.parametrize(("value", "expected"), [(None, 16777216), ("4096", 4096)])
-def test_result_handle_max_record_bytes_default_and_override(
-    monkeypatch: pytest.MonkeyPatch, value: str | None, expected: int
-) -> None:
-    _base_env(monkeypatch)
-    if value is None:
-        monkeypatch.delenv("RESULT_HANDLE_MAX_RECORD_BYTES", raising=False)
-    else:
-        monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", value)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().result_handle_max_record_bytes == expected
-    finally:
-        get_settings.cache_clear()
-
-
-@pytest.mark.parametrize("value", [0, -1])
-def test_result_handle_max_record_bytes_rejects_nonpositive_values(value: int) -> None:
-    """The per-record bound is always positive in validated settings."""
-    with pytest.raises(ValidationError):
-        Settings(
-            **_settings_kwargs("sqlite+aiosqlite:///:memory:"),
-            result_handle_max_record_bytes=value,
         )
 
 

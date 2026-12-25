@@ -89,8 +89,8 @@ Example URL: `https://<meho-host>/mcp?profile=investigate`.
 ### Profiles that limit the connectors
 
 An admin can add profiles that also limit what the session may do. They
-are set on the backplane with `MCP_CONNECTOR_PROFILES` and count only
-while `MCP_PROFILE_CONNECTOR_LISTS` is on (both off by default). Example:
+are set on the backplane with `MCP_CONNECTOR_PROFILES` (none by default).
+Example:
 
 ```json
 {"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}
@@ -137,23 +137,11 @@ Keycloak realm setup page. The MCP resources (`resources/list`,
 `resources/read`) are not limited by a profile; they hold no connector
 data.
 
-A small model also gains from shorter tool texts. Add `texts=short` to
-the URL, for example `https://<meho-host>/mcp?texts=short`, or together
-with a profile: `https://<meho-host>/mcp?profile=investigate&texts=short`.
-The biggest tools then show a short description. They accept the same
-inputs as before. Other sessions keep the full texts. A value other than
-`short` is refused with HTTP 400.
-
-A client that reads `structuredContent` can get each result once. Add
-`results=structured` to the URL, for example
-`https://<meho-host>/mcp?results=structured`. A tool that declares an
-output schema then sends one short line as its text, and the full result
-only in `structuredContent`. Errors and tools without an output schema
-still send the full text. Use it only with a client that gives the model
-`structuredContent`: a client that reads only the text (for example
-Cursor) would see only the short line. With `texts=short`, no tool
-declares an output schema, so this option then changes nothing. A value
-other than `structured` is refused with HTTP 400.
+Every session gets short tool texts. Each result comes once, as JSON
+text: no tool declares an output schema, and no result has
+`structuredContent`. The URL options `texts=short` and
+`results=structured` of older releases are gone. MEHO does not read them,
+so an old URL keeps working.
 
 ## The operator planes (behind `mcp:admin`)
 

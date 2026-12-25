@@ -27,7 +27,7 @@ runtime contract composite handlers receive when the dispatcher's
   the current ``asyncio`` task is into composite recursion.
 * :class:`CompositeRecursionLimitExceeded` -- raised when
   ``composite_depth_var`` would exceed
-  :attr:`Settings.composite_max_depth`. The dispatcher catches it via
+  :data:`MAX_DEPTH`. The dispatcher catches it via
   the generic exception branch and surfaces it as a
   ``connector_error`` :class:`OperationResult` (the composite parent
   fails cleanly; no over-depth audit row is written for the rejected
@@ -59,8 +59,7 @@ The contextvar :data:`composite_depth_var` carries a non-negative
 integer. The dispatcher does not directly increment it; the
 ``dispatch_child`` callable does, at the boundary between a composite
 handler's body and a recursive ``dispatch()`` call. Pre-increment is
-checked against :attr:`Settings.composite_max_depth` (default 8 --
-see :class:`meho_backplane.settings.Settings`); a would-be-over-depth
+checked against :data:`MAX_DEPTH` (8, fixed); a would-be-over-depth
 call raises :class:`CompositeRecursionLimitExceeded` *before* the
 recursive dispatch fires, so no audit row is written for the rejected
 sub-op and the parent composite sees a structured exception it can
@@ -99,7 +98,7 @@ import time
 import uuid
 from contextlib import nullcontext
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
 import structlog
 
@@ -129,7 +128,6 @@ from meho_backplane.operations.composite_steps import (
 )
 from meho_backplane.operations.governed_subops import governed_subops_for
 from meho_backplane.operations.op_class_of import descriptor_op_class
-from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
 
@@ -138,6 +136,7 @@ if TYPE_CHECKING:  # pragma: no cover - imports for type checking only
 
 __all__ = [
     "COMPOSITE_DEPTH_TOP_LEVEL",
+    "MAX_DEPTH",
     "CompositeRecursionLimitExceeded",
     "CompositeResumeState",
     "DispatchChild",
@@ -161,8 +160,14 @@ __all__ = [
 #: incremented the contextvar yet. A composite handler's first
 #: ``dispatch_child(...)`` call advances depth to ``1``; the second
 #: level (composite-inside-composite, depth-2) advances to ``2``; and
-#: so on, until the configured ceiling.
+#: so on, until :data:`MAX_DEPTH`.
 COMPOSITE_DEPTH_TOP_LEVEL: int = 0
+
+#: How deep a multi-step operation may call other multi-step operations.
+#: Without a limit, a handler that calls itself by mistake would run
+#: forever and use up the database connections. Real operations go one or
+#: two levels deep, so 8 leaves room and still stops a runaway in seconds.
+MAX_DEPTH: Final = 8
 
 
 #: ContextVar tracking the depth of the current composite-recursion
@@ -170,7 +175,7 @@ COMPOSITE_DEPTH_TOP_LEVEL: int = 0
 #: :func:`dispatch_child` callable returned by :func:`get_dispatch_child`
 #: pre-increments this before each recursive :func:`dispatch` call so
 #: a misbehaving handler can't unbounded-recurse: the increment is
-#: compared against :attr:`Settings.composite_max_depth`, and an
+#: compared against :data:`MAX_DEPTH`, and an
 #: over-depth call raises :class:`CompositeRecursionLimitExceeded`
 #: *before* the recursive dispatch fires.
 #:
@@ -433,7 +438,7 @@ def _check_composite_depth(
 
     Pre-increments the would-be depth from
     :data:`composite_depth_var` and compares against
-    :attr:`Settings.composite_max_depth` (default 8). Raises
+    :data:`MAX_DEPTH`. Raises
     :class:`CompositeRecursionLimitExceeded` when the next call would
     breach the cap; the exception's ``op_id_chain`` carries the chain
     that led to the violation so operators see which nesting blew
@@ -442,12 +447,11 @@ def _check_composite_depth(
     """
     current_depth = composite_depth_var.get()
     attempted_depth = current_depth + 1
-    max_depth = get_settings().composite_max_depth
-    if attempted_depth > max_depth:
+    if attempted_depth > MAX_DEPTH:
         current_chain = _composite_op_id_chain_var.get()
         raise CompositeRecursionLimitExceeded(
             attempted_depth=attempted_depth,
-            max_depth=max_depth,
+            max_depth=MAX_DEPTH,
             op_id_chain=(*current_chain, parent_op_id, child_op_id),
         )
     return attempted_depth
@@ -466,7 +470,7 @@ def get_dispatch_child(
     Used by the G0.6 dispatcher when ``descriptor.source_kind ==
     'composite'``. The returned callable owns three phases per child
     call: (1) read + check the per-task composite-recursion depth
-    against :attr:`Settings.composite_max_depth` via
+    against :data:`MAX_DEPTH` via
     :func:`_check_composite_depth` (raise pre-recursion if over-cap);
     (2) bind the audit-tree + depth + op-id-chain contextvars; (3)
     invoke :func:`dispatch` with the parent's operator + the chosen

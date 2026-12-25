@@ -21,6 +21,7 @@ These tests check:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -52,12 +53,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "keycloak_rights_change_cards",
         "knowledge_upkeep_enabled",
         "mcp_approval_exit_code",
-        "mcp_call_flow_guide",
         "mcp_own_request_status",
-        "mcp_profile_connector_lists",
-        "mcp_run_approved_request",
-        "mcp_short_tool_texts",
-        "mcp_topology_off_default_list",
         "preview_typed_writes",
         "redirect_on_change_result",
         "retrieval_ivfflat_probes",
@@ -88,10 +84,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     {
         "agent_default_model",
         "agent_model_backend",
-        "agent_run_lease_ttl_seconds",
-        "agent_run_reaper_enabled",
-        "agent_run_reaper_max_per_tick",
-        "agent_run_reaper_tick_interval_seconds",
         "agent_runs_disabled_global",
         "agent_runs_disabled_tenants",
         "anthropic_api_key",
@@ -99,8 +91,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_chatops_private_ranges",
         "approval_decide_limit",
         "approval_default_ttl_seconds",
-        "approval_expiry_enabled",
-        "approval_expiry_tick_interval_seconds",
         "approval_handoff_encryption_key",
         "approval_one_time_code_acr_values",
         "approval_outcome_unknown_after_minutes",
@@ -129,7 +119,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "checks_investigation_poll_timeout_seconds",
         "checks_investigator_agent",
         "checks_notify_suppression_window_minutes",
-        "composite_max_depth",
         "console_ca_file",
         "corpus_allowed_hosts",
         "corpus_audience",
@@ -139,7 +128,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "database_pool_size",
         "database_url",
         "dispatch_activity_advisory_window_minutes",
-        "dispatch_concurrency_slot_ttl_seconds",
         "dispatch_max_concurrent_ops",
         "dispatch_max_concurrent_ops_overrides",
         "dispatch_rate_limit_per_minute",
@@ -150,14 +138,8 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "flight_recorder_reaper_max_per_tick",
         "flight_recorder_reaper_tick_interval_seconds",
         "flight_recorder_retention_days_default",
-        "gateway_deadman_enabled",
-        "gateway_deadman_tick_interval_seconds",
         "gateway_runner_stale_after_multiplier",
-        "gateway_unreported_mint_enabled",
-        "gateway_unreported_mint_tick_interval_seconds",
         "gcloud_impersonation_by_tenant",
-        "grant_expiry_enabled",
-        "grant_expiry_tick_interval_seconds",
         "gsm_impersonate_sa",
         "gsm_param_allowed_projects",
         "gsm_project",
@@ -166,7 +148,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "gsm_wif_provider_id",
         "gsm_wif_service_account",
         "gsm_wif_subject_token_type",
-        "http_max_request_body_bytes",
         "jwt_platform_admin_role_name",
         "jwt_role_groups",
         "kb_ingest_root",
@@ -200,10 +181,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "openai_base_url",
         "openai_default_model",
         "operation_result_retention_days",
-        "operation_run_lease_ttl_seconds",
-        "operation_run_reaper_enabled",
-        "operation_run_reaper_max_per_tick",
-        "operation_run_reaper_tick_interval_seconds",
         "otel_export_bearer_token",
         "otel_exporter_otlp_endpoint",
         "params_hash_key",
@@ -215,13 +192,8 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "request_usage_retention_days",
         "result_cache_redis_password",
         "result_cache_redis_url",
-        "result_handle_max_record_bytes",
-        "result_query_executor_workers",
         "result_query_rate_per_minute",
         "result_query_tenant_concurrency",
-        "result_reduction_max_decoded_bytes",
-        "result_reduction_max_depth",
-        "result_reduction_max_nodes",
         "retrieval_embedding_model",
         "retrieval_model_cache_dir",
         "runner_check_results_retention_days",
@@ -265,6 +237,18 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
+#: Switches that are gone: what each one turned on is the normal behaviour
+#: (``MCP_TOPOLOGY_OFF_DEFAULT_LIST``: ``query_topology`` stays on the list).
+RETIRED_SWITCHES: tuple[str, ...] = (
+    "MCP_CALL_FLOW_GUIDE",
+    "MCP_PROFILE_CONNECTOR_LISTS",
+    "MCP_RUN_APPROVED_REQUEST",
+    "MCP_SHORT_TOOL_TEXTS",
+    "MCP_TOPOLOGY_OFF_DEFAULT_LIST",
+    "MEHO_STATUS_ROLE_FLOOR_EXAMPLE",
+    "MEHO_VMWARE_ADDRESS_WRITE_CARDS_FOR_AGENT",
+)
+
 _DECIDE = (
     "decide if this setting changes what the AI sees; if yes, mark it agent-facing "
     "(json_schema_extra=AGENT_FACING) and add it to AGENT_FACING_SETTINGS, "
@@ -305,6 +289,25 @@ def test_every_setting_is_in_one_group() -> None:
     gone = (AGENT_FACING_SETTINGS | NOT_AGENT_FACING_SETTINGS) - fields
     assert not gone, f"{sorted(gone)} are no longer Settings fields; remove them here"
     assert not AGENT_FACING_SETTINGS & NOT_AGENT_FACING_SETTINGS
+
+
+def test_cli_and_chart_name_no_retired_switch() -> None:
+    """The backend has its own check: ``tests/cross/test_removed_variables.py``."""
+    root = Path(__file__).resolve().parents[2]
+    files = [
+        path
+        for folder in ("cli/internal", "deploy/charts")
+        for path in (root / folder).rglob("*")
+        if path.is_file() and not path.name.endswith("_test.go")
+    ]
+    assert len(files) > 100
+    found = {
+        (name, str(path.relative_to(root)))
+        for path in files
+        for name in RETIRED_SWITCHES
+        if name in path.read_text(encoding="utf-8", errors="replace")
+    }
+    assert found == set()
 
 
 def test_marked_settings_are_the_agent_facing_group() -> None:

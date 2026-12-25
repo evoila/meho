@@ -59,6 +59,9 @@ func newHistoryCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Slug = args[0]
+			if cmd.Flags().Changed("before") && opts.Before < 1 {
+				return badInput(cmd, fmt.Errorf("--before must be a revision number; got %d", opts.Before), opts.JSONOut)
+			}
 			return runHistory(cmd, opts)
 		},
 	}

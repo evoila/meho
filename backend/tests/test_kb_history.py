@@ -20,9 +20,10 @@ from meho_backplane.api.v1.kb_history import router
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, KbRevision
+from meho_backplane.db.models import AuditLog, Document, KbRevision
 from meho_backplane.kb import history
 from meho_backplane.kb.history import (
+    MAX_REVISION_NUMBER,
     KbNothingToRestoreError,
     KbRevisionPage,
     compare_revisions,
@@ -42,6 +43,8 @@ A = uuid.UUID("aaaaaaaa-0000-0000-0000-000000000001")
 B = uuid.UUID("bbbbbbbb-0000-0000-0000-000000000002")
 #: Built at run time, so no scanner reads it as a real one.
 SECRET = "tok_made_up_" + "998877665544332211"
+#: A made-up token that is also a valid slug.
+SECRET_SLUG = "backup-glpat-" + "madeup0123456789abcdef"
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +129,9 @@ async def test_a_page_size_out_of_range_is_refused() -> None:
     for limit in (0, 101):
         with pytest.raises(ValueError, match="limit"):
             await list_revisions(A, slug="entry", limit=limit)
+    for before in (0, MAX_REVISION_NUMBER + 1):
+        with pytest.raises(ValueError, match="before"):
+            await list_revisions(A, slug="entry", before=before)
     with pytest.raises(ValueError, match="slug or by entry_id"):
         await list_revisions(A)
 
@@ -366,8 +372,10 @@ async def test_rest_refuses_bad_input() -> None:
     one = await _write("v1")
     admin = _client(TenantRole.TENANT_ADMIN)
     base = "/api/v1/kb/entry"
-    for query in ("limit=0", "limit=101", "before=0", "before=x"):
+    for query in ("limit=0", "limit=101", "before=0", "before=x", "before=2147483648"):
         assert admin.get(f"{base}/revisions?{query}").status_code == 422
+    # The largest number the column holds is still a good one.
+    assert admin.get(f"{base}/revisions?before=2147483647").status_code == 200
     assert admin.get(f"{base}/revisions/not-an-id").status_code == 422
     assert admin.get(f"{base}/revisions/{uuid.uuid4()}").status_code == 404
     only_one: list[dict[str, Any]] = [{}, {"revision_id": str(one.revision_id)}]
@@ -386,3 +394,25 @@ async def test_rest_never_shows_the_secret_of_a_refused_restore() -> None:
     audit = await _audit_text()
     assert "kb.restore" in audit
     assert SECRET not in audit
+
+
+@pytest.mark.parametrize("stale", [False, True])
+async def test_rest_hides_a_slug_that_is_a_secret_in_the_audit_rows(stale: bool) -> None:
+    """An entry from before the secret check can have such a slug; also hide it on a 409."""
+    one = await _write("v1")
+    two = await _write("v2", after=one)
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(Document).where(Document.id == one.id).values(source_id=SECRET_SLUG)
+        )
+    base = f"/api/v1/kb/{SECRET_SLUG}"
+    admin = _client(TenantRole.TENANT_ADMIN)
+    assert admin.get(f"{base}/revisions").status_code == 200
+    expected = one if stale else two
+    order = {"revision_id": str(one.revision_id), "expected_revision": str(expected.revision_id)}
+    refused = admin.post(f"{base}/restore", json=order)
+    assert refused.status_code == (409 if stale else 422)
+    audit = await _audit_text()
+    assert "kb.restore" in audit
+    assert SECRET_SLUG not in audit
+    assert "[REDACTED:secret_detected]" in audit

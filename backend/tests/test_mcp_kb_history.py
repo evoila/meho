@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.kb.schemas import KbEntry
 from meho_backplane.kb.service import KbService
+from meho_backplane.mcp.tools.knowledge import _bounded_search_response
+from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.untrusted_text import wrap_untrusted_text
 from tests._kb_embedding_stub import fake_embedding_service
 from tests.mcp_test_fixtures import (
@@ -81,6 +83,31 @@ async def test_exact_mode_names_itself_and_wraps_the_text(
     assert "error" in _tool(client, query="x", mode="fuzzy")
 
 
+async def test_an_exact_answer_cut_for_size_is_not_complete(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, op = client_with_operator
+    for number in range(5):
+        await KbService().create_entry(
+            op.tenant_id, f"entry-{number}", "host 192.0.2.14 " + "x" * 400, {}, actor_sub="ana"
+        )
+    whole = _data(_tool(client, query="192.0.2.14", mode="exact"))
+    assert (whole["delivery"], whole["complete"], len(whole["hits"])) == ("complete", True, 5)
+    # The smallest cap the settings allow is larger than this answer, so cut here.
+    cap = measure_delivered_wire_bytes(whole, structured=False) - 1
+    monkeypatch.setattr(
+        "meho_backplane.mcp.tools.knowledge._bounded_search_response",
+        lambda hits, _max_bytes, **more: _bounded_search_response(hits, cap, **more),
+    )
+    cut = _data(_tool(client, query="192.0.2.14", mode="exact"))
+    assert (cut["delivery"], cut["complete"]) == ("partial", False)
+    assert len(cut["hits"]) + cut["omitted_hits"] == 5
+    assert measure_delivered_wire_bytes(cut, structured=False) <= cap
+    # A ranked answer never had the field, and does not get it.
+    assert "complete" not in _bounded_search_response(whole["hits"], cap, extra={"mode": "ranked"})
+
+
 async def test_an_agent_lists_reads_and_restores_an_old_revision(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -138,6 +165,9 @@ async def test_unknown_ids_and_another_tenant_get_the_same_answer(
     assert len(messages) == 1
     assert "not found" in _tool(client, slug="entry", revision="list")["error"]["message"]
     assert "needs `slug`" in _tool(client, revision="list")["error"]["message"]
+    for before in (0, 2147483648):
+        answer = _tool(client, slug="entry", revision="list", before=before)
+        assert answer["error"]["code"] == -32602
     for entry in (str(foreign.id), "not-an-id"):
         answer = _call(client, "resources/read", {"uri": f"meho://kb/id/{entry}/revisions"})
         assert answer["error"]["message"] == "kb entry not found"

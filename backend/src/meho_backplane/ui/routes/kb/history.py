@@ -29,6 +29,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from meho_backplane.kb import KbEntry, KbService
 from meho_backplane.kb.history import (
+    MAX_REVISION_NUMBER,
     KbNothingToRestoreError,
     compare_revisions,
     list_revisions,
@@ -36,7 +37,11 @@ from meho_backplane.kb.history import (
     restore_revision,
 )
 from meho_backplane.kb.schemas import KbSharedNotAllowedError, KbSharedSlugError
-from meho_backplane.kb.secret_check import KbSecretDetectedError, audit_kb_secret_refusal
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    audit_kb_secret_refusal,
+    safe_kb_refusal_label,
+)
 from meho_backplane.kb.stale_revision import KbStaleRevisionDetail, KbStaleRevisionError
 from meho_backplane.lesson_header import LessonHeaderError
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
@@ -78,8 +83,12 @@ def _refused(
 
 
 def _bind_write(op_id: str, slug: str) -> None:
+    """Name the write in its audit row; a slug that looks like a secret is hidden."""
     structlog.contextvars.bind_contextvars(
-        audit_op_id=op_id, audit_op_class="write", row_is_audit_query=False, audit_slug=slug
+        audit_op_id=op_id,
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_slug=safe_kb_refusal_label(slug),
     )
 
 
@@ -126,7 +135,7 @@ async def _history(
     slug: str,
     request: Request,
     session: UISessionContext = _require_operator,
-    before: int | None = Query(default=None, ge=1),
+    before: int | None = Query(default=None, ge=1, le=MAX_REVISION_NUMBER),
 ) -> HTMLResponse:
     """Render one page of the entry's history."""
     page = await list_revisions(session.tenant_id, slug=slug, before=before)

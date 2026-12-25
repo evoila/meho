@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.kb.schemas import KbEntry
 from meho_backplane.kb.service import KbService
 from meho_backplane.settings import get_settings
@@ -139,7 +139,8 @@ def test_the_history_pages_and_the_compare_view() -> None:
     assert "<script>v0" not in old
     assert "&lt;script&gt;v0" in old
     assert f'name="expected_revision" value="{entry.revision_id}"' in old
-    assert console.get("/ui/kb/entry/history?before=0").status_code == 422
+    for before in (0, 2147483648):
+        assert console.get(f"/ui/kb/entry/history?before={before}").status_code == 422
 
 
 def test_restore_makes_a_new_revision_and_refuses_a_stale_one() -> None:
@@ -170,6 +171,22 @@ def test_the_writes_need_a_tenant_admin() -> None:
     assert console.post("/ui/kb/entry/edit", **edit).status_code == 403
     restore = {"revision_id": one.revision_id, "expected_revision": two.revision_id}
     assert console.post("/ui/kb/entry/restore", **restore).status_code == 403
+    assert _now().revision_id == two.revision_id
+
+
+def test_the_writes_refuse_an_agent_and_a_missing_csrf_token() -> None:
+    one = _write("v1")
+    two = _write("v2", one)
+    edit = {"body": "mine", "expected_revision": two.revision_id}
+    restore = {"revision_id": one.revision_id, "expected_revision": two.revision_id}
+    admin = editor._make_fake_admin_operator(A)
+    agent = _Console(A, admin.model_copy(update={"principal_kind": PrincipalKind.AGENT}))
+    assert agent.get("/ui/kb/entry/edit").status_code == 403
+    no_token = _admin()
+    no_token.csrf = ""
+    for console in (agent, no_token):
+        assert console.post("/ui/kb/entry/edit", **edit).status_code == 403
+        assert console.post("/ui/kb/entry/restore", **restore).status_code == 403
     assert _now().revision_id == two.revision_id
 
 

@@ -76,6 +76,15 @@ func TestHistoryVerbsRefuseBadInputBeforeAnyRequest(t *testing.T) {
 			_ = runHistory(cmd, historyOptions{Slug: "x", Limit: 101})
 			return stderr.String()
 		}, "--limit must be between"},
+		"before zero": {func(t *testing.T) string {
+			// Through the real flags: only they know that 0 was typed.
+			_, _, stderr := newRunCmd(t)
+			cmd := newHistoryCmd()
+			cmd.SetErr(stderr)
+			cmd.SetArgs([]string{"x", "--before", "0"})
+			_ = cmd.Execute()
+			return stderr.String()
+		}, "--before must be a revision number"},
 		"diff without revision": {func(t *testing.T) string {
 			cmd, _, stderr := newRunCmd(t)
 			_ = runDiff(cmd, historyOptions{Slug: "x"})

@@ -46,6 +46,7 @@ from meho_backplane.kb.stale_revision import metadata_changed_keys, refuse_stale
 
 __all__ = [
     "DEFAULT_REVISION_PAGE",
+    "MAX_REVISION_NUMBER",
     "MAX_REVISION_PAGE",
     "KbMetadataChange",
     "KbNothingToRestoreError",
@@ -60,6 +61,9 @@ __all__ = [
 
 DEFAULT_REVISION_PAGE: Final[int] = 20
 MAX_REVISION_PAGE: Final[int] = 100
+#: The largest number the ``revision_number`` column holds (a 32-bit integer).
+#: PostgreSQL answers a larger one with an error, not with an empty page.
+MAX_REVISION_NUMBER: Final[int] = 2_147_483_647
 
 #: A comparison shows at most this many lines and characters of the body.
 _MAX_DIFF_LINES: Final[int] = 2000
@@ -161,6 +165,8 @@ async def list_revisions(
     """
     if not 1 <= limit <= MAX_REVISION_PAGE:
         raise ValueError(f"limit must be between 1 and {MAX_REVISION_PAGE}; got {limit}")
+    if before is not None and not 1 <= before <= MAX_REVISION_NUMBER:
+        raise ValueError(f"before must be between 1 and {MAX_REVISION_NUMBER}; got {before}")
     if (slug is None) == (entry_id is None):
         raise ValueError("name the entry by slug or by entry_id")
     named = Document.source_id == slug if slug is not None else Document.id == entry_id

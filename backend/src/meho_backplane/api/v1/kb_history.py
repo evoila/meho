@@ -29,6 +29,7 @@ from meho_backplane.api.v1.kb import _require_admin, _require_operator
 from meho_backplane.auth.operator import Operator
 from meho_backplane.kb.history import (
     DEFAULT_REVISION_PAGE,
+    MAX_REVISION_NUMBER,
     MAX_REVISION_PAGE,
     KbNothingToRestoreError,
     KbRevisionDiff,
@@ -44,7 +45,11 @@ from meho_backplane.kb.schemas import (
     KbSharedNotAllowedError,
     KbSharedSlugError,
 )
-from meho_backplane.kb.secret_check import KbSecretDetectedError, audit_kb_secret_refusal
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    audit_kb_secret_refusal,
+    safe_kb_refusal_label,
+)
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
 from meho_backplane.lesson_header import LessonHeaderError
 
@@ -72,9 +77,13 @@ class KbRestoreRequest(BaseModel):
     )
 
 
-def _bind_read(op_id: str, slug: str) -> None:
+def _bind_audit(op_id: str, op_class: str, slug: str) -> None:
+    """Name the call in its audit row; a slug that looks like a secret is hidden."""
     structlog.contextvars.bind_contextvars(
-        audit_op_id=op_id, audit_op_class="read", row_is_audit_query=False, audit_slug=slug
+        audit_op_id=op_id,
+        audit_op_class=op_class,
+        row_is_audit_query=False,
+        audit_slug=safe_kb_refusal_label(slug),
     )
 
 
@@ -89,12 +98,13 @@ async def list_kb_revisions(
     before: int | None = Query(
         default=None,
         ge=1,
+        le=MAX_REVISION_NUMBER,
         description="List only revisions older than this number: `next_before` of the last page.",
     ),
     operator: Operator = _require_operator,
 ) -> KbRevisionPage:
     """List the revisions of one entry, newest first. 404 ``slug_not_found``."""
-    _bind_read(_OP_HISTORY, slug)
+    _bind_audit(_OP_HISTORY, "read", slug)
     page = await list_revisions(operator.tenant_id, slug=slug, limit=limit, before=before)
     if page is None:
         raise _not_found("slug_not_found")
@@ -108,7 +118,7 @@ async def show_kb_revision(
     operator: Operator = _require_operator,
 ) -> KbEntryRevision:
     """Return one revision: its text and, where it was kept, its header."""
-    _bind_read(_OP_SHOW_REVISION, slug)
+    _bind_audit(_OP_SHOW_REVISION, "read", slug)
     revision = await read_revision(operator.tenant_id, slug, revision_id)
     if revision is None:
         raise _not_found()
@@ -125,7 +135,7 @@ async def compare_kb_revisions(
     operator: Operator = _require_operator,
 ) -> KbRevisionDiff:
     """Return what changed from this revision to ``against``."""
-    _bind_read(_OP_COMPARE, slug)
+    _bind_audit(_OP_COMPARE, "read", slug)
     diff = await compare_revisions(operator.tenant_id, slug, revision_id, against)
     if diff is None:
         raise _not_found()
@@ -158,13 +168,8 @@ async def restore_kb_revision(
     current header. The checks of a normal write run too, so an old text
     that holds a secret is refused with 422.
     """
-    structlog.contextvars.bind_contextvars(
-        audit_op_id=_OP_RESTORE,
-        audit_op_class="write",
-        row_is_audit_query=False,
-        audit_slug=slug,
-        audit_restored_from=str(body.revision_id),
-    )
+    _bind_audit(_OP_RESTORE, "write", slug)
+    structlog.contextvars.bind_contextvars(audit_restored_from=str(body.revision_id))
     try:
         entry = await restore_revision(
             operator.tenant_id,

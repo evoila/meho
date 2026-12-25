@@ -75,6 +75,7 @@ from typing import Any, Final
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.docs_search import DocsChunk
 from meho_backplane.kb.exact_search import KbSearchMode, search_exact
+from meho_backplane.kb.history import MAX_REVISION_NUMBER
 from meho_backplane.kb.schemas import (
     InvalidKbSlugError,
     KbEntryNotOwnedError,
@@ -387,6 +388,7 @@ def _bounded_search_response(
     ``complete`` when every hit fits, ``partial`` when some lower-ranked
     hits were left out (``omitted_hits`` says how many). A hit is never
     cut in the middle, so every passage that is returned is whole.
+    An exact search also says ``complete``; it is false when a hit was left out.
     """
     kept = len(hits)
     while True:
@@ -395,6 +397,8 @@ def _bounded_search_response(
             omitted = len(hits) - kept
             response["delivery"] = "partial"
             response["omitted_hits"] = omitted
+            if "complete" in response:
+                response["complete"] = False
             template = PARTIAL_REMEDIATION_IN_TURNS if in_turns else _PARTIAL_SEARCH_REMEDIATION
             response["remediation"] = template.format(omitted=omitted, limit=max_bytes)
         if kept == 0 or measure_delivered_wire_bytes(response, structured=False) <= max_bytes:
@@ -642,6 +646,7 @@ register_mcp_tool(
                 "before": {
                     "type": ["integer", "null"],
                     "minimum": 1,
+                    "maximum": MAX_REVISION_NUMBER,
                     "description": "Next history page: `next_before` of the last one.",
                 },
                 "filters": {

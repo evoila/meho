@@ -328,7 +328,7 @@ order pick a winner.
 
 | Function | What it does |
 |---|---|
-| `list_revisions(tenant_id, *, slug or entry_id, limit=20, before=None)` | One page of the history, newest first, without the texts: number, time, writer, `restored_from`, and whether the text and the header changed against the revision before it. `next_before` is the `before` of the next page; `None` means the page holds the oldest revision. At most 100 per page. |
+| `list_revisions(tenant_id, *, slug or entry_id, limit=20, before=None)` | One page of the history, newest first, without the texts: number, time, writer, `restored_from`, and whether the text and the header changed against the revision before it. `next_before` is the `before` of the next page; `None` means the page holds the oldest revision. At most 100 per page. `before` is at most 2147483647, the largest number the column holds; a larger one is refused as bad input. |
 | `read_revision(tenant_id, slug, revision_id)` | One revision with its text. |
 | `compare_revisions(tenant_id, slug, revision_id, against=None)` | What changed from `revision_id` to `against` (default: the current revision): a line-by-line difference and the changed header fields. The difference is cut at 2,000 lines and 200,000 characters, and then says so (`truncated`). |
 | `restore_revision(tenant_id, slug, revision_id, *, expected_revision, actor_sub)` | Writes the text and header of an old revision as a **new** revision. |

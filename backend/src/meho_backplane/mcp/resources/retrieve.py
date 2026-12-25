@@ -84,7 +84,7 @@ whose ``mimeType`` is the template's ``application/json`` and whose
   wrapped in the untrusted-text envelope
   (:func:`~meho_backplane.untrusted_text.wrap_untrusted_text`), and the
   answer carries ``data_notice``;
-* the answer stays under ``result_complete_response_wire_max_bytes`` on
+* the answer stays under ``answer_limits.COMPLETE_ANSWER_WIRE_BYTES`` on
   the wire. When the hits do not all fit, the lowest-ranked hits are left
   out, ``delivery`` is ``partial`` and ``omitted_hits`` says how many. A
   hit is never cut in the middle. ``delivery`` is ``complete`` otherwise.
@@ -98,6 +98,7 @@ from urllib.parse import unquote
 
 import structlog
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.registry import (
     ResourceTemplateDefinition,
@@ -107,7 +108,6 @@ from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.wire_trim import keep_first_rows_that_fit
 from meho_backplane.memory.rbac import MemoryRbacResolver
 from meho_backplane.retrieval.retriever import RetrievalHit, retrieve
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice, wrap_untrusted_text
 
 #: Default hit ceiling for the resource read. The URI template carries no
@@ -135,7 +135,7 @@ def _hit_payload(hit: RetrievalHit) -> dict[str, Any]:
 def _bounded_answer(hits: list[RetrievalHit]) -> dict[str, Any]:
     """The answer with as many of the best hits as fit under the wire limit."""
     payloads = [_hit_payload(hit) for hit in hits]
-    max_bytes = get_settings().result_complete_response_wire_max_bytes
+    max_bytes = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
 
     def build(kept: int) -> dict[str, Any]:
         answer: dict[str, Any] = {"hits": payloads[:kept], "delivery": "complete"}

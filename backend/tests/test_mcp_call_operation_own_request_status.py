@@ -38,6 +38,7 @@ import structlog
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.connectors.schemas import (
@@ -370,8 +371,7 @@ async def test_a_stored_result_stays_inside_the_response_size_limit(
     # The limit is the size of the full answer, or one byte less.
     limit = measure_delivered_wire_bytes(full_answer) - over
     assert measure_delivered_wire_bytes(stored) <= limit
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(limit))
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", limit)
     await _set(
         request_id,
         status=ApprovalRequestStatus.APPROVED.value,

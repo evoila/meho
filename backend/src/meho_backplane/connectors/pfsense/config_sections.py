@@ -5,7 +5,7 @@
 
 MEHO keeps no result handle for this answer, so it must fit one answer; an
 approved request keeps its answer. One answer is the delivery limit of one
-call (``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES``). The limit counts the
+call (``answer_limits.COMPLETE_ANSWER_WIRE_BYTES``). The limit counts the
 answer as it is sent: once as text and once as structured content.
 
 :func:`config_answer` builds one of three answers:

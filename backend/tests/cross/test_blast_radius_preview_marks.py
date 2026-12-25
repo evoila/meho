@@ -448,6 +448,31 @@ def _k8s_finalizer(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> C
     return _fake_kube_api(monkeypatch, {path: stuck})
 
 
+def _k8s_model_endpoint(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The Supervisor serves model endpoints, and the named one exists."""
+    group, version = "pais.vmware.com", "v1alpha1"
+    endpoint = {
+        "metadata": {
+            "name": params["name"],
+            "namespace": params["namespace"],
+            "uid": "uid-1",
+            "resourceVersion": "1",
+            "generation": 1,
+        },
+        "spec": {"engine": "vLLM"},
+    }
+    served = SimpleNamespace(name=group, versions=[SimpleNamespace(version=version)])
+    root = "/apis/{group}/{version}"
+    return _fake_kube_api(
+        monkeypatch,
+        {
+            "/apis/": SimpleNamespace(groups=[served]),
+            root: SimpleNamespace(resources=[SimpleNamespace(name="modelendpoints")]),
+            f"{root}/namespaces/{{namespace}}/{{plural}}/{{name}}": endpoint,
+        },
+    )
+
+
 def _k8s_secret(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
     """The Secret exists, and one Pod reads it."""
     secret = V1Secret(type="Opaque", data={"password": "c2VjcmV0"})
@@ -619,20 +644,6 @@ def _k8s_apply(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Conn
 Setup = Callable[[pytest.MonkeyPatch, dict[str, Any]], Connector | None]
 
 
-def _setting_on(name: str) -> Setup:
-    """The builder needs the switch *name* on, and no connector.
-
-    The loop that runs the builders clears the cached settings after each
-    one, so the switch is on for this builder only.
-    """
-
-    def setup(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
-        monkeypatch.setenv(name, "true")
-        get_settings.cache_clear()
-
-    return setup
-
-
 def _realm_user(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
     """The look-up of the person in MEHO's sign-in realm finds one person of the tenant."""
 
@@ -650,7 +661,6 @@ _STORED_TARGET_NAME: Final[str] = "stored-example"
 _OVERRIDDEN_CONNECTOR: Final[str] = "k8s-1.x"
 _OVERRIDDEN_OP: Final[str] = "k8s.cronjob.run"
 _REALM_USER_ID: Final[str] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-_ISSUER: Final[str] = "https://keycloak.test/realms/meho"
 
 
 async def _store_records() -> None:
@@ -705,6 +715,9 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "bind9.record.remove": BuilderCase(_bind9, _target("bind9"), {"fqdn": "web.example.com"}),
     "harbor.robot.delete": BuilderCase(_harbor, _target("harbor"), {}),
     "k8s.finalizer.remove": BuilderCase(_k8s_finalizer, _target("kubernetes"), {}),
+    "k8s.pais.model_endpoint.delete": BuilderCase(
+        _k8s_model_endpoint, _target("kubernetes"), {"namespace": "team-a", "name": "demo-chat"}
+    ),
     "k8s.secret.delete": BuilderCase(_k8s_secret, _target("kubernetes"), {}),
     "keycloak.client.delete": BuilderCase(_keycloak, _KC_TARGET, {"client_id": "old-client"}),
     "keycloak.group.delete": BuilderCase(_keycloak, _KC_TARGET, {"name": "old-group"}),
@@ -764,6 +777,11 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         {"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"},
     ),
     "k8s.cronjob.run": BuilderCase(_k8s_cronjob, _target("kubernetes"), {}),
+    "k8s.pais.model_endpoint.set": BuilderCase(
+        _k8s_model_endpoint,
+        _target("kubernetes"),
+        {"namespace": "team-a", "name": "demo-chat", "replicas": 2},
+    ),
     # The schema example path and patch are not ones the op accepts.
     "rke2.node.config.update": BuilderCase(
         _no_connector,
@@ -808,24 +826,6 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
             "op_id": _OVERRIDDEN_OP,
             "override_tenant_id": str(_TENANT_ID),
             "reason": "the risk level of the table is right",
-        },
-    ),
-    "spaces.import": BuilderCase(
-        _setting_on("SPACES_ENABLED"),
-        _target("example"),
-        {
-            "manifest": {
-                "environments": [
-                    {
-                        "name": "lab-a",
-                        "targets": [_STORED_TARGET_NAME],
-                        "owner": {"issuer": _ISSUER, "subject": "owner-a"},
-                    }
-                ],
-                "people": [{"issuer": _ISSUER, "subject": "owner-a"}],
-            },
-            "only": ["lab-a"],
-            "reason": "first load",
         },
     ),
     "targets.remove": BuilderCase(

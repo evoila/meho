@@ -34,7 +34,6 @@ from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
 from meho_backplane.settings import (
-    RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES,
     Settings,
     get_settings,
 )
@@ -382,38 +381,6 @@ def test_sensor_runner_stall_after_ticks_env_override_takes_effect(
     get_settings.cache_clear()
     try:
         assert get_settings().sensor_runner_stall_after_ticks == 12
-    finally:
-        get_settings.cache_clear()
-
-
-def test_result_handle_max_spill_rows_defaults_when_env_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unset ``RESULT_HANDLE_MAX_SPILL_ROWS`` → the 10000 field default."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("RESULT_HANDLE_MAX_SPILL_ROWS", raising=False)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().result_handle_max_spill_rows == 10000
-    finally:
-        get_settings.cache_clear()
-
-
-def test_result_handle_max_spill_rows_env_override_takes_effect(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``RESULT_HANDLE_MAX_SPILL_ROWS`` flows through ``get_settings()``.
-
-    Regression guard for the wiring gap where the field was declared on
-    :class:`Settings` but never read from the environment, so the
-    documented operator override was a silent no-op and the 10000 default
-    always won.
-    """
-    _base_env(monkeypatch)
-    monkeypatch.setenv("RESULT_HANDLE_MAX_SPILL_ROWS", "250000")
-    get_settings.cache_clear()
-    try:
-        assert get_settings().result_handle_max_spill_rows == 250000
     finally:
         get_settings.cache_clear()
 
@@ -939,7 +906,7 @@ def test_vault_check_runner_role_blank_normalises_to_none(
 def test_result_query_bounds_default_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unset → the documented defaults (500 rows / 256 KB / 10 s / 4 / 4 / 0).
+    """Unset → the documented defaults (4 / 4 / 0).
 
     ``Settings`` is a plain ``BaseModel``, so a field only reads its env var
     if ``get_settings`` hand-maps it. This pins that each knob's default flows
@@ -947,27 +914,17 @@ def test_result_query_bounds_default_when_unset(
     """
     _base_env(monkeypatch)
     for var in (
-        "RESULT_QUERY_MAX_OUTPUT_ROWS",
-        "RESULT_QUERY_MAX_OUTPUT_BYTES",
-        "RESULT_QUERY_TIMEOUT_SECONDS",
         "RESULT_QUERY_EXECUTOR_WORKERS",
         "RESULT_QUERY_TENANT_CONCURRENCY",
         "RESULT_QUERY_RATE_PER_MINUTE",
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES",
     ):
         monkeypatch.delenv(var, raising=False)
     get_settings.cache_clear()
     try:
         settings = get_settings()
-        assert settings.result_query_max_output_rows == 500
-        assert settings.result_query_max_output_bytes == 262144
-        assert settings.result_query_timeout_seconds == 10
         assert settings.result_query_executor_workers == 4
         assert settings.result_query_tenant_concurrency == 4
         assert settings.result_query_rate_per_minute == 0
-        assert settings.result_complete_response_wire_max_bytes == 262144
-        assert settings.result_query_response_wire_max_bytes == 2097152
     finally:
         get_settings.cache_clear()
 
@@ -982,25 +939,15 @@ def test_result_query_bounds_read_from_env(
     the constructed ``Settings``.
     """
     _base_env(monkeypatch)
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_ROWS", "250")
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "131072")
-    monkeypatch.setenv("RESULT_QUERY_TIMEOUT_SECONDS", "9")
     monkeypatch.setenv("RESULT_QUERY_EXECUTOR_WORKERS", "8")
     monkeypatch.setenv("RESULT_QUERY_TENANT_CONCURRENCY", "2")
     monkeypatch.setenv("RESULT_QUERY_RATE_PER_MINUTE", "120")
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", "65536")
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "524288")
     get_settings.cache_clear()
     try:
         settings = get_settings()
-        assert settings.result_query_max_output_rows == 250
-        assert settings.result_query_max_output_bytes == 131072
-        assert settings.result_query_timeout_seconds == 9
         assert settings.result_query_executor_workers == 8
         assert settings.result_query_tenant_concurrency == 2
         assert settings.result_query_rate_per_minute == 120
-        assert settings.result_complete_response_wire_max_bytes == 65536
-        assert settings.result_query_response_wire_max_bytes == 524288
     finally:
         get_settings.cache_clear()
 
@@ -1008,13 +955,8 @@ def test_result_query_bounds_read_from_env(
 @pytest.mark.parametrize(
     "field",
     [
-        "result_query_max_output_rows",
-        "result_query_max_output_bytes",
-        "result_query_timeout_seconds",
         "result_query_executor_workers",
         "result_query_tenant_concurrency",
-        "result_complete_response_wire_max_bytes",
-        "result_query_response_wire_max_bytes",
     ],
 )
 def test_result_query_bounds_reject_non_positive(field: str) -> None:
@@ -1027,30 +969,6 @@ def test_result_query_bounds_reject_non_positive(field: str) -> None:
             database_url="sqlite+aiosqlite:///:memory:",
             **{field: 0},
         )
-
-
-@pytest.mark.parametrize("value", [1, 64, RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES - 1])
-def test_complete_response_ceiling_below_floor_is_rejected(value: int) -> None:
-    """A ceiling the completed-operation receipt cannot fit fails at startup (#3641)."""
-    with pytest.raises(ValidationError, match="receipt of a completed operation"):
-        Settings(
-            keycloak_issuer_url="https://keycloak.test/realms/meho",
-            keycloak_audience="meho-backplane",
-            vault_addr="https://vault.test",
-            database_url="sqlite+aiosqlite:///:memory:",
-            result_complete_response_wire_max_bytes=value,
-        )
-
-
-def test_complete_response_ceiling_at_floor_is_accepted() -> None:
-    settings = Settings(
-        keycloak_issuer_url="https://keycloak.test/realms/meho",
-        keycloak_audience="meho-backplane",
-        vault_addr="https://vault.test",
-        database_url="sqlite+aiosqlite:///:memory:",
-        result_complete_response_wire_max_bytes=RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES,
-    )
-    assert settings.result_complete_response_wire_max_bytes == 2048
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, 16777216), ("4096", 4096)])

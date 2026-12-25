@@ -518,10 +518,10 @@ mark of the call's target (`is_high_risk`).
    logins. So only an Admin or a Platform Admin approves them, also for a
    target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
-   connector whose handlers live in one of nine packages under
+   connector whose handlers live in one of eight packages under
    `meho_backplane.connectors` is missing from the list: `addon`, `audit`,
    `inventory` (without its inventory sources of vendor systems), `policy`,
-   `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
+   `secret`, `targets`, `tools` and `topology`. A new package of
    MEHO itself must be added to the package list of that test too.
 6. The raise of an imported change of rights. An operation imported from
    an API file that declares `changes_rights=True` is `destructive` on
@@ -756,6 +756,10 @@ What `decide_call` reads, in this order:
    machine, a console, or a read of stored secrets through a generic
    call); and every call of an operation that its connector marked "a
    person approves each call" (`declare_per_call_approval`).
+   At that level a permission restriction of the caller's session, hosted
+   agent run or login client can refuse the call (`model:narrowed`), before
+   any grant or rule lets it run
+   ([permission-narrowing.md](permission-narrowing.md)).
 3. **Run or wait** (`decide`): the level, the caller's column, the role,
    the agent rules as cells, the outer limits and the operation rules of
    `approvals.operations`. It reads only the parts `agents`, `limits` and

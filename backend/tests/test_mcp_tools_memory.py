@@ -56,6 +56,7 @@ import pytest
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
@@ -65,7 +66,6 @@ from meho_backplane.memory.service import MemoryService
 from meho_backplane.memory.snippet import SNIPPET_MAX_CHARS
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES, get_settings
 from meho_backplane.untrusted_text import BLOCK_END, BLOCK_START, DATA_NOTICE, wrap_untrusted_text
 from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -428,9 +428,8 @@ def test_search_memory_drops_low_ranked_hits_over_wire_limit(
 ) -> None:
     """Over the wire limit, the lowest-ranked hits are left out and delivery says ``partial``."""
     # About three hits of this size fit; ten do not.
-    max_bytes = 3 * RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(max_bytes))
-    get_settings.cache_clear()
+    max_bytes = 3 * answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", max_bytes)
     client, op = client_with_operator
     hits = [_memory_hit(op, f"note-{i}", "disk " * 100, rank=i + 1) for i in range(10)]
     payload = _search(client, hits, "disk")

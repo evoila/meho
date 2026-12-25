@@ -49,7 +49,7 @@ then runs on the event loop and everything after it — decoding the record,
 the operator check, the CPU-heavy shaping (for a query: catalog, compile,
 register, ``SELECT``, encode), and the wire-size check on the finished
 response — runs as one job on the dedicated worker pool. One deadline
-(``result_query_timeout_seconds``) covers the ``GET`` and the job, so no
+(``answer_limits.QUERY_SECONDS``) covers the ``GET`` and the job, so no
 step can hold the event loop or a worker slot past the budget without the
 caller hearing about it.
 """
@@ -67,6 +67,7 @@ import duckdb
 import msgspec
 import pyarrow as pa
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.result_handle_store import (
     ResultHandleStore,
@@ -109,7 +110,6 @@ from meho_backplane.operations.result_read_admission import (
     run_on_result_read_executor,
 )
 from meho_backplane.operations.untrusted_fields import StoredText
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = [
@@ -196,7 +196,7 @@ async def read_result_window(
     so the store leaks no existence signal.
 
     Raises :class:`ResultQueryOutputTooLargeError` (#3387) when the window
-    serializes past ``result_query_max_output_bytes`` — the same ceiling the
+    serializes past ``answer_limits.QUERY_BYTES`` — the same ceiling the
     query path applies, so no agent receives an over-budget page — with a
     paging-specific remediation (read a smaller ``limit``, since paging has no
     ``select`` / ``filter``).
@@ -213,7 +213,7 @@ async def read_result_window(
     """
     page_limit = _page_limit(limit)
     store = get_result_handle_store()
-    max_bytes = get_settings().result_query_max_output_bytes
+    max_bytes = answer_limits.QUERY_BYTES
 
     def work(raw: bytes, guard: _WorkerGuard) -> dict[str, Any]:
         window = store.decode_window(
@@ -333,7 +333,7 @@ def _paging_remediation(rows: list[Any], offset: int, max_bytes: int) -> str:
 class ResultQueryTimeoutError(Exception):
     """A result read exceeded its wall-time budget.
 
-    The ``result_query_timeout_seconds`` budget covers the whole read on
+    The ``answer_limits.QUERY_SECONDS`` budget covers the whole read on
     every path (paging, query, ``path``): the store fetch, the decode, the
     shaping steps on the worker thread (for a query: catalog, compile,
     ``SELECT``, encode), and the wire-size check on the finished response.
@@ -367,7 +367,7 @@ class ResultQueryOutputTooLargeError(Exception):
     """A handle read exceeded the serialized-output byte budget.
 
     Applied **after** the row cap: even ≤ ``MAX_LIMIT`` rows can overflow the
-    ``result_query_max_output_bytes`` budget when they are wide or deeply
+    ``answer_limits.QUERY_BYTES`` budget when they are wide or deeply
     nested. Raised from both read paths that share the ceiling — the query
     core (:func:`run_result_query`) and the paging core
     (:func:`read_result_window`, #3387) — so no agent ever receives an
@@ -418,11 +418,11 @@ def _check_wire_ceiling(payload: dict[str, Any], handle_id: UUID, remediation: s
     The terminal check, after the pre-encode row-bytes check: it measures
     the whole response as the MCP ``tools/call`` wire carries it (text block
     plus ``structuredContent``, with the ``data_notice`` field the MCP tool
-    adds after this check) against ``result_query_response_wire_max_bytes``.
+    adds after this check) against ``answer_limits.QUERY_WIRE_BYTES``.
     The REST twin shares the bound; it sends the payload once and without
     the notice, so it is always smaller than this measurement.
     """
-    max_bytes = get_settings().result_query_response_wire_max_bytes
+    max_bytes = answer_limits.QUERY_WIRE_BYTES
     size = measure_delivered_wire_bytes(with_data_notice(dict(payload)))
     if size > max_bytes:
         raise ResultQueryOutputTooLargeError(
@@ -591,7 +591,7 @@ async def _run_admitted_read[T](
     operator check included), shapes the answer, and checks its wire size;
     it calls
     ``guard.check()`` between its steps so an abandoned job stops early.
-    ``result_query_timeout_seconds`` covers the ``GET`` and the job
+    ``answer_limits.QUERY_SECONDS`` covers the ``GET`` and the job
     together. On expiry — or when the caller is cancelled — the job is
     abandoned (a running DuckDB query is interrupted), the caller returns
     at once, and the worker keeps the lease until it finishes.
@@ -605,7 +605,7 @@ async def _run_admitted_read[T](
     """
     if operator.tenant_id is None:
         raise ResultHandleNotFoundError(handle_id)
-    timeout_seconds = get_settings().result_query_timeout_seconds
+    timeout_seconds = answer_limits.QUERY_SECONDS
     guard = _WorkerGuard()
     allowed = allowed_connectors_var.get()
 
@@ -649,7 +649,8 @@ async def run_result_query(
     isolation and None-on-miss non-disclosure as the paging read), registers
     it in a fresh hardened :class:`QueryEngine`, compiles *spec* into one
     parameterized read-only ``SELECT`` (:func:`compile_query`), and runs it
-    under the output-row / output-byte / wall-time bounds from settings.
+    under the output-row / output-byte / wall-time bounds of
+    :mod:`~meho_backplane.answer_limits`.
 
     The result carries coverage metadata: when the spill was capped
     (``stored_rows < total_rows``) the query ran over the stored subset only,
@@ -683,9 +684,8 @@ async def run_result_query(
         )
 
     store = get_result_handle_store()
-    settings = get_settings()
-    max_output_rows = settings.result_query_max_output_rows
-    max_bytes = settings.result_query_max_output_bytes
+    max_output_rows = answer_limits.QUERY_ROWS
+    max_bytes = answer_limits.QUERY_BYTES
 
     def work(raw: bytes, guard: _WorkerGuard) -> dict[str, Any]:
         row_set = store.decode_rows(
@@ -793,7 +793,7 @@ async def _read_document_path(
     except JsonPointerError as exc:  # already checked by the spec; kept for direct callers
         raise QueryContractError(str(exc), loc="path") from exc
     store = get_result_handle_store()
-    max_bytes = get_settings().result_query_max_output_bytes
+    max_bytes = answer_limits.QUERY_BYTES
 
     def work(raw: bytes, guard: _WorkerGuard) -> dict[str, Any]:
         stored = store.decode_document(

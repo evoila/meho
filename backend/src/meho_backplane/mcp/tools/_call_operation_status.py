@@ -76,6 +76,7 @@ from typing import Any, Final
 
 from pydantic import ValidationError
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
@@ -365,9 +366,7 @@ def _stored_result_answer(envelope: dict[str, Any], extras: dict[str, Any]) -> d
     except ValidationError as exc:
         raise _UnreadableResultError from exc
     stored = OperationResult.model_validate({**envelope, "extras": {**stored.extras, **extras}})
-    bounded = bound_complete_response(
-        stored, get_settings().result_complete_response_wire_max_bytes
-    )
+    bounded = bound_complete_response(stored, answer_limits.COMPLETE_ANSWER_WIRE_BYTES)
     return bounded.model_dump(mode="json")
 
 

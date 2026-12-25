@@ -58,6 +58,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.registry import (
     READ_ONLY,
@@ -137,7 +138,6 @@ from meho_backplane.operations.requester_run_text import RUN_APPROVED_REQUEST, w
 from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_TEXT
 from meho_backplane.operations.untrusted_fields import agent_answer
 from meho_backplane.recall import RECALL_KEY
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 from meho_backplane.work_ref import WorkRefError, normalize_work_ref_input
 
@@ -321,7 +321,7 @@ async def _call_operation_handler(
         operator,
         call_arguments,
         answer,
-        max_wire_bytes=get_settings().result_complete_response_wire_max_bytes,
+        max_wire_bytes=answer_limits.COMPLETE_ANSWER_WIRE_BYTES,
     )
 
 

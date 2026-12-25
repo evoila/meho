@@ -37,7 +37,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
-from meho_backplane import op_classes
+from meho_backplane import answer_limits, op_classes
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import block_principal, reset_block_cache
 from meho_backplane.connectors.vault.ops_kv_read_hidden import READ_HIDDEN_OP_ID
@@ -179,7 +179,7 @@ async def _prepare(
     elif case == "pod-stops":
         shutdown_drain.begin_drain()
     elif case == "answer-cannot-be-delivered":
-        _set_limits(monkeypatch, RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES=_SMALLEST_ANSWER_LIMIT)
+        monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", _SMALLEST_ANSWER_LIMIT)
     elif case == "audit-row-cannot-be-stored":
         operator = operator.model_copy(update={"sub": "t" * (INDEX_TEXT_MAX_BYTES + 1)})
     elif case.startswith("over-the"):

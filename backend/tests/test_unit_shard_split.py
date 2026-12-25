@@ -111,6 +111,28 @@ def test_files_measured_at_zero_spread_over_all_shards() -> None:
     assert [len(shard) for shard in shards] == [1, 3, 3, 2]
 
 
+def test_picked_lines_of_one_file_stay_together_and_none_is_lost(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A test map run: test files and pytest test ids on stdin."""
+    import io
+
+    ids = [f"tests/test_{name}.py::Test::test_{n}[a::b]" for name in "abcde" for n in range(40)]
+    lines = [*ids, "tests/test_f.py", "tests/test_g.py"]
+    parts: list[list[str]] = []
+    for shard in ("1", "2", "3"):
+        monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(lines)))
+        assert splitter._main(["--shard", shard, "--total", "3"]) == 0
+        out, err = capfd.readouterr()
+        parts.append(out.splitlines())
+        assert "7 files without a measurement" in err
+
+    assert sorted(line for part in parts for line in part) == sorted(lines)
+    owners = [{line.partition("::")[0] for line in part} for part in parts]
+    assert all(owners), "no empty part"
+    assert sum(len(files) for files in owners) == 7, "each file is in one part only"
+
+
 def test_split_rejects_zero_shards() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         splitter.split(["tests/test_a.py"], {}, 0)

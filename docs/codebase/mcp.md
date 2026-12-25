@@ -529,7 +529,7 @@ Tests: `tests/test_mcp_call_operation_audit_status.py`.
 ### Response wire ceiling (#3641)
 
 A completed `call_operation` response is also checked against a wire ceiling,
-`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (default 256 KiB). The size is measured
+256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`). The value is fixed in the code. The size is measured
 on the `tools/call` wire by `measure_delivered_wire_bytes`
 (`operations/delivery_budget.py`). It is a byte count, not a token count,
 and it is higher than what is sent. It counts the text block with a space
@@ -558,10 +558,9 @@ same check; REST sends the payload once, so its real size is always smaller.
 
 The receipt must always reach the caller. Two checks make sure it can:
 
-- The ceiling has a floor, `RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES` (2048
-  bytes, `settings.py`). `Settings` rejects a smaller
-  `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` at startup, before any operation
-  runs. The floor holds the receipt for an ASCII `op_id` of 256 characters.
+- The ceiling has a floor, `answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES`
+  (2048 bytes). `tests/test_answer_limits_fixed.py` fails when the ceiling is
+  below it. The floor holds the receipt for an ASCII `op_id` of 256 characters.
 - The receipt grows with the `op_id`, and non-ASCII characters cost more
   because the text block escapes them twice. So `call_operation` runs
   `refuse_undeliverable_receipt` before dispatch. It measures the widest
@@ -1921,12 +1920,11 @@ These synthetic connectors follow this mould (natural key
 | `targets-registry-1.x` | `targets.remove` | (dispatch-only; `dangerous` + `requires_approval`, an Admin approves) | #4623 |
 | `targets-registry-1.x` | `targets.probe` | (dispatch-only; a `safe` op that detects a target's product and version and stores them, the same code as `POST /api/v1/targets/{name}/probe`) | #5653 |
 | `audit-integrity-1.x` | `audit.loose_rows` | (dispatch-only; a `safe` read a Sensor pins) | #4670 |
-| `spaces-records-1.x` | `spaces.assign`, `spaces.unassign`, `spaces.reassign`, `spaces.member.disable`, `spaces.overview`, `spaces.drift` | (dispatch-only; `spaces.assign` is `caution` + `requires_approval`, the other three writes are `dangerous` + `requires_approval`, and all four need `tenant_admin`; the overview and the drift check are `safe` reads) | #4933 |
 | `inventory-1.x` | `inventory.export` | (dispatch-only; a `safe` read that turns stored or inline inventories into a file in a named format) | #5218 |
 | `tools-admin-1.x` | `tools.sign_out` | (dispatch-only; `dangerous` + `requires_approval`, every call waits for approval, needs `tenant_admin`; a tenant admin signs out one tool of another person, `meho admin tools sign-out`) | #6303 |
 | `addon-registry-1.x` | `addon.set_operations` | (dispatch-only; `dangerous` + `requires_approval`, a change of rights: every call waits and only an Admin approves it in the web console; only a person with the `tenant_admin` role asks; turns the operations access of a paired add-on on or off, `meho addon set-operations`) | — |
 
-**Per-op role floor.** `targets.register`, `targets.update`, the four `spaces.*` writes, the five `topology.*`
+**Per-op role floor.** `targets.register`, `targets.update`, the five `topology.*`
 writes, `tools.sign_out` (`tools-admin-1.x`) and `addon.set_operations` (`addon-registry-1.x`) need the `tenant_admin` role from a person, the same as their
 REST routes and `meho_*` tools (`tools.sign_out` has no front of its own:
 the floor is its only role check). Those fronts check the role at the door,
@@ -2021,7 +2019,7 @@ records the attempted value.
 
 The answer wraps each hit's `body` in the untrusted-text envelope and
 carries `data_notice`. It stays under
-`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`: when the hits do not all fit, the
+256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`): when the hits do not all fit, the
 lowest-ranked are left out, `delivery` is `partial` and `omitted_hits` says
 how many (`mcp/wire_trim.py`).
 

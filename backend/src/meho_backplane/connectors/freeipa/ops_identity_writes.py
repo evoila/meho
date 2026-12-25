@@ -54,10 +54,10 @@ _DELETE_RESPONSE: dict[str, Any] = {
 
 _EXPIRES_SCHEMA: dict[str, Any] = {
     "type": "string",
-    "pattern": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$",
+    "pattern": (r"^(?!1970-01-01T00:00:00Z)(19[7-9]\d|[2-9]\d{3})-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"),
     "description": (
-        "When the user's password runs out: a UTC time such as 2030-01-01T00:00:00Z. It must "
-        "be in the future."
+        "When the user's password runs out: a UTC time such as 2030-01-01T00:00:00Z, later than "
+        "1970-01-01T00:00:00Z. With a time in the past the password counts as run out at once."
     ),
 }
 
@@ -137,8 +137,9 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         ),
         description=(
             "Runs the IPA command user_mod with the option krbpasswordexpiration. It changes only "
-            "the date. It does not set or change a password. Fails when the date is not in the "
-            "future."
+            "the date. It does not set or change a password. A date in the past is allowed, to "
+            "set an old date back. It cannot take the date away, so it cannot set back a user "
+            "that had none."
         ),
         properties={"login": _LOGIN_SCHEMA, "expires": _EXPIRES_SCHEMA},
         required=["login", "expires"],
@@ -154,7 +155,9 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "sets runs out at once, so this is how a service account keeps its password."
             ),
             "preconditions": (
-                f"{APPROVAL_NOTE} The user must exist. The date must be in the future, in UTC."
+                f"{APPROVAL_NOTE} The user must exist. The date is in UTC. Give a service "
+                "account a date in the future: with a past date it cannot log in, and a person "
+                "must change the password at the next login."
             ),
             "output_shape": "{entry}: the user after the change.",
             "next_step": (

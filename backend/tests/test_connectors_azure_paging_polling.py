@@ -20,6 +20,7 @@ import httpx
 import pytest
 import respx
 
+from meho_backplane import answer_limits
 from meho_backplane.connectors.azure import (
     AZURE_CONNECTOR_ID,
     AZURE_IMPL_ID,
@@ -50,7 +51,7 @@ from meho_backplane.operations._handler_resolve import (
     reset_handler_cache,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
-from meho_backplane.settings import Settings, get_settings
+from meho_backplane.settings import get_settings
 from tests._azure_fixtures import (
     ARM_BASE,
     ARM_HOST,
@@ -203,7 +204,7 @@ async def test_the_row_limit_cuts_and_says_so(clock: _Clock) -> None:
 
 
 def test_the_default_row_limit_is_the_stored_result_cap() -> None:
-    assert Settings.model_fields["result_handle_max_spill_rows"].default == _paging.MAX_ROWS
+    assert answer_limits.STORED_ROWS == _paging.MAX_ROWS
     assert (_paging.MAX_PAGES, _paging.MAX_SECONDS) == (50, 120.0)
 
 

@@ -75,12 +75,13 @@ class StorageSettings(BaseModel):
         :class:`~meho_backplane.retrieval.embedding.EmbeddingService`
         binds to (G0.4-T2 #259). Default ``BAAI/bge-small-en-v1.5`` —
         384-dim, Apache-2.0, English-optimised, matches v0.1-spec
-        L391's chosen model. Operators on non-English tenancies can
-        swap via ``RETRIEVAL_EMBEDDING_MODEL``. The supported choice for
-        more than one language is ``intfloat/multilingual-e5-small``.
-        The ``documents.embedding`` column is hard-pinned to ``vector(384)`` by migration ``0003``, so only a
-        model with 384 dimensions fits. **A model change also needs
-        ``python -m meho_backplane.retrieval.reembed``**: stored vectors
+        L391's chosen model. Operators on non-English tenancies can swap via
+        ``RETRIEVAL_EMBEDDING_MODEL``. The supported choice for more than one
+        language is ``intfloat/multilingual-e5-small``. The
+        ``documents.embedding`` column is hard-pinned to ``vector(384)`` by
+        migration ``0003``, so only a model with 384 dimensions fits. **A
+        model change also needs ``python -m
+        meho_backplane.retrieval.reembed``**: stored vectors
         stay from the old model until it has run, and until then
         searches compare new question vectors with old vectors. MEHO
         logs ``embedding_model_mismatch`` at start while they differ.

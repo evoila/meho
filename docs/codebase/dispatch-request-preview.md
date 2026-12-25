@@ -286,7 +286,9 @@ the policy gate does not refuse. The build has
 row of the class read (`operations/_preview_audit.py`): `event_class`
 `operation_execution`, `method` `PREVIEW`, `path` the op id,
 `payload.op_class` `read`, with the caller, the tenant, the target and the
-number of documents. It writes this row also on a time-out or a failed
+number of documents. `payload.target_answered` is true when the cluster
+checked at least one document ([targets.md](targets.md) uses it). It writes
+this row also on a time-out or a failed
 login, and in both audit modes; with the wrapper rows retired the wrapper
 then adds no row, and with them kept it adds its request row as before.
 When the builder says that it could not check every part

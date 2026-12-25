@@ -44,7 +44,7 @@ limit_minutes=30
 polls_left=$(( limit_minutes * 60 / interval_seconds ))
 # The time limit of a unit shard on our own pool (python-unit-shard). A
 # shard on a busy site waits at most this much longer.
-busy_minutes=35
+busy_minutes=40
 busy_polls_left=$(( busy_minutes * 60 / interval_seconds ))
 
 # The values of each site. `shards`: the unit shards that run there, the

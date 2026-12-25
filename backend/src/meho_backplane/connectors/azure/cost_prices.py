@@ -42,7 +42,7 @@ from meho_backplane.connectors.azure._errors import (
     clean_azure_text,
 )
 from meho_backplane.connectors.azure._http import retry_after_seconds
-from meho_backplane.connectors.azure._paging import PageLimits, _Pager
+from meho_backplane.connectors.azure._paging import Pager
 from meho_backplane.connectors.azure._paths import RETAIL_PRICES_API_VERSION, RETAIL_PRICES_URL
 from meho_backplane.connectors.azure.cost_reads import omissions_block
 from meho_backplane.connectors.azure.session import AzureTargetLike
@@ -297,7 +297,7 @@ async def price_list_impl(
     currency = _currency(params)
     filter_text = price_filter(params)
     looked_up_at = datetime.now(UTC).isoformat(timespec="seconds")
-    pager = _Pager(PageLimits())
+    pager = Pager()
     skip = 0
     async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
         while True:

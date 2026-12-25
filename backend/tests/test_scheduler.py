@@ -1888,29 +1888,3 @@ async def test_a_scheduled_start_while_the_stored_policy_cannot_be_read_is_not_s
     assert run.error is not None
     assert run.error.startswith("policy_not_readable")
     assert run.output is None
-
-
-@pytest.mark.asyncio
-async def test_an_investigator_start_while_the_stored_policy_cannot_be_read_is_not_started(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The Sensor investigator starts its agent through the same scheduled start."""
-    import meho_backplane.checks.investigate as investigate
-
-    await _seed_tenant_and_agent()
-    await _damage_policy_of_tenant_a()
-    monkeypatch.setattr(investigate, "get_agent_invoker", _make_no_call_invoker)
-
-    outcome = await investigate._fire_investigation(
-        name="reporter",
-        client_id="agent:reporter",
-        secret="s",
-        work_ref="CHK-1",
-        briefing="Look at the failed check.",
-        group_key="group-1",
-        tenant_id=_TENANT_A,
-    )
-
-    assert outcome is not None
-    assert outcome.status == AgentRunStatus.FAILED
-    assert (outcome.error or "").startswith("policy_not_readable")

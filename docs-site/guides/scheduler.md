@@ -317,7 +317,7 @@ waiting for a person to approve a step: check `meho approvals list`.
 
 The checks investigator is an agent that finds the cause of a worse Dashboard
 and answers with a short finding. MEHO stores the finding and mails it to the
-Dashboard's mail address. You can run it from a normal event trigger.
+Dashboard's mail address. It runs from a normal event trigger.
 
 The folder
 [`examples/checks-investigator/`](https://github.com/evoila/meho/tree/main/examples/checks-investigator)
@@ -328,12 +328,13 @@ Its README lists the commands. In short:
    `--grants read-everything`, then create the agent from the file. The agent
    only reads; with the default policy, anything else it tries waits for a
    person's approval.
-3. Create the trigger with the filter from `trigger.json`. It matches
+2. Create the trigger with the filter from `trigger.json`. It matches
    `check.dashboard.changed` events that are worse and are not known noise.
 
-While an active event trigger for the investigator agent exists, the older
-built-in investigator path steps aside. So one Dashboard change never starts
-the agent twice. To go back to the old path, pause or cancel the trigger.
+Without a trigger, a Dashboard change starts no agent. To stop the
+investigator, pause or cancel the trigger. A text that you save on the
+Dashboard with `--investigator-prompt` reaches the agent with the event, as long
+as the trigger has no `inputs` of its own.
 
 ## Scheduler and the checks runner
 

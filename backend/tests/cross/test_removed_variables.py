@@ -78,6 +78,8 @@ _REMOVED_FIELDS = (
     "fresh_sign_in_max_age_seconds",
     "approval_sign_in_level",
     "agent_grant_required",
+    "checks_investigator_agent",
+    "checks_investigation_poll_timeout_seconds",
     "jsonflux_answer_ready",
     "connector_list_product_aliases",
     "result_query_small_form",

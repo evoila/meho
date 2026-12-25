@@ -704,9 +704,10 @@ class CheckDashboard(Base):
         default="degraded",
         server_default="degraded",
     )
-    # Operator-authored context appended to the investigator's briefing
-    # (#2721), read by ``checks.investigate._build_briefing``. NULL means the
-    # briefing is built exactly as it was pre-#2721. Length is bounded at the
+    # Operator-authored text for the agent that a Dashboard event starts
+    # (#2721). ``checks.investigate`` puts it in the event and
+    # ``events.normalizers.checks_events.operator_section`` renders it. NULL
+    # means the agent gets the event facts only. Length is bounded at the
     # wire boundary (``dashboard_schemas._INVESTIGATOR_PROMPT_MAX_LENGTH``)
     # rather than by a CHECK -- the create path is the column's only writer,
     # and a boundary rejection names the field and its limit where a CHECK

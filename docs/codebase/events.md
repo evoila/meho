@@ -256,17 +256,20 @@ only, so every payload names its own event in `event` and its producer in
   `worsening: false` and `cause_group: null`. Payload: `event`,
   `source {kind: "dashboard", id, name}`, `tenant_id`, `previous_state`,
   `state`, `worsening`, `cause_group {key, members: [{sensor_id, name, state,
-  target}]}`, `known_noise`, `coalesce_key`
+  target, connector_id, op_id}]}`, `known_noise`, `investigator_prompt` (the
+  Dashboard's own text for the agent, or `null`; always `null` without a cause
+  group), `coalesce_key`
   (`dashboard:<dashboard id>:<group key>`, or `dashboard:<dashboard id>`).
 
 A filter such as `{"source": {"kind": "sensor"}}` matches a Sensor event and no
 webhook or `agent_run.completed` event. An input-less event trigger on a
 `check.*` event gets a prompt with the Dashboard or Sensor name, the change and
 the Sensor names (`events/normalizers/checks_events.py`), inside the
-untrusted-text wrapper. The old investigator call is unchanged by this switch.
+untrusted-text wrapper. The Dashboard's `investigator_prompt` follows after the
+wrapper, in its own markers.
 
 A run that an event trigger started for a Dashboard event has no step after it
-ends. So with the switch on, `_dispatch_event` calls
+ends. So `_dispatch_event` calls
 `checks/findings.py` `record_finding_for_event` for each `agent_run.completed`
 event. It does something only for a succeeded run that an event trigger of
 the run's agent started for a real `check.dashboard.changed` event, and whose
@@ -275,7 +278,7 @@ not from the run key. It stores and mails a run's finding only once, and never
 over the finding of a run that ended later. Then it
 writes the memory entry `checks-noise-<group key>` and
 schedules the finding mail. It never raises into the drain loop. Details:
-`docs/codebase/checks-investigator.md`, "Two paths".
+`docs/codebase/checks-investigator.md`, "From the event to the stored finding".
 
 ## The subscription matcher
 

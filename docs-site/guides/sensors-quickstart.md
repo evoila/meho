@@ -598,7 +598,7 @@ A budget with no amount has no percent, and a sensor with no value shows
 ## The investigator (optional deep tier)
 
 When a dashboard's rollup crosses from green into a non-green state,
-MEHO can fire a **diagnose-only** agent investigation: affected
+an event trigger can start a **diagnose-only** agent: affected
 sensors are correlated through the topology graph so one underlying
 cause produces exactly one investigation, known-noise verdicts are
 suppressed, and the agent writes a structured finding — verdict,
@@ -607,10 +607,10 @@ evidence, recommended action — into [tenant](../reference/words.md#tenant) [me
 
 It is off until you opt in, and it has real prerequisites:
 
-- An **enabled agent definition named `checks-investigator`** in your
-  tenant (the name is configurable deploy-side). The
+- An **enabled agent definition and an event trigger for it** in your
+  tenant. The
   [checks investigator example](https://github.com/evoila/meho/tree/main/examples/checks-investigator)
-  shows it: a read-only toolset, and an agent login registered with
+  has both: the trigger's filter, a read-only toolset, and an agent login registered with
   `--grants read-everything`. With the default policy, its writes wait for [approval](../reference/words.md#approval).
 - The agent runtime, which is **experimental** maturity — check the
   [feature-maturity index](../reference/maturity.md) before leaning

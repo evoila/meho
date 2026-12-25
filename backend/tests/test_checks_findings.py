@@ -3,7 +3,7 @@
 
 """The finding step for runs that a Dashboard event trigger started (#6183).
 
-With ``CHECKS_AGENT_EVENTS`` on, the event drain stores and mails the finding
+The event drain stores and mails the finding
 of a succeeded run whose run key has the Dashboard form. Every other run
 writes nothing. Runs on the SQLite engine from :mod:`tests.conftest`.
 """
@@ -294,6 +294,22 @@ async def test_finding_is_stored_and_mailed_once(mails: list[dict[str, Any]]) ->
     assert len(mails) == 1
     assert mails[0]["to"] == ["ops@example.test"]
     assert "Known maintenance window" in mails[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mail_does_not_lose_the_stored_finding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _boom(**_: Any) -> Any:
+        raise RuntimeError("smtp down")
+
+    monkeypatch.setattr(notify, "send_email", _boom)
+    run_id, work_ref = await _finding_run(dashboard_id=await _seed_dashboard())
+
+    assert await findings_mod.record_finding_for_event(_payload(run_id, work_ref)) is True
+    await notify._await_pending_notifications()
+
+    assert (await _noise_entry()).metadata["run_id"] == str(run_id)
 
 
 @pytest.mark.asyncio

@@ -71,7 +71,7 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
   REPL) instead of a POSIX shell, causing any subsequent command to hang.
 
 - **Op metadata** (`ops.py`) — the `PfSenseOp` dataclass, the `_pfsense_ops()`
-  composition function, and the `PFSENSE_OPS` tuple (31 ops total). T1 shipped
+  composition function, and the `PFSENSE_OPS` tuple (32 ops total). T1 shipped
   `pfsense.about`; T2 (#847) adds 7 read ops via the `ops_read` module; #2849
   appends `pfsense.dhcp.leases`; #3090 appends the two write ops via the
   `ops_write` module; #3232 appends the first two destructive deletes and #3313
@@ -311,7 +311,9 @@ Two-phase registration, identical to the bind9 pattern:
   (`connectors/registry.py`, `operations/typed_register.py`) — registration
   infrastructure.
 
-## Op surface (26 ops)
+## Op surface (32 ops)
+
+The table has 27 ops. The other five are in "VPN onboarding" below.
 
 | Op ID | Command | Group | Safety |
 |---|---|---|---|
@@ -343,8 +345,8 @@ Two-phase registration, identical to the bind9 pattern:
 | `pfsense.openvpn.clients` | for each `/var/etc/openvpn/server*` with a socket: `grep` of `proto` / `port` in `config.ovpn` + `nc -U` to the management socket (`status 3`) | `openvpn` | `safe` |
 | `pfsense.openvpn.log` | `date` + `{ grep -E <whole common_name> /var/log/openvpn.log; echo <grep status>; } \| tail -n 5001` | `openvpn` | `safe` |
 
-Ten read / identity ops plus the `pfsense.mgmt_flow.summary` classifier
-are `safety_level="safe"`. The two reads of config text,
+The read ops, except the three named next, are
+`safety_level="safe"`. The two reads of config text,
 `pfsense.config.show` and `pfsense.config.history`, are
 `safety_level="dangerous"` / `requires_approval=True`, see "The reads of
 config text wait for a person" below. `pfsense.diag.ping` is `safety_level="dangerous"` /

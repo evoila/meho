@@ -597,32 +597,17 @@ async def test_retrieve_serialises_metadata_filters_with_sorted_keys() -> None:
 
 
 # ---------------------------------------------------------------------------
-# KB_SEARCH_PLAIN_SENTENCES (#6784): when the second word search runs
+# The any-word fallback (#6784): when the second word search runs
 # ---------------------------------------------------------------------------
 
 
-def test_kb_search_plain_sentences_is_on_by_default_and_reads_the_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("KB_SEARCH_PLAIN_SENTENCES", raising=False)
-    get_settings.cache_clear()
-    assert get_settings().kb_search_plain_sentences is True
-    monkeypatch.setenv("KB_SEARCH_PLAIN_SENTENCES", "false")
-    get_settings.cache_clear()
-    assert get_settings().kb_search_plain_sentences is False
-
-
 async def _word_search_calls(
-    monkeypatch: pytest.MonkeyPatch,
     *,
-    switch_on: bool,
     source: str | None,
     first_rows: list[Any],
     any_word: bool | None = None,
 ) -> list[bool]:
     """Run one retrieve with fakes; return the ``any_word`` value of each word search."""
-    monkeypatch.setenv("KB_SEARCH_PLAIN_SENTENCES", "true" if switch_on else "false")
-    get_settings.cache_clear()
     calls: list[bool] = []
 
     async def fake_bm25(*_args: Any, any_word: bool = False, **_kwargs: Any) -> list[Any]:
@@ -655,53 +640,43 @@ async def _word_search_calls(
 
 
 @pytest.mark.parametrize(
-    ("switch_on", "source", "first_rows", "expected"),
+    ("source", "first_rows", "expected"),
     [
-        (True, "kb", [], [False, True]),
-        (True, "kb", [_row(uuid.uuid4(), 0.2)], [False]),
-        (False, "kb", [], [False]),
-        (True, "memory", [], [False]),
-        (True, None, [], [False]),
-        (True, "docs-sidecar", [], [False]),
+        ("kb", [], [False, True]),
+        ("kb", [_row(uuid.uuid4(), 0.2)], [False]),
+        ("memory", [], [False]),
+        (None, [], [False]),
+        ("docs-sidecar", [], [False]),
     ],
 )
 async def test_any_word_search_runs_only_for_a_kb_search_without_word_hits(
-    monkeypatch: pytest.MonkeyPatch,
-    switch_on: bool,
     source: str | None,
     first_rows: list[Any],
     expected: list[bool],
 ) -> None:
-    calls = await _word_search_calls(
-        monkeypatch, switch_on=switch_on, source=source, first_rows=first_rows
-    )
+    calls = await _word_search_calls(source=source, first_rows=first_rows)
     assert calls == expected
 
 
 @pytest.mark.parametrize(
-    ("switch_on", "any_word", "source", "first_rows", "expected"),
+    ("any_word", "source", "first_rows", "expected"),
     [
         # The caller decided for the whole search: any word at once, one query.
-        (True, True, "kb", [], [True]),
-        (True, True, "kb", [_row(uuid.uuid4(), 0.2)], [True]),
+        (True, "kb", [], [True]),
+        (True, "kb", [_row(uuid.uuid4(), 0.2)], [True]),
         # The caller decided: never any word, also when the call has no word hit.
-        (True, False, "kb", [], [False]),
-        # With the switch off or another source, the caller's answer changes nothing.
-        (False, True, "kb", [], [False]),
-        (True, True, "memory", [], [False]),
+        (False, "kb", [], [False]),
+        # With another source, the caller's answer changes nothing.
+        (True, "memory", [], [False]),
     ],
 )
 async def test_caller_decision_any_word_overrides_the_single_call_rule(
-    monkeypatch: pytest.MonkeyPatch,
-    switch_on: bool,
     any_word: bool,
     source: str,
     first_rows: list[Any],
     expected: list[bool],
 ) -> None:
     calls = await _word_search_calls(
-        monkeypatch,
-        switch_on=switch_on,
         source=source,
         first_rows=first_rows,
         any_word=any_word,

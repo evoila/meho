@@ -665,6 +665,14 @@ approved:
     connector_id: policy-registry-1.x
     change: lost_every_call_waits
     reason: policy.apply now retains all policy revisions so cannot_be_undone is false while keeping its governed approval rules
+  - op_id: keycloak.client.create
+    connector_id: keycloak-admin-26.x
+    change: closes_preview
+    reason: client create is now credential_write so agent preview requires PREVIEW_TYPED_WRITES
+  - op_id: keycloak.client.update
+    connector_id: keycloak-admin-26.x
+    change: closes_preview
+    reason: client update is now credential_write so agent preview requires PREVIEW_TYPED_WRITES
   - op_id: spaces.assign
     connector_id: spaces-records-1.x
     change: removed

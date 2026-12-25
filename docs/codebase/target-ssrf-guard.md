@@ -253,10 +253,6 @@ only). It stays a distinct guard with a distinct error type
 
 ## Known issues
 
-- The ingest spec-fetch guard (`_assert_fetchable_remote_url` /
-  `_screen_fetch_host`) still lacks the `not is_global` posture this
-  guard adopted, so CGNAT `100.64.0.0/10` passes it — separate sink,
-  adjacent follow-up.
 - When an explicit proxy is configured the dial target decision moves to
   the far side of the proxy; the pinning transport is handed to the
   client as an explicit `transport=`, which bypasses httpx's ambient

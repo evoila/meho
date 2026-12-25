@@ -1,0 +1,19 @@
+apiVersion: v2
+name: meho-runner
+description: A MEHO satellite runner. It runs checks in a network that MEHO cannot reach.
+type: application
+
+# `version` is the version of this chart. `appVersion` is not used: the values
+# schema asks for `image.tag`, because a runner must fit its central MEHO.
+version: 0.1.0
+
+kubeVersion: ">=1.28.0-0"
+
+icon: https://meho.ai/icon.svg
+
+sources:
+  - https://github.com/evoila/meho
+
+maintainers:
+  - name: evoila Group
+    url: https://github.com/evoila

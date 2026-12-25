@@ -28,9 +28,10 @@
 #   keyholder on|off  switch OpenBao between "a keyholder unseals it" and
 #                     "it unseals itself" (#4738)
 #   unseal            unseal OpenBao by hand in keyholder mode (#4738)
-#   reset-second-factor <user>
+#   reset-second-factor [--passkeys] <user>
 #                     remove the one-time code and the recovery codes of a
-#                     local account, and write an audit row (#4746)
+#                     local account, and write an audit row (#4746); with
+#                     --passkeys, remove the passkeys instead (#6232)
 #   keycloak-console on|off
 #                     route the Keycloak admin console on the MEHO address,
 #                     and copy the login of the console admin to a file for
@@ -372,6 +373,7 @@ Run it as root:
   sudo meho-host keyholder on
   sudo meho-host unseal
   sudo meho-host reset-second-factor admin
+  sudo meho-host reset-second-factor --passkeys admin
   sudo meho-host keycloak-console on
   sudo meho-host company-login status
 
@@ -468,6 +470,12 @@ Commands:
                     emergency: it writes an audit row with your Linux
                     user, this host, the user and the time. An unknown
                     user changes nothing.
+  reset-second-factor --passkeys <user>
+                    For a person who lost a passkey, for example with a
+                    phone. It removes every passkey of the user, in
+                    Keycloak and in MEHO, and signs the user out on every
+                    device. The password and the one-time code stay. It
+                    writes the same audit row.
   keycloak-console on
   keycloak-console off
                     Open or close the Keycloak admin console, where you
@@ -2984,24 +2992,29 @@ command_keyholder() {
     fi
 }
 
-# command_reset_second_factor <user>: the break-glass way back in for a
+# command_reset_second_factor [--passkeys] <user>: the break-glass way back in for a
 # locked-out local account (#4746). Only root may run it: run as another
 # user it changes nothing and exits 2. The work is done in the core pod (see
 # RESET_MODULE above), which prints what it did. SUDO_USER names the person
 # behind sudo.
 command_reset_second_factor() {
+    local -a mode=()
+    if [[ ${1-} == --passkeys ]]; then
+        mode=(--passkeys)
+        shift
+    fi
     if (($# != 1)) || [[ -z $1 || $1 == -* ]]; then
-        usage_error "reset-second-factor takes one user name, for example: sudo meho-host reset-second-factor admin"
+        usage_error "reset-second-factor takes one user name, for example: sudo meho-host reset-second-factor admin. For a lost passkey, put --passkeys before the name."
     fi
     if [[ $(id -u) != 0 ]]; then
-        printf '[FAIL] meho-host does not run as root. Nothing was changed. Fix: run it with sudo: sudo meho-host reset-second-factor %s\n' "$1" >&2
+        printf '[FAIL] meho-host does not run as root. Nothing was changed. Fix: run it with sudo: sudo meho-host reset-second-factor %s\n' "${mode[*]:+--passkeys }$1" >&2
         exit 2
     fi
     take_host_lock
     local by=${SUDO_USER:-root} host rc=0
     host=$(hostname 2>/dev/null) || host=unknown
     rke2_kubectl --request-timeout="$RESET_TIMEOUT" -n "$MEHO_NAMESPACE" exec "deploy/$CORE_DEPLOYMENT" -c "$CORE_CONTAINER" -- \
-        python -m "$RESET_MODULE" --by "$by" --host "$host" -- "$1" || rc=$?
+        python -m "$RESET_MODULE" --by "$by" --host "$host" "${mode[@]}" -- "$1" || rc=$?
     case $rc in
         0) ;;
         "$RESET_FAILED") exit 1 ;;

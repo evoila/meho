@@ -24,6 +24,7 @@ stores. The real code that builds the block runs. No network.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -61,6 +62,7 @@ from meho_backplane.connectors.harbor.connector import HarborConnector
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.linux.connector import LinuxSshConnector
+from meho_backplane.connectors.msad import MsadConnector
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
 from meho_backplane.connectors.winsrv import WinsrvConnector
@@ -359,6 +361,20 @@ def _windns(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connecto
     answer = f'{{"ok": true, "rows": [{row}], "total": 1}}'
     _fake_run_command(monkeypatch, WindowsDnsConnector, lambda _cmd: answer)
     return WindowsDnsConnector()
+
+
+def _msad(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The read of the OU: it is empty and not protected."""
+    answer = json.dumps(
+        {
+            "state": "empty",
+            "distinguished_name": params["identity"],
+            "object_guid": str(uuid.UUID(int=7882)),
+            "children": [],
+        }
+    )
+    _fake_run_command(monkeypatch, MsadConnector, lambda _cmd: answer)
+    return MsadConnector()
 
 
 def _winsrv(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
@@ -683,6 +699,7 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         _linux_packages, _target("linux"), {"packages": ["openssl"]}
     ),
     "linux.script.run_as_root": BuilderCase(_no_connector, _target("linux"), {}),
+    "msad.ou.delete": BuilderCase(_msad, _target("msad"), {}),
     "pfsense.alias.delete": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.alias.member.remove": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.filter.rule.delete": BuilderCase(

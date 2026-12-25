@@ -196,12 +196,11 @@ a user-scoped memory row the caller does not own.
 ### Any-word fallback for the knowledge search (#6784)
 
 The word half uses `plainto_tsquery`, so a passage needs **every** word
-of the question. A long question almost never gets a word score. The
-switch `KB_SEARCH_PLAIN_SENTENCES` (setting `kb_search_plain_sentences`,
-on by default, listed by `GET /version`) adds a fallback:
+of the question. A long question almost never gets a word score. So the
+knowledge search has a fallback:
 
 - It applies only when `source="kb"` (this includes the passage rows and
-  the shared scope). With the switch off, nothing changes.
+  the shared scope).
 - MEHO decides **once for the whole knowledge search**, not once per
   tenant. A search joins the caller's own passages with the shared
   passages of the owner tenants, as the scope asks. If a passage in **any**
@@ -211,8 +210,7 @@ on by default, listed by `GET /version`) adds a fallback:
   the filters of each searched tenant and stops at the first match.
   `search_entries` and `POST /api/v1/retrieve` with `source="kb"` call it
   and pass the answer as `any_word` to every `retrieve`. The similar-entry
-  check (`kb/similar.py`) does not: it always passes `any_word=False`, so
-  its answer is the same with the switch off and on. Its question is the
+  check (`kb/similar.py`) does not: it always passes `any_word=False`. Its question is the
   whole new entry, and extra word hits could push an entry that is close
   in meaning out of its candidates. `any_word=True` means: use the any-word query at once.
   `any_word=False`: never. `any_word=None` (a single-tenant call such as
@@ -235,11 +233,9 @@ on by default, listed by `GET /version`) adds a fallback:
   together, rank higher. The tenant, source, kind, filter, time window and
   principal rules are the same text of the same statement, and a search
   never reads a tenant it did not read before.
-- With the switch off, `kb_any_word` runs no query and the callers make the
-  same calls as before.
 - The meaning half and the rank fusion do not change.
 - Memory search, a search with no source and the operations search do
-  not change, also with the switch on.
+  not use the any-word search.
 - A question of stop words only gives an empty word query and no word hit.
 
 ### Exact mode for the knowledge search (#4948)
@@ -394,21 +390,76 @@ lowest-ranked hits are left out, `delivery` is `partial` and
 `omitted_hits` says how many. A passage is never cut. Snippets,
 passage texts and heading titles are wrapped as untrusted text.
 
-**Key-word hint (`KB_SEARCH_WORD_HINT`, on by default).** The word half
+**Key-word hint.** The word half
 of the search needs every word of the question in one passage, so a pasted
-ticket sentence often gets no word score. With the switch on, the `query`
+ticket sentence often gets no word score. The `query`
 text of the tool tells the agent to search with a few key words and to
 search again with other words when `word_match` is `none`. The answer has
 one more field, `word_match`: `some` when at least one store hit has a word
 score (`bm25_score`), `none` when no hit has one (also for an empty answer).
-Knowledge repo hits (`source: wiki`) do not count. With the switch off,
-the tool text and the answer are as before. `GET /version` lists the
-switch. Code: `mcp/tools/_kb_word_hint.py`; tests:
-`tests/test_kb_word_hint.py`. The gain is measured on #6758.
+Knowledge repo hits (`source: wiki`) do not count. Code: `mcp/tools/_kb_word_hint.py`; tests:
+`tests/test_kb_word_hint.py`.
 
-With `KB_SEARCH_PLAIN_SENTENCES` also on, a hit that holds only some
+Because of the any-word fallback, a hit that holds only some
 question words has a word score, so `word_match` is `none` only when no
 passage holds one of the first 32 different words of the question.
+
+### Choosing a multilingual model
+
+The default model `BAAI/bge-small-en-v1.5` knows English only. For
+knowledge in German or in more than one language, MEHO supports one other
+model: `intfloat/multilingual-e5-small`. The default does not change; an
+install chooses this model on purpose.
+
+| | Default model | `intfloat/multilingual-e5-small` |
+|---|---|---|
+| Numbers per vector | 384 | 384 |
+| Longest text | 512 tokens | 512 tokens, the prefix included |
+| Size on disk | about 120 MB, inside the image | about 470 MB, downloaded at first start |
+| Memory | | about 900 MB more than the default model at its peak |
+| License | MIT | MIT |
+
+**The prefixes.** This model was trained with `"query: "` in front of a
+question and `"passage: "` in front of a stored text. MEHO adds them by
+itself when this model is set; there is no setting for it. The rule is in
+one place, `query_text` and `passage_text` in `retrieval/embedding.py`, and
+the knowledge, memory and operations search and the re-embed command all
+use it. Only the text that goes into the model gets the prefix. The stored
+body, the snippets and the hashes stay the same. The token counter of the
+passages counts the prefix, so a passage and its prefix always fit the
+model. With any other model, the text goes in unchanged.
+
+fastembed does not list this model. MEHO names its files to fastembed
+before the first load (`_register_custom_model`).
+
+**How to turn it on (Helm):**
+
+1. `config.retrievalEmbeddingModel: "intfloat/multilingual-e5-small"`.
+2. `retrieval.modelCache.enabled: true` and `retrieval.modelCache.size: 1Gi`,
+   and `config.retrievalModelCacheDir` set to the same path as
+   `retrieval.modelCache.mountPath`. The pod must reach `huggingface.co`
+   at its first start. After that it starts from the volume.
+3. Raise `resources.limits.memory` by 1Gi or more.
+4. Follow "How to change the embedding model" below. Without the re-embed
+   command every search gets worse.
+5. Leave `KB_SIMILAR_CHECK` off (the default). It compares with a fixed
+   score of 0.85 that was chosen for the default model. This model gives
+   high scores also to texts that are not alike, so the check would stop
+   new entries that have no real double.
+
+**Measured** on 25 December 2026 with the 24 pages and the 24 questions per
+language of the set below. Meaning search only: no word search, no install.
+
+| Expected page in the top 3 | German | English |
+|---|---|---|
+| Default model | 16 of 24 | 22 of 24 |
+| `multilingual-e5-small`, no prefixes | 20 of 24 | 21 of 24 |
+| `multilingual-e5-small`, with prefixes | 20 of 24 | 20 of 24 |
+
+So German gets better and English gets a little worse. The set is small: one
+question more or less says nothing. On this set the prefixes make no clear
+difference; MEHO adds them because the model card asks for them. An install
+with English pages only should keep the default model.
 
 ### How to change the embedding model
 
@@ -772,18 +823,19 @@ install with the connectors' raw operations ingested.
   helper boundary or run against testcontainer-pg in the integration
   suite. The substrate's behaviour against an actual SQLite engine is
   not contractual.
-- **IVFFlat empty-table caveat.** On an empty table, pgvector builds
-  IVFFlat with random group centres. By default a query looks into one
+- **IVFFlat index built on an empty table.** On an empty table, pgvector builds
+  IVFFlat with random group centres. pgvector alone looks into one
   of the 100 groups, and the filters run after it, so the meaning half
-  can return far fewer than its 50 candidates. The number differs from
+  could return far fewer than its 50 candidates. The number differs from
   one build to the next (one run of
   `tests/integration/test_retrieve_vector_index_pg.py` found 5 of 50).
-  `REINDEX INDEX documents_embedding_idx` after the first load gives
-  better groups, but it does not fix a short list: with 300 rows, one
-  group holds only a few, so with the setting at 0 the list stays short.
-  Only the setting fills it. `RETRIEVAL_IVFFLAT_PROBES` (0 by default,
-  at most 100) makes the vector query set `ivfflat.probes` to that
-  number for its own transaction; 0 sets nothing.
+  So MEHO reads all 100 groups: `RETRIEVAL_IVFFLAT_PROBES` is 100 by
+  default, and the vector query sets `ivfflat.probes` to that number for
+  its own transaction. The list is then complete, on a new install too, and
+  no `REINDEX` is needed. The cost is that each search compares the question
+  with every stored vector. An install with a very large store can set a
+  lower number: the search gets faster but can miss entries. 0 sets nothing
+  and keeps the pgvector default of one group.
 - **Entries written before passages existed.** Their head stays the
   search candidate (one whole-body hit, no passages) until the entry is
   written again. `meho kb ingest` rewrites every file, also unchanged

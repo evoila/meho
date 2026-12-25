@@ -44,6 +44,7 @@ from meho_backplane.kb import revisions
 from meho_backplane.kb.revisions import delete_entry_rows, write_entry
 from meho_backplane.kb.schemas import KB_PASSAGE_SOURCE, KB_SOURCE
 from meho_backplane.operations.embed import build_embedding_text
+from meho_backplane.retrieval.embedding import MULTILINGUAL_E5_SMALL
 from meho_backplane.retrieval.embedding_state import (
     check_embedding_model_at_start,
     embedding_model_probe,
@@ -212,6 +213,29 @@ async def test_every_vector_is_embedded_again_and_the_record_shows_the_new_model
     assert after["ops"] == [("with-vector", 0.7), ("without-vector", 0.7)]
     assert after["state"] == (NEW_MODEL, 384)
     assert lines[-1].endswith("Restart MEHO to clear the start warning.")
+
+
+@pytest.mark.asyncio
+async def test_the_multilingual_model_gets_its_prefix_in_each_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows, knowledge passages and operations; the stored bodies stay as they are."""
+    await _seed()
+    async with get_sessionmaker()() as session:
+        before = set((await session.execute(select(Document.body))).scalars().all())
+    _use_model(monkeypatch, MULTILINGUAL_E5_SMALL)
+    service = fake_embedding_service(NEW_VECTOR)
+    with patch("meho_backplane.retrieval.indexer.get_embedding_service", return_value=service):
+        await reembed_all(service=service, say=lambda _line: None)
+
+    encoded = [text for call in service.encode.await_args_list for text in call.args[0]]
+    assert "passage: a made-up note" in encoded
+    assert any(text.startswith("passage: Summary of") for text in encoded)
+    assert all(text.startswith("passage: ") for text in encoded)
+    assert not any(text.startswith("passage: passage: ") for text in encoded)
+    async with get_sessionmaker()() as session:
+        after = set((await session.execute(select(Document.body))).scalars().all())
+    assert after == before
 
 
 def _vector_of(text: str) -> list[float]:

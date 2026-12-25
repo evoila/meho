@@ -868,7 +868,8 @@ def test_no_azure_path_ends_in_a_cluster_credential_action() -> None:
 
 def test_the_aks_paths_hold_no_credential_kubeconfig_or_command_path() -> None:
     aks_paths = {name: value for name, value in _path_constants().items() if "AKS" in name}
-    assert sorted(aks_paths) == [
+    # The Azure Migrate paths of AKS assessments belong to another family.
+    assert sorted(name for name in aks_paths if not name.startswith("MIGRATE_")) == [
         "AKS_CLUSTERS_PATH",
         "AKS_CLUSTER_PATH",
         "AKS_KUBERNETES_VERSIONS_PATH",

@@ -48,6 +48,10 @@ from meho_backplane.connectors.keycloak.ops_write_account_schemas import (
     ACCOUNT_WRITE_OPS,
     WHEN_TO_USE_ACCOUNT_WRITE,
 )
+from meho_backplane.connectors.keycloak.ops_write_client_secret import (
+    CLIENT_SECRET_PROPS,
+    CLIENT_SECRET_TAG,
+)
 from meho_backplane.connectors.keycloak.ops_write_delete_schemas import DELETE_WRITE_OPS
 from meho_backplane.connectors.keycloak.ops_write_groups_schemas import (
     GROUP_WRITE_OPS,
@@ -88,8 +92,11 @@ _WHEN_TO_USE_CLIENT_WRITE = (
     "approves it in the web console. Pass the "
     "ClientRepresentation under ``representation``. Updates key on the "
     "internal UUID — pass ``id`` directly, or pass ``client_id`` (the "
-    "human clientId) for name→UUID resolution. Create is idempotent on a "
-    "409 already-exists. ``keycloak.client.delete`` removes a client for good "
+    "human clientId) for name→UUID resolution. Give the client secret as "
+    "``client_secret_ref`` (``vault:<path>#<field>``): MEHO reads the stored "
+    "value, so it never passes through you. Create is idempotent on a "
+    "409 already-exists; the existing client keeps its secret. "
+    "``keycloak.client.delete`` removes a client for good "
     "(destructive: a second person must approve, preview first)."
 )
 
@@ -229,6 +236,11 @@ _PASSWORD_SECRET_PROPS: dict[str, Any] = {
     },
 }
 
+_CLIENT_SECRET_REF_HINT = (
+    "Where the client secret is stored, as 'vault:<path>#<field>'. MEHO reads it "
+    "and sets it; never put the secret itself in the call."
+)
+
 _WRITE_CONFIRM_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": True,
@@ -357,11 +369,10 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         handler_attr="client_create",
         summary="Create a Keycloak client (approval-gated).",
         description=(
-            "POSTs ``/admin/realms/{realm}/clients`` with the "
-            "ClientRepresentation (flows / redirect URIs / mappers) under "
-            "``representation``. A 409 already-exists is idempotent; the "
-            "existing client's UUID is resolved. Returns the internal UUID "
-            "+ flags, never the client secret. requires_approval=True."
+            "Creates a client from the ClientRepresentation under ``representation``. "
+            "``client_secret_ref`` names the stored client secret; MEHO reads it and sets it. "
+            "A 409 already-exists is a success; that client keeps its secret. Returns the "
+            "internal UUID, never the secret. Requires approval."
         ),
         parameter_schema={
             "type": "object",
@@ -372,13 +383,14 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
                     "maxLength": _KEYCLOAK_TEXT_MAX,
                     "description": "clientId (if not in representation).",
                 },
+                **CLIENT_SECRET_PROPS,
             },
             "required": ["representation"],
             "additionalProperties": False,
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="client_write",
-        tags=("write", "client", "keycloak"),
+        tags=("write", "client", "keycloak", CLIENT_SECRET_TAG),
         safety_level="dangerous",
         requires_approval=True,
         changes_rights=True,
@@ -386,6 +398,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
             "when_to_use": _WHEN_TO_USE_CLIENT_WRITE,
             "parameter_hints": {
                 "representation": "ClientRepresentation; at minimum {clientId}.",
+                "client_secret_ref": _CLIENT_SECRET_REF_HINT,
             },
             "output_shape": "``{client_id, id, created, conflict}`` — secret never returned.",
         },
@@ -410,7 +423,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
             "they are; then reads it again and reports any field that "
             "changed without being sent. Keys on the "
             "internal UUID — pass ``id`` directly, or pass ``client_id`` "
-            "(human clientId) for name→UUID resolution. "
+            "(human clientId) for name→UUID resolution. ``client_secret_ref`` "
+            "names a stored client secret; MEHO reads it and sets it. "
             "requires_approval=True."
         ),
         parameter_schema={
@@ -426,13 +440,14 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
                     "type": "string",
                     "description": "Human clientId (resolved to UUID if id absent).",
                 },
+                **CLIENT_SECRET_PROPS,
             },
             "required": ["representation"],
             "additionalProperties": False,
         },
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="client_write",
-        tags=("write", "client", "keycloak"),
+        tags=("write", "client", "keycloak", CLIENT_SECRET_TAG),
         safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="overwrites",
@@ -448,6 +463,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
                 ),
                 "id": "Client internal UUID (from keycloak.client.list).",
                 "client_id": "Human clientId; resolved to UUID when id is absent.",
+                "client_secret_ref": _CLIENT_SECRET_REF_HINT,
             },
             "output_shape": (
                 "``{id, client_id, updated, changed_fields, unrequested_changes, "

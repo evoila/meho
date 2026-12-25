@@ -66,7 +66,9 @@ a KV-v2 read of `target.secret_ref` under `vault_client_for_operator`.
 
 ### Connector-by-connector state (against the 3-state rubric)
 
-Per [docs/codebase/connector-release-readiness.md](../codebase/connector-release-readiness.md):
+State 1 means dispatch and catalog only, state 2 means the loader works for
+one auth model, state 3 means full production use. State 0.5 means only the
+class is registered.
 
 | Connector | Loader | State | Executes against a real DB-backed target? |
 |---|---|---|---|

@@ -112,11 +112,7 @@ from meho_backplane.mcp.tools._kb_similar_text import (
     SIMILAR_CHECK_TEXT,
     similar_check_for_settings,
 )
-from meho_backplane.mcp.tools._kb_wiki_order_text import (
-    PARTIAL_REMEDIATION_IN_TURNS,
-    with_wiki_order_text,
-)
-from meho_backplane.mcp.tools._kb_word_hint import with_word_hint, word_hint_extra
+from meho_backplane.mcp.tools._kb_word_hint import QUERY_HINT, word_match
 from meho_backplane.mcp.tools._search_filters import (
     FILTER_PROPERTIES,
     FILTER_TOOL_TEXT,
@@ -128,7 +124,6 @@ from meho_backplane.mcp.tools._short_tool_texts import (
     SEARCH_KNOWLEDGE_SHORT,
 )
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import (
     with_data_notice,
     wrap_untrusted_strings,
@@ -280,7 +275,7 @@ async def _search_knowledge_handler(
             time_window=time_window,
             scope=scope,
         )
-        answer.update(word_hint_extra(hits))
+        answer["word_match"] = word_match(hits)
     wiki = await search_wiki(
         operator,
         query,
@@ -295,14 +290,12 @@ async def _search_knowledge_handler(
     ordered = _ordered_hits(
         hits,
         [_wiki_hit_payload(chunk) for chunk in wiki.hits] if wiki is not None else [],
-        interleave=get_settings().kb_wiki_interleave,
     )
     extra: dict[str, Any] = {"wiki": _wiki_status_payload(wiki)} if wiki is not None else {}
     response = _bounded_search_response(
         [payload for payload, _ in ordered],
         answer_limits.COMPLETE_ANSWER_WIRE_BYTES,
         extra=with_data_notice({**extra, **answer}),
-        in_turns=get_settings().kb_wiki_interleave,
     )
     delivered = [hit for _, hit in ordered[: len(response["hits"])] if hit is not None]
     await record_kb_retrievals(operator.tenant_id, [(hit.slug, hit.tenant_id) for hit in delivered])
@@ -310,21 +303,18 @@ async def _search_knowledge_handler(
 
 
 def _ordered_hits(
-    store: list[KbEntrySearchHit], wiki: list[dict[str, Any]], *, interleave: bool
+    store: list[KbEntrySearchHit], wiki: list[dict[str, Any]]
 ) -> list[tuple[dict[str, Any], KbEntrySearchHit | None]]:
     """Put the store hits and the wiki hits in one list, each with its store hit.
 
-    The store hit is ``None`` for a wiki hit. With *interleave* off, the
-    store hits come first and the wiki hits follow. With it on, the two
-    lists take turns (store 1, wiki 1, store 2, ...) and the rest of the
-    longer list follows (``KB_WIKI_INTERLEAVE``). The size limit leaves out
-    the last places first, and the caller records only the store hits that
-    are in the delivered part.
+    The store hit is ``None`` for a wiki hit. The two lists take turns
+    (store 1, wiki 1, store 2, ...) and the rest of the longer list follows,
+    so the wiki hits are not always last and cut first. The size limit
+    leaves out the last places first, and the caller records only the store
+    hits that are in the delivered part.
     """
     stored = [(_hit_payload(hit), hit) for hit in store]
     wikis: list[tuple[dict[str, Any], KbEntrySearchHit | None]] = [(item, None) for item in wiki]
-    if not interleave:
-        return [*stored, *wikis]
     turns: list[tuple[dict[str, Any], KbEntrySearchHit | None]] = []
     for position in range(max(len(stored), len(wikis))):
         turns.extend(stored[position : position + 1])
@@ -366,8 +356,8 @@ def _wiki_status_payload(wiki: KbWikiSearch) -> dict[str, Any]:
 
 
 _PARTIAL_SEARCH_REMEDIATION: Final[str] = (
-    "{omitted} lower-ranked hits were left out to keep this response under "
-    "{limit} bytes. Narrow the query or add filters to find them."
+    "{omitted} hits at the end of the list were left out to keep this response "
+    "under {limit} bytes. Narrow the query or add filters to find them."
 )
 
 
@@ -376,18 +366,17 @@ def _bounded_search_response(
     max_bytes: int,
     *,
     extra: dict[str, Any] | None = None,
-    in_turns: bool = False,
 ) -> dict[str, Any]:
-    """Keep the response within *max_bytes* on the wire, dropping the lowest-ranked hits.
+    """Keep the response within *max_bytes* on the wire, dropping the last hits of the list.
 
     *extra* holds more keys of the response (the ``wiki`` status). They are
     measured with the hits, so the whole answer stays within *max_bytes*.
-    *in_turns* is ``KB_WIKI_INTERLEAVE``: the cut text then says the hits at
-    the end of the list were left out, as the list is not in rank order.
+    The store hits and the wiki hits take turns, so the list is not in rank
+    order: the cut text says the hits at the end of the list were left out.
 
     Uses the shared wire measurement (#3641) and its ``delivery`` states:
-    ``complete`` when every hit fits, ``partial`` when some lower-ranked
-    hits were left out (``omitted_hits`` says how many). A hit is never
+    ``complete`` when every hit fits, ``partial`` when some hits
+    were left out (``omitted_hits`` says how many). A hit is never
     cut in the middle, so every passage that is returned is whole.
     An exact search also says ``complete``; it is false when a hit was left out.
     """
@@ -400,8 +389,9 @@ def _bounded_search_response(
             response["omitted_hits"] = omitted
             if "complete" in response:
                 response["complete"] = False
-            template = PARTIAL_REMEDIATION_IN_TURNS if in_turns else _PARTIAL_SEARCH_REMEDIATION
-            response["remediation"] = template.format(omitted=omitted, limit=max_bytes)
+            response["remediation"] = _PARTIAL_SEARCH_REMEDIATION.format(
+                omitted=omitted, limit=max_bytes
+            )
         if kept == 0 or measure_delivered_wire_bytes(response, structured=False) <= max_bytes:
             return response
         kept -= 1
@@ -586,18 +576,19 @@ register_mcp_tool(
         name="search_knowledge",
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
-        for_settings=with_wiki_order_text(with_word_hint(with_short_text(SEARCH_KNOWLEDGE_SHORT))),
+        for_settings=with_short_text(SEARCH_KNOWLEDGE_SHORT),
         description=(
             "Search the tenant's knowledge base: vendor API patterns, lab "
             "conventions, known-good runbooks, post-incident learnings. "
             "Call it BEFORE writing with `add_to_knowledge` (no duplicates) "
             "and, as a first reflex, before answering any question about "
             "this tenant's systems, conventions or past incidents. "
-            "Returns one hit per entry, best first: slug, snippet, "
+            "Returns one hit per entry, store hits and knowledge repo hits in turns "
+            "(each list best first): slug, snippet, "
             "metadata, owner `tenant_id`, `shared`, and `passages` (the "
             "matching parts, each with a `locator`). `coverage` is `complete` "
-            "or `partial`. `delivery` is `partial` when low hits were left "
-            "out (`omitted_hits` counts them). "
+            "or `partial`. `delivery` is `partial` when hits at the end of the "
+            "list were left out (`omitted_hits` counts them). "
             "Hits with `source: wiki` come from the tenant's own wiki; `wiki` "
             "says if it was searched. "
             "For a hit's full text, call this tool again with `slug` (other "
@@ -619,7 +610,7 @@ register_mcp_tool(
                     "type": "string",
                     "minLength": 1,
                     "maxLength": _MAX_QUERY_CHARS,
-                    "description": "Free text; ranked by BM25 and meaning.",
+                    "description": QUERY_HINT,
                 },
                 "mode": {
                     "type": ["string", "null"],

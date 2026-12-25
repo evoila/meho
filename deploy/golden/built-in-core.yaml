@@ -2262,14 +2262,9 @@ data:
   # Switches for what the agent sees, off by default until model tests
   # show they help: team knowledge before an operation and in the start
   # text, the similar-entry check on a new knowledge entry, and short
-  # texts for the biggest tools on the MCP tool list. The three knowledge
-  # search switches (KB_SEARCH_WORD_HINT, KB_WIKI_FILTERED_SEARCH,
-  # KB_WIKI_INTERLEAVE) are on by default.
+  # texts for the biggest tools on the MCP tool list.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  KB_SEARCH_WORD_HINT: "true"
-  KB_WIKI_FILTERED_SEARCH: "true"
-  KB_WIKI_INTERLEAVE: "true"
   FILE_REF_PARAMS: "false"
   MCP_SHORT_TOOL_TEXTS: "false"
   # Tool profiles with a connector list. Off by default.
@@ -2909,7 +2904,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 225c8dbbdd53a937b666f22b4bcced1697399665d7f93f15d4d6f3a52feb9116
+        checksum/config: 3ddbf85e1b10a7188f1a81d376d991d3d502a6fd4c3d264154ad77ba23dc8972
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -4199,14 +4194,9 @@ data:
   # Switches for what the agent sees, off by default until model tests
   # show they help: team knowledge before an operation and in the start
   # text, the similar-entry check on a new knowledge entry, and short
-  # texts for the biggest tools on the MCP tool list. The three knowledge
-  # search switches (KB_SEARCH_WORD_HINT, KB_WIKI_FILTERED_SEARCH,
-  # KB_WIKI_INTERLEAVE) are on by default.
+  # texts for the biggest tools on the MCP tool list.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  KB_SEARCH_WORD_HINT: "true"
-  KB_WIKI_FILTERED_SEARCH: "true"
-  KB_WIKI_INTERLEAVE: "true"
   FILE_REF_PARAMS: "false"
   MCP_SHORT_TOOL_TEXTS: "false"
   # Tool profiles with a connector list. Off by default.

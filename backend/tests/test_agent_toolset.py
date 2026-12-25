@@ -106,7 +106,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, TenantConvention
 from meho_backplane.kb.service import KbService
 from meho_backplane.mcp.registry import ToolSurface, get_tool
-from meho_backplane.mcp.tools._kb_wiki_order_text import INTERLEAVED_ORDER, PLAIN_ORDER
 from meho_backplane.mcp.tools._kb_word_hint import QUERY_HINT
 from meho_backplane.memory.schemas import MemoryScope
 from meho_backplane.memory.service import MemoryService
@@ -115,7 +114,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import BLOCK_START as UNTRUSTED_BLOCK_START
 from tests._kb_embedding_stub import fake_embedding_service
 from tests._request_usage_helpers import read_usage_events
-from tests._switches_off import kb_plain_sentences_off  # noqa: F401 — pytest-discovered fixture
+from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
 
 _TENANT_A = UUID("11111111-1111-1111-1111-111111111111")
 
@@ -786,7 +785,7 @@ async def test_retrieval_tools_reject_a_smuggled_tenant_argument() -> None:
         await _tool("query_topology").function(ctx, kind="edges", tenant_id=str(_TENANT_B))
 
 
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_search_knowledge_runs_under_the_run_tenant() -> None:
     """The real MCP handler searches the tenant of the call's operator."""
     captured: dict[str, Any] = {}
@@ -804,14 +803,8 @@ async def test_search_knowledge_runs_under_the_run_tenant() -> None:
     assert result["hits"] == []
 
 
-@pytest.mark.parametrize("on", [False, True])
-def test_hosted_search_knowledge_has_the_texts_mcp_shows(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
+def test_hosted_search_knowledge_has_the_texts_mcp_shows() -> None:
     """A hosted run reads the order of the hits and the ``query`` hint as MCP shows them."""
-    monkeypatch.setenv("KB_WIKI_INTERLEAVE", "true" if on else "false")
-    monkeypatch.setenv("KB_SEARCH_WORD_HINT", "true" if on else "false")
-    get_settings.cache_clear()
     registered = get_tool("search_knowledge")
     assert registered is not None
     definition = registered[0]
@@ -824,9 +817,8 @@ def test_hosted_search_knowledge_has_the_texts_mcp_shows(
 
     assert hosted.description == on_mcp.description + toolset_discovery._HOSTED_READ_NOTE
     assert hosted_query == mcp_query
-    assert (INTERLEAVED_ORDER in hosted.description) is on
-    assert (PLAIN_ORDER in hosted.description) is not on
-    assert (hosted_query == QUERY_HINT) is on
+    assert "store hits and knowledge repo hits in turns" in hosted.description
+    assert hosted_query == QUERY_HINT
 
 
 async def test_search_memory_runs_under_the_run_operator() -> None:

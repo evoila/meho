@@ -29,10 +29,11 @@ from typing import Any
 import pytest
 import respx
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.checks import dashboard_file
 from meho_backplane.connectors import (
     Connector,
     FingerprintResult,
@@ -44,6 +45,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AuditLog,
     CheckDashboard,
+    CheckDashboardSensor,
     EndpointDescriptor,
     Sensor,
     Tenant,
@@ -153,7 +155,12 @@ async def _seed_tenants() -> None:
 
 
 async def _seed_target(
-    name: str, tenant_id: uuid.UUID, *, probed: str = "9.0.2", reachable: bool | None = None
+    name: str,
+    tenant_id: uuid.UUID,
+    *,
+    probed: str = "9.0.2",
+    reachable: bool | None = None,
+    aliases: tuple[str, ...] = (),
 ) -> None:
     now = datetime.now(UTC)
     fingerprint: dict[str, Any] = {"version": probed}
@@ -165,7 +172,7 @@ async def _seed_target(
                 id=uuid.uuid4(),
                 tenant_id=tenant_id,
                 name=name,
-                aliases=[],
+                aliases=list(aliases),
                 product=_PRODUCT,
                 version=None,
                 fingerprint=fingerprint,
@@ -703,6 +710,96 @@ async def test_target_that_never_answered_needs_force(client: TestClient, key: A
     )
     assert [kind for kind, _ in _problems(moved)] == ["dashboard_import_target_never_answered"]
     assert "items-b" in _problems(moved)[0][1]
+
+
+@pytest.mark.parametrize(("first", "then"), [("quiet", "silent"), ("silent", "quiet")])
+@pytest.mark.asyncio
+async def test_an_alias_of_the_same_target_is_not_a_move(
+    client: TestClient, key: Any, first: str, then: str
+) -> None:
+    """The stored check and the file name one target, one of them by its alias."""
+    exported = await _setup(client, key)
+    # Another tenant has a target with this name. It is never looked at.
+    await _seed_target("quiet", _TENANT_A)
+    await _seed_target("silent", _TENANT_B, reachable=False, aliases=("quiet",))
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    body = {"file": exported, "target_map": {**_MAP_B, "site-a-one": first}, "force": True}
+    assert client.post(_IMPORT, json=body, headers=headers_b).status_code == 200
+
+    again = client.post(
+        _IMPORT,
+        json={"file": exported, "target_map": {**_MAP_B, "site-a-one": then}},
+        headers=headers_b,
+    )
+
+    assert again.status_code == 200, again.text
+    assert (await _sensors(_TENANT_B))["items-a"].target == {"name": then}
+
+
+@pytest.mark.parametrize("other_reachable", [None, False])
+@pytest.mark.asyncio
+async def test_a_stored_name_that_two_targets_share_counts_as_a_move(
+    client: TestClient, key: Any, other_reachable: bool | None
+) -> None:
+    """MEHO cannot tell which target the stored check is on, so it asks for force."""
+    exported = await _setup(client, key)
+    await _seed_target("silent", _TENANT_B, reachable=False, aliases=("quiet",))
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    body = {"file": exported, "target_map": {**_MAP_B, "site-a-one": "quiet"}, "force": True}
+    assert client.post(_IMPORT, json=body, headers=headers_b).status_code == 200
+    await _seed_target("other", _TENANT_B, reachable=other_reachable, aliases=("quiet",))
+
+    refused = client.post(
+        _IMPORT,
+        json={"file": exported, "target_map": {**_MAP_B, "site-a-one": "silent"}},
+        headers=headers_b,
+    )
+
+    assert [kind for kind, _ in _problems(refused)] == ["dashboard_import_target_never_answered"]
+
+
+@pytest.mark.parametrize("race", ["deleted", "moved"])
+@pytest.mark.asyncio
+async def test_a_check_that_changes_during_the_import_is_checked_again(
+    client: TestClient, key: Any, monkeypatch: pytest.MonkeyPatch, race: str
+) -> None:
+    """Another request deletes or moves the stored check between the file check and the write."""
+    exported = await _setup(client, key)
+    await _seed_target("silent", _TENANT_B, reachable=False)
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    body = {"file": exported, "target_map": {**_MAP_B, "site-a-one": "silent"}}
+    forced = client.post(_IMPORT, json={**body, "force": True}, headers=headers_b)
+    assert forced.status_code == 200, forced.text
+    sensor_id = (await _sensors(_TENANT_B))["items-a"].id
+    check_file = dashboard_file._check_file
+
+    async def _then_change(*args: Any) -> Any:
+        checked = await check_file(*args)
+        async with get_sessionmaker()() as session, session.begin():
+            if race == "deleted":
+                await session.execute(
+                    delete(CheckDashboardSensor).where(CheckDashboardSensor.sensor_id == sensor_id)
+                )
+                await session.execute(delete(Sensor).where(Sensor.id == sensor_id))
+            else:
+                await session.execute(
+                    update(Sensor)
+                    .where(Sensor.id == sensor_id)
+                    .values(target={"name": "site-b-one"})
+                )
+        return checked
+
+    monkeypatch.setattr(dashboard_file, "_check_file", _then_change)
+    refused = client.post(_IMPORT, json=body, headers=headers_b)
+
+    problems = _problems(refused)
+    assert [kind for kind, _ in problems] == ["dashboard_import_target_never_answered"]
+    assert "items-a" in problems[0][1]
+    stored = (await _sensors(_TENANT_B)).get("items-a")
+    if race == "deleted":
+        assert stored is None
+    else:
+        assert stored is not None and stored.target == {"name": "site-b-one"}
 
 
 @pytest.mark.parametrize(

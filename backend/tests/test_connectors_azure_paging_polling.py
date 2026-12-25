@@ -31,7 +31,7 @@ from meho_backplane.connectors.azure import (
     _polling,
     register_azure_typed_operations,
 )
-from meho_backplane.connectors.azure._errors import AzureUrlRefusedError
+from meho_backplane.connectors.azure._errors import AzureForbiddenError, AzureUrlRefusedError
 from meho_backplane.connectors.azure._paging import (
     PageLimits,
     list_all_pages,
@@ -238,7 +238,7 @@ async def test_a_long_list_goes_behind_a_stored_result_with_its_omission() -> No
     """The real result reduction recognises the rows and keeps the rest inline."""
     paged = _paging.PagedRows(rows=[{"name": f"r{n}"} for n in range(51)], pages=2)
     paged.truncated = True
-    paged.omission = {"kind": "page_limit", "message": "MEHO stopped at its limit of 2 pages."}
+    paged.omissions = [{"kind": "page_limit", "message": "MEHO stopped at its limit of 2 pages."}]
 
     summary, handle = await JsonFluxReducer().reduce(
         paged.as_dict(), None, {"op_id": "azure.resource.list"}
@@ -299,6 +299,202 @@ async def test_a_next_link_outside_the_target_is_refused_before_a_token_is_sent(
     assert not other.called
     assert not elsewhere.called
     assert requests_made == 2  # the login and the first page only
+
+
+OTHER_PATH = "/providers/Microsoft.Example/things"
+OTHER_HOST = "data.example.net"
+
+
+async def _list_other(link: str, **allowed: Any) -> tuple[Any, list[httpx.Request]]:
+    """List :data:`OTHER_PATH`, whose first page has the next link *link*."""
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(token_url()).respond(200, json=token_answer(login_token()))
+        pages = mock.get(url__regex=r"https://(management\.azure\.com|data\.example\.net)/.*").mock(
+            side_effect=[
+                httpx.Response(200, json=_page(["a"], link)),
+                httpx.Response(200, json=_page(["b"])),
+            ]
+        )
+        try:
+            paged = await list_all_pages(
+                _connector(),
+                AzureTargetStub(),
+                OTHER_PATH,
+                operator=operator(),
+                api_version="2024-01-01",
+                **allowed,
+            )
+        except AzureUrlRefusedError:
+            paged = None
+        return paged, [call.request for call in pages.calls]
+
+
+@pytest.mark.parametrize(
+    ("link", "allowed", "versions"),
+    [
+        # A list with its own path adds the api-version when Azure left it out.
+        (f"{ARM_BASE}{OTHER_PATH}?$skiptoken=2", {"link_paths": (OTHER_PATH,)}, ["2024-01-01"]),
+        (
+            f"{ARM_BASE}{OTHER_PATH}?$skiptoken=2&api-version=2023-01-01",
+            {"link_paths": (OTHER_PATH,)},
+            ["2023-01-01"],
+        ),
+        # Every other link is sent as Azure gave it.
+        (f"https://{OTHER_HOST}/more?$skiptoken=2", {"link_hosts": (OTHER_HOST,)}, []),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_list_can_allow_one_more_link(
+    clock: _Clock, link: str, allowed: dict[str, Any], versions: list[str]
+) -> None:
+    paged, requests = await _list_other(link, **allowed)
+
+    assert [row["name"] for row in paged.rows] == ["a", "b"]
+    assert requests[1].url.params["$skiptoken"] == "2"
+    assert requests[1].url.params.get_list("api-version") == versions
+
+    refused, requests = await _list_other(link)
+    assert refused is None and len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        f"{ARM_BASE}{OTHER_PATH}/one?$skiptoken=2",
+        f"{ARM_BASE}{OTHER_PATH}-else?$skiptoken=2",
+        f"{ARM_BASE}/subscriptions/{SUBSCRIPTION_B}/resources?$skiptoken=2",
+        f"https://{OTHER_HOST}{OTHER_PATH}?$skiptoken=2",
+        f"http://management.azure.com{OTHER_PATH}?$skiptoken=2",
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_allowed_path_is_not_a_prefix_and_holds_for_one_host(
+    clock: _Clock, link: str
+) -> None:
+    refused, requests = await _list_other(link, link_paths=(OTHER_PATH,))
+
+    assert refused is None
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_post_list_sends_the_same_body_to_every_page(clock: _Clock) -> None:
+    def rows_of(answer: dict[str, Any]) -> tuple[object, object]:
+        return answer["properties"]["rows"], answer["properties"].get("nextLink")
+
+    with respx.mock() as mock:
+        mock.post(token_url()).respond(200, json=token_answer(login_token()))
+        arm = mock.post(url__startswith=RESOURCES_URL).mock(
+            side_effect=[
+                httpx.Response(200, json={"properties": {"rows": [1], "nextLink": _next(2)}}),
+                httpx.Response(503),
+                httpx.Response(200, json={"properties": {"rows": [2], "nextLink": None}}),
+            ]
+        )
+        paged = await list_all_pages(
+            _connector(),
+            AzureTargetStub(),
+            RESOURCES_PATH,
+            operator=operator(),
+            api_version="2021-04-01",
+            body={"type": "Usage"},
+            read_page=rows_of,
+        )
+
+    assert paged.rows == [1, 2]
+    assert [json.loads(call.request.content) for call in arm.calls] == [{"type": "Usage"}] * 3
+    assert arm.calls[1].request.url.params["$skiptoken"] == "page2"
+
+
+@pytest.mark.asyncio
+async def test_the_hint_also_fits_a_list_that_takes_no_filter(clock: _Clock) -> None:
+    with respx.mock() as mock:
+        mock.post(token_url()).respond(200, json=token_answer(login_token()))
+        mock.get(url__startswith=RESOURCES_URL).respond(200, json=_page(["a"], _next(2)))
+        paged = await _list(PageLimits(max_pages=1))
+
+    assert paged.omission is not None
+    assert "if this operation has a parameter for it" in paged.omission["message"]
+    assert "If it has none" in paged.omission["message"]
+
+
+async def _graph(
+    *answers: httpx.Response | Exception, limits: PageLimits | None = None
+) -> _paging.PagedRows:
+    query = {"query": "Resources", "subscriptions": [SUBSCRIPTION_A]}
+    with respx.mock() as mock:
+        mock.post(token_url()).respond(200, json=token_answer(login_token()))
+        mock.post(url__startswith=GRAPH_URL).mock(side_effect=list(answers))
+        return await query_resource_graph(
+            _connector(), AzureTargetStub(), query, operator=operator(), limits=limits
+        )
+
+
+def _graph_page(ids: list[str], token: str | None = None, **headers: str) -> httpx.Response:
+    body: dict[str, Any] = {"data": [{"id": row} for row in ids]}
+    if token is not None:
+        body["$skipToken"] = token
+    return httpx.Response(200, json=body, headers=headers)
+
+
+_REFUSED = {"error": {"code": "AuthorizationFailed", "message": "no access"}}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_later_graph_page_keeps_the_rows_and_is_named(clock: _Clock) -> None:
+    paged = await _graph(_graph_page(["1"], "next-1"), httpx.Response(403, json=_REFUSED))
+
+    assert [row["id"] for row in paged.rows] == ["1"]
+    assert paged.truncated is True
+    (omission,) = paged.omissions
+    assert (omission["kind"], omission["page"]) == ("page_failed", 2)
+    assert omission["subscription_count"] == 1
+    assert "AuthorizationFailed" in omission["message"]
+    assert paged.as_dict()["omission_kind"] == "page_failed"
+
+
+@pytest.mark.asyncio
+async def test_a_lost_connection_is_named_without_its_text(clock: _Clock) -> None:
+    lost = httpx.ReadTimeout("made-up-secret-7Qx2Lp9Vw")
+    paged = await _graph(_graph_page(["1"], "next-1"), lost)
+
+    assert paged.omission is not None and paged.omission["kind"] == "page_failed"
+    assert "ReadTimeout" in paged.omission["message"]
+    assert "made-up-secret" not in json.dumps(paged.as_dict())
+
+
+@pytest.mark.parametrize("before", [[], [_graph_page([], "next-1")]])
+@pytest.mark.asyncio
+async def test_a_failed_graph_query_without_rows_is_never_an_empty_list(
+    clock: _Clock, before: list[httpx.Response]
+) -> None:
+    with pytest.raises(AzureForbiddenError):
+        await _graph(*before, httpx.Response(403, json=_REFUSED))
+
+
+@pytest.mark.asyncio
+async def test_the_subscription_cut_is_named_once_next_to_another_omission(clock: _Clock) -> None:
+    cut = {_paging.SUBSCRIPTION_LIMIT_HEADER: "true"}
+    paged = await _graph(
+        _graph_page(["1"], "next-1", **cut),
+        _graph_page(["2"], "next-2", **cut),
+        limits=PageLimits(max_pages=2),
+    )
+
+    assert [item["kind"] for item in paged.omissions] == ["subscription_limit", "page_limit"]
+    shape = paged.as_dict()
+    assert shape["truncated"] is True
+    assert shape["omission_kind"] == "subscription_limit"
+    assert "first 10,000 subscriptions" in shape["omission"]
+    assert "limit of 2 pages" in shape["omission"]
+
+
+@pytest.mark.asyncio
+async def test_a_false_subscription_header_is_no_cut(clock: _Clock) -> None:
+    paged = await _graph(_graph_page(["1"], **{_paging.SUBSCRIPTION_LIMIT_HEADER: "false"}))
+
+    assert paged.truncated is False
+    assert paged.omissions == []
 
 
 @pytest.mark.asyncio

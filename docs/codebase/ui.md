@@ -247,6 +247,12 @@ missing browser or a missing CSS file is a failure.
   half-transparent layers count as they are drawn. Labels of the graph are
   measured on their own background, not on a node or line they may cross.
 
+- **Security baseline.** `security_baseline.py` signs in to the production app
+  and measures the settings of every cookie, the answer to a form without a
+  CSRF token, and the security headers. The list, one PASS or FAIL line for
+  each check, is in [ui-security-baseline.md](ui-security-baseline.md). The
+  test fails when a line changes.
+
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.
 

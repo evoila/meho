@@ -42,6 +42,7 @@ advertises this class.
 """
 
 from meho_backplane.connectors.registry import register_connector_v2
+from meho_backplane.connectors.winsrv import op_classes  # noqa: F401 -- declares the op classes
 from meho_backplane.connectors.winsrv.connector import WinsrvConnector
 from meho_backplane.connectors.winsrv.ops import WINSRV_OPS, WinsrvOp
 from meho_backplane.operations.typed_register import register_typed_op_registrar

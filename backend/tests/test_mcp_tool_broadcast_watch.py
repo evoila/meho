@@ -416,16 +416,23 @@ async def test_nothing_new_waits_then_returns_the_same_checkpoint(wake: _FakeWak
     tenant_id = uuid4()
     _, seq = await seed_announcement(tenant_id)
     checkpoint = encode_watch_checkpoint(tenant_id, seq)
+    # Long enough that a slow first scan on a busy machine cannot use up the
+    # whole time: then the watch would end before its first wait.
+    timeout_ms = 2000
 
+    async def _nothing_arrives(*_args: Any, block: int, **_kwargs: Any) -> None:
+        await asyncio.sleep(block / 1000)
+
+    wake.xread.side_effect = _nothing_arrives
     result = await _handler_watch(
-        _operator(tenant_id), {"cursor": checkpoint, "timeout_ms": _WATCH_MIN_TIMEOUT_MS}
+        _operator(tenant_id), {"cursor": checkpoint, "timeout_ms": timeout_ms}
     )
 
     assert result == {"events": [], "next_cursor": checkpoint, "gap": None}
     wake.xread.assert_awaited()
-    streams = wake.xread.await_args.args[0]
-    assert streams == {f"meho:feed:{tenant_id}": "1700000000000-1"}
-    assert 1 <= wake.xread.await_args.kwargs["block"] <= _WATCH_MIN_TIMEOUT_MS
+    first_wait = wake.xread.await_args_list[0]
+    assert first_wait.args[0] == {f"meho:feed:{tenant_id}": "1700000000000-1"}
+    assert 1 <= first_wait.kwargs["block"] <= timeout_ms
 
 
 async def test_a_wake_up_rescans_the_archive(wake: _FakeWake) -> None:

@@ -2018,7 +2018,7 @@ def test_watchdog_waits_for_a_shard_that_starts_late(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("status", ["pending", "requested", "waiting"])
 def test_watchdog_treats_other_statuses_as_waiting(tmp_path: Path, status: str) -> None:
-    result, calls = _watch(tmp_path, [_shards(s5=status, s6="completed")])
+    result, calls = _watch(tmp_path, [_shards(s5=status, s6="queued")])
     assert result.returncode == 0
     assert len(_cancels(calls)) == 1
 
@@ -2075,13 +2075,31 @@ def test_watchdog_reports_when_the_cancel_after_failed_reads_fails(tmp_path: Pat
     assert _HAND_CANCEL in result.stdout
 
 
-def test_watchdog_cancels_when_a_fresh_read_shows_a_waiting_shard(tmp_path: Path) -> None:
-    """One shard still waits and the answer leaves out the other."""
-    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + [_shards(s5="queued")])
+_ALL_WAIT = _shards(s3="queued", s5="queued", s6="queued")
+_ALL_RUN = _shards(s3="in_progress", s5="in_progress", s6="in_progress")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_shards(s3="queued", s5="queued"), _no_status("s6", s3="queued", s5="queued")],
+    ids=["missing-shard", "shard-without-status"],
+)
+@pytest.mark.parametrize("before", [_POLLS, _POLLS + 1], ids=["first-read", "final-read"])
+def test_watchdog_reads_again_when_the_state_of_a_shard_is_not_known(
+    tmp_path: Path, answer: str, before: int
+) -> None:
+    """The third shard may be running, so the site may be up."""
+    answers = [_ALL_WAIT] * before + [answer, _ALL_RUN]
+    result, calls = _watch(tmp_path, answers, site="site2", more="on")
     assert result.returncode == 0
-    assert len(_cancels(calls)) == 1
-    _assert_read_right_before_each_cancel(calls)
-    assert "1 unit shard(s) waited 30 minutes" in result.stdout
+    assert _cancels(calls) == []
+    assert "has a runner now" in result.stdout
+
+
+def test_watchdog_cancels_undecided_when_a_shard_stays_missing(tmp_path: Path) -> None:
+    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + [_shards(s5="queued")])
+    _assert_cancelled_undecided(result, calls)
+    assert len(_shard_reads(calls)) == _POLLS + 3, "the same count as for failed reads"
 
 
 def test_watchdog_cancels_on_shards_with_no_status(tmp_path: Path) -> None:
@@ -2221,21 +2239,24 @@ def test_watchdog_keeps_waiting_when_the_last_read_shows_a_started_shard(
     assert "has a runner now" in result.stdout
 
 
-def test_watchdog_stops_the_run_with_a_started_shard_at_the_time_limit_of_the_shard(
-    tmp_path: Path,
-) -> None:
-    result, calls = _watch(tmp_path, [_WAITING] * _POLLS + [_ONE_STARTED])
+@pytest.mark.parametrize("status", ["in_progress", "completed"])
+def test_watchdog_never_stops_a_run_with_a_started_shard(tmp_path: Path, status: str) -> None:
+    """One shard started and two wait until the longest wait is over."""
+    one_started = _shards(s3=status, s5="queued", s6="queued")
+    answers = [_ALL_WAIT] * _POLLS + [one_started]
+    result, calls = _watch(tmp_path, answers, site="site2", more="on")
     assert result.returncode == 0
-    assert len(_cancels(calls)) == 1
-    _assert_read_right_before_each_cancel(calls)
-    assert "1 unit shard(s) waited 70 minutes" in result.stdout
+    assert _cancels(calls) == []
+    assert len(_shard_reads(calls)) == _POLLS + _BUSY_POLLS + 3
+    assert "::warning title=Second runner site::2 unit shard(s) waited 70 minutes" in result.stdout
     assert "looks down" not in result.stdout
 
 
 def test_watchdog_asks_for_the_cancel_at_most_three_times_across_a_busy_wait(
     tmp_path: Path,
 ) -> None:
-    answers = [_WAITING] * (_POLLS + 2) + [_ONE_STARTED]
+    # The started shard waits again: an odd answer, but the count of three holds.
+    answers = [_WAITING] * (_POLLS + 2) + [_ONE_STARTED, _WAITING]
     result, calls = _watch(tmp_path, answers, cancel_exit=1)
     assert result.returncode == 1
     assert len(_cancels(calls)) == 3, calls
@@ -2245,7 +2266,7 @@ def test_watchdog_asks_for_the_cancel_at_most_three_times_across_a_busy_wait(
 def test_watchdog_asks_for_the_cancel_at_most_three_times_from_the_start(
     tmp_path: Path,
 ) -> None:
-    answers = [_WAITING] * (_POLLS + 3) + [_ONE_STARTED]
+    answers = [_WAITING] * (_POLLS + 3) + [_ONE_STARTED, _WAITING]
     result, calls = _watch(tmp_path, answers, cancel_exit=1)
     assert result.returncode == 1
     assert len(_cancels(calls)) == 3, calls

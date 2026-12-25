@@ -29,9 +29,9 @@ refused before any token is built. This is not a soft warning — it raises
 Nine read-only ops registered via `register_gcloud_typed_operations()`
 at lifespan startup (eight from G3.7-T5 #848; the ninth,
 `gcloud.iam.service_account_keys.list`, added by #2846). These nine have
-`safety_level="safe"` and `requires_approval=False`. Nine more ops for
-workload identity pools and service-account policies are described in
-the next two sections. They land in the
+`safety_level="safe"` and `requires_approval=False`. Fourteen more ops for
+workload identity pools, service-account policies and backup buckets are
+described in the sections below. All 23 land in the
 `endpoint_descriptor` table under `connector_id="gcloud-rest-1.0"`.
 
 | Op ID | API surface | HTTP verb | Notes |
@@ -290,9 +290,9 @@ on a sandbox project follows in a separate Task.
   `op_id`, `handler_attr`, `summary`, `description`, `parameter_schema`,
   `response_schema`, `group_key`, `tags`, `safety_level`,
   `requires_approval`, `llm_instructions`.
-- **`GCLOUD_OPS`** (`ops.py`) — tuple of all 18 `GcloudOp` entries (the
-  nine in `ops.py` plus `WORKLOAD_IDENTITY_OPS` and
-  `WORKLOAD_IDENTITY_WRITE_OPS`).
+- **`GCLOUD_OPS`** (`ops.py`) — tuple of all 23 `GcloudOp` entries (the
+  nine in `ops.py` plus `WORKLOAD_IDENTITY_OPS`,
+  `WORKLOAD_IDENTITY_WRITE_OPS` and `BACKUP_BUCKET_OPS`).
   `register_gcloud_typed_operations()` walks this tuple.
 - **`GcloudTargetLike`** (`session.py`) — runtime-checkable Protocol
   capturing the minimum target shape the connector reads: `name`,
@@ -500,9 +500,10 @@ is required and threaded to `_ensure_token` for the SA-JSON-key gate.
 
 ## CLI verbs (G3.7-T6 #851)
 
-The eight G3.7-T5 ops are reachable via `meho gcloud …`. The other ten ops
-(`gcloud.iam.service_account_keys.list` and the nine workload identity and
-service-account policy ops) have no `meho gcloud` verb; run them with
+The eight G3.7-T5 ops are reachable via `meho gcloud …`. The other fifteen
+ops (`gcloud.iam.service_account_keys.list`, the nine workload identity and
+service-account policy ops, and the five backup bucket ops) have no
+`meho gcloud` verb; run them with
 `call_operation`. Source: `cli/internal/cmd/gcloud/`.
 
 | File | Commands |
@@ -545,7 +546,7 @@ Key tests:
 | `test_gcloud_e2e_iam_service_account_keys_list_requires_email` | Missing/blank `service_account_email` raises before any HTTP call |
 | `test_gcloud_e2e_iam_service_account_keys_list_forwards_key_types_filter` | `key_types` → repeated `keyTypes[]` query filter |
 | `test_gcloud_e2e_audit_params_hash_field_present_in_all_ops` | All 9 handlers return non-None results |
-| `test_gcloud_e2e_all_ops_have_op_id_registered` | All 18 op IDs in `GCLOUD_OPS`, handler methods exist |
+| `test_gcloud_e2e_all_ops_have_op_id_registered` | All 23 op IDs in `GCLOUD_OPS`, handler methods exist |
 | `test_gcloud_live_integration_about` _(gated)_ | Live GCP probe; skips unless `CI_GCLOUD_CREDENTIALS_PRESENT=1` |
 | `test_gcloud_live_integration_all_9_ops_return_ok_status` _(gated)_ | Live 9-ops sweep |
 

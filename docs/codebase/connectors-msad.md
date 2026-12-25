@@ -63,7 +63,7 @@ op has a `password` / `secret` / `credential` parameter. The only op id that
 sets a password is `msad.user.set-password`, and its one secret-related
 parameter is the reference `password_ref` (`test_password_op_ids`).
 
-## Op surface (36 ops across six groups)
+## Op surface (38 ops across six groups)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads =
 `safe` (ride satellite runners); writes = `caution` (satellite-
@@ -84,6 +84,8 @@ central-dial / on-site only).
 | `msad.user.search` | safe | no | `Get-ADUser -Filter {name/sam -like}` (capped) |
 | `msad.user.password-expiry` | safe | no | `Get-ADUser -Identity -Properties pwdLastSet, PasswordNeverExpires, PasswordExpired, msDS-UserPasswordExpiryTimeComputed` |
 | `msad.user.set-password` | dangerous | **yes** | `Set-ADAccountPassword -Reset` + `Enable-ADAccount` (password from the secret store, over standard input) |
+| `msad.ldaps.certificate.get` | safe | no | the certificate that port 636 shows |
+| `msad.ldaps.certificate.set` | dangerous | **yes** | `X509Store.Add` + `renewServerCertificate` (certificate and key from the secret store, over standard input) |
 | `msad.user.create` | dangerous | no | `New-ADUser` (disabled, no password) |
 | `msad.user.set` | caution | no | `Set-ADUser` (never a password) |
 | `msad.user.enable` | dangerous | no | `Enable-ADAccount` |
@@ -220,8 +222,47 @@ Code: `ops_domain_config.py`, `ops_groups.py`, `ops_ou_access.py`. Tests:
 ### Steps of a build that are not here yet
 
 - **A certificate for LDAP on port 636.** A self-signed certificate is only
-  useful when the clients trust it, and how the DC picks it up could not be
-  checked without a Windows server. It needs its own decision.
+  useful when the clients trust it, so MEHO makes none. To install one from
+  your own certificate authority, use `msad.ldaps.certificate.set` (below).
+
+## The LDAPS certificate (`msad.ldaps.certificate.get` / `.set`)
+
+`msad.ldaps.certificate.get` (safe) opens port 636 on the domain controller
+itself and returns the certificate it shows, with `days_left` for a sensor.
+`tls_failed` means that the port is open but no TLS 1.2 connection came up;
+most often the server has no certificate it can use.
+
+`msad.ldaps.certificate.set` (dangerous, a person approves) installs a
+certificate from the secret store.
+
+| Parameter | Meaning |
+|---|---|
+| `certificate_ref` | Where the PEM certificate is: `"<vault-path>#<field>"`. The issuing certificates can follow it. |
+| `private_key_ref` | Where its RSA private key is, in PEM form without a password. |
+
+Before anything changes, MEHO checks what
+[Microsoft asks for](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/enable-ldap-over-ssl-3rd-certification-authority):
+the key fits, the certificate is valid now, it is for server authentication,
+and it holds the full name of the domain controller. A self-signed certificate
+is refused. The key must have at least 2048 bits.
+
+Then the server puts the certificate in the computer's own store and the
+issuing certificates in the store for intermediate authorities. MEHO never adds
+a root: a root in the secret is left out. The server is asked to load the new
+certificate (`renewServerCertificate`), and MEHO reads port 636.
+
+- `in_use`: port 636 serves the new certificate.
+- `installed_not_in_use`: it is installed, but Windows chose another one. A
+  certificate in the store of the NTDS service wins, and Microsoft says a
+  replaced certificate can need a restart. The old certificate stays installed.
+- `already_done`: port 636 served it before. Nothing was changed.
+
+The key travels on standard input only, in a PFX file made in memory with a
+one-time password. The PFX uses AES-256, which needs Windows Server 2019 or
+newer. MEHO hides the server's error text, because it can repeat an input.
+
+Code: `ops_ldaps.py`. Tests: `backend/tests/test_connectors_msad_ldaps.py`. Not
+checked on a real domain controller yet.
 
 ## Set a password (`msad.user.set-password`)
 

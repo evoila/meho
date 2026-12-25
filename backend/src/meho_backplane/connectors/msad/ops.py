@@ -14,7 +14,7 @@ Structurally it is a copy of the ``winsrv`` estate mold (#3261): identity canary
 JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops.
 
-Op surface (36 ops across six groups; safety tier per the Initiative #3259
+Op surface (38 ops across six groups; safety tier per the Initiative #3259
 satellite table — reads ``safe``, writes ``caution`` or ``dangerous`` by
 their declared facts, deletes ``dangerous`` + ``requires_approval``; each op
 also declares its own attributes, and some ``dangerous`` writes declare
@@ -28,6 +28,8 @@ also declares its own attributes, and some ``dangerous`` writes declare
 * ``msad.domain.settings``        [safe]      password rules + join limit in one read.
 * ``msad.domain.password-policy.set`` [dangerous+approval]  Set-ADDefaultDomainPasswordPolicy.
 * ``msad.domain.machine-account-quota.set`` [dangerous+approval]  Set-ADDomain -Replace.
+* ``msad.ldaps.certificate.get``  [safe]      the certificate that port 636 shows.
+* ``msad.ldaps.certificate.set``  [dangerous+approval]  install it from the secret store.
 * ``msad.user.list``              [safe]      Get-ADUser -Filter * (list).
 * ``msad.user.get``               [safe]      Get-ADUser -Identity.
 * ``msad.user.search``            [safe]      Get-ADUser -Filter {name/sam -like} (list).
@@ -113,7 +115,10 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "master), the forest projection (``msad.domain.forest`` — schema / "
         "domain-naming master, functional level), the DC inventory "
         "(``msad.domain.controllers``), and the inbound replication summary "
-        "(``msad.domain.replication``). All read-only. Call ``msad.about`` "
+        "(``msad.domain.replication``). Also for LDAPS: read the certificate a "
+        "domain controller serves (``msad.ldaps.certificate.get``) or install "
+        "one from the secret store (``msad.ldaps.certificate.set`` -- a person "
+        "approves it). All others are read-only. Call ``msad.about`` "
         "first to confirm the target is a reachable domain controller."
     ),
     "users": (
@@ -326,6 +331,7 @@ def _msad_ops() -> tuple[MsadOp, ...]:
     from meho_backplane.connectors.msad.ops_domain import DOMAIN_OPS
     from meho_backplane.connectors.msad.ops_domain_config import DOMAIN_CONFIG_OPS
     from meho_backplane.connectors.msad.ops_groups import GROUP_OPS
+    from meho_backplane.connectors.msad.ops_ldaps import LDAPS_OPS
     from meho_backplane.connectors.msad.ops_ou import OU_OPS
     from meho_backplane.connectors.msad.ops_ou_access import OU_ACCESS_OPS
     from meho_backplane.connectors.msad.ops_ou_delete import OU_DELETE_OPS
@@ -343,6 +349,7 @@ def _msad_ops() -> tuple[MsadOp, ...]:
         *OU_ACCESS_OPS,
         *OU_DELETE_OPS,
         *DOMAIN_CONFIG_OPS,
+        *LDAPS_OPS,
     )
 
 

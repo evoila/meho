@@ -3318,14 +3318,21 @@ so a site that was down can show that it is back before a person switches
 it on again. It has no `pull_request` and no `pull_request_target` trigger.
 `scripts/ci/second_site_smoke.sh` fails unless the runner has
 `MEHO_CI_SITE=site2`, reaches the hosts a shard needs, can get php and the
-GBK locale data, and pulls one test image. Each host is checked on a file that
-exists, and only a 2xx answer counts: an error answer from a proxy (for
-example 502) fails the check.
-A public server can be slow for a moment, so each host and the image pull
+GBK locale data, and gets every test image of a unit shard. Each host is
+checked on a file that exists, and only a 2xx answer counts: an error answer
+from a proxy (for example 502) fails the check.
+A public server can be slow for a moment, so each host and each image pull
 get up to three tries, with a pause of 10 seconds between them. Each failed
 try prints one line with its exit code or HTTP status, and a pass after a
-retry says so. Each pull is stopped after 40 seconds (and 5 more seconds
-to end it) and then counts as a failed try.
+retry says so.
+
+The test images: the smoke reads the one list, the step "Use the public test
+images" of `ci.yml` (`--test-images .github/workflows/ci.yml`), and pulls
+with the script of the shards, `pull_test_images.sh`. The limits are those of
+the shard step "Pull the test images": 50 seconds for one try, and 3 minutes
+for all images together. So a site that is too slow for a shard fails here
+too. The error line names the image, and each failed try says how many
+seconds it took. A list that is missing, empty or in another form fails.
 
 Ubuntu packages (`--ubuntu-packages`): a unit shard needs php and the GBK
 locale data. The check passes in one of two ways, and the output says which:
@@ -3349,9 +3356,9 @@ another file than `/etc/os-release`; the tests use it.
 
 In the worst case that still passes, the five hosts and the archive take 11
 minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds
-each) and the pulls take 155 seconds (three tries of 45 seconds and two
-pauses). That is 13 minutes 35 seconds, and the rest of the job's limit of
-15 minutes is for the checkout and the addresses below (10 seconds each).
+each) and the pulls take 3 minutes 5 seconds. That is 14 minutes 5 seconds,
+and the rest of the job's limit of 17 minutes is for the checkout and the
+addresses below (10 seconds each).
 Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
 a line break ends an entry) must end in a timeout with no connection made. A
 refused connection, a certificate error, a success, a name that never

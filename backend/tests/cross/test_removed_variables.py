@@ -81,6 +81,7 @@ _REMOVED_FIELDS = (
     "jsonflux_answer_ready",
     "connector_list_product_aliases",
     "result_query_small_form",
+    "result_cache_writer_enabled",
     "audit_wrapper_rows_retired",
     "audit_session_links",
     "operation_search_store_query_text",

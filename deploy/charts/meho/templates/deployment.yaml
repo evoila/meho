@@ -255,8 +255,6 @@ spec:
             {{- end }}
             # Write new result handles to the dedicated store. Turn on only
             # after every backplane Pod runs the reader-first code.
-            - name: RESULT_CACHE_WRITER_ENABLED
-              value: {{ .Values.resultCache.writerEnabled | quote }}
             {{- end }}
             # Other operator-supplied secrets (Keycloak client secret, Vault
             # role bindings) come via ESO-synced Kubernetes Secrets; G2.6

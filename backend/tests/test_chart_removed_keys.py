@@ -164,6 +164,7 @@ _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.sessionStore.maxUnpackedBytes": ("67108864", "maxUnpackedBytes"),
     "config.sessionStore.maxUploadBytes": ("26214400", "maxUploadBytes"),
     "config.vaultTimeoutSeconds": ("10.0", "vaultTimeoutSeconds"),
+    "resultCache.writerEnabled": (True, "writerEnabled"),
     "sandboxMode.enabled": (False, "sandboxMode"),
     "sandboxMode.confirmHost": (_HOST, "sandboxMode"),
     "sandboxMode.deleteGrantsFromApi": (True, "sandboxMode"),
@@ -188,6 +189,7 @@ _REMOVED_VARIABLES = (
     "POLICY_APPROVER_ROUTING",
     "POLICY_CLASSIFICATION",
     "POLICY_ENGINE_SHADOW",
+    "RESULT_CACHE_WRITER_ENABLED",
     "SESSION_STORE_MAX_FILES",
     "SESSION_STORE_MAX_UNPACKED_BYTES",
     "SESSION_STORE_MAX_UPLOAD_BYTES",
@@ -251,6 +253,7 @@ def test_the_values_file_and_its_schema_name_no_removed_key() -> None:
         assert "keycloakJwtLeewaySeconds" not in text, name
         assert "maxOutputTokens" not in text, name
         assert "vaultTimeoutSeconds" not in text, name
+        assert "writerEnabled" not in text, name
         for variable in _REMOVED_VARIABLES:
             assert variable not in text, (name, variable)
 

@@ -106,6 +106,10 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
         "the product filter of meho_connector_list always matches other product names"
     ),
     "RESULT_QUERY_SMALL_FORM": "the MCP tool result_query always has its small form",
+    "RESULT_CACHE_WRITER_ENABLED": (
+        "new results always go to the result cache store, or to the broadcast store when "
+        "RESULT_CACHE_REDIS_URL is not set"
+    ),
     "AUDIT_WRAPPER_ROWS_RETIRED": (
         "with REQUEST_USAGE_RETENTION_DAYS set, routine requests write only a request "
         "counting record; without it, every request still writes its audit row"

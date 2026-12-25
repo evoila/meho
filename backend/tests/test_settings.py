@@ -419,7 +419,7 @@ def test_result_handle_max_spill_rows_env_override_takes_effect(
 
 
 # ---------------------------------------------------------------------------
-# #3639 — dedicated result-cache store URL, password, and writer gate
+# #3639 — dedicated result-cache store URL and password
 # ---------------------------------------------------------------------------
 
 
@@ -427,7 +427,6 @@ def _clear_result_cache_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "RESULT_CACHE_REDIS_URL",
         "RESULT_CACHE_REDIS_PASSWORD",
-        "RESULT_CACHE_WRITER_ENABLED",
         "BROADCAST_REDIS_URL",
         "BROADCAST_REDIS_PASSWORD",
     ):
@@ -437,7 +436,7 @@ def _clear_result_cache_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_result_cache_falls_back_to_broadcast_store_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unset ``RESULT_CACHE_REDIS_URL`` → broadcast URL and password, writer off."""
+    """Unset ``RESULT_CACHE_REDIS_URL`` → broadcast URL and password."""
     _base_env(monkeypatch)
     _clear_result_cache_env(monkeypatch)
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379/0")
@@ -448,7 +447,6 @@ def test_result_cache_falls_back_to_broadcast_store_when_unset(
         assert s.result_cache_redis_url == s.broadcast_redis_url
         assert s.result_cache_redis_password is not None
         assert s.result_cache_redis_password.get_secret_value() == "bc-pass"
-        assert s.result_cache_writer_enabled is False
     finally:
         get_settings.cache_clear()
 
@@ -456,18 +454,16 @@ def test_result_cache_falls_back_to_broadcast_store_when_unset(
 def test_result_cache_env_overrides_take_effect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A set URL uses its own password (not the broadcast one) and the gate parses."""
+    """A set URL uses its own password (not the broadcast one)."""
     _base_env(monkeypatch)
     _clear_result_cache_env(monkeypatch)
     monkeypatch.setenv("BROADCAST_REDIS_PASSWORD", "bc-pass")
     monkeypatch.setenv("RESULT_CACHE_REDIS_URL", "redis://result-cache.test:6379/0")
-    monkeypatch.setenv("RESULT_CACHE_WRITER_ENABLED", "true")
     get_settings.cache_clear()
     try:
         s = get_settings()
         assert s.result_cache_redis_url == "redis://result-cache.test:6379/0"
         assert s.result_cache_redis_password is None
-        assert s.result_cache_writer_enabled is True
     finally:
         get_settings.cache_clear()
     monkeypatch.setenv("RESULT_CACHE_REDIS_PASSWORD", "rc-pass")

@@ -814,27 +814,22 @@ broadcast store that also holds rate limits and approval waits.
   `maxmemoryPolicy` therefore restarts the pod on upgrade; Valkey reads
   its config at start-up only.
 - **Backplane wiring.** When enabled, the backplane Deployment gets
-  `RESULT_CACHE_REDIS_URL`, `RESULT_CACHE_REDIS_PASSWORD` (secretKeyRef),
-  and `RESULT_CACHE_WRITER_ENABLED` (from `resultCache.writerEnabled`),
-  and the parent NetworkPolicy gets an egress rule to the result-cache Pods.
+  `RESULT_CACHE_REDIS_URL` and `RESULT_CACHE_REDIS_PASSWORD`
+  (secretKeyRef), and the parent NetworkPolicy gets an egress rule to the result-cache Pods.
   How reads and writes move between the two stores:
   [result-spill.md](result-spill.md#dedicated-result-cache-store-3639).
 
 **Roll order (result-cache).** Every deploy that turns this on (the
 central deploy and any GitOps-managed install) gains one result-cache pod.
 
-1. Set `resultCache.enabled: true` with `resultCache.writerEnabled: false`
-   and roll out. Backplane Pods now read the result-cache store first and
-   fall back to the broadcast store; they still write to the broadcast store.
+1. Set `resultCache.enabled: true` and roll out. New handles are written to
+   the result-cache store. Old handles stay readable from the broadcast
+   store until their TTL ends.
 2. Check that the backplane can reach the new store. A wrong NetworkPolicy
-   drops the traffic without an error, and every result read on the new
-   store then misses. Check that `result_cache_reads_total` rises and that
-   backplane logs show no `result_handle_fetch_failed` with
-   `namespace=v2`.
-3. Only after every backplane Pod runs this code, set
-   `resultCache.writerEnabled: true` and roll out again. New handles are
-   then written to the result-cache store. Old handles stay readable from
-   the broadcast store until their TTL ends.
+   drops the traffic without an error. A large answer then keeps only its
+   inline sample, and its handle says `result_store_unavailable`. Check that
+   `result_cache_records_total{outcome="admitted"}` rises and that backplane
+   logs show no `result_handle_spill_failed`.
 
 ### PostgreSQL subchart (`charts/postgres/`, #4039)
 

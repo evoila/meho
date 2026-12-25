@@ -5910,6 +5910,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>A call gets a waiting approval request back only when it comes from the same sign-in session and the same login client as the first call, with or without a retry key. A person who signs in again, or who asks through another client, gets a new request.</td>
+<td>Nothing, unless a script signs in again and counts on the id of the earlier request. Then keep one sign-in, or accept the new request id.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>The scheduler, the checks runner (and its watchdog), the event drain, and the topology refresh always run at fixed intervals (30 s, 10 s, 10 s, and 3600 s), knowledge upkeep runs weekly (604800 s), and <code>SCHEDULER_ENABLED</code>, <code>SCHEDULER_TICK_INTERVAL_SECONDS</code>, <code>SENSOR_RUNNER_ENABLED</code>, <code>SENSOR_RUNNER_TICK_INTERVAL_SECONDS</code>, <code>EVENT_DRAIN_ENABLED</code>, <code>EVENT_DRAIN_TICK_INTERVAL_SECONDS</code>, <code>TOPOLOGY_REFRESH_INTERVAL_SECONDS</code>, and <code>KNOWLEDGE_UPKEEP_INTERVAL_SECONDS</code> (Helm key <code>config.knowledgeUpkeepIntervalSeconds</code>) are gone.</td>
 <td>Remove <code>config.knowledgeUpkeepIntervalSeconds</code> from your Helm values file and remove those eight variables from <code>extraEnv</code>.</td>
 </tr>

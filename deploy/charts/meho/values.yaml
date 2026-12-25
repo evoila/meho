@@ -284,6 +284,25 @@ metricsAuth:
   # -- Key in the Secret that holds the token.
   secretKey: token
 
+# A scrubbed copy of each saved audit row, sent to an OpenTelemetry
+# collector (OTLP over HTTP with JSON). The address is the switch: there is
+# no other one. The database stays the record; copies are lost in a long
+# outage of the collector. The network policy blocks the collector until you
+# open its one address and port in `networkPolicy.extraEgress`. Steps and
+# examples: "Audit export: collector, network and SIEM" in docs/deploying.md.
+otelExport:
+  # -- Base address of the collector (`OTEL_EXPORTER_OTLP_ENDPOINT`), for
+  # example `http://otel-collector.monitoring.svc:4318`. Empty: nothing is
+  # sent. No user name, password, query or fragment.
+  endpoint: ""
+  # The token MEHO sends as `Authorization: Bearer` (`OTEL_EXPORT_BEARER_TOKEN`).
+  # It comes only from a Secret and needs an `https://` endpoint.
+  bearerToken:
+    # -- Name of a Secret you own that holds the token. Empty: no login.
+    secretName: ""
+    # -- Key in the Secret that holds the token.
+    secretKey: token
+
 # Optional starter alerting rules (Initiative #2884, #2885). Renders a
 # PrometheusRule with two conservative alerts so a fresh install has a
 # baseline safety net without hand-authoring PromQL. Sibling tasks extend
@@ -2098,6 +2117,9 @@ networkPolicy:
   # its one address and port. A Kubernetes NetworkPolicy cannot filter by
   # host name, so do not open 0.0.0.0/0 for Slack or Teams: see "Chat
   # channels: network and hosts" in docs/deploying.md.
+  # For the OpenTelemetry collector (`otelExport`), open its pods, or its one
+  # address, and its one port: see "Audit export: collector, network and
+  # SIEM" there. Never open 0.0.0.0/0 or ::/0 for it.
   extraEgress: []
 
 # -- Node selector applied to the Pod template.

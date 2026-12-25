@@ -11,21 +11,20 @@ copy can be lost; the audit row cannot.
 
 ## Turn it on
 
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the base address of the collector, for
-example through `extraEnv` of the chart. MEHO adds `/v1/logs` and
-`/v1/metrics`. With `networkPolicy.enabled`, also allow the collector in
-`networkPolicy.extraEgress`.
+Set `otelExport.endpoint` in the chart (`OTEL_EXPORTER_OTLP_ENDPOINT`) to the
+base address of the collector. MEHO adds `/v1/logs` and `/v1/metrics`. The
+network rule, the token and the recipes for Splunk, Sentinel and ClickHouse
+are in
+[deploying.md](../deploying.md#audit-export-collector-network-and-siem).
 
-```yaml
-extraEnv:
-  - name: OTEL_EXPORTER_OTLP_ENDPOINT
-    value: http://otel-collector.monitoring.svc:4318
-```
+`otelExport.bearerToken` (`OTEL_EXPORT_BEARER_TOKEN`) is an optional token,
+sent as `Authorization: Bearer`. It comes from a Secret only. `endpoint.py`
+refuses it with an `http://` address, and the error never repeats it.
 
 Empty means off: no task runs and nothing is sent. A value MEHO cannot use
 stops the start. The collector must accept OTLP over HTTP with JSON (port
 4318 by default); gRPC (port 4317) does not work. MEHO reads no other
-`OTEL_*` variable.
+`OTEL_EXPORTER_*` variable.
 
 ## How a row travels
 
@@ -61,6 +60,20 @@ audit rows of the start and of the drain.
 One log line tells the first failure (`otel_export_failed`) and one the
 recovery (`otel_export_recovered`). They name the kind of failure, never the
 text of the collector.
+
+## See the state
+
+`export_status()` reads the state from memory and sends nothing. It is an own
+block, `otel_export`, on `/ready` (behind the metrics token, like `features`)
+and in the health answer and `meho_status`.
+
+- **It is never a readiness check.** The collector holds a copy only, so a
+  collector that is down must not stop MEHO. Do not add it with
+  `register_probe`: one failed check makes `/ready` answer 503.
+- The state is that of the last send of each signal. `problems` holds a class
+  name of an error or a short word from `exporter.py`.
+- `waiting` and `dropped` cover all tenants. The health answer and
+  `meho_status` leave them out, because every tenant can read those.
 
 ## Counts
 

@@ -68,7 +68,7 @@ def test_ready_has_no_sandbox_mode_field(client: TestClient) -> None:
     finally:
         clear_probes()
     assert body["status"] == "ready"
-    assert set(body) == {"status", "checks", "features"}
+    assert set(body) == {"status", "checks", "features", "otel_export"}
     assert "sandbox_mode" not in body["features"]["approval_queue"]
     assert "policy" not in body["features"]
 

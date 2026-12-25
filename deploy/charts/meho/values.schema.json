@@ -196,6 +196,47 @@
         }
       }
     },
+    "otelExport": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A scrubbed copy of each saved audit row, sent to an OpenTelemetry collector (OTLP over HTTP with JSON). `endpoint` is the switch: empty sends nothing. With `networkPolicy.enabled`, also open the collector's address and port in `networkPolicy.extraEgress`.",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "pattern": "^(|https?://[^\\s/:@?#][^\\s/@?#]*(/[^\\s?#]*)?)$",
+          "description": "Base address of the collector (`OTEL_EXPORTER_OTLP_ENDPOINT`), for example `http://otel-collector.monitoring.svc:4318`. No user name, password, query or fragment."
+        },
+        "bearerToken": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The token MEHO sends to the collector (`OTEL_EXPORT_BEARER_TOKEN`), only from a Secret.",
+          "properties": {
+            "secretName": {
+              "type": "string",
+              "description": "Name of your Secret that holds the token under `secretKey`. Empty: no login. Needs an `https://` endpoint."
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Key in the Secret that holds the token."
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "bearerToken": {
+            "properties": { "secretName": { "type": "string", "minLength": 1 } },
+            "required": ["secretName"]
+          }
+        },
+        "required": ["bearerToken"]
+      },
+      "then": {
+        "properties": { "endpoint": { "type": "string", "pattern": "^https://" } },
+        "required": ["endpoint"]
+      }
+    },
     "prometheusRule": {
       "type": "object",
       "additionalProperties": false,

@@ -53,7 +53,7 @@ from meho_backplane.untrusted_text import (
     wrap_untrusted_text,
 )
 from tests._kb_embedding_stub import fake_embedding_service
-from tests._switches_off import kb_plain_sentences_off  # noqa: F401 — pytest-discovered fixture
+from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
 from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
@@ -225,7 +225,7 @@ def test_add_to_knowledge_slug_description_teaches_leading_letter_rule(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_returns_ranked_hits(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -309,7 +309,7 @@ async def test_tools_call_search_knowledge_returns_ranked_hits(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_forwards_filters_and_limit(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -357,7 +357,7 @@ async def test_tools_call_search_knowledge_forwards_filters_and_limit(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_forwards_metadata_filters(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -415,7 +415,7 @@ async def test_tools_call_search_knowledge_forwards_metadata_filters(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_kind_only_filters_omit_metadata_filters(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -565,7 +565,7 @@ def test_tools_call_search_knowledge_rejects_over_cap_query(
     [TenantRole.OPERATOR],
     indirect=True,
 )
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 def test_tools_call_search_knowledge_accepts_at_cap_query(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -1068,7 +1068,7 @@ def test_kb_tools_hidden_from_read_only_operator(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_search_knowledge_binds_operator_tenant_to_retrieve(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:

@@ -407,15 +407,9 @@ data:
   APPROVAL_DECIDE_LIMIT: "60"
   # Switches for what the agent sees, off by default until model tests
   # show they help: team knowledge before an operation and in the start
-  # text, the similar-entry check on a new knowledge entry, and short
-  # texts for the biggest tools on the MCP tool list. The three knowledge
-  # search switches (KB_SEARCH_WORD_HINT, KB_WIKI_FILTERED_SEARCH,
-  # KB_WIKI_INTERLEAVE) are on by default.
+  # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  KB_SEARCH_WORD_HINT: "true"
-  KB_WIKI_FILTERED_SEARCH: "true"
-  KB_WIKI_INTERLEAVE: "true"
   FILE_REF_PARAMS: "false"
   # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: ""
@@ -677,7 +671,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 259086e620a488d654f66fdeb774bac4d262b7081ba78c0b37063b8401d9d34a
+        checksum/config: 0260f17ae5729fb93c1d1b243acc1691f4e58154c5df20db3fa6d0181010164a
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -1069,15 +1063,9 @@ data:
   APPROVAL_DECIDE_LIMIT: "60"
   # Switches for what the agent sees, off by default until model tests
   # show they help: team knowledge before an operation and in the start
-  # text, the similar-entry check on a new knowledge entry, and short
-  # texts for the biggest tools on the MCP tool list. The three knowledge
-  # search switches (KB_SEARCH_WORD_HINT, KB_WIKI_FILTERED_SEARCH,
-  # KB_WIKI_INTERLEAVE) are on by default.
+  # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  KB_SEARCH_WORD_HINT: "true"
-  KB_WIKI_FILTERED_SEARCH: "true"
-  KB_WIKI_INTERLEAVE: "true"
   FILE_REF_PARAMS: "false"
   # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: ""

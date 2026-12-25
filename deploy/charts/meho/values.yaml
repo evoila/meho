@@ -716,9 +716,7 @@ config:
   approvalTouchStartLimit: "10"
   approvalDecideLimit: "60"
   # -- Switches for what the agent sees. Each is off (`"false"`) by default
-  # and stays off until model tests show it helps, except the three
-  # knowledge search switches `kbSearchWordHint`, `kbWikiFilteredSearch`
-  # and `kbWikiInterleave`, which are on (`"true"`) by default.
+  # and stays off until model tests show it helps.
   # `teamKnowledgeRecall` is rendered into `TEAM_KNOWLEDGE_RECALL`. When
   # `"true"`, `preview_operation` and `call_operation` show what the team
   # knows about a known target, and the MCP start text and hosted runs
@@ -728,21 +726,6 @@ config:
   # a new knowledge entry is not written while similar entries exist; the
   # writer gets the list instead. See `docs/codebase/kb.md`.
   kbSimilarCheck: "false"
-  # -- `kbSearchWordHint` is rendered into `KB_SEARCH_WORD_HINT`. When
-  # `"true"`, `search_knowledge` tells the agent to search with a few key
-  # words, and its answer has `word_match` (`some` or `none`). On by
-  # default; set `"false"` to turn it off. See `docs/codebase/kb.md`.
-  kbSearchWordHint: "true"
-  # -- `kbWikiFilteredSearch` is rendered into `KB_WIKI_FILTERED_SEARCH`.
-  # When `"true"`, a product or version filter on `search_knowledge` can
-  # still search the wiki. On by default; set `"false"` to turn it off.
-  # See `docs/codebase/kb.md`.
-  kbWikiFilteredSearch: "true"
-  # -- `kbWikiInterleave` is rendered into `KB_WIKI_INTERLEAVE`. When
-  # `"true"`, `search_knowledge` mixes wiki hits into the knowledge hits
-  # in turns. On by default; set `"false"` to turn it off. See
-  # `docs/codebase/kb.md`.
-  kbWikiInterleave: "true"
   # -- `fileRefParams` is rendered into `FILE_REF_PARAMS`. When `"true"`,
   # the operation parameters that wait behind this switch show to agents
   # and people and are accepted. See `docs/codebase/mcp.md`.
@@ -1896,10 +1879,10 @@ retrieval:
     # that is fetched at runtime and you want it to survive pod restarts.
     enabled: false
     # -- Requested PVC size. `BAAI/bge-small-en-v1.5` is ~120 MB on
-    # disk; 200Mi gives headroom for the tokenizer metadata plus a
-    # future swap to a same-dim multilingual model without resizing.
-    # Tune upward when swapping to a larger model (e.g. `bge-base` at
-    # ~450 MB).
+    # disk, so 200Mi is enough for it. Set `1Gi` for the multilingual
+    # model `intfloat/multilingual-e5-small` (~470 MB), and raise
+    # `resources.limits.memory` too: see "Choosing a multilingual model"
+    # in `docs/codebase/retrieval.md`.
     size: 200Mi
     # -- Path inside the backplane container where fastembed reads /
     # writes ONNX weights. Must match the

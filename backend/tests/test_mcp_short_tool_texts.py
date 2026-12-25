@@ -84,12 +84,10 @@ def _set_switches(monkeypatch: pytest.MonkeyPatch, *, others: bool) -> None:
     monkeypatch.setenv("KB_SIMILAR_CHECK", "true" if others else "false")
     monkeypatch.setenv("TEAM_KNOWLEDGE_RECALL", "true" if others else "false")
     monkeypatch.setenv("SEARCH_HIT_CALL_HINTS", "true" if others else "false")
-    # These four are on by default and change a tool text that ``_before`` and
+    # These two are on by default and change a tool text that ``_before`` and
     # the short texts do not follow, so they are off in every test of this file.
     for name in (
         "K8S_APPLY_PREVIEW_DRY_RUN",
-        "KB_SEARCH_WORD_HINT",
-        "KB_WIKI_INTERLEAVE",
         "TOPOLOGY_ESTATE_GRAPH",
     ):
         monkeypatch.setenv(name, "false")

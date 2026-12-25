@@ -1351,7 +1351,7 @@ agent-facing switch by env name, sorted, with its current value:
   the list from the marked fields. The key is the field name in upper
   case, the env name `get_settings()` reads.
 - Only `bool` and `int` settings may carry the mark. So the answer holds
-  only names, `true` / `false` and whole numbers (0 is off): no text, no
+  only names, `true` / `false` and whole numbers: no text, no
   address and no secret.
   `/version` needs no login, like before.
 - The rule for a new setting: `tests/test_version_agent_switches.py`
@@ -1360,13 +1360,11 @@ agent-facing switch by env name, sorted, with its current value:
   Decide if the setting changes what the AI sees. If yes, mark it and
   put it in the agent-facing group. If no, put it in the other group.
 - The list is not on `meho_status`, `tools/list` or any tool text.
-- Nine agent-facing switches are on by default since release 0.50:
+- Five agent-facing switches are on by default since release 0.50:
   `APPROVAL_RETRY_OWN_AUDIT_ROW`, `APPROVAL_SAME_CALL_REUSE`,
   `EMBEDDING_MODEL_HEALTH_CHECK`,
-  `K8S_APPLY_ONE_APPROVAL_HINT`, `K8S_APPLY_PREVIEW_DRY_RUN`,
-  `KB_SEARCH_PLAIN_SENTENCES`, `KB_SEARCH_WORD_HINT`,
-  `KB_WIKI_FILTERED_SEARCH` and `KB_WIKI_INTERLEAVE`. `/version` lists
-  all nine as on. Every other agent-facing switch is off by default. The
+  `K8S_APPLY_ONE_APPROVAL_HINT` and `K8S_APPLY_PREVIEW_DRY_RUN`.
+  `/version` lists all five as on. Every other agent-facing switch is off by default. The
   same test pins them in one set by name (`ON_BY_DEFAULT`).
   `AUDIT_SECRET_READ_AS` is retired (every audit read always includes
   `secret_read_as`).

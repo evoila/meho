@@ -109,7 +109,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Document
-from meho_backplane.retrieval.embedding import get_embedding_service
+from meho_backplane.retrieval.embedding import get_embedding_service, query_text
 from meho_backplane.retrieval.time_window import TimeWindow
 from meho_backplane.settings import get_settings
 
@@ -163,10 +163,10 @@ RRF_K: int = 60
 #: missed, narrow enough to keep the fusion loop O(N) where N <= 100.
 CANDIDATE_LIMIT: int = 50
 
-#: The any-word search of the knowledge search (``KB_SEARCH_PLAIN_SENTENCES``,
-#: #6784) uses only the first this many different words of the question
-#: (after stop words are dropped and words are stemmed). Each OR word adds
-#: matching rows and rank work, so a long question would get slow.
+#: The any-word search of the knowledge search (#6784) uses only the first
+#: this many different words of the question (after stop words are dropped and
+#: words are stemmed). Each OR word adds matching rows and rank work, so a
+#: long question would get slow.
 ANY_WORD_MAX_WORDS: int = 32
 
 
@@ -338,8 +338,7 @@ async def retrieve(
         their ``LIMIT`` (:data:`_TIME_WINDOW_PREDICATE_SQL`). ``None`` or
         an empty window checks nothing.
     any_word
-        Only for ``source="kb"`` and only with the
-        ``KB_SEARCH_PLAIN_SENTENCES`` switch on (#6784). ``None`` (default):
+        Only for ``source="kb"`` (#6784). ``None`` (default):
         this call decides alone: any word is used only when the every-word
         search of this call finds no row. ``True``: use the any-word search
         at once. ``False``: never use it. A search that joins several
@@ -361,9 +360,8 @@ async def retrieve(
     * BM25 filter uses ``@@`` against ``to_tsvector('english',
       body)`` -- documents that do not hold EVERY query word
       (``plainto_tsquery`` joins the words with AND) are
-      excluded from the BM25 candidate set entirely. Only with the
-      ``KB_SEARCH_PLAIN_SENTENCES`` switch on, for ``source="kb"``, and
-      only when that finds no row, a second BM25 pass keeps documents that
+      excluded from the BM25 candidate set entirely. Only for
+      ``source="kb"``, and only when that finds no row, a second BM25 pass keeps documents that
       hold ANY query word. The cosine
       side has no such filter; it always returns up to
       :data:`CANDIDATE_LIMIT` rows ranked by distance.
@@ -542,7 +540,7 @@ async def _retrieve_in_session(
     extensions SQLAlchemy doesn't model natively.
     """
     log = structlog.get_logger()
-    query_embedding = await get_embedding_service().encode_one(query)
+    query_embedding = await get_embedding_service().encode_one(query_text(query))
     embedding_literal = _vector_literal(query_embedding)
 
     # Pre-serialise the metadata-filter dict to a JSON string here so
@@ -555,12 +553,12 @@ async def _retrieve_in_session(
         json.dumps(metadata_filters, sort_keys=True) if metadata_filters is not None else None
     )
 
-    # Switch KB_SEARCH_PLAIN_SENTENCES (#6784), knowledge search only.
+    # The any-word fallback (#6784), knowledge search only.
     # ``any_word=True``: the caller decided for a search over several
     # tenants, use any word at once. ``None``: this call decides alone, any
     # word only when its every-word search finds no row. ``False`` or any
     # other source: the every-word search only, as always.
-    use_any_word = any_word is True and source == "kb" and get_settings().kb_search_plain_sentences
+    use_any_word = any_word is True and source == "kb"
     bm25_rows = await _bm25_candidates(
         session,
         tenant_id,
@@ -574,13 +572,7 @@ async def _retrieve_in_session(
         # The first search passes no new argument unless it is the any-word one.
         **({"any_word": True} if use_any_word else {}),
     )
-    if (
-        not bm25_rows
-        and not use_any_word
-        and any_word is None
-        and source == "kb"
-        and get_settings().kb_search_plain_sentences
-    ):
+    if not bm25_rows and any_word is None and source == "kb":
         bm25_rows = await _bm25_candidates(
             session,
             tenant_id,
@@ -1115,7 +1107,7 @@ async def _bm25_candidates(
 
     Returns rows whose body contains every query term (the ``@@``
     filter), ranked descending. With ``any_word=True`` (only the
-    ``KB_SEARCH_PLAIN_SENTENCES`` fallback) a row needs any one of the
+    fallback of the knowledge search) a row needs any one of the
     first :data:`ANY_WORD_MAX_WORDS` different query terms. The ``CAST(:source AS text) IS
     NULL OR ...`` pattern lets us bind a single SQL string for every
     filter combination; the asyncpg driver short-circuits the OR

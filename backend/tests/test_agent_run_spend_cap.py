@@ -41,6 +41,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 from sqlalchemy import select
 
+from meho_backplane.agent import limits
 from meho_backplane.agent.invocation import AgentInvoker
 from meho_backplane.agent.run import BudgetExceededError, PydanticAgentRun
 from meho_backplane.agents.grant_sets import StartingGrants, StartingGrantSet
@@ -216,9 +217,8 @@ async def test_cancel_on_another_worker_stops_the_loop_when_the_lease_is_lost(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _seed()
-    # The smallest lease the settings allow: the heartbeat checks every 5 s.
-    monkeypatch.setenv("AGENT_RUN_LEASE_TTL_SECONDS", "10")
-    get_settings.cache_clear()
+    # A short lease: the heartbeat checks every second.
+    monkeypatch.setattr(limits, "RUN_LEASE_SECONDS", 2)
     model = _SlowSecondCall()
     invoker = _invoker(model)
     op = _operator("cap-cancel-remote")
@@ -361,8 +361,7 @@ async def test_second_start_right_after_a_remote_cancel_is_refused(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _seed()
-    monkeypatch.setenv("AGENT_RUN_LEASE_TTL_SECONDS", "10")
-    get_settings.cache_clear()
+    monkeypatch.setattr(limits, "RUN_LEASE_SECONDS", 10)
     op = _operator("cap-remote-cancel-start")
     await _set_request_cap(op.sub, 1)
     model = _SlowSecondCall()

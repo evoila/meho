@@ -607,9 +607,8 @@ one-way `gateway_command.unreported_alarm_at` latch (migration `0094`) under a
 This is a **security** monitor, deliberately **distinct** from the #2501 dead-man
 switch's **liveness** flip (`gateway.runner.stale`): a runner can be perfectly
 live and still execute-but-not-report one write — the exact gap the liveness
-monitor cannot see. Gated on `GATEWAY_UNREPORTED_MINT_ENABLED` (default on),
-cadence `GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS` (default 60), registered
-in `main.lifespan` alongside the dead-man sweeper.
+monitor cannot see. It always runs, every 60 s; no setting turns it off. It is
+started in `main.lifespan` alongside the dead-man sweeper.
 
 **Residual (bounded, not eliminated).** A fully compromised runner holds its own
 genesis and can fabricate a *self-consistent* alternate chain. Tamper evidence
@@ -1135,11 +1134,10 @@ ORM row via `from_attributes`, so the CLI `runner-principal list` /
 `GET /api/v1/runner-principals` responses carry it too. Read-only: register
 / revoke stay on `meho runner-principal` (#2502).
 
-**Settings.** `GATEWAY_DEADMAN_ENABLED` (default `true` — that is what
-"mandatory" means: a runner cannot opt out of heartbeating because the
-stamp is a request side effect, and central enforcement is on by
-default), `GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS` (default 30),
-`GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER` (default 3).
+**Always on.** The dead-man check always runs, every 30 s, and no setting
+turns it off. A runner cannot opt out either, because the stamp is a side
+effect of each request. **Setting:** `GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER`
+(default 3).
 
 ## Runner login with a key pair made at the site
 

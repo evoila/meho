@@ -107,7 +107,7 @@ Its loop may still be making a call on another worker, which stops at
 its next heartbeat. The charge writes a cost on the row (zero when the
 run made no model call), and then the run stops counting. A cancelled
 row with no cost stops counting after the lease time
-(`AGENT_RUN_LEASE_TTL_SECONDS`), so a worker that died does not block
+(60 s, `RUN_LEASE_SECONDS` in `agent/limits.py`), so a worker that died does not block
 the person.
 
 The final charge runs in its own task (`_finish_despite_cancel`). A

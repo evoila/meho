@@ -544,21 +544,15 @@ async def test_idle_runner_issues_authenticated_request_no_dedicated_ping(
 
 
 # ---------------------------------------------------------------------------
-# Lifespan gating — mandatory / default-on
+# Start and stop (that it always starts: ``test_safety_jobs_always_on.py``)
 # ---------------------------------------------------------------------------
-
-
-def test_deadman_setting_default_on() -> None:
-    """AC: with ``GATEWAY_DEADMAN_ENABLED`` unset the sweeper is enabled by default."""
-    assert get_settings().gateway_deadman_enabled is True
 
 
 @pytest.mark.asyncio
 async def test_deadman_sweeper_start_stop_clean() -> None:
     """AC: the lifespan starts a live sweeper task and cancels it cleanly.
 
-    Mirrors the ``main.py`` gating shape (a task handle exists when enabled)
-    and the clean cancel-and-await unwind (no "Task was destroyed but it is
+    Checks the clean cancel-and-await unwind (no "Task was destroyed but it is
     pending!" warning under pytest-asyncio).
     """
     task = start_gateway_deadman_sweeper()

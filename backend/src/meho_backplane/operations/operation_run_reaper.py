@@ -44,6 +44,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Final
 
 import structlog
 from sqlalchemy import select
@@ -66,7 +67,6 @@ from meho_backplane.operations.operation_run import (
     uncertain_run,
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, changes_target
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "OPERATION_RUN_REAPER_INTERRUPTION_REASON",
@@ -77,6 +77,13 @@ __all__ = [
 
 
 _log = structlog.get_logger(__name__)
+
+#: How often the reaper looks for expired leases (a lease lasts
+#: :data:`meho_backplane.operations.operation_run.LEASE_TTL_SECONDS`).
+TICK_INTERVAL_SECONDS: Final[int] = 30
+
+#: Most runs taken back in one tick; the rest wait for the next tick.
+MAX_PER_TICK: Final[int] = 50
 
 #: The fixed advisory-lock key the reaper holds during a tick. A single
 #: scalar (no per-row key) because the reaper is a singleton sweep. Distinct
@@ -210,14 +217,13 @@ async def _run_one_tick() -> None:
     """One sweep: claim expired-lease running rows, fail them, audit.
 
     Acquire the single advisory lock (skip the tick on PG if another replica
-    won); select up to ``max_per_tick`` expired-lease ``running`` rows;
+    won); select up to :data:`MAX_PER_TICK` expired-lease ``running`` rows;
     per-row, apply the policy in its own savepoint so a bad row does not
     stall the batch. Commit once at the end so the whole tick lands
     atomically.
     """
     tick_started = time.perf_counter()
     now = datetime.now(UTC)
-    settings = get_settings()
     sessionmaker = get_sessionmaker()
     async with advisory_lock(_REAPER_ADVISORY_LOCK_KEY, subsystem="operation_run_reaper") as locked:
         if not locked:
@@ -232,7 +238,7 @@ async def _run_one_tick() -> None:
                     OperationRun.lease_expires_at < now,
                 )
                 .order_by(OperationRun.lease_expires_at.asc())
-                .limit(settings.operation_run_reaper_max_per_tick)
+                .limit(MAX_PER_TICK)
                 .with_for_update(skip_locked=True)
             )
             result = await session.execute(stmt)
@@ -279,27 +285,23 @@ async def _reaper_loop() -> None:
     logged and the loop continues; ``CancelledError`` propagates so lifespan
     shutdown stops the task cleanly.
     """
-    interval = get_settings().operation_run_reaper_tick_interval_seconds
-    _log.info("operation_run_reaper_started", interval_seconds=interval)
+    _log.info("operation_run_reaper_started", interval_seconds=TICK_INTERVAL_SECONDS)
     while True:
-        await asyncio.sleep(get_settings().operation_run_reaper_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await _run_one_tick()
         except asyncio.CancelledError:
             raise
         except Exception:
             _log.warning("operation_run_reaper_tick_failed", exc_info=True)
-        note_loop_tick(
-            "operation_run_reaper",
-            get_settings().operation_run_reaper_tick_interval_seconds,
-        )
+        note_loop_tick("operation_run_reaper", TICK_INTERVAL_SECONDS)
 
 
 def start_operation_run_reaper() -> asyncio.Task[None]:
     """Start the background reaper loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main._start_background_tasks` behind
-    the ``OPERATION_RUN_REAPER_ENABLED`` setting. The returned task is
+    Always started in :func:`meho_backplane.main._start_background_tasks`.
+    The returned task is
     cancelled on lifespan shutdown; returning it (rather than
     fire-and-forgetting) keeps a strong reference so the task is not
     GC'd mid-flight.

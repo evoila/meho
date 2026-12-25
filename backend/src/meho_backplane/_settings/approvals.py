@@ -179,14 +179,6 @@ class ApprovalSettings(BaseModel):
         Env ``REDIRECT_ON_CHANGE_RESULT``.
     """
 
-    # G11.2-T6 #819 — grant-expiry sweeper knobs. ``GRANT_EXPIRY_ENABLED``
-    # follows the same opt-out shape as ``MEMORY_EXPIRY_ENABLED``.
-    # ``GRANT_EXPIRY_TICK_INTERVAL_SECONDS`` defaults to 300 (5 minutes)
-    # so a change-window elevation expires within one tick of its nominal
-    # end time — much tighter than the 24-hour memory-expiry cadence because
-    # elevation windows are typically hours, not days.
-    grant_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
-    grant_expiry_enabled: bool = True
     # Test mode for a test install: the named robot login approves in the
     # console, and no fresh sign-in is asked from it. Both read at boot only.
     yolo_mode: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -216,14 +208,8 @@ class ApprovalSettings(BaseModel):
     # approval. The default TTL is the single knob -- there is deliberately
     # no per-op TTL policy (substrate minimalism, #1177). The periodic
     # sweeper (``operations.approval_expiry``) drives
-    # ``expire_stale_requests`` per tenant on its own cadence; gated on
-    # APPROVAL_EXPIRY_ENABLED so an operator running an external sweep does
-    # not double-expire, and the 300s (5 min) default cadence matches the
-    # sibling GRANT_EXPIRY sweeper so a just-past-deadline row leaves the
-    # pending view within one tick.
+    # ``expire_stale_requests`` per tenant every 5 minutes.
     approval_default_ttl_seconds: int = Field(default=14 * 24 * 3600, ge=60)
-    approval_expiry_enabled: bool = True
-    approval_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
     # #5026 -- an approved run that started and stored no result after this
     # many minutes is listed for operators to check ("outcome unknown").
     approval_outcome_unknown_after_minutes: int = Field(default=15, ge=1, le=1440)
@@ -277,12 +263,6 @@ def _chatops_hosts_env() -> tuple[tuple[str, str, str], ...]:
 def approval_env() -> dict[str, Any]:
     """Read the fields of :class:`ApprovalSettings` from the environment."""
     return env_kwargs(
-        grant_expiry_tick_interval_seconds=int(
-            os.environ.get("GRANT_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
-        ),
-        grant_expiry_enabled=parse_bool_env(
-            os.environ.get("GRANT_EXPIRY_ENABLED", "true"),
-        ),
         # Test mode is off unless YOLO_MODE is set; the boot step in
         # ``meho_backplane.yolo_mode`` refuses an empty robot login.
         yolo_mode=parse_bool_env(os.environ.get("YOLO_MODE", "false")),
@@ -309,15 +289,9 @@ def approval_env() -> dict[str, Any]:
         approval_chatops_private_ranges=tuple(
             _tenant_entries_env("APPROVAL_CHATOPS_PRIVATE_RANGES")
         ),
-        # #2322 — approval-TTL default + sweeper knobs.
+        # #2322 — approval-TTL default.
         approval_default_ttl_seconds=int(
             os.environ.get("APPROVAL_DEFAULT_TTL_SECONDS", str(14 * 24 * 3600)),
-        ),
-        approval_expiry_enabled=parse_bool_env(
-            os.environ.get("APPROVAL_EXPIRY_ENABLED", "true"),
-        ),
-        approval_expiry_tick_interval_seconds=int(
-            os.environ.get("APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
         ),
         # #5026 -- when a started run with no result counts as outcome unknown.
         approval_outcome_unknown_after_minutes=int(

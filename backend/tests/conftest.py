@@ -448,12 +448,21 @@ def chat_notices_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Replace ``_start_background_tasks`` so lifespan starts no background loop."""
+    """Replace ``_start_background_tasks`` so lifespan starts no background loop.
+
+    The three handles that the app stop always awaits are tasks that only
+    wait to be cancelled, so the full start and stop work.
+    """
+    import asyncio
+
     from meho_backplane import main as main_module
+
+    def _idle() -> asyncio.Task[Any]:
+        return asyncio.create_task(asyncio.Event().wait(), name="no-background-job")
 
     def _start_none(_started: list[Any]) -> main_module._BackgroundTasks:
         return main_module._BackgroundTasks(
-            topology_scheduler=None,
+            topology_scheduler=_idle(),
             memory_expiry=None,
             knowledge_upkeep=None,
             topology_history=None,
@@ -462,10 +471,10 @@ def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
             request_usage_retention=None,
             session_store_cleanup=None,
             audit_raw_payload_retention=None,
-            stored_answer_retention=None,
+            stored_answer_retention=_idle(),
             grant_expiry=None,
             approval_expiry=None,
-            approval_presence_cleanup=None,
+            approval_presence_cleanup=_idle(),
             scheduler=None,
             sensor_runner=None,
             sensor_watchdog=None,

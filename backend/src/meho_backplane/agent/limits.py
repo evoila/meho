@@ -16,6 +16,7 @@ __all__ = [
     "BUDGET_DEGRADE_THRESHOLD",
     "INVOKE_MAX_DEPTH",
     "MAX_OUTPUT_TOKENS",
+    "RUN_LEASE_SECONDS",
     "SYNC_TIMEOUT_SECONDS",
 ]
 
@@ -39,6 +40,11 @@ INVOKE_MAX_DEPTH: Final[int] = 4
 #: for the model's maximum and sends the request as a stream. The other
 #: backends keep their model's own default.
 MAX_OUTPUT_TOKENS: Final[int] = 4096
+
+#: How long a worker holds an agent run without renewing its claim (the
+#: lease). It renews at half this time. After it, the run counts as stuck and
+#: :mod:`meho_backplane.agent.reaper` takes it back.
+RUN_LEASE_SECONDS: Final[int] = 60
 
 #: How long a call waits for a short agent run. A run that takes longer goes
 #: on in the background, and the caller gets its handle.

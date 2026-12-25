@@ -65,6 +65,7 @@ from meho_backplane.operations._secret_values import without_caller_only_fields
 
 __all__ = [
     "ALLOWED_TRANSITIONS",
+    "LEASE_TTL_SECONDS",
     "TERMINAL_STATUSES",
     "IllegalOperationRunTransitionError",
     "OperationRunError",
@@ -85,6 +86,11 @@ __all__ = [
     "transition",
     "uncertain_run",
 ]
+
+#: How long a worker holds an operation run without renewing its claim (the
+#: lease). It renews at half this time. After it, the run counts as stuck and
+#: :mod:`meho_backplane.operations.operation_run_reaper` takes it back.
+LEASE_TTL_SECONDS: Final[int] = 60
 
 
 #: The terminal lifecycle states -- a run in any of these accepts no

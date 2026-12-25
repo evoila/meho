@@ -11,11 +11,7 @@
 Both only start the work: the vendor's controller builds or removes the
 virtual machines afterwards. ``k8s.pais.model_endpoint.list`` shows the state.
 
-**An approval belongs to one state of one object.** The card holds the ``uid``
-and the ``generation`` of the object, or says that there is none yet. An
-approved run that finds anything else changes nothing. Every write carries the
-``resourceVersion`` MEHO has just read, so the API server refuses it when the
-object changed in between. MEHO then reads and compares again.
+:mod:`_pais_changes` keeps an approval tied to one state of one object.
 
 The route to a model needs no call: the vendor's controller makes the
 ``InferenceGatewayRoute`` of a model endpoint in its own namespace.
@@ -29,36 +25,35 @@ from typing import TYPE_CHECKING, Any, Final
 
 from kubernetes_asyncio import client
 
-from meho_backplane.connectors.kubernetes._vks_api import (
-    VksAnswerError,
-    VksApi,
-    VksNameError,
-    VksNotServedError,
+from meho_backplane.connectors.kubernetes._pais_changes import (
+    PaisChangeError,
+    PaisObject,
+    PaisSet,
+    SpecField,
+    answer_schema,
+    card_object,
+    identity_of,
+    place_of,
+    preview_api,
+    read_object,
+    register_set,
+    run_set,
+    set_answer_schema,
+    text_schema,
+    write_object,
 )
+from meho_backplane.connectors.kubernetes._vks_api import VksApi
 from meho_backplane.connectors.kubernetes.ops import KubernetesOp
-from meho_backplane.connectors.kubernetes.ops_pais import (
-    MODEL_ENDPOINT,
-    PAIS_NEEDS,
-    model_endpoint_row,
-)
-from meho_backplane.connectors.kubernetes.ops_write_dangerous import FIELD_MANAGER
-from meho_backplane.operations._park_check import register_park_check
-from meho_backplane.operations._preview import (
-    PreviewContext,
-    approved_preview,
-    register_preview_builder,
-)
+from meho_backplane.connectors.kubernetes.ops_pais import MODEL_ENDPOINT, model_endpoint_row
+from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
     from meho_backplane.auth.operator import Operator
     from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
     from meho_backplane.connectors.kubernetes.kubeconfig import KubernetesTargetLike
 
 __all__ = [
     "OPS",
-    "ModelEndpointError",
     "k8s_pais_model_endpoint_delete",
     "k8s_pais_model_endpoint_set",
 ]
@@ -67,20 +62,28 @@ SET_OP_ID: Final[str] = "k8s.pais.model_endpoint.set"
 DELETE_OP_ID: Final[str] = "k8s.pais.model_endpoint.delete"
 _LIST_OP_ID: Final[str] = "k8s.pais.model_endpoint.list"
 
-#: How often MEHO reads the object again when it changed before the write.
-_ATTEMPTS: Final[int] = 5
+_ENDPOINT: Final = PaisObject(MODEL_ENDPOINT, "model endpoint", _LIST_OP_ID)
 
-#: Parameter -> its place in the ``spec``.
-_SPEC_PATHS: Final[dict[str, tuple[str, ...]]] = {
-    "model": ("model", "ociRef"),
-    "registry_login": ("model", "pullSecrets"),
-    "model_id": ("routingName",),
-    "model_type": ("type",),
-    "engine": ("engine",),
-    "replicas": ("replicas",),
-    "vm_class": ("virtualMachineClassName",),
-    "storage_class": ("storageClassName",),
-    "zone": ("failureDomain",),
+
+def _login_name(value: Any) -> str | None:
+    # The vendor allows at most one entry.
+    first = value[0] if isinstance(value, list) and value else None
+    name = first.get("name") if isinstance(first, dict) else None
+    return name if isinstance(name, str) else None
+
+
+_FIELDS: Final[dict[str, SpecField]] = {
+    "model": SpecField(("model", "ociRef")),
+    "registry_login": SpecField(
+        ("model", "pullSecrets"), write=lambda name: [{"name": name}], read=_login_name
+    ),
+    "model_id": SpecField(("routingName",)),
+    "model_type": SpecField(("type",)),
+    "engine": SpecField(("engine",)),
+    "replicas": SpecField(("replicas",)),
+    "vm_class": SpecField(("virtualMachineClassName",)),
+    "storage_class": SpecField(("storageClassName",)),
+    "zone": SpecField(("failureDomain",)),
 }
 
 #: What a new endpoint needs. The vendor has a default for the rest.
@@ -94,165 +97,28 @@ _NEEDED_TO_CREATE: Final[tuple[str, ...]] = (
 )
 
 
-class ModelEndpointError(ValueError):
-    """The call cannot run as asked. Nothing was changed."""
-
-
-def _label(params: dict[str, Any]) -> str:
-    return f"model endpoint {params['namespace']}/{params['name']}"
-
-
-def _current(spec: dict[str, Any], param: str) -> Any:
-    """The value the object holds for *param*, in the form the parameter has."""
-    value: Any = spec
-    for key in _SPEC_PATHS[param]:
-        value = value.get(key) if isinstance(value, dict) else None
-    if param == "registry_login":
-        # The vendor allows at most one entry.
-        first = value[0] if isinstance(value, list) and value else None
-        value = first.get("name") if isinstance(first, dict) else None
-    return value if isinstance(value, str | int) else None
-
-
-def _spec_patch(values: dict[str, Any]) -> dict[str, Any]:
-    """The part of the ``spec`` that holds *values*. ``None`` takes a field away."""
-    patch: dict[str, Any] = {}
-    for param, value in values.items():
-        if param == "registry_login" and value is not None:
-            value = [{"name": value}]
-        *parents, last = _SPEC_PATHS[param]
-        place = patch
-        for key in parents:
-            place = place.setdefault(key, {})
-        place[last] = value
-    return patch
-
-
-def _identity(obj: dict[str, Any], label: str) -> dict[str, Any]:
-    """``uid``, ``generation`` and ``resourceVersion``, which every stored object has."""
-    metadata = obj["metadata"]
-    uid, version = metadata.get("uid"), metadata.get("resourceVersion")
-    generation = metadata.get("generation")
-    if not (isinstance(uid, str) and uid and isinstance(version, str) and version) or not (
-        isinstance(generation, int) and not isinstance(generation, bool)
-    ):
-        raise VksAnswerError(f"The API server sent {label} without its uid, version or generation.")
-    return {"uid": uid, "generation": generation, "resource_version": version}
-
-
-async def _read(api: VksApi, params: dict[str, Any]) -> dict[str, Any] | None:
-    await api.require(MODEL_ENDPOINT, needs=PAIS_NEEDS)
-    return await api.get(MODEL_ENDPOINT, namespace=params["namespace"], name=params["name"])
-
-
-def _place(params: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "group": MODEL_ENDPOINT.group,
-        "version": MODEL_ENDPOINT.versions[0],
-        "namespace": params["namespace"],
-        "plural": MODEL_ENDPOINT.plural,
+def _set_effect(plan: dict[str, Any]) -> str:
+    effects = {
+        "create": "Private AI Services builds virtual machines of this VM class for the model.",
+        "change": (
+            "The model can stop answering while Private AI Services applies the change. "
+            "Every other setting of the endpoint stays as it is."
+        ),
+        "none": "The endpoint already has these values. The call changes nothing.",
     }
+    effect = effects[plan["action"]]
+    if plan["changes"].get("replicas", (None, None))[1] == 0:
+        effect = "With 0 replicas no server runs the model, so it gives no answers. " + effect
+    return effect
 
 
-async def _plan_set(api: VksApi, params: dict[str, Any]) -> dict[str, Any]:
-    """Read the object and say what the call will do. Changes nothing."""
-    label = _label(params)
-    wanted = {param: params[param] for param in _SPEC_PATHS if param in params}
-    found = await _read(api, params)
-    if found is None:
-        missing = [param for param in _NEEDED_TO_CREATE if param not in wanted]
-        if missing:
-            raise ModelEndpointError(
-                f"There is no {label} yet. A new one also needs: {', '.join(missing)}."
-            )
-        changes = {param: (None, value) for param, value in wanted.items() if value is not None}
-        return {"action": "create", "identity": None, "changes": changes}
-    identity = _identity(found, label)
-    if found["metadata"].get("deletionTimestamp"):
-        raise ModelEndpointError(f"The {label} is being deleted. Wait until it is gone.")
-    spec = found.get("spec")
-    if not isinstance(spec, dict):
-        raise VksAnswerError(f"The API server sent {label} without a spec.")
-    changes = {
-        param: (old, value)
-        for param, value in wanted.items()
-        if (old := _current(spec, param)) != value
-    }
-    return {"action": "change" if changes else "none", "identity": identity, "changes": changes}
-
-
-async def _plan_delete(api: VksApi, params: dict[str, Any]) -> dict[str, Any]:
-    """Read the object to delete, with what its approval card shows."""
-    label = _label(params)
-    found = await _read(api, params)
-    if found is None:
-        raise ModelEndpointError(f"There is no {label}, so nothing was deleted.")
-    identity = _identity(found, label)
-    if found["metadata"].get("deletionTimestamp"):
-        raise ModelEndpointError(f"The {label} is already being deleted.")
-    return {"action": "delete", "identity": identity, "found": found}
-
-
-def _card_object(plan: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
-    """The object as the approval card names it. The approved run compares it."""
-    identity = plan["identity"] or {}
-    return {
-        "kind": MODEL_ENDPOINT.kind,
-        "namespace": params["namespace"],
-        "name": params["name"],
-        "uid": identity.get("uid"),
-        "generation": identity.get("generation"),
-    }
-
-
-def _check_card(op_id: str, plan: dict[str, Any], params: dict[str, Any]) -> None:
-    """Stop an approved run when the object is not the one on its approval card."""
-    card = approved_preview(op_id)
-    if card is None:
-        return
-    shown = card.get("object") or (card.get("blast_radius") or {}).get("object")
-    live = _card_object(plan, params)
-    if not isinstance(shown, dict) or any(
-        key not in shown or shown[key] != value for key, value in live.items()
-    ):
-        raise ModelEndpointError(
-            f"The {_label(params)} is not in the state that the approval request shows, so "
-            "MEHO changed nothing. Send a new request."
-        )
-
-
-async def _write(
-    op_id: str,
-    params: dict[str, Any],
-    plan: Callable[[], Awaitable[dict[str, Any]]],
-    send: Callable[[dict[str, Any]], Awaitable[Any]],
-) -> tuple[dict[str, Any], Any]:
-    """Plan, compare with the approval, send. Once more when the object changed meanwhile.
-
-    HTTP 409 means that the API server changed nothing: the object is newer
-    than the one MEHO read, or somebody else has just created it.
-    """
-    for _ in range(_ATTEMPTS):
-        planned = await plan()
-        _check_card(op_id, planned, params)
-        if planned["action"] == "none":
-            return planned, None
-        try:
-            return planned, await send(planned)
-        except client.ApiException as exc:
-            if exc.status != 409:
-                raise
-            conflict = exc
-    raise ModelEndpointError(
-        f"The {_label(params)} changed each time before MEHO could write "
-        f"({_ATTEMPTS} times), so nothing was changed. Call again."
-    ) from conflict
-
-
-def _shown_changes(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        {"field": param, "from": old, "to": new} for param, (old, new) in plan["changes"].items()
-    ]
+_SET: Final = PaisSet(
+    op_id=SET_OP_ID,
+    what=_ENDPOINT,
+    fields=_FIELDS,
+    missing=lambda given: [param for param in _NEEDED_TO_CREATE if param not in given],
+    effect=_set_effect,
+)
 
 
 async def k8s_pais_model_endpoint_set(
@@ -262,55 +128,19 @@ async def k8s_pais_model_endpoint_set(
     params: dict[str, Any],
 ) -> dict[str, Any]:
     """Handler for ``k8s.pais.model_endpoint.set``."""
-    api_client = await connector._get_api_client(target, operator)
-    custom = client.CustomObjectsApi(api_client)
+    return await run_set(_SET, connector, target, operator, params)
 
-    async def _send(plan: dict[str, Any]) -> Any:
-        spec = _spec_patch({param: new for param, (_, new) in plan["changes"].items()})
-        # Strict: a field this release does not know is an error, never dropped.
-        options: dict[str, Any] = {"field_manager": FIELD_MANAGER, "field_validation": "Strict"}
-        if plan["action"] == "create":
-            body = {
-                "apiVersion": f"{MODEL_ENDPOINT.group}/{MODEL_ENDPOINT.versions[0]}",
-                "kind": MODEL_ENDPOINT.kind,
-                "metadata": {"name": params["name"], "namespace": params["namespace"]},
-                "spec": spec,
-            }
-            return await custom.create_namespaced_custom_object(
-                **_place(params), body=body, **options
-            )
-        options["_content_type"] = "application/merge-patch+json"
-        return await custom.patch_namespaced_custom_object(
-            **_place(params),
-            name=params["name"],
-            body={
-                "metadata": {"resourceVersion": plan["identity"]["resource_version"]},
-                "spec": spec,
-            },
-            **options,
-        )
 
-    plan, stored = await _write(
-        SET_OP_ID, params, lambda: _plan_set(VksApi(api_client), params), _send
-    )
-    identity = plan["identity"]
-    if plan["action"] != "none":
-        try:
-            identity = _identity(stored, _label(params))
-        except (VksAnswerError, AttributeError, KeyError, TypeError) as exc:
-            raise VksAnswerError(
-                f"The API server took the {_label(params)} but sent no valid object back. The "
-                f"change may have been made: read {_LIST_OP_ID} before you call again."
-            ) from exc
-    return {
-        "namespace": params["namespace"],
-        "name": params["name"],
-        "action": {"create": "created", "change": "changed", "none": "unchanged"}[plan["action"]],
-        "changes": _shown_changes(plan),
-        "uid": identity["uid"],
-        "generation": identity["generation"],
-        "status_read": _LIST_OP_ID,
-    }
+async def _plan_delete(api: VksApi, params: dict[str, Any]) -> dict[str, Any]:
+    """Read the object to delete, with what its approval card shows."""
+    label = _ENDPOINT.label(params)
+    found = await read_object(api, _ENDPOINT, params)
+    if found is None:
+        raise PaisChangeError(f"There is no {label}, so nothing was deleted.")
+    identity = identity_of(found, label)
+    if found["metadata"].get("deletionTimestamp"):
+        raise PaisChangeError(f"The {label} is already being deleted.")
+    return {"action": "delete", "identity": identity, "found": found}
 
 
 async def k8s_pais_model_endpoint_delete(
@@ -326,7 +156,7 @@ async def k8s_pais_model_endpoint_delete(
     async def _send(plan: dict[str, Any]) -> Any:
         identity = plan["identity"]
         return await custom.delete_namespaced_custom_object(
-            **_place(params),
+            **place_of(_ENDPOINT, params),
             name=params["name"],
             body=client.V1DeleteOptions(
                 preconditions=client.V1Preconditions(
@@ -335,8 +165,8 @@ async def k8s_pais_model_endpoint_delete(
             ),
         )
 
-    plan, _ = await _write(
-        DELETE_OP_ID, params, lambda: _plan_delete(VksApi(api_client), params), _send
+    plan, _ = await write_object(
+        DELETE_OP_ID, _ENDPOINT, params, lambda: _plan_delete(VksApi(api_client), params), _send
     )
     return {
         "namespace": params["namespace"],
@@ -345,59 +175,6 @@ async def k8s_pais_model_endpoint_delete(
         "accepted": True,
         "status_read": _LIST_OP_ID,
     }
-
-
-async def _preview_api(ctx: PreviewContext) -> VksApi | None:
-    from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
-
-    if not isinstance(ctx.connector_instance, KubernetesConnector) or ctx.target is None:
-        return None
-    return VksApi(await ctx.connector_instance._get_api_client(ctx.target, ctx.operator))
-
-
-async def _set_preview(ctx: PreviewContext) -> dict[str, Any] | None:
-    """The approval card of ``set``: old and new value of each field that changes."""
-    api = await _preview_api(ctx)
-    if api is None:
-        return None
-    plan = await _plan_set(api, ctx.params)
-    effects = {
-        "create": "Private AI Services builds virtual machines of this VM class for the model.",
-        "change": (
-            "The model can stop answering while Private AI Services applies the change. "
-            "Every other setting of the endpoint stays as it is."
-        ),
-        "none": "The endpoint already has these values. The call changes nothing.",
-    }
-    effect = effects[plan["action"]]
-    if plan["changes"].get("replicas", (None, None))[1] == 0:
-        effect = "With 0 replicas no server runs the model, so it gives no answers. " + effect
-    return {
-        "resource": "model_endpoint",
-        "action": plan["action"],
-        "object": _card_object(plan, ctx.params),
-        "changes": _shown_changes(plan),
-        "effect": effect,
-    }
-
-
-async def _set_park_check(ctx: PreviewContext) -> ValueError | None:
-    """Refuse a call that can only fail before a person has to approve it."""
-    api = await _preview_api(ctx)
-    if api is None:
-        return ModelEndpointError("MEHO has no connection to the target, so it cannot check it.")
-    try:
-        await _plan_set(api, ctx.params)
-    except (ModelEndpointError, VksNameError) as exc:
-        return exc
-    except (VksNotServedError, VksAnswerError) as exc:
-        return ModelEndpointError(str(exc))
-    except client.ApiException as exc:
-        return ModelEndpointError(
-            f"The API server answered HTTP {exc.status} when MEHO read the "
-            f"{_label(ctx.params)}, so MEHO cannot say what the call would change."
-        )
-    return None
 
 
 def _children(found: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
@@ -413,7 +190,7 @@ def _children(found: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
 
 async def _delete_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     """The approval card of ``delete``. A refusal raises, so nothing waits for approval."""
-    api = await _preview_api(ctx)
+    api = await preview_api(ctx)
     if api is None:
         return None
     plan = await _plan_delete(api, ctx.params)
@@ -427,7 +204,10 @@ async def _delete_preview(ctx: PreviewContext) -> dict[str, Any] | None:
         "resource": "model_endpoint",
         "warning": warning,
         "blast_radius": {
-            "object": {**_card_object(plan, ctx.params), **{key: row[key] for key in shown}},
+            "object": {
+                **card_object(_ENDPOINT, plan, ctx.params),
+                **{key: row[key] for key in shown},
+            },
             "children": children,
             "irreversibility": "permanent",
             "recovery": (
@@ -438,24 +218,13 @@ async def _delete_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     }
 
 
-register_preview_builder(SET_OP_ID, _set_preview)
-register_park_check(SET_OP_ID, _set_park_check)
+register_set(_SET)
 register_preview_builder(DELETE_OP_ID, _delete_preview, blast_radius=True)
 
 
-def _text(description: str, *, null: bool = False, longest: int = 253) -> dict[str, Any]:
-    return {
-        "type": ["string", "null"] if null else "string",
-        "minLength": 1,
-        "maxLength": longest,
-        "pattern": r"^\S+\Z",
-        "description": description,
-    }
-
-
 _ENDPOINT_NAME: Final[dict[str, Any]] = {
-    "namespace": _text("vSphere namespace of the endpoint.", longest=63),
-    "name": _text("Name of the endpoint object, as k8s.pais.model_endpoint.list shows it."),
+    "namespace": text_schema("vSphere namespace of the endpoint.", longest=63),
+    "name": text_schema("Name of the endpoint object, as k8s.pais.model_endpoint.list shows it."),
 }
 
 _SET_SCHEMA: Final[dict[str, Any]] = {
@@ -463,17 +232,17 @@ _SET_SCHEMA: Final[dict[str, Any]] = {
     "properties": {
         **_ENDPOINT_NAME,
         "model": {
-            **_text("The model's place in the registry: host, path and tag.", longest=1024),
+            **text_schema("The model's place in the registry: host, path and tag.", longest=1024),
             # No scheme and no login: "@" only starts a digest.
             "pattern": r"^(?!.*://)[^\s@]+(@sha256:[0-9a-f]{64})?\Z",
             "x-meho-caller-address": True,
         },
-        "registry_login": _text(
+        "registry_login": text_schema(
             "Name of the Kubernetes Secret in this namespace with the registry login. Only the "
             "name, never a password. null: no login.",
             null=True,
         ),
-        "model_id": _text("The model name that clients use in API calls."),
+        "model_id": text_schema("The model name that clients use in API calls."),
         "model_type": {
             "type": "string",
             "enum": ["Completions", "Embeddings"],
@@ -490,12 +259,12 @@ _SET_SCHEMA: Final[dict[str, Any]] = {
             "maximum": 2147483647,
             "description": "How many instances run. A new endpoint gets 1. 0 stops the model.",
         },
-        "vm_class": _text("VM class of its nodes, often a GPU class."),
-        "storage_class": _text("Storage class of its nodes."),
-        "zone": _text("vSphere Zone. null: the default of the namespace.", null=True),
+        "vm_class": text_schema("VM class of its nodes, often a GPU class."),
+        "storage_class": text_schema("Storage class of its nodes."),
+        "zone": text_schema("vSphere Zone. null: the default of the namespace.", null=True),
     },
     "required": ["namespace", "name"],
-    "anyOf": [{"required": [param]} for param in _SPEC_PATHS],
+    "anyOf": [{"required": [param]} for param in _FIELDS],
     "additionalProperties": False,
     "examples": [
         {
@@ -520,58 +289,17 @@ _DELETE_SCHEMA: Final[dict[str, Any]] = {
 }
 
 
-def _answer(properties: dict[str, Any]) -> dict[str, Any]:
-    fields = {
-        "namespace": {"type": "string", "description": "vSphere namespace of the endpoint."},
-        "name": {"type": "string", "description": "Name of the endpoint."},
-        "uid": {"type": "string", "description": "Kubernetes id of the object."},
-        **properties,
-        "status_read": {
-            "type": "string",
-            "const": _LIST_OP_ID,
-            "description": "The operation that shows how far the vendor is.",
-        },
-    }
-    return {
-        "type": "object",
-        "properties": fields,
-        "required": list(fields),
-        "additionalProperties": False,
-    }
-
-
-_VALUE: Final[dict[str, Any]] = {"type": ["string", "integer", "null"]}
-_SET_ANSWER = _answer(
-    {
-        "action": {
-            "type": "string",
-            "enum": ["created", "changed", "unchanged"],
-            "description": "What the call did to the object. The model is not ready yet.",
-        },
-        "changes": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "field": {"type": "string", "description": "The parameter."},
-                    "from": {**_VALUE, "description": "The value before. Null: not set."},
-                    "to": {**_VALUE, "description": "The value now. Null: not set."},
-                },
-                "required": ["field", "from", "to"],
-                "additionalProperties": False,
-            },
-            "description": "One entry per field that changed.",
-        },
-        "generation": {"type": "integer", "description": "Version of the spec after the call."},
-    }
+_SET_ANSWER = set_answer_schema(
+    _ENDPOINT, done="What the call did to the object. The model is not ready yet."
 )
-_DELETE_ANSWER = _answer(
+_DELETE_ANSWER = answer_schema(
+    _ENDPOINT,
     {
         "accepted": {
             "type": "boolean",
             "description": "The delete has started. The endpoint can still be there for a while.",
         }
-    }
+    },
 )
 
 _LOST_ANSWER = (

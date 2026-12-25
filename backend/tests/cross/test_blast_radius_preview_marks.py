@@ -448,12 +448,12 @@ def _k8s_finalizer(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> C
     return _fake_kube_api(monkeypatch, {path: stuck})
 
 
-def _k8s_model_endpoint(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
-    """The Supervisor serves model endpoints, and the named one exists."""
+def _k8s_pais(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The Supervisor serves Private AI Services, and the named object exists."""
     group, version = "pais.vmware.com", "v1alpha1"
     endpoint = {
         "metadata": {
-            "name": params["name"],
+            "name": params.get("name", "default"),
             "namespace": params["namespace"],
             "uid": "uid-1",
             "resourceVersion": "1",
@@ -467,7 +467,11 @@ def _k8s_model_endpoint(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any])
         monkeypatch,
         {
             "/apis/": SimpleNamespace(groups=[served]),
-            root: SimpleNamespace(resources=[SimpleNamespace(name="modelendpoints")]),
+            root: SimpleNamespace(
+                resources=[
+                    SimpleNamespace(name=n) for n in ("modelendpoints", "paisconfigurations")
+                ]
+            ),
             f"{root}/namespaces/{{namespace}}/{{plural}}/{{name}}": endpoint,
         },
     )
@@ -716,7 +720,7 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "harbor.robot.delete": BuilderCase(_harbor, _target("harbor"), {}),
     "k8s.finalizer.remove": BuilderCase(_k8s_finalizer, _target("kubernetes"), {}),
     "k8s.pais.model_endpoint.delete": BuilderCase(
-        _k8s_model_endpoint, _target("kubernetes"), {"namespace": "team-a", "name": "demo-chat"}
+        _k8s_pais, _target("kubernetes"), {"namespace": "team-a", "name": "demo-chat"}
     ),
     "k8s.secret.delete": BuilderCase(_k8s_secret, _target("kubernetes"), {}),
     "keycloak.client.delete": BuilderCase(_keycloak, _KC_TARGET, {"client_id": "old-client"}),
@@ -777,8 +781,11 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         {"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"},
     ),
     "k8s.cronjob.run": BuilderCase(_k8s_cronjob, _target("kubernetes"), {}),
+    "k8s.pais.configure": BuilderCase(
+        _k8s_pais, _target("kubernetes"), {"namespace": "team-a", "disable_indexing": True}
+    ),
     "k8s.pais.model_endpoint.set": BuilderCase(
-        _k8s_model_endpoint,
+        _k8s_pais,
         _target("kubernetes"),
         {"namespace": "team-a", "name": "demo-chat", "replicas": 2},
     ),

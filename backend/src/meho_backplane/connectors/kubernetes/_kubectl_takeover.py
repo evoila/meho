@@ -22,9 +22,14 @@ module makes the same plan for the manager ``meho``. It sends nothing.
   the apply removes. The live ``managedFields`` say how each list is merged,
   so no schema is needed.
 * :func:`lost_fields` keeps the removed fields whose value is really gone.
+  An entry of a value list shows as ``[value]``: its key is the value itself.
 * :func:`merge_patch` gives the patch between two objects. It always holds
   ``apiVersion`` and ``kind``: the trace hides the values of a Secret by its
   ``kind``.
+
+The ownership records come from the cluster, so every one is checked before
+MEHO works with it (:func:`_check_fields`). A record MEHO cannot read, or an
+object without a ``resourceVersion``, is an error before the first patch.
 
 Field format: https://kubernetes.io/docs/reference/using-api/server-side-apply/
 """
@@ -56,6 +61,12 @@ _MISSING: Final[Any] = object()
 #: The one key of a Kubernetes list entry that a manifest may leave out.
 _KEY_DEFAULTS: Final[dict[str, str]] = {"protocol": "TCP"}
 
+#: Deepest ``fieldsV1`` tree MEHO reads. Real objects stay far below it.
+_MAX_DEPTH: Final[int] = 64
+
+#: Shown for an entry of a value list. Its key in ``fieldsV1`` is the value itself.
+_VALUE_NOT_SHOWN: Final[str] = "[value]"
+
 #: The parts of ``metadata`` that a manifest sets. The others are the server's.
 _METADATA_PARTS: Final[tuple[str, ...]] = (
     "labels",
@@ -74,7 +85,9 @@ class TakeoverPlan:
     """The move of one object's fields from ``kubectl apply`` to MEHO.
 
     ``moved_from`` names the managers. ``moved`` is every field MEHO owns
-    after the move, ``others`` every field that someone else owns.
+    after the move, ``others`` every field that someone else owns, and
+    ``stay`` names the managers of ``others``. A manager can be in both
+    lists: only its ``kubectl apply`` part moves.
     """
 
     live: dict[str, Any]
@@ -82,6 +95,7 @@ class TakeoverPlan:
     moved_from: tuple[str, ...]
     moved: dict[str, Any]
     others: dict[str, Any]
+    stay: frozenset[str]
 
 
 def _union(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
@@ -92,11 +106,42 @@ def _union(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _is_field_key(key: str) -> bool:
+    """True for a key that the ``fieldsV1`` format defines."""
+    kind, colon, rest = key.partition(":")
+    if key == "." or (kind == "f" and colon):
+        return True
+    if kind not in ("k", "v", "i") or not colon:
+        return False
+    try:
+        value = json.loads(rest)
+    except (ValueError, RecursionError):
+        return False
+    if kind == "k":
+        return isinstance(value, dict) and bool(value)
+    if kind == "i":
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return True
+
+
+def _check_fields(fields: Any) -> bool:
+    """True when *fields* is a ``fieldsV1`` tree that MEHO can read to its end."""
+    left = [(fields, 1)]
+    while left:
+        node, depth = left.pop()
+        if not isinstance(node, dict) or depth > _MAX_DEPTH:
+            return False
+        if not all(_is_field_key(key) for key in node):
+            return False
+        left.extend((below, depth + 1) for below in node.values())
+    return True
+
+
 def _entries(live: dict[str, Any], subject: str) -> list[dict[str, Any]]:
     """The ``managedFields`` of *live*; an entry MEHO cannot read is an error."""
     entries = (live.get("metadata") or {}).get("managedFields") or []
     if not isinstance(entries, list) or not all(
-        isinstance(entry, dict) and isinstance(entry.get("fieldsV1", {}), dict) for entry in entries
+        isinstance(entry, dict) and _check_fields(entry.get("fieldsV1", {})) for entry in entries
     ):
         raise TakeoverError(f"MEHO cannot read who owns the fields of {subject}")
     return entries
@@ -117,12 +162,17 @@ def plan_takeover(live: dict[str, Any], *, field_manager: str, subject: str) -> 
 
     Raises :class:`TakeoverError` when the entries to join are recorded
     under another API version than the manifest: their paths can differ, so
-    joining them could leave a field that nobody removes.
+    joining them could leave a field that nobody removes. Raises it too for
+    an object without a ``resourceVersion``: the API server would then not
+    check that the patch was made for the state it changes.
     """
     entries = _entries(live, subject)
     old = [entry for entry in entries if _is_client_side_apply(entry)]
     if not old:
         return None
+    version = live["metadata"].get("resourceVersion")
+    if not isinstance(version, str) or not version:
+        raise TakeoverError(f"the API server gave {subject} without a resourceVersion")
     own = [
         entry
         for entry in entries
@@ -157,16 +207,16 @@ def plan_takeover(live: dict[str, Any], *, field_manager: str, subject: str) -> 
         moved_from=tuple(dict.fromkeys(str(entry.get("manager")) for entry in old)),
         moved=joined,
         others=others,
+        stay=frozenset(str(entry.get("manager")) for entry in rest if not entry.get("subresource")),
     )
 
 
 def _identity(live: dict[str, Any]) -> dict[str, Any]:
     """The head of a patch: a patch of an older state is a conflict (HTTP 409)."""
-    metadata = live["metadata"]
     return {
         "apiVersion": live.get("apiVersion"),
         "kind": live.get("kind"),
-        "metadata": {"resourceVersion": metadata.get("resourceVersion")},
+        "metadata": {"resourceVersion": live["metadata"]["resourceVersion"]},
     }
 
 
@@ -212,6 +262,14 @@ def _single_fields(path: tuple[str, ...], below: dict[str, Any]) -> list[tuple[s
     return [one for key in names for one in _single_fields((*path, key), below[key])]
 
 
+def _last_index_first(key: str) -> int:
+    """Sort key: entries named by their place go from the last one to the first.
+
+    Taking one out moves only the entries behind it.
+    """
+    return -int(key[2:]) if key.startswith("i:") else 0
+
+
 def _remove(
     obj: Any,
     manifest: Any,
@@ -225,7 +283,8 @@ def _remove(
     The fields that name a list entry stay as long as the entry does.
     """
     names = json.loads(path[-1][2:]) if path and path[-1].startswith("k:") else {}
-    for key, below in moved.items():
+    for key in sorted(moved, key=_last_index_first):
+        below = moved[key]
         place = _MISSING if key == "." or key[2:] in names else _place(obj, key)
         if place is _MISSING:
             continue
@@ -300,7 +359,10 @@ def final_object(
 
 
 def _shown_path(path: tuple[str, ...]) -> str:
-    """A path as the API server writes it: ``.spec.volumes[name="data"].emptyDir``."""
+    """A path as the API server writes it: ``.spec.volumes[name="data"].emptyDir``.
+
+    An entry of a value list is ``[value]``, never the value.
+    """
     text = ""
     for key in path:
         kind, _, rest = key.partition(":")
@@ -310,7 +372,7 @@ def _shown_path(path: tuple[str, ...]) -> str:
             keys = json.loads(rest)
             text += "[" + ",".join(f"{n}={json.dumps(v)}" for n, v in keys.items()) + "]"
         else:
-            text += f"[{rest}]"
+            text += _VALUE_NOT_SHOWN if kind == "v" else f"[{rest}]"
     return text
 
 

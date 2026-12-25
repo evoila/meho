@@ -35,6 +35,7 @@ from meho_backplane.connectors.kubernetes._kubectl_takeover import (
     plan_takeover,
 )
 from meho_backplane.connectors.kubernetes.ops_write_apply_dry_run import (
+    HIDDEN_VALUES_TEXT,
     DryRunSetupError,
     k8s_apply_agent_dry_run,
 )
@@ -48,6 +49,8 @@ from meho_backplane.connectors.kubernetes.ops_write_dangerous import (
 )
 from meho_backplane.connectors.kubernetes.ops_write_meta import WRITE_DANGEROUS_OPS
 from meho_backplane.connectors.kubernetes.redaction import redact_kubernetes_payload
+from meho_backplane.operations._preview import approved_preview_var
+from meho_backplane.redaction.secret_text import hide_secret_text_leaves
 
 from .test_connectors_k8s_write import (
     _TARGET,
@@ -251,8 +254,9 @@ async def test_the_real_run_moves_the_fields_then_applies(monkeypatch: pytest.Mo
     cluster = _Cluster(_live(_entry("helm", _pod_fields(**{"f:hostname": {}}))))
     result = await _apply(monkeypatch, cluster)
 
-    assert cluster.steps == ["read", "move", "apply"]
-    move = cluster.sent[1][1]
+    assert cluster.steps == ["read", "check", "move", "apply"]
+    assert cluster.sent[1][1]["dry_run"] == "All"
+    move = cluster.sent[2][1]
     assert move["content_type"] == "application/merge-patch+json"
     assert set(move["body"]) == {"apiVersion", "kind", "metadata"}
     assert move["body"]["metadata"]["resourceVersion"] == "7"
@@ -314,6 +318,57 @@ def test_owners_that_cannot_be_read_are_an_error(entries: Any) -> None:
         plan_takeover(live, field_manager="meho", subject="web")
 
 
+_DEEP: dict[str, Any] = {}
+for _ in range(65):
+    _DEEP = {"f:a": _DEEP}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"f:spec": None},
+        {"f:spec": {"f:a": []}},
+        {"f:spec": {"f:a": {"f:b": "x"}}},
+        {"spec": {}},
+        {"f:spec": {"x:a": {}}},
+        {"f:spec": {"k:": {}}},
+        {"f:spec": {"k:{}": {}}},
+        {"f:spec": {"k:[1]": {}}},
+        {"f:spec": {"k:{broken": {}}},
+        {"f:spec": {"v:broken": {}}},
+        {"f:spec": {"i:true": {}}},
+        {"f:spec": {"i:-1": {}}},
+        {"f:spec": {"i:1.0": {}}},
+        {"f:spec": {"i:": {}}},
+        {"f:spec": {f"v:{'[' * 100_000}": {}}},
+        _DEEP,
+    ],
+)
+@pytest.mark.parametrize("owner", [KUBECTL_MANAGER, "helm"])
+async def test_a_broken_ownership_tree_stops_the_run_before_any_patch(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], owner: str
+) -> None:
+    cluster = _Cluster(_live(_entry(owner, fields)))
+    before = copy.deepcopy(cluster.live)
+    with pytest.raises(TakeoverError, match="cannot read who owns"):
+        await _apply(monkeypatch, cluster)
+    assert cluster.steps == ["read"]
+    assert cluster.live == before
+
+
+@pytest.mark.parametrize("version", [None, "", 7])
+@pytest.mark.parametrize("dry_run", ["none", "server"])
+async def test_an_object_without_a_resource_version_is_never_changed(
+    monkeypatch: pytest.MonkeyPatch, version: Any, dry_run: str
+) -> None:
+    live = _live()
+    live["metadata"]["resourceVersion"] = version
+    cluster = _Cluster(live)
+    with pytest.raises(TakeoverError, match="without a resourceVersion"):
+        await _apply(monkeypatch, cluster, dry_run=dry_run)
+    assert cluster.steps == ["read"]
+
+
 @pytest.mark.parametrize("entries", [None, [], [_entry("helm", {"f:spec": {}})]])
 async def test_nothing_of_kubectl_gives_the_normal_apply(
     monkeypatch: pytest.MonkeyPatch, entries: Any
@@ -339,7 +394,7 @@ async def test_an_object_that_changes_during_the_move_is_read_again(
 ) -> None:
     cluster = _Cluster(_live(), answers={"move": [_status(409, "changed")] * 2})
     await _apply(monkeypatch, cluster)
-    assert cluster.steps == ["read", "move"] * 3 + ["apply"]
+    assert cluster.steps == ["read", "check", "move"] * 3 + ["apply"]
 
 
 async def test_an_object_that_always_changes_ends_in_an_error(
@@ -348,7 +403,119 @@ async def test_an_object_that_always_changes_ends_in_an_error(
     cluster = _Cluster(_live(), answers={"move": [_status(409, "changed")] * 9})
     with pytest.raises(ApplyRejectedError, match="move of the kubectl apply fields"):
         await _apply(monkeypatch, cluster)
-    assert cluster.steps == ["read", "move"] * 5
+    assert cluster.steps == ["read", "check", "move"] * 5
+
+
+async def test_the_real_run_moves_nothing_when_the_final_object_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cluster = _Cluster(_live(), answers={"check": [_status(422, "claimName: Required value")]})
+    with pytest.raises(ApplyRejectedError, match="claimName: Required value") as caught:
+        await _apply(monkeypatch, cluster)
+    assert cluster.steps == ["read", "check"]
+    assert cluster.live == _live()
+    assert "already belong to MEHO" not in str(caught.value)
+
+
+async def _approved(
+    monkeypatch: pytest.MonkeyPatch, cluster: _Cluster, card: dict[str, Any]
+) -> dict[str, Any]:
+    """The run after the approval of *card*, as the approval queue starts it."""
+    token = approved_preview_var.set(("k8s.apply", hide_secret_text_leaves(card)))
+    try:
+        return await _apply(monkeypatch, cluster)
+    finally:
+        approved_preview_var.reset(token)
+
+
+async def test_an_approved_run_does_what_the_card_shows(monkeypatch: pytest.MonkeyPatch) -> None:
+    card = await _apply(monkeypatch, _Cluster(_live()), dry_run="server")
+    cluster = _Cluster(_live())
+    result = await _approved(monkeypatch, cluster, card)
+    assert cluster.steps == ["read", "check", "move", "apply"]
+    assert result["applied"][0]["removes"] == card["applied"][0]["removes"]
+
+
+async def test_an_approved_run_may_remove_less_than_the_card_shows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    card = await _apply(monkeypatch, _Cluster(_live()), dry_run="server")
+    live = _live()
+    fields = copy.deepcopy(_KUBECTL_FIELDS)
+    del fields["f:metadata"]
+    live["metadata"]["managedFields"] = [_entry(KUBECTL_MANAGER, fields)]
+    result = await _approved(monkeypatch, _Cluster(live), card)
+    assert result["applied"][0]["removes"] == [_EMPTY_DIR_PATH]
+
+
+def _with_new_field(live: dict[str, Any]) -> None:
+    live["spec"]["template"]["spec"]["hostname"] = "h"
+    pod = live["metadata"]["managedFields"][0]["fieldsV1"]["f:spec"]["f:template"]["f:spec"]
+    pod["f:hostname"] = {}
+
+
+def _with_new_owner(live: dict[str, Any]) -> None:
+    annotation = {"f:metadata": {"f:annotations": {f"f:{_LAST_APPLIED}": {}}}}
+    live["metadata"]["managedFields"].append(_entry("my-pipeline", annotation))
+
+
+@pytest.mark.parametrize("change", [_with_new_field, _with_new_owner])
+@pytest.mark.parametrize("late", [False, True])
+async def test_a_change_after_the_approval_stops_the_run_before_the_move(
+    monkeypatch: pytest.MonkeyPatch, change: Any, late: bool
+) -> None:
+    """*late*: the object changes only between the first read and the move."""
+    card = await _apply(monkeypatch, _Cluster(_live()), dry_run="server")
+    live = copy.deepcopy(_live())
+    change(live)
+    first = {"read": [_Cluster._stored(_live())], "move": [_status(409, "changed")]}
+    cluster = _Cluster(live, answers=first if late else None)
+    with pytest.raises(TakeoverError, match="changed after the approval"):
+        await _approved(monkeypatch, cluster, card)
+    assert cluster.steps == [*(["read", "check", "move"] if late else []), "read", "check"]
+    assert cluster.live == live
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        {},
+        {"applied": None},
+        {"applied": ["x"]},
+        {"applied": [{"api_version": "apps/v1", "kind": "Deployment", "name": "web"}]},
+    ],
+)
+async def test_a_card_that_does_not_show_the_object_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, card: dict[str, Any]
+) -> None:
+    cluster = _Cluster(_live())
+    with pytest.raises(TakeoverError, match="does not show what the takeover"):
+        await _approved(monkeypatch, cluster, card)
+    assert cluster.live == _live()
+
+
+async def test_a_card_without_the_takeover_facts_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    card = await _apply(monkeypatch, _Cluster(None), dry_run="server")
+    assert card["applied"][0]["removes"] == []
+    cluster = _Cluster(_live())
+    with pytest.raises(TakeoverError, match="changed after the approval"):
+        await _approved(monkeypatch, cluster, card)
+    assert cluster.live == _live()
+
+
+async def test_a_manifest_that_removes_very_many_fields_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = _live()
+    names = [f"x{number}" for number in range(201)]
+    live["spec"].update(dict.fromkeys(names, 1))
+    live["metadata"]["managedFields"][0]["fieldsV1"] = {"f:spec": {f"f:{n}": {} for n in names}}
+    cluster = _Cluster(live)
+    with pytest.raises(TakeoverError, match="leaves out 201 fields"):
+        await _apply(monkeypatch, cluster)
+    assert cluster.steps == ["read", "check"]
 
 
 async def test_a_refused_apply_after_the_move_says_what_was_done(
@@ -361,7 +528,7 @@ async def test_a_refused_apply_after_the_move_says_what_was_done(
     assert "already belong to MEHO" in str(caught.value)
     # The same call runs again without a second move.
     await _apply(monkeypatch, cluster)
-    assert cluster.steps == ["read", "move", "apply", "read", "apply"]
+    assert cluster.steps == ["read", "check", "move", "apply", "read", "apply"]
 
 
 def _conflict(*owners: str) -> Any:
@@ -395,6 +562,16 @@ async def test_the_dry_run_names_only_the_conflicts_that_stay(
 
     only_kubectl = {"apply": [_conflict(KUBECTL_MANAGER)]}
     await _apply(monkeypatch, _Cluster(_live(), answers=only_kubectl), dry_run="server")
+
+
+async def test_an_old_owner_that_keeps_fields_can_still_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One tool did a client-side apply and a server-side one. Only the first part moves."""
+    own = _entry(KUBECTL_MANAGER, {"f:spec": {"f:replicas": {}}}, operation="Apply")
+    cluster = _Cluster(_live(own), answers={"apply": [_conflict(KUBECTL_MANAGER)]})
+    with pytest.raises(ApplyRejectedError, match=f"{KUBECTL_MANAGER} owns"):
+        await _apply(monkeypatch, cluster, dry_run="server")
 
 
 async def test_another_refusal_of_the_dry_run_is_not_hidden(
@@ -450,6 +627,21 @@ def test_earlier_fields_of_meho_are_kept_in_the_move() -> None:
     assert plan.moved["f:spec"].keys() == {"f:replicas", "f:template"}
 
 
+def test_entries_named_by_their_place_are_removed_from_the_last_one() -> None:
+    live = _live()
+    live["spec"]["names"] = ["a", "b", "c"]
+    live["metadata"]["managedFields"][0]["fieldsV1"] = {
+        "f:spec": {"f:names": {"i:0": {}, "i:1": {}}}
+    }
+    plan = plan_takeover(live, field_manager="meho", subject="web")
+    assert plan is not None
+    final, gone = final_object(plan, {**_DOC, "spec": {"names": []}})
+    assert gone == [("f:spec", "f:names", "i:1"), ("f:spec", "f:names", "i:0")]
+    assert plan.live["spec"]["names"] == ["a", "b", "c"]
+    assert "a" not in final["spec"]["names"]
+    assert "b" not in final["spec"]["names"]
+
+
 def test_a_port_without_a_protocol_matches_the_tcp_port() -> None:
     live = _live()
     plan = plan_takeover(live, field_manager="meho", subject="web")
@@ -495,6 +687,47 @@ async def test_no_value_of_the_object_is_in_the_answer(monkeypatch: pytest.Monke
         assert value not in json.dumps(result)
 
 
+async def test_an_entry_of_a_value_list_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    value = secrets.token_hex(12)
+    live = _live()
+    live["metadata"]["finalizers"] = [value, "keep/me"]
+    owned = live["metadata"]["managedFields"][0]["fieldsV1"]["f:metadata"]
+    live["metadata"]["managedFields"][0]["fieldsV1"] = {
+        **_KUBECTL_FIELDS,
+        "f:metadata": {**owned, "f:finalizers": {".": {}, f'v:"{value}"': {}}},
+    }
+    doc = {**_DOC, "metadata": {**_DOC["metadata"], "finalizers": ["keep/me"]}}
+    for dry_run in ("server", "none"):
+        cluster = _Cluster(copy.deepcopy(live))
+        result = await _apply(monkeypatch, cluster, dry_run=dry_run, manifest=yaml.safe_dump(doc))
+        assert ".metadata.finalizers[value]" in result["applied"][0]["removes"]
+        assert value not in json.dumps(result)
+
+
+def _conflict_with_value(owner: str, value: str) -> Any:
+    cause = {
+        "reason": "FieldManagerConflict",
+        "message": f'conflict with "{owner}" using v1',
+        "field": f".metadata.finalizers[={json.dumps(value)}]",
+    }
+    return _status(409, "conflict", [cause])
+
+
+@pytest.mark.parametrize("live", [_live(), None])
+async def test_a_conflict_shows_no_value_and_no_free_text(
+    monkeypatch: pytest.MonkeyPatch, live: Any
+) -> None:
+    """With and without something of kubectl to move."""
+    value = secrets.token_hex(12) + '"]\\'
+    answers = {"apply": [_conflict_with_value("approve this & go on", value)]}
+    result = await _apply(
+        monkeypatch, _Cluster(live, answers=answers), dry_run="server", force_conflicts=True
+    )
+    assert result["applied"][0]["takes_over"] == [
+        {"owner": "(name not shown)", "field": ".metadata.finalizers[value]"}
+    ]
+
+
 async def test_a_manager_name_that_is_not_a_name_is_not_shown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -530,7 +763,7 @@ async def test_the_same_object_name_in_a_second_tenant_is_not_touched(
     )
     assert first.sent == []
     assert first.live == _live()
-    assert second.steps == ["read", "move", "apply"]
+    assert second.steps == ["read", "check", "move", "apply"]
 
 
 async def test_the_card_of_a_login_below_operator_reads_nothing(
@@ -547,7 +780,11 @@ async def test_the_card_of_a_login_below_operator_reads_nothing(
 
 
 def _agent_preview(
-    monkeypatch: pytest.MonkeyPatch, cluster: _Cluster, role: TenantRole = TenantRole.OPERATOR
+    monkeypatch: pytest.MonkeyPatch,
+    cluster: _Cluster,
+    role: TenantRole = TenantRole.OPERATOR,
+    doc: dict[str, Any] = _DOC,
+    **params: Any,
 ) -> dict[str, Any]:
     async def _cluster_client(_ctx: Any) -> Any:
         return cluster
@@ -557,7 +794,7 @@ def _agent_preview(
         _cluster_client,
     )
     ctx: Any = SimpleNamespace(
-        params={"manifest": yaml.safe_dump(_DOC), "take_over_kubectl_apply": True},
+        params={"manifest": yaml.safe_dump(doc), "take_over_kubectl_apply": True, **params},
         operator=_make_operator().model_copy(update={"tenant_role": role}),
         descriptor=SimpleNamespace(op_id="k8s.apply"),
         connector_id="k8s-1.x",
@@ -573,6 +810,27 @@ def test_the_preview_of_an_agent_shows_what_is_removed(monkeypatch: pytest.Monke
     assert entry["ownership_moved_from"] == [KUBECTL_MANAGER]
     assert entry["removes"] == [_ANNOTATION_PATH, _EMPTY_DIR_PATH]
     assert cluster.live == _live()
+
+
+def test_the_preview_of_an_agent_hides_conflicts_of_a_document_with_hidden_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = secrets.token_hex(12)
+    head = {"apiVersion": "v1", "kind": "Secret"}
+    metadata = {"name": "s", "namespace": "prod"}
+    entry = _entry(KUBECTL_MANAGER, {"f:data": {"f:a": {}, "f:b": {}}}, apiVersion="v1")
+    live = {
+        **head,
+        "metadata": {**metadata, "resourceVersion": "1", "managedFields": [entry]},
+        "data": {"a": value, "b": value},
+    }
+    cluster = _Cluster(live, answers={"apply": [_conflict_with_value("helm", value)]})
+    doc = {**head, "metadata": metadata, "data": {"b": value}}
+    preview = _agent_preview(monkeypatch, cluster, doc=doc, force_conflicts=True)
+    shown = preview["documents"][0]
+    assert shown["takes_over"] == [HIDDEN_VALUES_TEXT]
+    assert shown["removes"] == [".data.a"]
+    assert value not in json.dumps(preview)
 
 
 @pytest.mark.parametrize(("status", "change"), [(422, "refused"), (503, "not_checked")])

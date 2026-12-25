@@ -1161,12 +1161,17 @@ Each entry of `applied` then has:
 - `ownership_moved_from`: the old owners. Empty when `kubectl apply` owns
   nothing of the object; the call is then a normal apply.
 - `removes`: the fields that are left out of the manifest and lose their
-  value. Only paths, never a value.
+  value. Only paths, never a value; an entry of a value list shows as
+  `[value]`. At most 200 per object, else the call is refused.
 
-The real run reads the object again, so it removes what `kubectl apply` owns
-at that moment. Its answer lists what it removed.
+The real run reads the object again and asks for one more dry run of the
+final object before it moves anything. An approved run compares the result
+with the approval card. When `kubectl apply` now has another name there, when
+a field would go that the card does not show, or when the card has no dry
+run, the object is not changed and a new request is needed.
 
-Errors: when the apply is refused after the move, the error says that the
+Errors: ownership records that MEHO cannot read, or an object without a
+`resourceVersion`, stop the call before the first change. When the apply is refused after the move, the error says that the
 fields already belong to `meho`, and the same call can run again. When the
 fields are recorded under another API version than the manifest, nothing is
 changed and the error names that version. A login below Operator gets no

@@ -33,11 +33,11 @@ For each document the preview shows:
 Each text of the cluster is shown with secret-shaped text hidden. A
 document holds hidden values when the preview hides a value of it in its
 echo of the manifest (``ops_write_preview.apply_manifest_echo``, then the
-shared params redaction). For such a document, ``warnings``, ``error`` and
-``reason`` hold one fixed sentence (:data:`HIDDEN_VALUES_TEXT`) in place of
-the cluster's text; ``warnings`` holds it only when the cluster sent a
-warning. A document the preview cannot name safely is not sent and is
-``not_checked``.
+shared params redaction). For such a document, ``warnings``, ``error``,
+``reason`` and ``takes_over`` hold one fixed sentence
+(:data:`HIDDEN_VALUES_TEXT`) in place of the cluster's text; the two lists
+hold it only when the cluster sent a warning or named a conflict. A
+document the preview cannot name safely is not sent and is ``not_checked``.
 
 ``not_checked`` lists the documents that were not checked. The preview then
 says that it does not show the whole plan. A list of documents longer than
@@ -162,7 +162,10 @@ async def _dry_run_one(
 
     With *holds_hidden*, each text of the cluster is :data:`HIDDEN_VALUES_TEXT`.
     With *take_over*, a document whose object ``kubectl apply`` made also
-    has ``ownership_moved_from`` and ``removes``.
+    has ``ownership_moved_from`` and ``removes``, and ``takes_over`` when the
+    call sets ``force_conflicts``. ``takes_over`` is read from a text of the
+    cluster, so it is hidden like one. The other two are names and paths
+    that MEHO reads from the ownership records, which hold no value of a field.
     """
 
     def text_of(exc: Exception) -> str:
@@ -190,6 +193,8 @@ async def _dry_run_one(
     warnings = _response_warnings(response)
     if holds_hidden and warnings:
         warnings = [HIDDEN_VALUES_TEXT]
+    if holds_hidden and facts.get("takes_over"):
+        facts = {**facts, "takes_over": [HIDDEN_VALUES_TEXT]}
     if 200 <= response.status <= 299:
         change = "create" if response.status == 201 else "change"
         return {"change": change, "warnings": warnings, **facts}

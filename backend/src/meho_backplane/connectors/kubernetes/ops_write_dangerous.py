@@ -86,6 +86,7 @@ from meho_backplane.connectors.kubernetes._apply_manifest import (
 )
 from meho_backplane.connectors.kubernetes.ops_write_apply_summary import (
     NOT_READ_TEXT,
+    _shown_manager,
     apply_summaries_var,
     summarize_applied_object,
 )
@@ -277,6 +278,22 @@ def _field_conflicts(body: str) -> list[dict[str, str]]:
     return conflicts
 
 
+#: An entry of a value list in a field path. The path names it by its value.
+_VALUE_IN_PATH_RE: re.Pattern[str] = re.compile(r'\[=(?:"(?:[^"\\]|\\.)*"|[^\]]*)\]')
+
+
+def _shown_conflicts(conflicts: list[dict[str, str]]) -> list[dict[str, str]]:
+    """*conflicts* for an answer: checked owner names, and paths without a value."""
+    policy = get_default_policy()
+    return [
+        {
+            "owner": _shown_manager(pair["owner"]),
+            "field": str(redact(_VALUE_IN_PATH_RE.sub("[value]", pair["field"]), policy).redacted),
+        }
+        for pair in conflicts
+    ]
+
+
 def _describe_conflicts(conflicts: list[dict[str, str]]) -> str:
     """Plain text for conflicts: which owner holds which fields."""
     by_owner: dict[str, list[str]] = {}
@@ -417,7 +434,9 @@ async def _apply_one(
         response, body, facts = taken_over
     else:
         if dry_run and force_conflicts:
-            facts["takes_over"] = await _preview_takeover(dyn, resource, doc, subject)
+            facts["takes_over"] = _shown_conflicts(
+                await _preview_takeover(dyn, resource, doc, subject)
+            )
         response, body = await _send_apply(
             dyn, resource, doc, dry_run=dry_run, force_conflicts=force_conflicts
         )

@@ -64,8 +64,6 @@ Design contract (mirrors the #2550 / #2718 mould):
   ``reflex_advisory_failed``, and yields ``{}`` (mirroring the
   ``dispatch_audit_failed`` posture). The nudge never converts a
   successful dispatch into a failure.
-* **``0`` disables.** ``REFLEX_ADVISORY_WINDOW_MINUTES`` (default 30)
-  short-circuits before any session resolution or I/O when ``0``.
 """
 
 from __future__ import annotations
@@ -82,7 +80,6 @@ from meho_backplane.broadcast.client import get_broadcast_client
 from meho_backplane.broadcast.history import WRITE_OP_CLASSES
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, RequestUsageEvent
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "REFLEX_ADVISORY_EXTRAS_KEY",
@@ -95,6 +92,9 @@ _log = structlog.get_logger(__name__)
 #: sibling of ``target_activity_advisory`` (#2550) and
 #: ``checks_alert_advisory`` (#2718).
 REFLEX_ADVISORY_EXTRAS_KEY: Final[str] = "reflex_advisory"
+
+#: A session gets the same nudge at most once in this time. Fixed.
+WINDOW_MINUTES: Final[int] = 30
 
 #: The heuristic names -- also the ``SET NX EX`` dedupe-key segment, so a
 #: session is reminded of each discipline at most once per window.
@@ -244,7 +244,7 @@ async def _session_read_broadcast(session_ids: list[uuid.UUID]) -> bool:
         return bool(result.scalar())
 
 
-async def _claim(session_id: uuid.UUID, heuristic: str, window_minutes: int) -> bool:
+async def _claim(session_id: uuid.UUID, heuristic: str) -> bool:
     """Atomically claim the ``(session, heuristic)`` dedupe key.
 
     ``SET key 1 NX EX <window-seconds>`` -- returns ``True`` when the key
@@ -255,7 +255,7 @@ async def _claim(session_id: uuid.UUID, heuristic: str, window_minutes: int) -> 
     """
     client = get_broadcast_client()
     claimed = await client.set(
-        _dedupe_key(session_id, heuristic), "1", nx=True, ex=window_minutes * 60
+        _dedupe_key(session_id, heuristic), "1", nx=True, ex=WINDOW_MINUTES * 60
     )
     return bool(claimed)
 
@@ -272,8 +272,6 @@ async def build_reflex_advisory(
     added) when no heuristic both qualifies and wins its dedupe claim. The
     empty-dict short-circuits, in order:
 
-    * the feature is disabled (``reflex_advisory_window_minutes == 0`` --
-      checked before any session resolution or I/O);
     * the dispatch has no agent session
       (:func:`resolve_agent_session_id` returns ``None``);
     * read-before-act does not qualify (the session already read the
@@ -286,9 +284,6 @@ async def build_reflex_advisory(
     Fail-open: any error is swallowed by the broad guard, warn-logged as
     ``reflex_advisory_failed``, and yields ``{}``.
     """
-    window_minutes = get_settings().reflex_advisory_window_minutes
-    if window_minutes <= 0:
-        return {}
 
     # Lazy import: ``operations._audit`` imports the ``broadcast`` package,
     # so a module-level import here would couple the two packages at load
@@ -306,7 +301,7 @@ async def build_reflex_advisory(
         # already-nudged read falls through to announce with its key
         # untouched.
         if not await _session_read_broadcast(_read_probe_session_ids(session_id)) and await _claim(
-            session_id, _HEURISTIC_READ, window_minutes
+            session_id, _HEURISTIC_READ
         ):
             return {REFLEX_ADVISORY_EXTRAS_KEY: _READ_NUDGE}
 
@@ -316,7 +311,7 @@ async def build_reflex_advisory(
         if op_class not in WRITE_OP_CLASSES or not await _may_announce(operator):
             return {}
         gap = await announce_claim_gap(operator, op_class=op_class, target_name=target_name)
-        if gap is not None and await _claim(session_id, _HEURISTIC_ANNOUNCE, window_minutes):
+        if gap is not None and await _claim(session_id, _HEURISTIC_ANNOUNCE):
             return {REFLEX_ADVISORY_EXTRAS_KEY: _ANNOUNCE_NUDGES[gap].format(op_class=op_class)}
     except Exception:
         # Advisory is best-effort; any failure (a DB or Valkey teardown, a

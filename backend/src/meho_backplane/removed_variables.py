@@ -159,6 +159,18 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "RESULT_REDUCTION_MAX_DECODED_BYTES": _fixed_value("67108864 bytes (64 MiB)"),
     "RESULT_REDUCTION_MAX_DEPTH": _fixed_value("64"),
     "RESULT_REDUCTION_MAX_NODES": _fixed_value("2000000"),
+    "CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS": _fixed_value("600 seconds"),
+    "GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER": _fixed_value("3 (3 x 30 seconds)"),
+    "SENSOR_AUTH_FAILURE_PARK_THRESHOLD": _fixed_value("3"),
+    "SENSOR_RUNNER_STALL_AFTER_TICKS": _fixed_value("6"),
+    "CHECKS_ALERT_ADVISORY_WINDOW_MINUTES": _fixed_value(
+        "30 minutes, and 0 no longer turns it off"
+    ),
+    "DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES": _fixed_value(
+        "30 minutes, and 0 no longer turns it off"
+    ),
+    "REFLEX_ADVISORY_WINDOW_MINUTES": _fixed_value("30 minutes, and 0 no longer turns it off"),
+    "APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES": _fixed_value("15 minutes"),
     "KB_SEARCH_PLAIN_SENTENCES": (
         "a knowledge search always looks for any word when no passage holds every word"
     ),

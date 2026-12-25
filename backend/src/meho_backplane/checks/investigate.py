@@ -123,7 +123,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Final, cast
 
 import structlog
 from pydantic import SecretStr
@@ -221,6 +221,9 @@ _TARGET_NODE_KIND = "target"
 #: outlives the sync timeout (converts to async). A dumb constant, same posture
 #: as the runner's fixed bounds.
 _POLL_INTERVAL_SECONDS = 5.0
+
+#: How long a check waits for the finding of its investigating agent. Fixed.
+POLL_TIMEOUT_SECONDS: Final[int] = 600
 
 #: The three terminal ``agent_run`` statuses the bounded poll waits for.
 _TERMINAL_STATUSES: frozenset[AgentRunStatus] = frozenset(
@@ -1791,7 +1794,7 @@ async def _await_finding(operator: Operator, outcome: AgentRunOutcome) -> Checks
 
     A run terminal on return is parsed immediately; a run that converted to
     async (outlived the sync timeout) is polled on a fixed cadence up to
-    ``checks_investigation_poll_timeout_seconds``. A non-``succeeded`` terminal,
+    :data:`POLL_TIMEOUT_SECONDS`. A non-``succeeded`` terminal,
     a poll-deadline miss, or an unparseable answer yields ``None`` (the finding
     is still durable on the run row; only the memory write-back is skipped).
     """
@@ -1817,10 +1820,10 @@ async def _poll_to_terminal(operator: Operator, run_id: uuid.UUID) -> AgentRunSt
 
     Deep investigations routinely outlive the sync timeout, so
     ``run_scheduled`` hands back a still-running handle. Poll the durable row on
-    a fixed cadence up to the configured deadline.
+    a fixed cadence up to :data:`POLL_TIMEOUT_SECONDS`.
     """
     invoker = get_agent_invoker()
-    deadline = time.monotonic() + get_settings().checks_investigation_poll_timeout_seconds
+    deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
         view = await invoker.poll(operator, run_id)

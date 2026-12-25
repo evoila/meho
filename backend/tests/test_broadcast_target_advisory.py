@@ -62,7 +62,6 @@ _PEER = "user-a"
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
-    monkeypatch.setenv("DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES", "30")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -282,14 +281,6 @@ async def test_fail_open_on_database_error() -> None:
 async def test_read_class_dispatch_performs_no_lookup(op_class: str) -> None:
     with patch.object(target_advisory, "get_sessionmaker") as sessionmaker:
         assert await _advisory(op_class=op_class) == {}
-    sessionmaker.assert_not_called()
-
-
-async def test_window_zero_disables_and_skips_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES", "0")
-    get_settings.cache_clear()
-    with patch.object(target_advisory, "get_sessionmaker") as sessionmaker:
-        assert await _advisory() == {}
     sessionmaker.assert_not_called()
 
 

@@ -103,7 +103,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
-    monkeypatch.setenv("CHECKS_ALERT_ADVISORY_WINDOW_MINUTES", "30")
     monkeypatch.setenv("MAIL_RECIPIENT_ALLOWLIST", "example.com")
     get_settings.cache_clear()
     clear_jwks_cache()

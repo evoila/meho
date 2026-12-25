@@ -10,7 +10,7 @@ evaluations run, no transitions fire, and the notifier stays silent — a
 because an operator happened to read a dashboard. This module gives the
 loop a liveness signal of its own: the runner stamps every completed
 tick, an independent watchdog task detects "no tick completed for
-``SENSOR_RUNNER_STALL_AFTER_TICKS`` x the tick interval" and emits a
+:data:`STALL_AFTER_TICKS` x the tick interval" and emits a
 structured log, and the health surface exposes the staleness for an external prober — the
 Prometheus ``Watchdog``/dead-man's-switch division: MEHO surfaces the
 signal, the external prober consumes it.
@@ -82,12 +82,11 @@ import asyncio
 import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import cast
+from typing import Final, cast
 
 import structlog
 
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "SensorRunnerLiveness",
@@ -98,6 +97,10 @@ __all__ = [
     "start_checks_watchdog",
     "stop_checks_watchdog",
 ]
+
+#: The runner counts as stuck after this many missed ticks. Fixed. It must
+#: stay above 1, else every normal gap between two ticks is a stall.
+STALL_AFTER_TICKS: Final[int] = 6
 
 #: When the last completed runner tick finished, per process. Stamped by
 #: :func:`note_tick_completed` on every completed tick (including
@@ -187,15 +190,8 @@ def _runner_tick_interval_seconds() -> int:
 
 
 def _stall_threshold_seconds() -> float:
-    """Quiet time that counts as a stall: ``stall_after_ticks x tick interval``.
-
-    Uses ``SENSOR_RUNNER_STALL_AFTER_TICKS`` (default 6) times the fixed 10 s
-    runner tick interval (60 s by default), re-read per call so a
-    settings-cache reset takes effect without a restart. The threshold scales
-    with the tick grid, matching the reporter's "N x cadence" framing.
-    """
-    settings = get_settings()
-    return float(settings.sensor_runner_stall_after_ticks * _runner_tick_interval_seconds())
+    """Quiet time that counts as a stall: 6 x the fixed 10 s tick interval = 60 s."""
+    return float(STALL_AFTER_TICKS * _runner_tick_interval_seconds())
 
 
 def _staleness_reference() -> datetime | None:

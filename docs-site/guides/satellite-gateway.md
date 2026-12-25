@@ -104,7 +104,7 @@ How checks bound to a runner behave:
 - Each result is counted on its own, in the order of the batch. A critical
   reading and a recovery send both mails, in one batch or in two.
 - A refused login on the runner counts toward the same pause as on a central
-  check: after a few in a row (`SENSOR_AUTH_FAILURE_PARK_THRESHOLD`), MEHO
+  check: after 3 in a row, MEHO
   pauses the check and the runner stops calling the target.
 - Answers and error texts get the same secret cleanup as a central check.
   The runner cleans them before it sends them or keeps them in its retry

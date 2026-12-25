@@ -33,6 +33,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, Tenant
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._audit import agent_session_id_var
+from meho_backplane.operations._dispatch import reduce_answer
 from meho_backplane.settings import get_settings
 
 _TENANT = UUID("00000000-0000-0000-0000-000000003762")
@@ -46,9 +47,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     # The advisories are tested on their own; keep them off the dispatch here.
-    monkeypatch.setenv("REFLEX_ADVISORY_WINDOW_MINUTES", "0")
-    monkeypatch.setenv("DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES", "0")
-    monkeypatch.setenv("CHECKS_ALERT_ADVISORY_WINDOW_MINUTES", "0")
+    monkeypatch.setattr(reduce_answer, "build_reflex_advisory", AsyncMock(return_value={}))
+    monkeypatch.setattr(reduce_answer, "build_target_activity_advisory", AsyncMock(return_value={}))
+    monkeypatch.setattr(reduce_answer, "build_checks_alert_advisory", AsyncMock(return_value={}))
     get_settings.cache_clear()
     reset_dispatcher_caches()
     clear_registry()

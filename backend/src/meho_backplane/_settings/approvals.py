@@ -200,9 +200,6 @@ class ApprovalSettings(BaseModel):
     # sweeper (``operations.approval_expiry``) drives
     # ``expire_stale_requests`` per tenant every 5 minutes.
     approval_default_ttl_seconds: int = Field(default=14 * 24 * 3600, ge=60)
-    # #5026 -- an approved run that started and stored no result after this
-    # many minutes is listed for operators to check ("outcome unknown").
-    approval_outcome_unknown_after_minutes: int = Field(default=15, ge=1, le=1440)
     # An approved secret reveal runs only when the person who asked fetches
     # the value, once, and only within this many seconds after the approval
     # (``operations.approved_reveal``).
@@ -281,10 +278,6 @@ def approval_env() -> dict[str, Any]:
         # #2322 — approval-TTL default.
         approval_default_ttl_seconds=int(
             os.environ.get("APPROVAL_DEFAULT_TTL_SECONDS", str(14 * 24 * 3600)),
-        ),
-        # #5026 -- when a started run with no result counts as outcome unknown.
-        approval_outcome_unknown_after_minutes=int(
-            os.environ.get("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", "15"),
         ),
         mcp_own_request_status=parse_bool_env(
             os.environ.get("MCP_OWN_REQUEST_STATUS"),

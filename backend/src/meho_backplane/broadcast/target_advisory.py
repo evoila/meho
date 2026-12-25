@@ -42,7 +42,6 @@ from meho_backplane.broadcast.history import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentAnnouncement
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "ADVISORY_EXTRAS_KEY",
@@ -56,8 +55,11 @@ _log = structlog.get_logger(__name__)
 #: the full picture reads ``meho_broadcast_recent``.
 _ADVISORY_MAX_ENTRIES: Final[int] = 5
 
+#: Only a claim whose newest step is this young is shown. Fixed.
+WINDOW_MINUTES: Final[int] = 30
+
 #: Most archive rows one advisory read loads, newest first. The window
-#: setting already bounds the read in time; this caps the row count so a
+#: already bounds the read in time; this caps the row count so a
 #: burst of announcements cannot turn one dispatch into an unbounded
 #: read. Newest first, so the cap keeps the claims that matter now.
 _ADVISORY_SCAN_LIMIT: Final[int] = 100
@@ -90,7 +92,6 @@ async def _active_target_claims_newest_first(
     operator: Operator,
     *,
     target_name: str,
-    window_minutes: int,
 ) -> list[AgentAnnouncementEvent]:
     """Return the newest step of each active claim on *target_name*, newest first.
 
@@ -102,7 +103,7 @@ async def _active_target_claims_newest_first(
     (:func:`~meho_backplane.broadcast.claim_archive.completed_claim_ids`).
     Propagates database errors to the caller's fail-open guard.
     """
-    since = datetime.now(UTC) - timedelta(minutes=window_minutes)
+    since = datetime.now(UTC) - timedelta(minutes=WINDOW_MINUTES)
     stmt = (
         select(AgentAnnouncement)
         .where(
@@ -149,8 +150,6 @@ async def build_target_activity_advisory(
     chronological order, or an empty dict (no key added) when the
     advisory does not apply. The empty-dict short-circuits, in order:
 
-    * the feature is disabled (``dispatch_activity_advisory_window_minutes
-      == 0``);
     * *op_class* is not write-class (read-class dispatches do no archive
       read). The dispatcher passes the class it stores on the op's audit
       row;
@@ -165,9 +164,6 @@ async def build_target_activity_advisory(
     archive read, and a broad guard swallows any error so the advisory
     lookup never turns a successful op into a failure.
     """
-    window_minutes = get_settings().dispatch_activity_advisory_window_minutes
-    if window_minutes <= 0:
-        return {}
     if op_class not in WRITE_OP_CLASSES:
         return {}
     if not target_name:
@@ -176,9 +172,7 @@ async def build_target_activity_advisory(
     caller_principal = operator.sub
     caller_actor = resolve_actor_sub()
     try:
-        claims = await _active_target_claims_newest_first(
-            operator, target_name=target_name, window_minutes=window_minutes
-        )
+        claims = await _active_target_claims_newest_first(operator, target_name=target_name)
     except Exception:
         # Advisory is best-effort awareness; any failure (a database
         # error, a parse bug) must never turn a successful dispatch into

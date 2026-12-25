@@ -52,8 +52,8 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.gateway.deadman import (
     GATEWAY_RUNNER_STALE_PATH,
+    STALE_AFTER_SECONDS,
     _run_one_tick,
-    _threshold_seconds,
     start_gateway_deadman_sweeper,
     stop_gateway_deadman_sweeper,
 )
@@ -171,7 +171,7 @@ async def _stale_audit_rows(runner_name: str | None = None) -> list[AuditLog]:
 
 def _lapsed_age() -> float:
     """A ``last_seen_at`` age comfortably past the stale threshold."""
-    return float(_threshold_seconds() + 60)
+    return float(STALE_AFTER_SECONDS + 60)
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +210,7 @@ async def test_lapsed_runner_flips_stale_and_audits() -> None:
     assert audit.status_code == 200
     assert audit.payload["runner"] == "lapsed-a"
     # Lapse seconds is central-clock derived and at least the threshold.
-    assert audit.payload["lapse_seconds"] >= float(_threshold_seconds())
+    assert audit.payload["lapse_seconds"] >= float(STALE_AFTER_SECONDS)
 
 
 @pytest.mark.asyncio

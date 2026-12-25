@@ -113,8 +113,8 @@ rollup (no LLM), and the *deep tier* is the scheduled agent run.
    credentials, or a token failure is caught, logged, and skipped — never a
    crash-loop.
 6. **Closed loop** (`_await_finding` → `_persist_finding`). A run terminal on
-   return is parsed immediately; one that converted to async is polled up to
-   `checks_investigation_poll_timeout_seconds`. A valid `ChecksFinding` is
+   return is parsed immediately; one that converted to async is polled for up
+   to 600 seconds (`POLL_TIMEOUT_SECONDS`, fixed). A valid `ChecksFinding` is
    written back to tenant memory as `checks-noise-<group-key>` (upsert on
    `(scope, slug)`) with metadata `source` / `verdict` / `re_escalate` /
    `run_id`, so a subsequent red for the same group with `re_escalate=false`
@@ -417,7 +417,7 @@ principal, so no execution path inherits the role.
     investigation (each transitioning Dashboard gets its own task). Topology
     correlation already collapses a shared cause into one group, so a Dashboard
     typically resolves to few groups. The 600 s per-group ceiling
-    (`checks_investigation_poll_timeout_seconds`) is only reached when an
+    (`POLL_TIMEOUT_SECONDS`, fixed) is only reached when an
     investigation genuinely never terminates; the common case terminates far
     sooner.
   - *When to revisit.* If real deployments show the multi-independent-cause tail

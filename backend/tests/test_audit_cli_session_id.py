@@ -52,14 +52,8 @@ def test_client_session_id_is_not_an_agent_session() -> None:
 async def test_reflex_advisory_ignores_client_session_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
-
     from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
     from meho_backplane.broadcast import reflex
-
-    monkeypatch.setattr(
-        reflex, "get_settings", lambda: SimpleNamespace(reflex_advisory_window_minutes=5)
-    )
 
     async def _must_not_claim(*_a: object, **_k: object) -> bool:
         raise AssertionError("a CLI session must not reach the advisory dedupe")

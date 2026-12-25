@@ -277,8 +277,6 @@ def test_the_class_is_in_neither_write_set() -> None:
 @pytest_asyncio.fixture
 async def _gate_on_and_peer_claim(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """The tenant turned the announce gate on; another agent claims the target."""
-    monkeypatch.setenv("DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES", "30")
-    monkeypatch.setenv("REFLEX_ADVISORY_WINDOW_MINUTES", "30")
     get_settings.cache_clear()
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(

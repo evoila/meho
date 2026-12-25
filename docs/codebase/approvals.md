@@ -4164,10 +4164,10 @@ they found on the target. Code: `operations/approval_outcome_check.py`.
 **Who is on the list.** An `approved` request where either:
 
 - its stored result is `uncertain` (`reason` `uncertain`), or
-- its latest run started more than
-  `APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES` minutes ago (default 15, from 1
-  to 1440) and stored no result (`reason` `started_no_result`). A run that
-  started less than that ago is not listed: it may still be running.
+- its latest run started more than 15 minutes ago
+  (`OUTCOME_UNKNOWN_AFTER_MINUTES`, fixed) and stored no result
+  (`reason` `started_no_result`). A run that started less than that ago is
+  not listed: it may still be running.
 
 and no check covers it (see below).
 
@@ -6822,7 +6822,7 @@ stored request and its latest background run (`operation_run` rows with
 - When another caller (usually the waiting requester) runs the operation,
   the request is `started` until its result is stored. Once the run is
   older than the "outcome unknown" time
-  (`approval_outcome_unknown_after_minutes`), the asking stops and the
+  (15 minutes), the asking stops and the
   state is `started_no_result` ("Approved, but MEHO has no result", with
   the advice to check the target). Only the age counts, so a request that
   someone marked as checked does not start asking again.

@@ -43,8 +43,7 @@ from fastapi.responses import HTMLResponse
 from meho_backplane.auth.runner_principals import RunnerPrincipalService
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.gateway import repository
-from meho_backplane.gateway.queue import GATEWAY_LONGPOLL_MAX_WAIT_SECONDS
-from meho_backplane.settings import get_settings
+from meho_backplane.gateway.deadman import STALE_AFTER_SECONDS
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.routes.runners.views import project_runner_to_row
 from meho_backplane.ui.templating import get_templates
@@ -64,16 +63,6 @@ _require_operator_dep = Depends(require_ui_operator)
 def _is_htmx_request(request: Request) -> bool:
     """Return ``True`` when HTMX issued the request (``HX-Request: true``)."""
     return request.headers.get("hx-request", "").lower() == "true"
-
-
-def _stale_threshold_seconds() -> int:
-    """Central-clock staleness threshold shown as page context (``multiplier x unit``).
-
-    Mirrors :func:`meho_backplane.gateway.deadman._threshold_seconds` (not
-    imported -- it is private to the sweeper); a display-only caption, never a
-    client-side recomputation of staleness.
-    """
-    return get_settings().gateway_runner_stale_after_multiplier * GATEWAY_LONGPOLL_MAX_WAIT_SECONDS
 
 
 async def _render(request: Request, *, session_ctx: UISessionContext) -> HTMLResponse:
@@ -105,7 +94,7 @@ async def _render(request: Request, *, session_ctx: UISessionContext) -> HTMLRes
         "active_surface": "runners",
         "rows": rows,
         "show_set_aside": show_set_aside,
-        "stale_threshold_seconds": _stale_threshold_seconds(),
+        "stale_threshold_seconds": STALE_AFTER_SECONDS,
         # Shared "now" so the relative-time macro stays consistent across
         # rows within one render.
         "now_utc": datetime.now(UTC),

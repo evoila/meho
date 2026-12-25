@@ -44,6 +44,7 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatcher as _dispatcher
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations._dispatch import reduce_answer
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.governed_subops import (
     register_governed_subops,
@@ -84,7 +85,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
-    monkeypatch.setenv("REFLEX_ADVISORY_WINDOW_MINUTES", "0")
+    monkeypatch.setattr(reduce_answer, "build_reflex_advisory", AsyncMock(return_value={}))
     get_settings.cache_clear()
     reset_broadcast_client_for_testing()
     reset_announce_gate_cache_for_testing()

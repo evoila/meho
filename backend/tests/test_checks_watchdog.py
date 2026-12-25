@@ -6,7 +6,7 @@
 Coverage mapped to the issue's acceptance criteria:
 
 * **Stall detection, clock-injected** -- no completed tick for more than
-  ``SENSOR_RUNNER_STALL_AFTER_TICKS x tick interval`` yields exactly one
+  ``STALL_AFTER_TICKS x tick interval`` yields exactly one
   structured ``checks_scheduler_stalled`` log (once-per-continuous-stall
   re-emission policy). Since #3758 no Broadcast event is published.
 * **Recovery** -- the first completed tick after a detected stall emits
@@ -188,19 +188,19 @@ async def test_never_ticked_runner_trips_from_the_start_baseline(
 
 
 @pytest.mark.asyncio
-async def test_stall_threshold_scales_with_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SENSOR_RUNNER_STALL_AFTER_TICKS x checks.runner.TICK_INTERVAL_SECONDS."""
+async def test_stall_threshold_scales_with_the_tick_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """STALL_AFTER_TICKS x checks.runner.TICK_INTERVAL_SECONDS."""
     from meho_backplane.checks import runner as checks_runner
 
     monkeypatch.setattr(checks_runner, "TICK_INTERVAL_SECONDS", 30)
-    monkeypatch.setenv("SENSOR_RUNNER_STALL_AFTER_TICKS", "4")
-    get_settings.cache_clear()
     await _seed_active_sensor(_TENANT_A)
     await note_tick_completed(now=_T0)
 
-    assert await evaluate_stall_watchdog(now=_T0 + timedelta(seconds=120)) is False
-    assert await evaluate_stall_watchdog(now=_T0 + timedelta(seconds=121)) is True
-    assert sensor_runner_liveness(now=_T0).stall_threshold_seconds == pytest.approx(120.0)
+    assert await evaluate_stall_watchdog(now=_T0 + timedelta(seconds=180)) is False
+    assert await evaluate_stall_watchdog(now=_T0 + timedelta(seconds=181)) is True
+    assert sensor_runner_liveness(now=_T0).stall_threshold_seconds == pytest.approx(180.0)
 
 
 # --------------------------------------------------------------------------- #

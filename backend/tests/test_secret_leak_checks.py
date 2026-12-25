@@ -963,6 +963,7 @@ def test_other_secret_settings_never_reach_a_log_line(
         "METRICS_AUTH_TOKEN",
         "CORPUS_SERVICE_TOKEN",
         "WEB_PUSH_VAPID_PRIVATE_KEY",
+        "OTEL_EXPORT_BEARER_TOKEN",
     )
     run = uuid.uuid4().hex[:8]
     values = {name: "-".join((name.lower(), "sentinel", run)) for name in env_names}

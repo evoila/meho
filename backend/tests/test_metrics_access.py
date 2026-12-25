@@ -159,7 +159,7 @@ def test_opt_in_opens_both_without_token(
     assert "http_requests_total" in metrics.text
     ready = client.get("/ready")
     assert ready.status_code == 503
-    assert set(ready.json()) == {"status", "checks", "features"}
+    assert set(ready.json()) == {"status", "checks", "features", "otel_export"}
 
 
 def test_opt_in_is_ignored_when_token_set(
@@ -232,7 +232,7 @@ def test_correct_bearer_admits_ready(client: TestClient, monkeypatch: pytest.Mon
     _set_token(monkeypatch, _TOKEN)
     resp = client.get("/ready", headers={"Authorization": f"Bearer {_TOKEN}"})
     assert resp.status_code != 401
-    assert set(resp.json()) == {"status", "checks", "features"}
+    assert set(resp.json()) == {"status", "checks", "features", "otel_export"}
 
 
 def test_healthz_never_guarded(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

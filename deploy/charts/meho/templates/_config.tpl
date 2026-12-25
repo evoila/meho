@@ -95,6 +95,10 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   GSM_PARAM_ALLOWED_PROJECTS: {{ join "," $gsmAllowed | quote }}
   {{- end }}
   GSM_IMPERSONATE_SA: {{ .Values.config.gsmImpersonateSa | quote }}
+  {{- with (.Values.otelExport | default dict).endpoint }}
+  # The collector that gets a scrubbed copy of the audit rows (`otelExport`).
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
   # Workload Identity Federation for the GSM backend's per-operator read
   # path (#2232, chart-wired in #2642 — previously declared-only values no
   # template consumed, which forced a WIF install through `extraEnv`).

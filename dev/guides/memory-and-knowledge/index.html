@@ -2632,6 +2632,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Write knowledge">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#see-and-restore-an-older-revision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See and restore an older revision
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3624,6 +3641,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Write knowledge">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#see-and-restore-an-older-revision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See and restore an older revision
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3959,6 +3993,16 @@ out. Lower <code>limit</code> or narrow the query to see them.</p>
 <p>Search knowledge the same way:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>kb<span class="w"> </span>search<span class="w"> </span><span class="s2">"vcenter session authentication"</span>
 </code></pre></div>
+<p>To look for an address, a host name, a ticket key or an error text <strong>as it is
+written</strong>, use the exact mode. It has no ranking, and <code>192.0.2.14</code> does not
+find <code>192.0.2.140</code>:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>kb<span class="w"> </span>search<span class="w"> </span><span class="s2">"192.0.2.14"</span><span class="w"> </span>--mode<span class="w"> </span>exact
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="c1">// search_knowledge {"query": "192.0.2.14", "mode": "exact"}</span>
+</code></pre></div>
+<p>When <code>complete</code> is <code>false</code>, more entries match than the answer shows. Use a
+longer text or a higher <code>limit</code>. The exact mode does not search the tenant's
+own wiki.</p>
 <p>Both searches return a short <strong>snippet</strong>, not the full body. To get the
 full Memory entry, read the hit's <code>locator</code>
 (<code>meho://memory/id/{document_uuid}</code>) with a resource read, or run
@@ -3986,6 +4030,21 @@ the current revision, who changed it and when, and what changed. Read the
 entry again, merge your change, and retry. A change to the header
 (metadata) counts as a change. A write that changes neither body nor
 metadata costs only an <code>updated_at</code> bump (no re-embed).</p>
+<h3 id="see-and-restore-an-older-revision">See and restore an older revision<a class="headerlink" href="#see-and-restore-an-older-revision" title="Permanent link">&para;</a></h3>
+<p>MEHO keeps every revision of an entry until the entry is deleted. In the
+console, open the entry and choose <strong>Show history</strong>. There you can read a
+revision, see what changed since then, and restore it. <strong>Edit</strong> changes the
+text of an entry. If someone else changed the entry while you were editing,
+nothing is saved, your text stays in the field, and the page shows what changed.</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>kb<span class="w"> </span><span class="nb">history</span><span class="w"> </span>vcenter-session-auth
+meho<span class="w"> </span>kb<span class="w"> </span>show<span class="w"> </span>vcenter-session-auth<span class="w"> </span>--revision<span class="w"> </span>&lt;id&gt;
+meho<span class="w"> </span>kb<span class="w"> </span>diff<span class="w"> </span>vcenter-session-auth<span class="w"> </span>--revision<span class="w"> </span>&lt;id&gt;
+meho<span class="w"> </span>kb<span class="w"> </span>restore<span class="w"> </span>vcenter-session-auth<span class="w"> </span>--revision<span class="w"> </span>&lt;id&gt;
+</code></pre></div>
+<p>A restore writes the old text and header as a new revision, so nothing is
+lost. It needs <code>tenant_admin</code>. Only the tenant that owns an entry sees its
+history. An agent reads the history with <code>search_knowledge</code> (<code>slug</code> and
+<code>revision: "list"</code>, then <code>slug</code> and a revision id).</p>
 <h2 id="lessons-in-your-own-wiki">Lessons in your own wiki<a class="headerlink" href="#lessons-in-your-own-wiki" title="Permanent link">&para;</a></h2>
 <p>A team can keep its lessons as pages in its own wiki: a Git repo of
 Markdown pages the team owns. Then a lesson lives

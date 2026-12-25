@@ -6719,10 +6719,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-kb-diff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho kb diff
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-kb-export" class="md-nav__link">
     <span class="md-ellipsis">
       
         meho kb export
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-kb-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho kb history
       
     </span>
   </a>
@@ -6745,6 +6767,17 @@
     <span class="md-ellipsis">
       
         meho kb list
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-kb-restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho kb restore
       
     </span>
   </a>
@@ -14521,10 +14554,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-kb-diff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho kb diff
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-kb-export" class="md-nav__link">
     <span class="md-ellipsis">
       
         meho kb export
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-kb-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho kb history
       
     </span>
   </a>
@@ -14547,6 +14602,17 @@
     <span class="md-ellipsis">
       
         meho kb list
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-kb-restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho kb restore
       
     </span>
   </a>
@@ -21158,7 +21224,7 @@
 <li><code>--target</code> — K8s target slug to dispatch against (resolved server-side)</li>
 </ul>
 <h2 id="meho-kb"><code>meho kb</code><a class="headerlink" href="#meho-kb" title="Permanent link">&para;</a></h2>
-<p>Operate the MEHO knowledge base (ingest / search / list / show / add / delete / export)</p>
+<p>Operate the MEHO knowledge base (ingest / search / list / show / history / diff / add / restore / delete / export)</p>
 <div class="highlight"><pre><span></span><code>meho kb
 </code></pre></div>
 <h3 id="meho-kb-add"><code>meho kb add</code><a class="headerlink" href="#meho-kb-add" title="Permanent link">&para;</a></h3>
@@ -21184,6 +21250,16 @@
 <li><code>--confirm</code> — skip the stdin confirmation prompt</li>
 <li><code>--json</code> — emit a machine-readable success envelope instead of the human line</li>
 </ul>
+<h3 id="meho-kb-diff"><code>meho kb diff</code><a class="headerlink" href="#meho-kb-diff" title="Permanent link">&para;</a></h3>
+<p>Show what changed between two revisions of a kb entry</p>
+<div class="highlight"><pre><span></span><code>meho kb diff &lt;slug&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--against</code> — revision id to compare with (default: the current revision)</li>
+<li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--json</code> — print the raw JSON answer</li>
+<li><code>--revision</code> — revision id to compare from (required)</li>
+</ul>
 <h3 id="meho-kb-export"><code>meho kb export</code><a class="headerlink" href="#meho-kb-export" title="Permanent link">&para;</a></h3>
 <p>Write the generic kb entries as Markdown pages into a local folder (operator)</p>
 <div class="highlight"><pre><span></span><code>meho kb export &lt;directory&gt; [flags]
@@ -21192,6 +21268,16 @@
 <li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
 <li><code>--dry-run</code> — list what would be added, changed and removed, and write nothing</li>
 <li><code>--json</code> — emit the plan as JSON instead of the human summary</li>
+</ul>
+<h3 id="meho-kb-history"><code>meho kb history</code><a class="headerlink" href="#meho-kb-history" title="Permanent link">&para;</a></h3>
+<p>List the revisions of a kb entry, newest first</p>
+<div class="highlight"><pre><span></span><code>meho kb history &lt;slug&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--before</code> — list only revisions older than this number</li>
+<li><code>--json</code> — print the raw JSON answer</li>
+<li><code>--limit</code> — revisions to list (1..100)</li>
 </ul>
 <h3 id="meho-kb-ingest"><code>meho kb ingest</code><a class="headerlink" href="#meho-kb-ingest" title="Permanent link">&para;</a></h3>
 <p>Bulk-ingest a kb/ directory on the backplane host (tenant_admin)</p>
@@ -21214,6 +21300,16 @@
 <li><code>--offset</code> — offset into the result set, in the chosen order (default 0)</li>
 <li><code>--order</code> — sort order: slug (A to Z) or newest (most recently updated first) (default: slug)</li>
 </ul>
+<h3 id="meho-kb-restore"><code>meho kb restore</code><a class="headerlink" href="#meho-kb-restore" title="Permanent link">&para;</a></h3>
+<p>Restore an old revision of a kb entry as a new revision</p>
+<div class="highlight"><pre><span></span><code>meho kb restore &lt;slug&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--expected-revision</code> — current revision id as you read it (default: read it now)</li>
+<li><code>--json</code> — print the raw JSON answer</li>
+<li><code>--revision</code> — revision id to restore (required)</li>
+</ul>
 <h3 id="meho-kb-search"><code>meho kb search</code><a class="headerlink" href="#meho-kb-search" title="Permanent link">&para;</a></h3>
 <p>Search kb entries via hybrid BM25 + cosine retrieval</p>
 <div class="highlight"><pre><span></span><code>meho kb search &lt;query&gt; [flags]
@@ -21222,6 +21318,7 @@
 <li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
 <li><code>--json</code> — emit raw RetrieveResponse JSON (full RetrievalHit shape)</li>
 <li><code>--limit</code> — max hits to return (1..50, server default 10 when omitted)</li>
+<li><code>--mode</code> — ranked (full text plus meaning) or exact (the query as written)</li>
 </ul>
 <h3 id="meho-kb-show"><code>meho kb show</code><a class="headerlink" href="#meho-kb-show" title="Permanent link">&para;</a></h3>
 <p>Fetch a kb entry by slug</p>
@@ -21230,6 +21327,7 @@
 <ul>
 <li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
 <li><code>--json</code> — emit raw KbEntry JSON instead of the Markdown body</li>
+<li><code>--revision</code> — show this old revision (an id from <code>meho kb history &lt;slug&gt;</code>)</li>
 </ul>
 <h2 id="meho-keycloak"><code>meho keycloak</code><a class="headerlink" href="#meho-keycloak" title="Permanent link">&para;</a></h2>
 <p>Pre-scoped CLI verbs for the keycloak-admin-26.x connector</p>

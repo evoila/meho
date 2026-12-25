@@ -2357,7 +2357,9 @@ shape (deterministic file-level matrix + fan-in):
   sorts the files slowest first, and gives each file to the shard with
   the least time so far (a file without a measurement counts as the
   median; every file also carries a small fixed cost for import and
-  collection, so files whose tests all skip still spread out). The same
+  collection, so files whose tests all skip still spread out). A new test
+  file needs no refresh of the times: the splitter prints one warning with
+  the number of files without a measured time. The same
   list always gives the same split, and the six shards partition the
   file set **exactly** (union == full, pairwise disjoint;
   `tests/test_unit_shard_split.py` pins both). The splitter prints the
@@ -2471,10 +2473,11 @@ shape (deterministic file-level matrix + fan-in):
   number per test file and lane. A file that is not in it may skip 0
   tests. The step fails when a file skips more than its number. A pull
   request that adds a skip raises the number in the same pull request.
-  A file that ran whole and skips fewer tests gives only a notice to
-  lower the number, because some k3s skips depend on how fast pods start.
-  A file that a test map run picked by test id gives no such notice: the
-  unit step passes the list of what pytest ran (`--selection`).
+  It also fails when a file that ran whole skips fewer tests: lower the
+  number, or it would hide the next new skip. A file that a test map run
+  picked by test id is not checked for fewer skips: the unit step passes the
+  list of what pytest ran (`--selection`). A test keeps an `if:` and a
+  `continue-on-error` off this step.
   A row is one number, or two numbers (`with_secrets` and
   `without_secrets`). A run without the repository secrets takes the
   second number: in the unit lane when `SPEC_SHELF_READY` is not `true`
@@ -2483,8 +2486,9 @@ shape (deterministic file-level matrix + fan-in):
   Keycloak tests skip). The step runs in both kinds of run. A row names a
   test file in the plain form `tests/<path>.py`. The step also fails
   when the JUnit file or the count file is missing or broken, when a row
-  name is absolute or holds a `.` or `..` part, and when the count file
-  names a test file that is not in the repo. The count is per test file,
+  name is absolute or holds a `.` or `..` part, when the count file
+  names a test file that is not in the repo, and when a row stands under
+  the wrong lane (`integration` is for `tests/integration/`). The count is per test file,
   not per shard, so it holds for any shard split and for the short runs
   (one connector, test map).
 - **`python-unit-lane`** — the **fan-in** carrying the exact
@@ -3731,7 +3735,10 @@ on a secret:
   return `None` → the lanes
   `pytest.skip()`. The skip limit check then takes the `without_secrets`
   numbers of `backend/tests/_skip_limits.json`, so such a run passes, and a
-  test file that skips more tests than its number fails. When the secret exists, the lanes run for real, and a fail-loud verify step turns any shelf-layout
+  test file that skips more tests than its number fails. On such a pull request (a
+  Dependabot one, for example) the required unit check stays green and shows the
+  notice "The vendor API file check did not run; the merge queue runs it."
+  When the secret exists, the lanes run for real, and a fail-loud verify step turns any shelf-layout
   drift into a job failure instead of a silent regression to lane-skip.
 - Lane placement (#2980): the seconds-cheap reconcile lanes run armed in
   the unit sweep. Full-ingest tests of a real vendor spec (minutes per
@@ -3875,17 +3882,18 @@ The rule:
 
 `backend/tests/test_ci_test_images.py` pins the rule, with the reader in
 `backend/tests/_ci_image_check.py`. It finds the test jobs in `ci.yml` itself:
-each job with a pytest step (`uv run pytest`, `uv run python -m pytest` or
-`python -m pytest`), and the test files that step runs (its `find` and
+each job with a pytest step (`uv run pytest`, `uv run python -m pytest`,
+`python -m pytest` or a plain `pytest`), and the test files that step runs (its `find` and
 `grep -rl` lists, the files that `tests/_outside_backend_tests.py` finds, and the
 paths on the pytest command line). It fails:
 
 - when a test file names an image in plain text, or has a `FROM` line with a
-  fixed name. It reads every file under `tests/integration` and
+  fixed name. A `FROM ${X}` line needs a build in the same file that passes `X`
+  as a build argument read from an image variable. It reads every file under `tests/integration` and
   `tests/migrations`, and every other file that imports testcontainers or
   the Docker SDK. In the image place of a container start (the first
-  argument of a testcontainers class that the file calls by its imported
-  name, or `image=` of any call), of a pod spec (the
+  argument of a testcontainers class, called by its own name or through its
+  module, or `image=` of any call), of a pod spec (the
   `image` key) or of a client model (`image=`), any fixed text counts: a
   bare name, a name without a tag, an f-string, a joined string, or a
   constant with `DEFAULT` in its name. A testcontainers class with no image
@@ -3895,8 +3903,9 @@ paths on the pytest command line). It fails:
   `conftest.py` files and every helper module under `tests/` that it
   imports (for example `tests/_pgvector_image.py`);
 - when a command of a test job in `ci.yml` or `chart.yml` pulls or builds
-  from an image, and names no image variable that the job sets through the
-  proxy. Each command counts on its own: `docker pull`, `docker run`,
+  from an image, and its image is no variable that the job sets through the
+  proxy. For `docker pull`, `run` and `create` only the image argument counts,
+  so a variable in an option or in a shell comment does not help. Each command counts on its own: `docker pull`, `docker run`,
   `docker create`, `docker build`, `docker buildx build`, `docker compose`,
   `docker-compose`, `kind create cluster`, and the actions `docker://...`,
   `setup-kind` and `docker/build-push-action`. Comment lines do not count.

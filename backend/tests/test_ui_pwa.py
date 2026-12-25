@@ -142,7 +142,7 @@ def test_manifest_has_what_browsers_need_to_install() -> None:
     manifest = _manifest()
     assert manifest["name"] == "MEHO"
     assert manifest["short_name"] == "MEHO"
-    assert manifest["start_url"] == "/ui/approvals"
+    assert manifest["start_url"] == "/ui/approvals?app=1"
     assert manifest["scope"] == "/ui/"
     assert manifest["display"] == "standalone"
     assert "prefer_related_applications" not in manifest

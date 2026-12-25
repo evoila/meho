@@ -121,6 +121,7 @@ func newApproveCmd() *cobra.Command {
 		reason            string
 		workRef           string
 		inOrder           bool
+		exclude           []string
 		wait              bool
 		noWait            bool
 		jsonOut           bool
@@ -137,9 +138,9 @@ func newApproveCmd() *cobra.Command {
 			"any other status, approve says its status and stops before " +
 			"the sign-in. --reason attaches a human-readable " +
 			"rationale to the decision row.\n\n" + approveWaitHelp + "\n\n" + severalIDsHelp + "\n\n" + scriptStepHelp +
-			"\n\n" + approveRightsHelp + "\n\n" + inOrderHelp + "\n\n" + approveSignInHelp + "\n\n" + touchHelp +
+			"\n\n" + approveRightsHelp + "\n\n" + inOrderHelp + "\n\n" + approveSignInHelp + "\n\n" + touchHelp + "\n\n" + listHelp +
 			"\n\n" + delegatedReasonHelp("approve"),
-		Args:          approveArgs(&workRef, &inOrder),
+		Args:          approveArgs(&workRef, &inOrder, &exclude),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -155,6 +156,7 @@ func newApproveCmd() *cobra.Command {
 			if inOrder {
 				return runInOrder(cmd, inOrderOpts{
 					WorkRef:           workRef,
+					Exclude:           exclude,
 					Reason:            reason,
 					JSONOut:           jsonOut,
 					BackplaneOverride: backplaneOverride,
@@ -177,6 +179,8 @@ func newApproveCmd() *cobra.Command {
 		"with --in-order: the change ticket whose pending requests to approve, oldest first")
 	cmd.Flags().BoolVar(&inOrder, "in-order", false,
 		"approve every pending request of --filter-work-ref oldest first; stop at the first failure")
+	cmd.Flags().StringSliceVar(&exclude, "exclude", nil,
+		"with --in-order: the id of a waiting request to leave out (can be given more than once)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit raw JSON response instead of summary")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL (defaults to the URL from `meho login`)")

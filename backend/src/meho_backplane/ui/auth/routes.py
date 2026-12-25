@@ -128,6 +128,7 @@ from meho_backplane.ui.auth.flow import (
     resolve_oidc_endpoints,
 )
 from meho_backplane.ui.auth.session_cookie import SESSION_COOKIE_NAME, read_session_cookie
+from meho_backplane.ui.auth.session_kind import kind_of_sign_in
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.session_store import (
     create_session,
@@ -723,6 +724,7 @@ async def _persist_session_from_tokens(
                 and is_human_principal(operator)
             ),
             client_block=build_client_block(operator),
+            session_kind=kind_of_sign_in(tokens.return_to),
         )
     # The push messages decide who may approve from these facts.
     await refresh_at_sign_in(operator)

@@ -530,6 +530,8 @@ def _fan_in(
         # The GitHub-hosted unit shards are off, so their shard job skips.
         "CHANGES_PR_HOSTED": "",
         "HOSTED_RESULT": "skipped",
+        "EVENT_NAME": "pull_request",
+        "SPEC_CHECK_RESULT": "success",
     }
     return _bash(script, tmp_path, {"PATH": "/usr/bin:/bin", **values, **(env or {})})
 
@@ -572,6 +574,44 @@ def test_fan_in_result(
         outside=outside,
     )
     assert (result.returncode == 0) is passes, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("event", "spec_check", "notice"),
+    [
+        ("pull_request", "success", False),
+        # A Dependabot run has no shelf secret, so the step is skipped.
+        ("pull_request", "skipped", True),
+        ("pull_request", "", True),
+        ("merge_group", "success", False),
+        ("schedule", "skipped", False),
+    ],
+)
+def test_fan_in_says_when_the_vendor_api_file_check_did_not_run(
+    tmp_path: Path, event: str, spec_check: str, notice: bool
+) -> None:
+    result = _fan_in(
+        tmp_path,
+        docs_only="false",
+        backend_python="true",
+        lint="success",
+        shards="success",
+        outside="skipped",
+        env={"EVENT_NAME": event, "SPEC_CHECK_RESULT": spec_check},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = "The vendor API file check did not run; the merge queue runs it."
+    assert (f"::notice title=Vendor API files::{text}" in result.stdout) is notice
+
+
+def test_the_result_of_the_vendor_api_file_check_reaches_the_fan_in() -> None:
+    shard = _jobs()["python-unit-shard"]
+    assert shard["outputs"] == {"spec_check": "${{ steps.spec-check.outcome }}"}
+    step = next(s for s in shard["steps"] if s.get("id") == "spec-check")
+    assert "spec_shelf.sh verify" in step["run"]
+    env = _jobs()["python-unit-lane"]["steps"][-1]["env"]
+    assert env["SPEC_CHECK_RESULT"] == "${{ needs.python-unit-shard.outputs.spec_check }}"
+    assert env["EVENT_NAME"] == "${{ github.event_name }}"
 
 
 @pytest.mark.parametrize("outside", ["success", "failure", "cancelled", "skipped"])

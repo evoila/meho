@@ -116,16 +116,29 @@ def test_split_rejects_zero_shards() -> None:
         splitter.split(["tests/test_a.py"], {}, 0)
 
 
-def test_committed_durations_cover_most_ci_unit_files() -> None:
-    files = _ci_unit_files()
-    durations = splitter.load_durations()
+@pytest.mark.parametrize("lane", ["unit", "integration"])
+def test_a_new_test_file_needs_no_measured_time(
+    lane: str, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A pull request with a new test file merges without a refresh of the times."""
+    import io
 
-    unmeasured = [name for name in files if name not in durations]
-
-    assert len(unmeasured) < len(files) // 4, (
-        "most unit test files have no measurement; refresh "
-        "tests/_unit_shard_durations.json (see tests/_unit_shard_split.py)"
-    )
+    path = splitter.DURATIONS_FILE if lane == "unit" else INTEGRATION_DURATIONS
+    measured = list(splitter.load_durations(path))
+    assert measured
+    new = [f"tests/test_new_{number}.py" for number in range(len(measured))]
+    files = [*measured, *new]
+    picked: list[str] = []
+    for shard in ("1", "2"):
+        monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(files)))
+        assert splitter._main(["--durations", str(path), "--shard", shard, "--total", "2"]) == 0
+        out, err = capfd.readouterr()
+        picked += out.split()
+        assert (
+            f"::warning title=Shard split::{len(new)} of {len(files)} test files have no "
+            f"measured time in {path.name}"
+        ) in err
+    assert sorted(picked) == sorted(files)
 
 
 def test_measure_sums_seconds_per_file(tmp_path: Path) -> None:
@@ -204,18 +217,6 @@ def test_ci_integration_shards_match_the_split_in_the_workflow() -> None:
     assert "--durations tests/_integration_shard_durations.json" in run
 
 
-def test_committed_durations_cover_most_ci_integration_files() -> None:
-    files = _ci_integration_files()
-    durations = splitter.load_durations(INTEGRATION_DURATIONS)
-
-    unmeasured = [name for name in files if name not in durations]
-
-    assert len(unmeasured) < len(files) // 4, (
-        "most integration test files have no measurement; refresh "
-        "tests/_integration_shard_durations.json (see tests/_unit_shard_split.py)"
-    )
-
-
 def test_cli_reads_the_given_durations_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -227,8 +228,9 @@ def test_cli_reads_the_given_durations_file(
 
     assert splitter._main(["--durations", str(durations_file), "--shard", "1", "--total", "2"]) == 0
 
-    out, _ = capfd.readouterr()
+    out, err = capfd.readouterr()
     assert out.splitlines() == ["tests/test_a.py"]
+    assert "::warning" not in err
 
 
 def test_more_shards_than_files_leaves_a_shard_empty() -> None:

@@ -1068,6 +1068,9 @@ jobs:
     # `meho-runners-ci-heavy`.
     # Before the split, merge-queue shards waited behind pull request shards
     # that were queued earlier, because GitHub gives jobs out in queue order.
+    # Every leg gives the same answer, so it does not matter which one is last.
+    outputs:
+      spec_check: ${{ steps.spec-check.outcome }}
     runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci-heavy-queue' || 'meho-runners-ci-heavy' }}
     strategy:
       # 6 shards (#3251 started with 3; #4655 raised it to 4 after the
@@ -1295,6 +1298,8 @@ jobs:
           persist-credentials: false
 
       - name: Verify spec-shelf provisioned the pinned specs
+        # Its result is the job output `spec_check`: python-unit-lane says it
+        # when this check did not run (a Dependabot pull request).
         # Fail-loud layout guard: once the secret exists, a shelf
         # layout move (or a wrong line in ci/spec-shelf/) must fail THIS
         # job — otherwise the resolvers would return None and the spec
@@ -1303,6 +1308,7 @@ jobs:
         # skips, the spec tests skip, and the skip limit check takes the
         # without_secrets numbers of tests/_skip_limits.json.
         # Prints file *presence* only — never spec content.
+        id: spec-check
         if: env.SPEC_SHELF_READY == 'true'
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci/spec_shelf.sh verify ci/spec-shelf spec-shelf
@@ -2029,16 +2035,16 @@ jobs:
       - &unit-skip-check
         name: Check the skipped tests of this shard
         # A skipped test shows as green. This step fails when a test file
-        # skipped more tests than tests/_skip_limits.json allows for it (0
-        # when it is not listed). The count is per test file, so it holds for
+        # skipped more or fewer tests than its number in
+        # tests/_skip_limits.json (0 when it is not listed). The count is per test file, so it holds for
         # any split and for the short runs. See tests/_skip_limit_check.py.
         # A run without the spec shelf takes the without_secrets numbers
         # (the spec tests skip there); this step runs in both kinds of run.
         # The second-site job has no SPEC_SHELF_READY and no shelf, so it
         # takes the without_secrets numbers too.
-        # --selection: a file that ran whole and skipped fewer tests gives a
-        # notice to lower its number; a file picked by test id (test map
-        # run) gives none.
+        # --selection: a file picked by test id (test map run) ran only in
+        # part, so fewer skips are fine there. Never add an `if:` or a
+        # `continue-on-error` to this step.
         shell: bash
         run: |
           set -euo pipefail
@@ -3259,6 +3265,8 @@ jobs:
           CHANGES_SINGLE_CONNECTOR: ${{ needs.changes.outputs.single_connector }}
           LINT_RESULT: ${{ needs.python-lint.result }}
           SHARDS_RESULT: ${{ needs.python-unit-shard.result }}
+          EVENT_NAME: ${{ github.event_name }}
+          SPEC_CHECK_RESULT: ${{ needs.python-unit-shard.outputs.spec_check }}
           CHANGES_SECOND_SITE: ${{ needs.changes.outputs.second_site }}
           SECOND_SITE_RESULT: ${{ needs.python-unit-shard-second-site.result }}
           CHANGES_THIRD_SITE: ${{ needs.changes.outputs.third_site }}
@@ -3488,6 +3496,9 @@ jobs:
             echo "Unit lane GREEN (no backend change, #5296) — lint + all 6 pytest shards skipped; the tests that read files outside backend/ passed."
           else
             echo "Unit lane GREEN — ruff + ruff format + mypy + all 6 pytest shards + the light tests passed."
+            if [ "${EVENT_NAME}" = "pull_request" ] && [ "${SPEC_CHECK_RESULT:-}" != "success" ]; then
+              echo "::notice title=Vendor API files::The vendor API file check did not run; the merge queue runs it."
+            fi
           fi
 
   python-coverage:
@@ -4652,8 +4663,7 @@ jobs:
       - &integration-skip-check
         name: Check the skipped tests of this shard
         # Same check as in python-unit-shard, with the integration numbers
-        # of tests/_skip_limits.json. Some k3s skips depend on how fast pods
-        # start, so a file that skipped fewer tests gives only a notice.
+        # of tests/_skip_limits.json.
         # Without the Keycloak test image (empty without the image proxy)
         # the live Keycloak tests skip, so the check takes the
         # without_secrets numbers; this step runs in both kinds of run.

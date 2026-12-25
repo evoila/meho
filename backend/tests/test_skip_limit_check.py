@@ -19,6 +19,7 @@ _WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 _FILE_A = "tests/test_skip_limit_check.py"
 _FILE_B = "tests/_skip_limit_check.py"
+_INTEGRATION_FILE = "tests/integration/test_connectors_k8s_k3d.py"
 
 
 def _junit(tmp_path: Path, cases: list[tuple[str, str]]) -> Path:
@@ -64,10 +65,7 @@ def test_count_above_the_number_fails(tmp_path: Path, capfd: pytest.CaptureFixtu
     junit = _junit(tmp_path, [(_FILE_A, "skip"), (_FILE_A, "skip"), (_FILE_A, "pass")])
     assert _run(junit, _limits(tmp_path, {_FILE_A: 1})) == 1
     out = capfd.readouterr().out
-    assert (
-        f"::error title=Too many skipped tests::{_FILE_A} skipped 2 tests; the unit lane allows 1"
-        in out
-    )
+    assert f"::error title=Skip limit::{_FILE_A} skipped 2 tests; the unit lane allows 1" in out
 
 
 def test_count_equal_to_the_number_passes(
@@ -77,36 +75,32 @@ def test_count_equal_to_the_number_passes(
     assert _run(junit, _limits(tmp_path, {_FILE_A: 2})) == 0
     out = capfd.readouterr().out
     assert "::error" not in out
-    assert "::notice" not in out
 
 
-def test_count_below_the_number_passes_with_a_notice(
-    tmp_path: Path, capfd: pytest.CaptureFixture[str]
-) -> None:
+def test_count_below_the_number_fails(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
     junit = _junit(tmp_path, [(_FILE_A, "skip"), (_FILE_A, "pass")])
-    assert _run(junit, _limits(tmp_path, {_FILE_A: 3})) == 0
-    out = capfd.readouterr().out
-    assert f"lower the number for {_FILE_A} in this pull request" in out
-    assert "::error" not in out
+    assert _run(junit, _limits(tmp_path, {_FILE_A: 3})) == 1
+    assert (
+        f"::error title=Skip limit::{_FILE_A} skipped 1 tests; the number is 3: "
+        "lower the number in the count file to 1"
+    ) in capfd.readouterr().out
 
 
-def test_listed_file_that_ran_with_no_skip_gives_a_notice(
+def test_listed_file_that_ran_with_no_skip_fails(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     junit = _junit(tmp_path, [(_FILE_A, "pass"), (_FILE_A, "pass")])
-    assert _run(junit, _limits(tmp_path, {_FILE_A: 2})) == 0
-    out = capfd.readouterr().out
-    assert f"{_FILE_A} skipped 0 tests, the number is 2" in out
-    assert f"lower the number for {_FILE_A} in this pull request" in out
+    assert _run(junit, _limits(tmp_path, {_FILE_A: 2})) == 1
+    assert "lower the number in the count file to 0" in capfd.readouterr().out
 
 
-def test_file_with_a_number_that_did_not_run_gives_no_notice(
+def test_file_with_a_number_that_did_not_run_is_not_checked(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     """Another shard runs that file; this shard has nothing to say about it."""
     junit = _junit(tmp_path, [(_FILE_B, "pass")])
     assert _run(junit, _limits(tmp_path, {_FILE_A: 3})) == 0
-    assert "::notice" not in capfd.readouterr().out
+    assert "::error" not in capfd.readouterr().out
 
 
 def test_file_not_in_the_count_file_with_one_skip_fails(
@@ -124,10 +118,34 @@ def test_xfail_counts_as_a_skip(tmp_path: Path) -> None:
 
 
 def test_the_lanes_have_their_own_numbers(tmp_path: Path) -> None:
-    junit = _junit(tmp_path, [(_FILE_A, "skip")])
-    limits = _limits(tmp_path, {}, {_FILE_A: 1})
+    junit = _junit(tmp_path, [(_INTEGRATION_FILE, "skip")])
+    limits = _limits(tmp_path, {}, {_INTEGRATION_FILE: 1})
     assert _run(junit, limits, lane="integration") == 0
     assert _run(junit, limits, lane="unit") == 1
+
+
+@pytest.mark.parametrize("lane", checker.LANES)
+@pytest.mark.parametrize(
+    ("row_lane", "name"),
+    [
+        ("unit", _INTEGRATION_FILE),
+        ("unit", "tests/migrations/test_migration_rollback.py"),
+        ("unit", _FILE_B),
+        ("integration", _FILE_A),
+        ("integration", "tests/integration/conftest.py"),
+    ],
+    ids=["integration-file", "migration-file", "helper", "unit-file", "conftest"],
+)
+def test_row_under_the_wrong_lane_fails_in_every_shard(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], lane: str, row_lane: str, name: str
+) -> None:
+    junit = _junit(tmp_path, [(_FILE_A, "pass")])
+    rows: dict[str, dict[str, Any]] = {"unit": {}, "integration": {}}
+    rows[row_lane][name] = 0
+    assert _run(junit, _limits(tmp_path, rows["unit"], rows["integration"]), lane) == 1
+    assert f"{row_lane}: {name} is not a test file of the {row_lane} lane" in (
+        capfd.readouterr().out
+    )
 
 
 def test_missing_junit_file_fails(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
@@ -248,9 +266,10 @@ def test_run_with_secrets_takes_the_first_number(
 def test_new_skip_fails_in_each_kind_of_run(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], lane: str, extra: tuple[str, ...]
 ) -> None:
-    junit = _junit(tmp_path, [(_FILE_A, "skip"), (_FILE_B, "skip")])
-    rows = {_FILE_A: {"with_secrets": 1, "without_secrets": 1}}
-    limits = _limits(tmp_path, rows, rows)
+    listed = {"unit": _FILE_A, "integration": _INTEGRATION_FILE}[lane]
+    junit = _junit(tmp_path, [(listed, "skip"), (_FILE_B, "skip")])
+    both = {"with_secrets": 1, "without_secrets": 1}
+    limits = _limits(tmp_path, {_FILE_A: both}, {_INTEGRATION_FILE: both})
     assert _run(junit, limits, lane, *extra) == 1
     assert f"{_FILE_B} skipped 1 tests; the {lane} lane allows 0" in capfd.readouterr().out
 
@@ -273,24 +292,24 @@ def test_bad_row_with_two_numbers_fails(
     assert _run(junit, _limits(tmp_path, {_FILE_A: row}), "unit", *extra) == 1
 
 
-def test_file_picked_by_test_id_gives_no_notice(
+def test_file_picked_by_test_id_is_not_checked_for_fewer_skips(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     """A test map run of one passing test must not ask to lower the number."""
     junit = _junit(tmp_path, [(_FILE_A, "pass")])
     selection = _selection(tmp_path, [f"{_FILE_A}::test_one", _FILE_B])
     assert _run(junit, _limits(tmp_path, {_FILE_A: 3}), "unit", "--selection", str(selection)) == 0
-    assert "::notice" not in capfd.readouterr().out
+    assert "::error" not in capfd.readouterr().out
 
 
-def test_file_that_ran_whole_with_fewer_skips_gives_a_notice(
+def test_file_that_ran_whole_with_fewer_skips_fails_in_a_test_map_run(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     junit = _junit(tmp_path, [(_FILE_A, "pass"), (_FILE_B, "pass")])
     selection = _selection(tmp_path, [_FILE_A, f"{_FILE_B}::test_one"])
-    assert _run(junit, _limits(tmp_path, {_FILE_A: 3}), "unit", "--selection", str(selection)) == 0
+    assert _run(junit, _limits(tmp_path, {_FILE_A: 3}), "unit", "--selection", str(selection)) == 1
     out = capfd.readouterr().out
-    assert f"lower the number for {_FILE_A} in this pull request" in out
+    assert f"{_FILE_A} skipped 0 tests; the number is 3" in out
 
 
 def test_file_named_whole_and_by_test_id_counts_as_whole(tmp_path: Path) -> None:
@@ -378,6 +397,19 @@ def test_the_check_step_runs_in_every_run_and_picks_the_numbers(job_name: str, s
     run = str(step["run"])
     assert f"if [ {switch} ]; then" in run
     assert "args+=(--without-secrets)" in run
+
+
+def test_nothing_turns_a_check_step_off() -> None:
+    """Every job with the step, also a new one: a red check always fails the job."""
+    doc = cast(dict[str, Any], yaml.safe_load(_WORKFLOW.read_text()))
+    found = 0
+    for name, job in doc["jobs"].items():
+        for step in job.get("steps", []):
+            if "_skip_limit_check.py" in str(step.get("run")):
+                found += 1
+                assert not {"if", "continue-on-error"} & set(step), name
+                assert "continue-on-error" not in job, name
+    assert found >= 6
 
 
 def test_the_unit_check_gets_the_selection_of_the_shard() -> None:

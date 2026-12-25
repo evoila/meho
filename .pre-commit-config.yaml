@@ -58,6 +58,8 @@ repos:
       - id: check-json
       - id: check-added-large-files
         args: [--maxkb=500]
+        # The layout worker of the topology map is 1.5 MB. VENDOR.md pins it.
+        exclude: ^backend/src/meho_backplane/ui/static/src/vendor/elk-worker\.min\.js$
       - id: check-merge-conflict
       - id: detect-private-key
       - id: mixed-line-ending

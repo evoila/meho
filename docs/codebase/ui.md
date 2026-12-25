@@ -128,15 +128,16 @@ without an explicit cache flush.
 Two artifacts ship in the backend image:
 
 1. **Vendored JS** — `htmx.min.js`, `sse.min.js`, `alpine.min.js`,
-   `cytoscape.min.js` with its layout plugins, and
-   `codemirror-bundle.min.js`, plus the DaisyUI 5 `daisyui.js` plugin
+   `cytoscape.min.js` with its layout plugins,
+   `codemirror-bundle.min.js` and `elk-worker.min.js`, plus the DaisyUI 5 `daisyui.js` plugin
    loaded by the Tailwind CLI.
    Committed to git under
    `backend/src/meho_backplane/ui/static/src/vendor/` with pinned
    SHA256s recorded in
    [`VENDOR.md`](../../backend/src/meho_backplane/ui/static/src/vendor/VENDOR.md).
    No build step; the files ship verbatim into the image as package
-   data.
+   data. The image build and `tests/test_vendored_ui_files.py` stop when a
+   file does not match its row.
 2. **Compiled CSS** — `static/dist/tailwind.css`, produced at image
    build time by the **Tailwind 4 standalone CLI binary**. The
    Dockerfile downloads the CLI by URL with a SHA256 check (mirroring
@@ -595,6 +596,7 @@ Current as of Task #863 (refresh procedure documented in
 | htmx-ext-sse | 2.2.4 |
 | Alpine.js | 3.15.12 |
 | Cytoscape.js | 3.33.4 |
+| elkjs (layout worker, no page uses it yet) | 0.12.2 |
 
 `htmx-ext-sse` (`sse.min.js`) is the SSE extension HTMX 2 split out of
 core (HTMX 1 bundled it). It is loaded in `_head_assets.html` after
@@ -3065,10 +3067,12 @@ switches happen client-side via `cy.layout({name}).run()`, and filter
 changes round-trip to the server as a full-page navigation so the URL
 captures the active mode for copy/paste.
 
-A replacement of Cytoscape.js is planned
-([decision](../decisions/2026-12-22-topology-canvas-island.md)).
-[topology-canvas-benchmark.md](topology-canvas-benchmark.md) compares two ways
-to draw the new map. Nothing of it is in the product.
+A replacement of Cytoscape.js is planned: plain HTML and SVG, with elkjs for
+the layout in a Web Worker
+([decision](../decisions/2026-12-22-topology-canvas-island.md),
+[measurements](topology-canvas-benchmark.md)). The worker,
+`static/src/vendor/elk-worker.min.js`, is already in the image. No page uses
+it yet.
 
 ### Module layout
 

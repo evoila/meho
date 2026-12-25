@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+# Example: a MEHO satellite runner on one Linux host with Docker.
+# The runner opens no port. Its key, the results that wait to be sent and the
+# ids of the commands it already ran are in /var/lib/meho-runner on the host.
+#
+#   sudo install -d -o 1001 -g 0 -m 0700 /var/lib/meho-runner
+#   install -m 0600 runner.env.example runner.env    # then fill it in
+#   docker compose --env-file runner.env up -d
+#
+# Guide: https://evoila.github.io/meho/latest/guides/satellite-gateway/
+
+services:
+  runner:
+    image: ${MEHO_IMAGE:?set MEHO_IMAGE in runner.env}
+    command: ["python", "-m", "meho_backplane.runner"]
+    user: "1001:0"
+    env_file: runner.env
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      # Z: the host folder gets the SELinux label this container needs.
+      - /var/lib/meho-runner:/var/lib/meho:Z

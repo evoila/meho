@@ -59,6 +59,7 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_chart_keycloak_gsm_single_place.py",
     "tests/test_chart_mcp_resource_uri.py",
     "tests/test_chart_meho_image_pod_label.py",
+    "tests/test_chart_meho_runner.py",
     "tests/test_chart_migrate_init_container.py",
     "tests/test_chart_migrate_job_no_sa.py",
     "tests/test_chart_network_policy_extra_egress.py",

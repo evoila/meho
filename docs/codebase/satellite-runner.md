@@ -1368,6 +1368,31 @@ ships is 300 seconds, so with that default a token issued just before the
 revoke works for about 330 seconds. Central does not read `revoked` on each
 request.
 
+## Packages: Helm chart and compose example
+
+- **Helm chart** `deploy/charts/meho-runner/`: one Deployment and one kept
+  volume. No Service, no port. One pod with the `Recreate` strategy, because
+  two pods with one spool would run each check twice.
+- **Compose example** `deploy/linux-server/runner/`: the same settings for one
+  Linux host with Docker.
+- **The volume is mounted at `/var/lib/meho`**, the parent of the key and the
+  spool folder. On the first mount Kubernetes gives the empty top folder the
+  `fsGroup` group. With `OnRootMismatch` it then changes nothing at later
+  mounts, so the key keeps mode `0600`. The runner never changes the top
+  folder.
+- **The enrollment code** comes from a Secret that the chart does not make. The
+  reference is optional, so the pod still starts after the used Secret is
+  deleted.
+- **A private CA** goes in through `SSL_CERT_FILE`, which `httpx` and Python's
+  `ssl` read. It replaces the public CAs.
+- **CI.** `.github/workflows/runner-packages.yml` starts both packages against
+  `scripts/ci/runner_test_centre.py`, a stand-in for a central MEHO that takes
+  the enrollment code for one key only. The job then takes the code away and
+  starts a new pod or container, which must sign in with the kept key. The
+  render tests are in `backend/tests/test_chart_meho_runner.py`.
+- **Not there yet:** the chart is not published to a registry. Operators
+  install it from the files of a release.
+
 ## Dependencies
 
 - `httpx` (already a direct backend dependency) for the poll/report

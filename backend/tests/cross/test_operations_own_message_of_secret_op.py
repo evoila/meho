@@ -245,6 +245,8 @@ _MARKED_TYPES = {
     "SessionLoginRedirectError",
     # Keycloak: a fixed sentence about a refused read of the managed realm (HTTP 403).
     "ManagedRealmReadRefusedError",
+    # msad.ldaps.certificate.*: fixed sentences; no server text and no input.
+    "LdapsCertificateError",
     # vault.auth.userpass.write: the login name and the KV place; no value, no Vault text.
     "PasswordStoredNotSetError",
     # bind9.record.add: fixed sentences about a refused zone edit; no zone data, no value.

@@ -18,7 +18,8 @@ declare_op_classes(
     # params carry only the ``password_ref`` reference. The class keeps even
     # that off the feed, stores the approval input encrypted, and the flight
     # recorder keeps no body for it.
-    credential_write=("msad.user.set-password",),
+    # The LDAPS certificate set does the same with a certificate and its key.
+    credential_write=("msad.user.set-password", "msad.ldaps.certificate.set"),
 )
 
 # A group membership gives rights in the domain, so a person approves each
@@ -28,4 +29,4 @@ declare_per_call_approval(("msad.group.add-member", "msad.group.remove-member"))
 # A call that sets the ref input waits for a person (x-meho-secret-ref). The
 # card hooks of these ops show the ref or read the target, never the named
 # secret, so the card keeps them (meho_backplane.operations.secret_ref).
-declare_card_reads_no_secret_ref(("msad.user.set-password",))
+declare_card_reads_no_secret_ref(("msad.user.set-password", "msad.ldaps.certificate.set"))

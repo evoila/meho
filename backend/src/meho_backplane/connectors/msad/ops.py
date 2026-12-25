@@ -112,7 +112,10 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "master), the forest projection (``msad.domain.forest`` — schema / "
         "domain-naming master, functional level), the DC inventory "
         "(``msad.domain.controllers``), and the inbound replication summary "
-        "(``msad.domain.replication``). All read-only. Call ``msad.about`` "
+        "(``msad.domain.replication``). Also for LDAPS: read the certificate a "
+        "domain controller serves (``msad.ldaps.certificate.get``) or install "
+        "one from the secret store (``msad.ldaps.certificate.set`` -- a person "
+        "approves it). All others are read-only. Call ``msad.about`` "
         "first to confirm the target is a reachable domain controller."
     ),
     "users": (
@@ -325,6 +328,7 @@ def _msad_ops() -> tuple[MsadOp, ...]:
     from meho_backplane.connectors.msad.ops_domain import DOMAIN_OPS
     from meho_backplane.connectors.msad.ops_domain_config import DOMAIN_CONFIG_OPS
     from meho_backplane.connectors.msad.ops_groups import GROUP_OPS
+    from meho_backplane.connectors.msad.ops_ldaps import LDAPS_OPS
     from meho_backplane.connectors.msad.ops_ou import OU_OPS
     from meho_backplane.connectors.msad.ops_ou_access import OU_ACCESS_OPS
     from meho_backplane.connectors.msad.ops_password import PASSWORD_OPS
@@ -340,6 +344,7 @@ def _msad_ops() -> tuple[MsadOp, ...]:
         *OU_OPS,
         *OU_ACCESS_OPS,
         *DOMAIN_CONFIG_OPS,
+        *LDAPS_OPS,
     )
 
 

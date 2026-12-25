@@ -148,8 +148,10 @@ def context(base_url: str) -> Iterator[BrowserContext]:
         chromium = playwright.chromium.launch()
         opened = chromium.new_context(service_workers="block")
         opened.route("**/*", nowhere_else)
-        yield opened
-        chromium.close()
+        try:
+            yield opened
+        finally:
+            chromium.close()
 
 
 def _line(passed: bool, check: str, found: str) -> str:
@@ -157,8 +159,12 @@ def _line(passed: bool, check: str, found: str) -> str:
 
 
 def _cookie_lines(set_cookies: list[str]) -> list[str]:
-    """One line for each cookie, from the ``Set-Cookie`` lines the browser got."""
-    lines: dict[str, str] = {}
+    """One line for each cookie, from the ``Set-Cookie`` lines the browser got.
+
+    A cookie that is set again with other settings gets a line for each, so a
+    good one never hides a bad one.
+    """
+    lines: set[tuple[str, str]] = set()
     for header in set_cookies:
         pair, *attributes = [part.strip() for part in header.split(";")]
         name, _, value = pair.partition("=")
@@ -172,18 +178,24 @@ def _cookie_lines(set_cookies: list[str]) -> list[str]:
         same_site = settings.get("samesite", "").capitalize() or "not set"
         http_only = "httponly" in settings
         by_design = name == CSRF_COOKIE_NAME and not http_only
+        # A cookie with a domain also goes to every host below that domain.
         passed = (
-            "secure" in settings and same_site in ("Strict", "Lax") and (http_only or by_design)
+            "secure" in settings
+            and same_site in ("Strict", "Lax")
+            and (http_only or by_design)
+            and "domain" not in settings
         )
         note = " (a script of the page must read it)" if by_design else ""
-        lines[name] = _line(
+        domain = f", domain: `{settings['domain']}`" if "domain" in settings else ""
+        line = _line(
             passed,
             f"Cookie `{name}`",
             f"Secure: {'yes' if 'secure' in settings else 'no'}, "
             f"HttpOnly: {'yes' if http_only else 'no'}{note}, SameSite: {same_site}, "
-            f"path: `{settings.get('path', 'not set')}`",
+            f"path: `{settings.get('path', 'not set')}`{domain}",
         )
-    return [lines[name] for name in sorted(lines)]
+        lines.add((name, line))
+    return [line for _, line in sorted(lines)]
 
 
 def _post_form(page: Page, fields: dict[str, str]) -> Response:
@@ -209,6 +221,19 @@ def _post_form(page: Page, fields: dict[str, str]) -> Response:
     return sent.value
 
 
+def _form_line(what: str, status: int, reason: str | None, *, refuse: bool) -> str:
+    """The line of one form. *refuse*: the CSRF check must refuse it.
+
+    A form that must get past the check fails here on any refusal and on a
+    server error: such an answer does not show that the check let it through.
+    """
+    if refuse:
+        passed = status == 403 and reason is not None
+    else:
+        passed = status not in (401, 403) and status < 500 and reason is None
+    return _line(passed, what, f"HTTP {status}, reason {f'`{reason}`' if reason else 'not sent'}")
+
+
 def _form_lines(page: Page, csrf_token: str) -> list[str]:
     lines = []
     for what, fields, refuse in (
@@ -223,9 +248,7 @@ def _form_lines(page: Page, csrf_token: str) -> list[str]:
         page.goto(page.url.split("/ui/")[0] + _PAGE)
         answer = _post_form(page, fields)
         reason = answer.headers.get("x-csrf-rejection-reason")
-        refused = answer.status == 403 and reason is not None
-        found = f"HTTP {answer.status}, reason `{reason}`" if refused else "not refused"
-        lines.append(_line(refused is refuse, what, found))
+        lines.append(_form_line(what, answer.status, reason, refuse=refuse))
     return lines
 
 
@@ -233,7 +256,7 @@ def _header_lines(answers: dict[str, dict[str, str]]) -> list[str]:
     lines = []
     for place, headers in answers.items():
         policy = headers.get("content-security-policy", "")
-        frames = re.search(r"frame-ancestors ([^;]+)", policy)
+        frames = re.search(r"(?:^|;)\s*frame-ancestors\s+([^;]+)", policy, re.IGNORECASE)
         old = headers.get("x-frame-options")
         lines.append(
             _line(
@@ -324,8 +347,59 @@ def test_a_bad_cookie_or_header_is_a_fail() -> None:
         "a=1; Secure; SameSite=Strict; Path=/",
         "a=1; Secure; HttpOnly; Path=/",
         "a=1; Secure; HttpOnly; SameSite=None; Path=/",
+        "a=1; Secure; HttpOnly; SameSite=Strict; Path=/; Domain=example.com",
         f"{CSRF_COOKIE_NAME}=1; SameSite=Strict; Path=/ui",
+        f"{CSRF_COOKIE_NAME}=1; Secure; SameSite=Strict; Path=/ui; Domain=example.com",
     ):
         assert _cookie_lines([bad])[0].startswith("| FAIL"), bad
     assert _cookie_lines(['a=""; Max-Age=0']) == []
-    assert all(line.startswith("| FAIL") for line in _header_lines({"a page": {}}))
+    assert "domain: `example.com`" in _cookie_lines([f"{good}; Domain=example.com"])[0]
+
+    good_headers = {
+        "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+        "x-frame-options": "DENY",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "same-origin",
+    }
+    assert [line[:6] for line in _header_lines({"a page": good_headers})] == ["| PASS"] * 3
+    assert [line[:6] for line in _header_lines({"a page": {}})] == ["| FAIL"] * 3
+    for place, name, value in (
+        (0, "content-security-policy", "frame-ancestors *"),
+        (0, "content-security-policy", "x-frame-ancestors 'none'"),
+        (0, "x-frame-options", "SAMEORIGIN"),
+        (1, "x-content-type-options", "sniff"),
+        (2, "referrer-policy", "unsafe-url"),
+    ):
+        lines = _header_lines({"a page": good_headers | {name: value}})
+        assert lines[place].startswith("| FAIL"), (name, value)
+
+
+def test_a_good_cookie_does_not_hide_a_bad_one_of_the_same_name() -> None:
+    good = f"{CSRF_COOKIE_NAME}=1; Secure; SameSite=Strict; Path=/ui"
+    bad = f"{CSRF_COOKIE_NAME}=2; SameSite=Strict; Path=/ui"
+    for order in ([bad, good], [good, bad]):
+        assert sorted(line[:6] for line in _cookie_lines(order)) == ["| FAIL", "| PASS"]
+    assert len(_cookie_lines([good, good])) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "refuse", "result"),
+    [
+        (403, "missing_token", True, "PASS"),
+        (403, None, True, "FAIL"),
+        (200, None, True, "FAIL"),
+        (500, None, True, "FAIL"),
+        (200, None, False, "PASS"),
+        (422, None, False, "PASS"),
+        (403, "value_mismatch", False, "FAIL"),
+        (403, None, False, "FAIL"),
+        (401, None, False, "FAIL"),
+        (500, None, False, "FAIL"),
+        (503, None, False, "FAIL"),
+    ],
+)
+def test_only_the_wanted_answer_to_a_form_is_a_pass(
+    status: int, reason: str | None, refuse: bool, result: str
+) -> None:
+    line = _form_line("A form", status, reason, refuse=refuse)
+    assert line.startswith(f"| {result} | A form | HTTP {status}, ")

@@ -16,7 +16,7 @@ the new list to this file.
 | PASS | Cookie `meho_ob_<sign-in id>` | Secure: yes, HttpOnly: yes, SameSite: Lax, path: `/ui/auth` |
 | PASS | A form without a CSRF token is refused | HTTP 403, reason `missing_token` |
 | PASS | A form with a wrong CSRF token is refused | HTTP 403, reason `value_mismatch` |
-| PASS | A form with the right CSRF token gets past this check | not refused |
+| PASS | A form with the right CSRF token gets past this check | HTTP 409, reason not sent |
 | PASS | Framing, a page | `frame-ancestors`: `'none'`, `X-Frame-Options`: `DENY` |
 | FAIL | Content-type guessing, a page | `X-Content-Type-Options`: not sent |
 | FAIL | Referrer policy, a page | `Referrer-Policy`: not sent |

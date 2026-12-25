@@ -144,7 +144,7 @@ def test_the_longest_release_name_still_fits_kubernetes() -> None:
     docs = _render("a" * 53)
     names = {doc["metadata"]["name"] for doc in docs.values()}
     assert len(names) == 1
-    assert len(names.pop()) <= 63
+    assert all(len(name) <= 63 for name in names)
 
 
 @needs_helm
@@ -154,11 +154,13 @@ def test_the_longest_release_name_still_fits_kubernetes() -> None:
         ("centralUrl", ""),
         ("centralUrl", "http://meho.example.com"),
         ("centralUrl", "https://"),
+        ("centralUrl", "https://user:made-up@meho.example.com"),
         ("runnerId", ""),
         ("runnerId", "edge dc"),
         ("runnerId", "edge/../other"),
         ("image.tag", ""),
         ("image.tag", "latest"),
+        ("image.tag", "v1 --bad"),
         ("enrollment.secretName", ""),
         ("replicaCount", "2"),
         ("enrollment.code", "typed-into-the-values"),
@@ -170,6 +172,50 @@ def test_a_wrong_value_stops_the_install(key: str, value: str) -> None:
     assert key.split(".")[-1] in result.stderr
 
 
+@needs_helm
+@pytest.mark.parametrize(
+    ("name", "entry"),
+    [
+        ("MEHO_RUNNER_CENTRAL_URL", {"value": "http://meho.example.com"}),
+        ("MEHO_RUNNER_ID", {"value": "other"}),
+        ("MEHO_RUNNER_ENROLLMENT_CODE", {"value": "made-up-code"}),
+        ("MEHO_RUNNER_TOKEN", {"value": "made-up-token"}),
+        ("MEHO_RUNNER_TOKEN", {}),
+        ("MEHO_RUNNER_TOKEN", {"valueFrom.configMapKeyRef.name": "a", "value": "made-up-token"}),
+        ("MEHO_RUNNER_TOKEN", {"valueFrom.configMapKeyRef.name": "a"}),
+    ],
+)
+def test_extra_env_cannot_go_around_the_checks(name: str, entry: dict[str, str]) -> None:
+    extra = {f"extraEnv[0].{key}": value for key, value in {"name": name, **entry}.items()}
+    result = _helm({**_REQUIRED, **extra})
+    assert result.returncode != 0
+    assert f"extraEnv sets {name}" in result.stderr
+    assert "made-up" not in result.stdout + result.stderr
+
+
+@needs_helm
+def test_a_fixed_token_comes_from_a_secret() -> None:
+    ref = "extraEnv[0].valueFrom.secretKeyRef"
+    docs = _render(
+        **{"extraEnv[0].name": "MEHO_RUNNER_TOKEN", f"{ref}.name": "site", f"{ref}.key": "token"}
+    )
+    token = _env(docs)["MEHO_RUNNER_TOKEN"]
+    assert token["valueFrom"] == {"secretKeyRef": {"name": "site", "key": "token"}}
+
+
+@needs_helm
+def test_the_pod_has_no_more_rights_than_it_needs() -> None:
+    pod = _pod(_render())
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert pod["containers"][0]["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+
+
 def test_the_compose_example_keeps_the_key_and_opens_no_port() -> None:
     compose = yaml.safe_load((_COMPOSE_DIR / "compose.yaml").read_text(encoding="utf-8"))
     (runner,) = compose["services"].values()
@@ -177,6 +223,11 @@ def test_the_compose_example_keeps_the_key_and_opens_no_port() -> None:
     assert runner["command"] == ["python", "-m", "meho_backplane.runner"]
     assert runner["volumes"] == [f"/var/lib/meho-runner:{_DATA_DIR}:Z"]
     assert runner["env_file"] == "runner.env"
+    assert runner["user"] == "1001:0"
+    assert runner["read_only"] is True
+    assert runner["cap_drop"] == ["ALL"]
+    assert runner["security_opt"] == ["no-new-privileges:true"]
+    assert not {"privileged", "network_mode", "cap_add"} & set(runner)
 
 
 def test_the_compose_settings_file_has_no_code_in_it() -> None:

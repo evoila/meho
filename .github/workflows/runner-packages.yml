@@ -255,7 +255,9 @@ jobs:
           "${compose[@]}" up -d
           "$RUNNER_TEMP/t/wait-for.sh" logged-in 2 docker logs centre
           "$RUNNER_TEMP/t/wait-for.sh" "result ci-check ok" 2 docker logs centre
-          test "$(docker logs centre 2>&1 | grep -c '^enrolled')" = 1
+          docker logs centre > centre.log 2>&1
+          test "$(grep -c '^enrolled' centre.log)" = 1
+          if grep '^refused' centre.log; then exit 1; fi
 
       - name: Show the state after a failure
         if: failure()

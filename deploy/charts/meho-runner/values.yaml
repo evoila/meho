@@ -45,7 +45,8 @@ caBundle:
   # -- Key in the ConfigMap that holds the certificates.
   key: ca.crt
 
-# -- More environment variables, for example `HTTPS_PROXY`.
+# -- More environment variables, for example `HTTPS_PROXY`. A fixed token
+# (`MEHO_RUNNER_TOKEN`) must come from a Secret with `valueFrom.secretKeyRef`.
 extraEnv: []
 # -- More volumes, for example the mount of the site's secret store.
 extraVolumes: []

@@ -7,13 +7,13 @@
   "properties": {
     "centralUrl": {
       "type": "string",
-      "description": "The runner signs in over https only.",
-      "pattern": "^https://[^/\\s]+(/\\S*)?$"
+      "description": "The runner signs in over https only. No user name or password in the address.",
+      "pattern": "^https://[^/\\s@]+(/[^\\s@]*)?$"
     },
     "runnerId": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_.-]+$",
-      "maxLength": 256
+      "maxLength": 128
     },
     "enrollment": {
       "type": "object",
@@ -30,7 +30,11 @@
       "required": ["repository", "tag"],
       "properties": {
         "repository": { "type": "string", "minLength": 1 },
-        "tag": { "type": "string", "minLength": 1, "not": { "enum": ["latest"] } },
+        "tag": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[a-f0-9]{64})?$",
+          "not": { "enum": ["latest"] }
+        },
         "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
       }
     },

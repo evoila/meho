@@ -1,3 +1,16 @@
+{{- /*
+  The chart sets these three itself, and Kubernetes takes the last entry of a
+  name. So an entry in `extraEnv` would go around the https check and the
+  Secret with the code.
+*/}}
+{{- range .Values.extraEnv }}
+  {{- if has .name (list "MEHO_RUNNER_CENTRAL_URL" "MEHO_RUNNER_ID" "MEHO_RUNNER_ENROLLMENT_CODE") }}
+    {{- fail (printf "extraEnv sets %s, but the chart sets it. Use centralUrl, runnerId or enrollment.secretName." .name) }}
+  {{- end }}
+  {{- if and (eq .name "MEHO_RUNNER_TOKEN") (or (hasKey . "value") (not (dig "valueFrom" "secretKeyRef" "name" "" .))) }}
+    {{- fail "extraEnv sets MEHO_RUNNER_TOKEN as plain text. Put the token in a Secret and use valueFrom.secretKeyRef." }}
+  {{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

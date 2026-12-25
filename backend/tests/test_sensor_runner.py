@@ -85,7 +85,6 @@ from meho_backplane.connectors.net.allowlist import PROBE_ALLOWLIST_ENV
 from meho_backplane.connectors.net.ops import register_net_typed_operations
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
-from meho_backplane.connectors.spaces.drift import _call_did_not_reach
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     EndpointDescriptor,
@@ -2373,16 +2372,15 @@ async def _raise_connect_timeout(
 
 
 @pytest.mark.asyncio
-async def test_connect_timeout_reads_as_not_reached(
+async def test_connect_timeout_keeps_its_code_and_class(
     _reset_registry: None,
     _embedding_stub: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A connect timeout keeps its code and class, and the reach check reads it as not reached."""
+    """The stored evidence of a connect timeout names its code and its exception class."""
     evidence = await _tick_failing_op(_raise_connect_timeout, _embedding_stub, monkeypatch)
 
     assert evidence["dispatch_error"] == "connector_timeout: ConnectTimeout"
-    assert _call_did_not_reach(evidence)
 
 
 @pytest.mark.asyncio

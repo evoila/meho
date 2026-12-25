@@ -241,8 +241,7 @@ list with its reason. `tests/cross/test_target_lookups_use_the_caller_view.py`
 reads every module of the package and fails on a read on no list. A few
 such reads keep only the rows inside the view themselves
 (`rows_in_view`): the Azure subscription set and the Azure inventory read,
-the certificate pin of an HTTP probe, and the Spaces overview and drift
-report.
+and the certificate pin of an HTTP probe.
 
 In tests, a test file that reads targets with no entrance is on one list,
 `tests/_target_view_test_default.py`, and gets the view of the whole
@@ -865,7 +864,7 @@ context window, which the REST front does not feed.
      `source_key: "targets"`, and `next_cursor` (kept as a preserved
      scalar) — plus `handle`, the same `ResultHandle` shape
      `call_operation` returns: `sample_rows` (at most 5 rows within the
-     4 KB `jsonflux_sample_byte_budget`), `schema_`, `summary_md`, and
+     4 KB `answer_limits.SAMPLE_BYTES`), `schema_`, `summary_md`, and
      `fetch_more`. `fetch_more.drill_in` names `result_query`;
      `fetch_more.native_pagination` names `connector_id` / `limit` /
      `cursor` for re-calling `list_targets`.
@@ -1599,8 +1598,8 @@ with a token becomes a call of this op.
   `reason="result_store_unavailable"`; the agent falls back to
   `native_pagination` (narrow with `connector_id`, or a smaller
   `limit`). See [`result-spill.md`](result-spill.md).
-- Settings: `jsonflux_sample_byte_budget` (preview size),
-  `result_handle_max_spill_rows` (spill cap, default 10000, above the
+- Fixed limits: `answer_limits.SAMPLE_BYTES` (preview size, 4 KB),
+  `answer_limits.STORED_ROWS` (spill cap, 10000, above the
   500-row page maximum).
 
 ## Known issues

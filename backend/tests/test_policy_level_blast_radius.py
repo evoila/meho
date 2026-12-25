@@ -246,7 +246,7 @@ def _no_block_yet_rows() -> list[dict[str, Any]]:
 def test_every_member_of_the_no_block_yet_list_is_dangerous_and_waits_by_the_new_rule() -> None:
     """Each of the members gets ``dangerous`` with every call waiting from the no-block rule."""
     rows = _no_block_yet_rows()
-    assert len(rows) == 108
+    assert len(rows) == 106
     for table_row in rows:
         answer = level_in_force(_row_of(table_row), high_risk=False, has_preview=False)
         assert answer.reasons[:2] == ("cannot_be_undone", "no_blast_radius_preview"), (

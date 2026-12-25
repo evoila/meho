@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import meho_backplane.flight_recorder.agent_read as agent_read_mod
 import meho_backplane.operations.result_query as result_query_core
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
@@ -369,7 +370,7 @@ async def test_first_span_with_a_60kb_body_gets_a_small_preview_and_full_read(
     handle = await materialize_agent_trace_handle(operator=operator, audit_id=audit_id, store=store)
     assert handle is not None
     assert handle.sample_rows is not None
-    budget = get_settings().jsonflux_sample_byte_budget
+    budget = answer_limits.SAMPLE_BYTES
     assert _mcp_size(handle.model_dump(mode="json")["sample_rows"]) <= budget
     window = await read_result_window(operator, handle.handle_id, offset=0, limit=5)
     assert window["rows"][0]["attributes"]["response_body"] == body

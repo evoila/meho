@@ -59,6 +59,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import ModelRetry
 
+from meho_backplane import answer_limits
 from meho_backplane.agent.meta_tool import MetaToolSpec
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.conventions.preamble import assemble_preamble_detailed
@@ -176,7 +177,7 @@ async def read_context_resource(operator: Operator, arguments: dict[str, Any]) -
     which does the tenant and owner checks. A handler that answers "not
     found" or "denied" becomes ``reason="not_available"`` (the same answer
     for both, as on MCP); a body over the shared read limit
-    (``result_query_response_wire_max_bytes``) becomes
+    (``answer_limits.QUERY_WIRE_BYTES``) becomes
     ``reason="output_too_large"``. The body is never cut.
     """
     uri = arguments.get("uri")
@@ -198,7 +199,7 @@ async def read_context_resource(operator: Operator, arguments: dict[str, Any]) -
             return _omitted(uri, "output_too_large")
         return _omitted(uri, "not_available")
 
-    max_bytes = get_settings().result_query_response_wire_max_bytes
+    max_bytes = answer_limits.QUERY_WIRE_BYTES
     if measure_delivered_wire_bytes(body, structured=False) > max_bytes:
         return _omitted(uri, "output_too_large")
     return {

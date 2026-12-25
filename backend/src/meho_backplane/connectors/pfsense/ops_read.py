@@ -73,6 +73,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from defusedxml.ElementTree import ParseError, fromstring
 
+from meho_backplane import answer_limits
 from meho_backplane.connectors.pfsense.config_sections import (
     SECTION_PATTERN,
     checked_section,
@@ -85,7 +86,6 @@ from meho_backplane.connectors.pfsense.redaction import (
     redact_config_sections,
 )
 from meho_backplane.operations.effect_sentence import register_effect_sentence
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1052,7 +1052,7 @@ async def pfsense_config_show(
             "redacted_count": 0,
             "error": f"secret removal failed ({reason}); the config was not returned",
         }
-    max_bytes = get_settings().result_complete_response_wire_max_bytes
+    max_bytes = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
     return config_answer(cleaned, section, max_bytes)
 
 

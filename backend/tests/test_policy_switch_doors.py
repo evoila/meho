@@ -35,8 +35,6 @@ from sqlalchemy import delete, select
 
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
-from meho_backplane.connectors.spaces.common import SPACES_CONNECTOR_ID
-from meho_backplane.connectors.spaces.registry import register_spaces_operations
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentPermission,
@@ -79,9 +77,11 @@ from tests.test_policy_switch_cells import (
     _NONE,
     _PRODUCT,
     _SERVICE,
+    ADMIN_CHANGE,
     _caller,
     _op_id,
     _register,
+    register_admin_change,
 )
 from tests.test_policy_switch_cells_routes import (
     _AGENT,
@@ -97,7 +97,7 @@ from tests.test_policy_switch_cells_routes import (
     stored_policy,  # noqa: F401
 )
 
-_ASSIGN = "spaces.assign"
+_BOX = "cell-box-02"
 
 
 @pytest.fixture(autouse=True)
@@ -143,17 +143,18 @@ def _embedding() -> AsyncMock:
     return embedding
 
 
+async def _seed_assign(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The made-up ``caution`` change that needs the Admin role, and a target for it."""
+    await register_admin_change(monkeypatch)
+    await seed_target(_BOX, product="cellbox", version="1.x")
+
+
 def _assign_body() -> dict[str, Any]:
-    """A call of ``spaces.assign``: a ``caution`` change that needs the Admin role."""
     return {
-        "connector_id": SPACES_CONNECTOR_ID,
-        "op_id": _ASSIGN,
-        "params": {
-            "space_id": str(uuid.uuid4()),
-            "kind": "service",
-            "name": "billing",
-            "reason": "test: who owns billing",
-        },
+        "connector_id": _CONNECTOR,
+        "op_id": ADMIN_CHANGE,
+        "target": _BOX,
+        "params": {"reason": "test: who owns billing"},
     }
 
 
@@ -173,22 +174,23 @@ async def _ask(client: Any, door: str, token: str, body: dict[str, Any]) -> Any:
 @pytest.mark.parametrize("login", ["agent", "service"])
 async def test_a_login_below_the_role_waits_also_with_an_agent_rule_and_a_grant(
     stored_policy: uuid.UUID,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
     door: str,
     login: str,
 ) -> None:
     """The stored rule lets a service agent of an Operator run ``caution``.
 
-    ``spaces.assign`` is ``caution`` and needs the Admin role. An Operator's
+    The made-up change is ``caution`` and needs the Admin role. An Operator's
     agent login and an Operator's service login wait for a person, also with
     a standing grant for the operation. The grant is not used.
     """
-    await register_spaces_operations(embedding_service=_embedding())
+    await _seed_assign(monkeypatch)
     await seed_grant_row(
         model=ServicePrincipalGrant,
         tenant_id=TENANT,
         principal_sub=_SERVICE,
-        op_id=_ASSIGN,
-        connector_id=SPACES_CONNECTOR_ID,
+        op_id=ADMIN_CHANGE,
+        connector_id=_CONNECTOR,
     )
     async with service_client() as client:
         token = _token(
@@ -196,7 +198,7 @@ async def test_a_login_below_the_role_waits_also_with_an_agent_rule_and_a_grant(
         )
         called = await _ask(client, door, token, _assign_body())
     assert called["status"] == "awaiting_approval", called
-    (row,) = await _rows(_ASSIGN)
+    (row,) = await _rows(ADMIN_CHANGE)
     assert (row.policy_rule, row.caller_kind) == ("model:waits_for_person", "service_agent")
     assert ROLE_WAIT_NOTE in (row.payload or {}).get("wait_reason", "")
     async with get_sessionmaker()() as session:
@@ -209,26 +211,28 @@ async def test_a_login_below_the_role_waits_also_with_an_agent_rule_and_a_grant(
 @pytest.mark.asyncio
 async def test_the_same_rule_runs_the_call_for_a_login_with_the_role(
     stored_policy: uuid.UUID,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The control: an Admin's service login is at the role, so the agent rule counts."""
-    await register_spaces_operations(embedding_service=_embedding())
+    await _seed_assign(monkeypatch)
     async with service_client() as client:
         token = _token(client[1], "service_agent", "Admin")
         called = await _ask(client, "rest", token, _assign_body())
     assert called["status"] != "awaiting_approval", called
-    (row,) = await _rows(_ASSIGN)
+    (row,) = await _rows(ADMIN_CHANGE)
     assert (row.policy_rule, row.caller_kind) == ("model:agent_cell_runs", "service_agent")
 
 
 @pytest.mark.asyncio
 async def test_a_hosted_run_of_a_person_below_the_role_waits_with_an_agent_rule(
     stored_policy: uuid.UUID,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await register_spaces_operations(embedding_service=_embedding())
+    await _seed_assign(monkeypatch)
     with actor_delegation("agent:hosted"):
         called = await call_operation(_caller("personal_agent", "Operator"), _assign_body())
     assert called["status"] == "awaiting_approval", called
-    (row,) = await _rows(_ASSIGN)
+    (row,) = await _rows(ADMIN_CHANGE)
     assert (row.policy_rule, row.caller_kind) == ("model:waits_for_person", "service_agent")
 
 

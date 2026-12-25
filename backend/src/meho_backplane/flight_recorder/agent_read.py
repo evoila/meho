@@ -63,6 +63,7 @@ from typing import Any, Final
 import structlog
 from sqlalchemy import select
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.result_handle_store import (
     ResultHandleStore,
@@ -79,7 +80,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import DispatchTrace, DispatchTraceSpan
 from meho_backplane.flight_recorder.agent_view import agent_view_rows
 from meho_backplane.flight_recorder.config import should_expose_to_agent
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "AGENT_TRACE_HANDLE_EXTRA_KEY",
@@ -414,8 +414,7 @@ async def materialize_agent_trace_handle(
 
         handle_id = uuid.uuid4()
         resolved_store = store if store is not None else get_result_handle_store()
-        settings = get_settings()
-        max_rows = settings.result_handle_max_spill_rows
+        max_rows = answer_limits.STORED_ROWS
         stored_rows = (
             await resolved_store.spill(
                 tenant_id=tenant_id,
@@ -436,7 +435,7 @@ async def materialize_agent_trace_handle(
         return _build_handle(
             handle_id=handle_id,
             audit_id=audit_id,
-            sample_rows=_bounded_sample(rows, byte_budget=settings.jsonflux_sample_byte_budget),
+            sample_rows=_bounded_sample(rows, byte_budget=answer_limits.SAMPLE_BYTES),
             total_rows=total_rows,
             stored_rows=stored_rows,
             minted_at=minted_at,

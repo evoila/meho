@@ -3402,7 +3402,7 @@ for the person who asked, not a run. The code is in
     limit; only a press gives the answer.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
-    (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
+    (256 KiB, fixed), on REST and on MCP. Over
     it, the caller gets the fixed receipt with `delivery: "unavailable"`:
     no part of the answer and no handle, `extras.delivered_bytes` and
     `extras.delivery_max_bytes`, and one `extras.next_step` that says the

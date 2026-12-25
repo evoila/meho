@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from meho_backplane.agent.toolset_discovery import build_search_knowledge_meta_tool
+from meho_backplane.agent.toolset_discovery import build_retrieval_meta_tools
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.tools._short_tool_texts import SEARCH_KNOWLEDGE_SHORT
 from meho_backplane.mcp.tools.knowledge import _bounded_search_response
@@ -52,7 +52,7 @@ def test_the_description_names_the_turns(
 
 
 def test_the_hosted_text_agrees_with_the_cut_answer() -> None:
-    text = build_search_knowledge_meta_tool().description
+    (text,) = [t.description for t in build_retrieval_meta_tools() if t.name == "search_knowledge"]
     assert _TURNS in text
     assert f"`delivery` is `partial` when {_CUT}" in text
 

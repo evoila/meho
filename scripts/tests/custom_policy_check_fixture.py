@@ -10,7 +10,8 @@ the step name from ``CPC_STEP`` and answer from the same folder. The
 stand-ins write one JSON line per start to a log: their command line, the
 address, the body, and a short hash of the token they got. The stand-in
 ``curl`` sends a stop signal to the run at each step that ``CPC_STUB_STOP_AT``
-names (step names with a space between them).
+names (step names with a space between them). An answer that is a list gives
+one answer per read; the last one stays.
 """
 
 from __future__ import annotations
@@ -19,12 +20,14 @@ import hashlib
 import json
 import os
 import pty
+import signal
 import subprocess
 import tempfile
 import termios
+import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/acceptance/custom-policy-check.sh"
@@ -77,6 +80,8 @@ SERVICE_SUB = "service-1"
 OTHER_ADMIN_SUB = "admin-1"
 ROBOT_SUB = "robot-1"
 
+#: The id of the target of CPC_OP_DESTRUCTIVE.
+TARGET_ID = "22222222-2222-4222-8222-222222222222"
 SENSOR_ID = "11111111-1111-4111-8111-111111111111"
 SENSOR_DUE = "2026-01-01T00:00:05.123456Z"
 FAR_FUTURE = "2999-01-01T00:00:00Z"
@@ -417,6 +422,7 @@ def _default_policy(a: dict[str, dict[str, Any]]) -> None:
     )
     _runs(a, "c13-dangerous", "model:standing_grant_runs", "service_agent")
     _runs(a, "c13-credential", "model:standing_grant_runs", "service_agent")
+    a["c13-target"] = {"code": 200, "body": {"id": TARGET_ID, "name": "web-a", "high_risk": True}}
     a["c13-grant"] = {"code": 422, "body": {"detail": GRANT_REFUSAL}}
     a["c13-grant-rows"] = rows(request_row("c13-grant"))
     _destructive(a, "c13-destructive", "service_agent")
@@ -520,6 +526,7 @@ def _start_and_end(a: dict[str, dict[str, Any]]) -> None:
         a[f"withdraw-{req}-status"] = request("approved" if req in APPROVED else "pending")
         a[f"withdraw-{req}"] = {"code": 200, "body": {"status": "withdrawn"}}
     a["withdraw-queue"] = queue()
+    a["takeback-queue"] = queue()
 
 
 def waiting_requests() -> list[str]:
@@ -614,6 +621,10 @@ if not os.path.exists(path):
         sys.stdout.write("000")
     sys.exit(7)
 answer = json.load(open(path))
+if isinstance(answer, list):
+    if len(answer) > 1:
+        open(path, "w").write(json.dumps(answer[1:]))
+    answer = answer[0]
 body = json.dumps(answer.get("body"))
 def request_id(match):
     path = os.path.join(folder, ".request-id-" + match.group(1))
@@ -704,6 +715,7 @@ class LiveRun:
         *args: str,
         terminal: bool = False,
         bash_args: tuple[str, ...] = (),
+        stop_at_question: str = "",
         **extra: str,
     ) -> subprocess.CompletedProcess[str]:
         write_answers(self.answers_dir, answers)
@@ -720,14 +732,33 @@ class LiveRun:
                 timeout=300,
                 check=False,
             )
-        return _run_on_a_terminal(cmd, self.env(**extra))
+        return _run_on_a_terminal(cmd, self.env(**extra), stop_at_question)
 
     def calls(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.log.read_text().splitlines() if line]
 
 
-def _run_on_a_terminal(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    """Run *cmd* with a terminal of its own, where a person answers "y" to each question."""
+def _answer_until(proc: subprocess.Popen[str], out: IO[str], terminal: int, question: str) -> None:
+    """Answer "y" to each question until *question* is asked, then send the stop signal."""
+    answered = 0
+    while proc.poll() is None:
+        shown = os.pread(out.fileno(), 10_000_000, 0).decode()
+        if shown.count("[y/n] ") > answered:
+            answered += 1
+            if question in shown:
+                os.killpg(proc.pid, signal.SIGTERM)
+                return
+            os.write(terminal, b"y\n")
+        time.sleep(0.02)
+
+
+def _run_on_a_terminal(
+    cmd: list[str], env: dict[str, str], stop_at_question: str = ""
+) -> subprocess.CompletedProcess[str]:
+    """Run *cmd* with a terminal of its own, where a person answers "y" to each question.
+
+    With *stop_at_question*, the run gets a stop signal while it asks that question.
+    """
     import fcntl
 
     master, slave = pty.openpty()
@@ -750,8 +781,11 @@ def _run_on_a_terminal(cmd: list[str], env: dict[str, str]) -> subprocess.Comple
             preexec_fn=take_terminal,
             pass_fds=(slave,),
         )
-        os.write(master, b"y\n" * 64)
         try:
+            if stop_at_question:
+                _answer_until(proc, out, master, stop_at_question)
+            else:
+                os.write(master, b"y\n" * 64)
             code = proc.wait(timeout=300)
         finally:
             os.close(slave)

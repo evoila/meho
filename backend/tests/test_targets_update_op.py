@@ -352,6 +352,32 @@ async def test_a_refused_change_is_an_error_and_changes_nothing(
     assert after.updated_at == before.updated_at
 
 
+@pytest.mark.parametrize("field", ["aliases", "auth_model", "host", "verify_tls", "vpn_required"])
+@pytest.mark.parametrize("own_tenant", [True, False], ids=["own_tenant", "other_tenant"])
+async def test_null_for_a_required_field_is_refused_before_the_call_waits(
+    field: str, own_tenant: bool
+) -> None:
+    """The mistake names the field, no request waits, and no target changes.
+
+    For a target of another tenant the answer is the same, so it does not say
+    whether that target exists.
+    """
+    row = await _seed("null-field", tenant_id=_TENANT_ID if own_tenant else uuid.uuid4())
+    before = await _row(row.id)
+
+    answer = await call_operation(_admin(), _args(row.id, secret_ref=_NEW_REF, **{field: None}))
+
+    assert answer["status"] == "error", answer
+    assert answer["extras"]["error_code"] == "invalid_params"
+    mistakes = answer["extras"]["validation_errors"]
+    assert {mistake["path"] for mistake in mistakes} == {f"$.{field}"}
+    assert await _approval_rows() == []
+    after = await _row(row.id)
+    assert getattr(after, field) == getattr(before, field)
+    assert after.secret_ref == _OLD_REF
+    assert after.updated_at == before.updated_at
+
+
 async def test_a_port_change_is_checked_against_a_port_allowlist_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

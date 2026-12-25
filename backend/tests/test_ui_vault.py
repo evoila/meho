@@ -811,7 +811,7 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
         )
     assert response.status_code == 200, response.text
     assert "data-secret-sign-in-needed" in response.text
-    assert 'href="/ui/auth/approval-sign-in?return_to=%2Fui%2Fvault"' in response.text
+    assert 'href="/ui/auth/approval-sign-in?return_to=%2Fui%2Fvault%3Fsigned_in' in response.text
     assert "data-approval-request-id" not in response.text
     assert _SECRET_VALUE not in response.text
     assert response.headers.get("cache-control") != "no-store"

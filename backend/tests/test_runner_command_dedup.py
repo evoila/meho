@@ -20,7 +20,7 @@ import pytest
 import meho_backplane.runner.executor as executor_mod
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.runner.executor import execute_command_once
-from meho_backplane.runner.spool import ExecutedCommandStore
+from meho_backplane.runner.spool import CommandStoreStateError, ExecutedCommandStore
 from meho_backplane.runner.wire import RunnerPrincipal, RunnerResult, RunnerWorkItem
 
 
@@ -98,6 +98,29 @@ async def test_recorded_without_result_returns_duplicate_delivery(
     assert calls["n"] == 0
     assert result.status == "refused"
     assert "duplicate_delivery" in (result.error or "")
+
+
+async def test_a_command_with_an_unreadable_stored_result_is_an_error_and_does_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command did run, so "no spooled result" would be a wrong answer."""
+    store = ExecutedCommandStore(tmp_path / "executed")
+    command_id = uuid.uuid4().hex
+    assert store.record(command_id)
+    (tmp_path / "executed" / f"{command_id}.json").write_text('{"status": "ok"', encoding="utf-8")
+
+    async def _fake_execute(_item: RunnerWorkItem, **_kwargs: object) -> RunnerResult:
+        raise AssertionError("handler must not run for a recorded command id")
+
+    monkeypatch.setattr(executor_mod, "execute_work_item", _fake_execute)
+
+    with pytest.raises(CommandStoreStateError):
+        await execute_command_once(command_id, _item(), store)
+
+
+def test_the_result_of_a_command_without_a_file_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(CommandStoreStateError):
+        ExecutedCommandStore(tmp_path / "executed").load_result(uuid.uuid4().hex)
 
 
 def test_record_is_atomic_at_most_once(tmp_path: Path) -> None:

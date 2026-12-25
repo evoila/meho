@@ -56,7 +56,7 @@ from meho_backplane.runner.wire import (
     SetAsideNotice,
 )
 
-__all__ = ["ExecutedCommandStore", "ResultSpool"]
+__all__ = ["CommandStoreStateError", "ExecutedCommandStore", "ResultSpool"]
 
 
 def _log() -> structlog.typing.FilteringBoundLogger:
@@ -70,6 +70,18 @@ def _log() -> structlog.typing.FilteringBoundLogger:
 
 
 _TMP_SUFFIX = ".tmp"
+
+#: File ending that marks a gateway command whose result MEHO has.
+_REPORTED_SUFFIX = ".reported"
+
+#: File ending that holds the number of the last effect record in the report
+#: of a gateway command.
+_RECORDS_SUFFIX = ".records"
+
+#: How long the marker of a reported command is kept: one day. A command
+#: expires minutes after it is made, and the runner refuses an expired one, so
+#: an older marker is not needed to stop a second run.
+_REPORTED_KEEP_SECONDS = 24 * 60 * 60
 _SET_ASIDE_DIR = "set-aside"
 #: The mark in a set-aside file: true once MEHO saved its notice, or once the
 #: runner dropped it.
@@ -363,6 +375,10 @@ class ResultSpool:
             )
 
 
+class CommandStoreStateError(Exception):
+    """The files of the gateway commands cannot be read, so nobody knows what waits."""
+
+
 class ExecutedCommandStore:
     """Persisted record-before-execute set of gateway command ids (#2500).
 
@@ -382,9 +398,18 @@ class ExecutedCommandStore:
       record-before-execute step.
     * :meth:`store_result` atomically overwrites the marker with the result
       JSON (tmp + :func:`os.replace`), after the handler ran.
-    * :meth:`load_result` returns the stored result, or ``None`` when the id
-      is unknown **or** the marker is still empty (recorded but the execution
-      never produced a stored result — e.g. a crash mid-dispatch).
+    * :meth:`load_result` returns the stored result, or ``None`` when the
+      marker is still empty (recorded but the execution never produced a
+      stored result — e.g. a crash mid-dispatch). A result it cannot read is
+      an error, never ``None``.
+    * :meth:`mark_reported` puts a ``<command_id>.reported`` file next to it
+      once MEHO has the result, and empties the result. :meth:`unreported`
+      lists the ids without one, so a restarted runner still reports them.
+    * :meth:`last_record_of_report` keeps the number of the last effect record
+      a report carries in ``<command_id>.records``, from before the first try
+      until MEHO has the result.
+    * :meth:`report_again` stores a new result and removes both files, for a
+      command MEHO delivers again after it was reported.
     """
 
     def __init__(self, executed_dir: str | os.PathLike[str]) -> None:
@@ -421,23 +446,100 @@ class ExecutedCommandStore:
         os.replace(tmp, final)
 
     def load_result(self, command_id: str) -> RunnerResult | None:
-        """Return the stored result for *command_id*, or ``None``.
+        """Return the stored result for *command_id*, or ``None`` for an empty marker.
 
-        ``None`` covers both an unknown id and a recorded-but-empty marker
-        (recorded before execute, no result stored yet). A corrupt file is
-        logged and treated as absent rather than raising into the tick loop.
+        ``None`` says one thing only: the command was recorded, and no result
+        was stored. Raises :class:`CommandStoreStateError` when the file is
+        missing, cannot be read, or holds anything else than a result: the
+        command may have run, so nobody may report it as interrupted.
         """
-        path = self._path(command_id)
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = self._path(command_id).read_text(encoding="utf-8")
+            return RunnerResult.model_validate_json(raw) if raw else None
+        except (OSError, ValueError) as exc:
+            # ``from None``: the text of a ValidationError holds the stored answer.
+            raise CommandStoreStateError(
+                f"unreadable result of a command: {type(exc).__name__}"
+            ) from None
+
+    def unreported(self) -> list[str]:
+        """The recorded command ids whose result MEHO does not have yet, oldest first.
+
+        Raises :class:`CommandStoreStateError` when the folder cannot be read:
+        an empty list would say that nothing waits.
+        """
+        # Not ``exists()`` and ``glob()``: both read a folder without access as empty.
+        try:
+            names = set(os.listdir(self._dir))
         except FileNotFoundError:
-            return None
-        if not raw:
-            return None
+            return []
+        except OSError as exc:
+            raise CommandStoreStateError(
+                f"unreadable command folder: {type(exc).__name__}"
+            ) from exc
+        ids = [name.removesuffix(".json") for name in names if name.endswith(".json")]
+        waiting = [i for i in ids if f"{i}{_REPORTED_SUFFIX}" not in names]
         try:
-            return RunnerResult.model_validate_json(raw)
-        except ValueError as exc:
-            _log().warning(
-                "runner_executed_store_unreadable", path=str(path), error=type(exc).__name__
-            )
-            return None
+            return sorted(waiting, key=lambda i: (self._path(i).stat().st_mtime, i))
+        except OSError as exc:
+            raise CommandStoreStateError(f"unreadable command file: {type(exc).__name__}") from exc
+
+    def last_record_of_report(self, command_id: str, newest_seq: int) -> int:
+        """The number of the last effect record in the report of *command_id*.
+
+        The first call stores *newest_seq* and returns it. Each later call
+        returns the stored number, so every try sends the same records. When
+        MEHO says it already has the result, the runner then knows which
+        records MEHO took with it.
+        """
+        path = self._records_path(command_id)
+        try:
+            return int(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            tmp = _tmp_of(path)
+            tmp.write_text(str(newest_seq), encoding="utf-8")
+            os.replace(tmp, path)
+            return newest_seq
+        except (OSError, ValueError) as exc:
+            raise CommandStoreStateError(
+                f"unreadable record number of a command report: {type(exc).__name__}"
+            ) from exc
+
+    def mark_reported(self, command_id: str) -> None:
+        """Note that MEHO has the result of *command_id*, and drop the stored answer.
+
+        The id itself stays recorded, so the command is still never run again.
+        """
+        self._reported_path(command_id).touch(mode=0o600)
+        self._records_path(command_id).unlink(missing_ok=True)
+        os.truncate(self._path(command_id), 0)
+        self._forget_old()
+
+    def is_reported(self, command_id: str) -> bool:
+        """Whether MEHO already has a result of *command_id*."""
+        try:
+            self._reported_path(command_id).stat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    def report_again(self, command_id: str, result: RunnerResult) -> None:
+        """Make *result* wait for a report, although *command_id* was reported before."""
+        self.store_result(command_id, result)
+        self._records_path(command_id).unlink(missing_ok=True)
+        self._reported_path(command_id).unlink(missing_ok=True)
+
+    def _reported_path(self, command_id: str) -> Path:
+        return self._dir / f"{command_id}{_REPORTED_SUFFIX}"
+
+    def _records_path(self, command_id: str) -> Path:
+        return self._dir / f"{command_id}{_RECORDS_SUFFIX}"
+
+    def _forget_old(self) -> None:
+        """Remove the files of commands reported more than a day ago."""
+        oldest = time.time() - _REPORTED_KEEP_SECONDS
+        for marker in self._dir.glob(f"*{_REPORTED_SUFFIX}"):
+            if marker.stat().st_mtime < oldest:
+                self._path(marker.stem).unlink(missing_ok=True)
+                self._records_path(marker.stem).unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)

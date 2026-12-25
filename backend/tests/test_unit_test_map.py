@@ -1791,6 +1791,11 @@ def test_ci_old_map_and_a_full_run_give_two_warnings(tmp_path: Path) -> None:
             " and the unit test jobs run only for branches of this repo",
         ),
         (
+            {"CARRY_LINE": "carried over from run 100"},
+            "warning",
+            "no unit shards: carried over from run 100",
+        ),
+        (
             {"BACKEND_PYTHON": "false"},
             "warning",
             'no unit shards: no backend change, so only the job "Python tests that read'
@@ -1827,6 +1832,7 @@ def test_ci_old_map_and_a_full_run_give_two_warnings(tmp_path: Path) -> None:
         "fork-docs",
         "fork",
         "fork-no-backend",
+        "reused-result",
         "no-backend",
         "connector",
         "no-map-step",

@@ -1919,6 +1919,54 @@ The fields come from the vendor's
   here". A target that does not know the kind, a refused read or a broken
   answer is an error.
 
+### Turn Private AI Services on -- `k8s.pais.configure` (`ops_pais_configure.py`)
+
+| Operation | Level | What it does |
+|---|---|---|
+| `k8s.pais.configure` | `dangerous`, each call waits for a person | Creates the `PAISConfiguration` of a namespace, or changes the given fields of it: storage classes, VM class of the control plane, trusted authorities, database, sign-in, service, NVIDIA license and registry login, and two switches that turn the Agent Builder or the indexing off |
+
+Same target and vendor reference as the reads. The approval, the retry, the
+strict field check and the lost answer work as for the
+[model endpoints](#change-ai-model-endpoints----k8spaismodel_endpoint-ops_pais_writepy);
+the shared code is `_pais_changes.py`. Not checked on a real Supervisor yet.
+
+- **Only the start.** `k8s.pais.status` shows when it is ready.
+- **The object is always called `default`.** The vendor accepts no other name.
+- **What a new one needs:** the issuer, the client id and the allowed groups
+  of the sign-in, the VM class of the control plane, a storage class, and the
+  database. The vendor needs no database when `disable_agent_builder` and
+  `disable_indexing` are both true. MEHO names what is missing before a person
+  has to approve.
+- **Allowed groups are never left to chance.** The vendor lets in everybody
+  who can sign in when the list is empty. So a new configuration must name the
+  groups or give an empty list, and the approval card says what an empty list
+  means.
+- **Names of Secrets only.** The database password, the service certificate
+  and the NVIDIA registry login stay in Kubernetes Secrets of the namespace.
+  The Secrets and ConfigMaps must be there first; MEHO does not check them.
+- **Two addresses from the caller:** the Supervisor connects to
+  `database_host` and `sign_in_issuer_url`. So no standing grant and no run
+  approval covers the call. An issuer address must use https and holds no
+  login and no query.
+- **Only checked TLS.** `database_tls_check` takes `VerifyFull` and
+  `VerifyCA`. The vendor's weaker modes and its switch to skip the check of
+  the issuer's certificate are not offered.
+- **Lists are replaced, not added to:** `trusted_authorities`,
+  `sign_in_scopes`, `sign_in_allowed_groups`.
+- **To go back,** call again with the old values from the answer. `null` fits
+  `service_certificate`, `gpu_license_config` and `gpu_registry_login` only.
+  Another field that was not set before cannot be taken away again.
+
+| | Release 9.0 | Newer releases |
+|---|---|---|
+| Storage | `worker_storage_class` and `control_plane_storage_class` | `storage_class`; the two others are optional |
+| Sign-in | `auth.oidc` | `auth.oidc` still works, the vendor calls it deprecated. When the object uses the list `auth.providers`, MEHO refuses to change its sign-in |
+
+A field that the installed release does not know is refused with HTTP 400, and
+nothing is changed.
+
+Tests: `tests/test_connectors_k8s_pais_configure.py`.
+
 ### Change AI model endpoints -- `k8s.pais.model_endpoint.*` (`ops_pais_write.py`)
 
 | Operation | Level | What it does |

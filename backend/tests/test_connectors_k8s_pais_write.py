@@ -24,6 +24,7 @@ from kubernetes_asyncio import client
 
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.connectors.kubernetes import KUBERNETES_OPS, KubernetesConnector
+from meho_backplane.connectors.kubernetes._pais_changes import PaisChangeError
 from meho_backplane.connectors.kubernetes._vks_api import (
     VksAnswerError,
     VksNameError,
@@ -34,7 +35,6 @@ from meho_backplane.connectors.kubernetes.ops_pais_write import (
     DELETE_OP_ID,
     OPS,
     SET_OP_ID,
-    ModelEndpointError,
 )
 from meho_backplane.connectors.registry import (
     clear_registry,
@@ -66,7 +66,7 @@ _NEW = {
     "vm_class": "gpu-large",
     "storage_class": "gold",
 }
-_OP = {op.op_id: op for op in OPS}
+_OP = {op.op_id: op for op in KUBERNETES_OPS}
 _BOTH_CALLS = [(SET_OP_ID, {**_WHERE, "replicas": 3}), (DELETE_OP_ID, dict(_WHERE))]
 _both = pytest.mark.parametrize(("op_id", "params"), _BOTH_CALLS)
 
@@ -91,8 +91,9 @@ def _merge(old: Any, patch_: Any) -> Any:
 class _Supervisor(_FakeSupervisor):
     """The fake Supervisor of the reads, which also takes writes."""
 
-    def __init__(self, *items: dict[str, Any], **more: Any) -> None:
-        super().__init__(_SERVED, {"modelendpoints": copy.deepcopy(list(items))}, **more)
+    def __init__(self, *items: dict[str, Any], plural: str = "modelendpoints", **more: Any) -> None:
+        super().__init__(_SERVED, {plural: copy.deepcopy(list(items))}, **more)
+        self.plural = plural
         self.writes: list[tuple[str, str, Any]] = []
         self.sent: list[dict[str, Any]] = []
         #: Runs before each write, like another writer that is faster.
@@ -102,7 +103,7 @@ class _Supervisor(_FakeSupervisor):
 
     @property
     def items(self) -> list[dict[str, Any]]:
-        return self.objects["modelendpoints"]
+        return self.objects[self.plural]
 
     async def call_api(self, resource_path: str, method: str, *args: Any, **kwargs: Any) -> Any:
         if method == "GET":
@@ -201,11 +202,10 @@ async def _approved(
 
 
 def test_levels_and_approval() -> None:
-    registered = {op.op_id: op for op in KUBERNETES_OPS}
     levels = {SET_OP_ID: "dangerous", DELETE_OP_ID: "destructive"}
-    assert set(_OP) == set(levels)
+    assert {op.op_id for op in OPS} == set(levels)
     for op_id, level in levels.items():
-        op = registered[op_id]
+        op = _OP[op_id]
         assert (op.group_key, op.safety_level, op.requires_approval) == ("pais", level, True)
 
 
@@ -256,7 +256,7 @@ async def test_create_leaves_out_what_is_null() -> None:
 async def test_create_names_the_missing_field(left_out: str) -> None:
     api = _Supervisor()
     params = {key: value for key, value in _NEW.items() if key != left_out}
-    with pytest.raises(ModelEndpointError, match=rf"also needs: {left_out}\."):
+    with pytest.raises(PaisChangeError, match=rf"also needs: {left_out}\."):
         await _run(api, SET_OP_ID, params)
     assert api.writes == []
 
@@ -369,7 +369,7 @@ async def test_delete_card_says_when_the_children_are_not_known(status: Any) -> 
 
 async def test_delete_of_a_missing_endpoint_is_an_error() -> None:
     api = _Supervisor(_stored(namespace="team-b"))
-    with pytest.raises(ModelEndpointError, match="There is no model endpoint team-a/demo-chat"):
+    with pytest.raises(PaisChangeError, match="There is no model endpoint team-a/demo-chat"):
         await _run(api, DELETE_OP_ID, _WHERE)
     assert api.writes == []
 
@@ -377,7 +377,7 @@ async def test_delete_of_a_missing_endpoint_is_an_error() -> None:
 @_both
 async def test_an_endpoint_that_goes_away_is_left_alone(op_id: str, params: dict[str, Any]) -> None:
     api = _Supervisor(_stored(deletionTimestamp="2026-12-02T09:00:00Z"))
-    with pytest.raises(ModelEndpointError, match="being deleted"):
+    with pytest.raises(PaisChangeError, match="being deleted"):
         await _run(api, op_id, params)
     assert api.writes == []
 
@@ -529,7 +529,7 @@ async def test_an_object_that_never_rests_is_an_error(op_id: str, params: dict[s
         api.items[0]["metadata"]["resourceVersion"] += "1"
 
     api.before_write = _always_new
-    with pytest.raises(ModelEndpointError, match="nothing was changed"):
+    with pytest.raises(PaisChangeError, match="nothing was changed"):
         await _run(api, op_id, params)
     assert len(api.writes) == 5
     assert api.items[0]["spec"]["replicas"] == 2
@@ -555,7 +555,7 @@ async def test_an_object_that_changed_after_the_approval_is_left_alone(
     api = _Supervisor(_stored())
     card = await _card(api, op_id, params)
     api.items[0]["metadata"].update(change)
-    with pytest.raises(ModelEndpointError, match="Send a new request"):
+    with pytest.raises(PaisChangeError, match="Send a new request"):
         await _approved(api, op_id, params, card)
     assert api.writes == []
 
@@ -571,7 +571,7 @@ async def test_an_object_that_changes_during_the_approved_run_is_left_alone(
         api.items[0]["metadata"].update(resourceVersion="11", generation=4)
 
     api.before_write = _new_spec
-    with pytest.raises(ModelEndpointError, match="Send a new request"):
+    with pytest.raises(PaisChangeError, match="Send a new request"):
         await _approved(api, op_id, params, card)
     assert api.items[0]["spec"]["replicas"] == 2
 
@@ -581,7 +581,7 @@ async def test_an_approved_create_does_not_change_an_endpoint_made_meanwhile() -
     card = await _card(api, SET_OP_ID, _NEW)
     assert card["preview"]["action"] == "create"
     api.items.append(_stored())
-    with pytest.raises(ModelEndpointError, match="Send a new request"):
+    with pytest.raises(PaisChangeError, match="Send a new request"):
         await _approved(api, SET_OP_ID, _NEW, card)
     assert api.writes == []
 
@@ -590,7 +590,7 @@ async def test_an_approved_create_that_loses_the_race_changes_nothing() -> None:
     api = _Supervisor()
     card = await _card(api, SET_OP_ID, _NEW)
     api.before_write = lambda: api.items.append(_stored()) if not api.items else None
-    with pytest.raises(ModelEndpointError, match="Send a new request"):
+    with pytest.raises(PaisChangeError, match="Send a new request"):
         await _approved(api, SET_OP_ID, _NEW, card)
     assert model_endpoint_row(api.items[0])["model"] == "registry.test.invalid/models/demo:1"
 
@@ -599,7 +599,7 @@ async def test_an_approved_change_does_not_create_an_endpoint_again() -> None:
     api = _Supervisor(_stored())
     card = await _card(api, SET_OP_ID, {**_NEW, "replicas": 3})
     api.items.clear()
-    with pytest.raises(ModelEndpointError, match="Send a new request"):
+    with pytest.raises(PaisChangeError, match="Send a new request"):
         await _approved(api, SET_OP_ID, {**_NEW, "replicas": 3}, card)
     assert api.writes == []
 
@@ -610,7 +610,7 @@ async def test_an_approval_without_a_card_changes_nothing(
     op_id: str, params: dict[str, Any], card: dict[str, Any]
 ) -> None:
     api = _Supervisor(_stored())
-    with pytest.raises(ModelEndpointError, match="Send a new request"):
+    with pytest.raises(PaisChangeError, match="Send a new request"):
         await _approved(api, op_id, params, card)
     assert api.writes == []
 

@@ -5860,6 +5860,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Six safety jobs always run, at fixed times in the code: approval expiry (300 s), grant expiry (300 s), the alarm for a silent satellite runner (30 s), the alarm for an unreported remote write (60 s), and the two jobs that take back a stuck agent run or operation run (30 s, at most 50 runs each time, a run counts as stuck after 60 s). An install that turned one of them off gets it back. These 16 variables are gone: <code>APPROVAL_EXPIRY_ENABLED</code>, <code>APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS</code>, <code>GRANT_EXPIRY_ENABLED</code>, <code>GRANT_EXPIRY_TICK_INTERVAL_SECONDS</code>, <code>GATEWAY_DEADMAN_ENABLED</code>, <code>GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS</code>, <code>GATEWAY_UNREPORTED_MINT_ENABLED</code>, <code>GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS</code>, <code>AGENT_RUN_REAPER_ENABLED</code>, <code>AGENT_RUN_REAPER_TICK_INTERVAL_SECONDS</code>, <code>AGENT_RUN_REAPER_MAX_PER_TICK</code>, <code>AGENT_RUN_LEASE_TTL_SECONDS</code>, <code>OPERATION_RUN_REAPER_ENABLED</code>, <code>OPERATION_RUN_REAPER_TICK_INTERVAL_SECONDS</code>, <code>OPERATION_RUN_REAPER_MAX_PER_TICK</code>, <code>OPERATION_RUN_LEASE_TTL_SECONDS</code>.</td>
+<td>Remove the 16 variables from <code>extraEnv</code>; while one is still set, MEHO writes a warning at start. Turn off an outside job that did the same work.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td><code>SEARCH_CLEAR_LEAD</code>, <code>SEARCH_PLAIN_SENTENCES</code>, and <code>SEARCH_TYPED_FIRST</code> are retired and always on. <code>search_operations</code> and <code>list_operation_groups</code> now always prefer typed and multi-step operations by default (use <code>include_raw: true</code> for raw vendor API operations), count single-word top hits and single-operation groups as matched for plain sentences, and mark <code>ambiguous</code> when a lower-ranked hit is closer in meaning than the top hit.</td>
 <td>Remove <code>SEARCH_CLEAR_LEAD</code>, <code>SEARCH_PLAIN_SENTENCES</code>, and <code>SEARCH_TYPED_FIRST</code> from your backplane environment or Helm values.</td>
 </tr>

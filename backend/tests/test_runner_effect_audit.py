@@ -143,6 +143,29 @@ def test_forwarding_drains_records_but_head_keeps_climbing(tmp_path: Path) -> No
     assert chain.unforwarded() == []
 
 
+def test_a_stop_between_a_record_and_the_head_does_not_reuse_its_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record is sent after the restart, and the next one continues after it."""
+    first = _intent(_chain(tmp_path), command_id="cmd-1")
+    stopped = _chain(tmp_path)
+
+    def stop(*_args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stopped, "_write_head", stop)
+    with pytest.raises(KeyboardInterrupt):
+        _intent(stopped, command_id="cmd-2")
+
+    chain = _chain(tmp_path)
+    sent = chain.unforwarded()
+    assert [r.seq for r in sent] == [0, 1] and sent[1].prev_hash == first.record_hash
+    chain.mark_forwarded(1)
+    after = _intent(chain, command_id="cmd-3")
+
+    assert (after.seq, after.prev_hash) == (2, sent[1].record_hash)
+
+
 def test_compute_record_hash_is_body_sensitive() -> None:
     """A single body byte change yields a different chain hash (tamper anchor)."""
     body_a = canonical_record_body(

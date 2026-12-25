@@ -122,10 +122,8 @@ Schema constraints
 Out of scope
 ------------
 
-* A REST route for per-entry revision history. Retained revisions
-  exist (#3753): ``GET /api/v1/kb/{slug}`` returns ``revision_id``, and
-  agents read an exact revision through the MCP resource
-  ``meho://kb/id/{entry}/revision/{revision}``.
+* The history of an entry (list, compare, restore): it lives in
+  :mod:`meho_backplane.api.v1.kb_history`.
 * Multipart tarball upload via ``multipart/form-data`` -- v0.2.next
   (the request schema accepts a ``tarball_url`` only).
 * KB search endpoint -- already covered by ``/api/v1/retrieve``

@@ -287,6 +287,17 @@ install -m 0755 /tmp/tailwindcss /usr/local/bin/tailwindcss
 rm /tmp/tailwindcss
 UI_SP="$(/app/.venv/bin/python -c 'import os, sysconfig; print(os.path.join(sysconfig.get_paths()["purelib"], "meho_backplane", "ui"))')"
 test -f "${UI_SP}/static/src/styles.css"
+# Vendored files: each one must have a row in VENDOR.md and match its SHA256.
+(
+  cd "${UI_SP}/static/src/vendor"
+  sed -nE 's/^\| `([^`]+)` \|.*\| `([0-9a-f]{64})` \|.*/\2  \1/p' VENDOR.md > /tmp/vendor.sha256
+  sha256sum -c --strict /tmp/vendor.sha256
+  if [ "$(find . -type f ! -name VENDOR.md | wc -l)" -ne "$(wc -l < /tmp/vendor.sha256)" ]; then
+    echo "ERROR: the files in static/src/vendor and the rows in VENDOR.md are not the same list." >&2
+    exit 1
+  fi
+  rm /tmp/vendor.sha256
+)
 mkdir -p "${UI_SP}/static/dist"
 tailwindcss \
   -i "${UI_SP}/static/src/styles.css" \

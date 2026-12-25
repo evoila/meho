@@ -1,0 +1,46 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  One page of a kb entry's history (``page``: KbRevisionPage), newest first.
+  Loaded into ``#kb-history-panel`` on the entry page; "Older revisions"
+  replaces itself with the next page.
+-#}
+<ol class="space-y-2" aria-label="Revisions, newest first">
+  {% for item in page.revisions %}
+    <li class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-revision="{{ item.revision_number }}">
+      <span class="font-medium">Revision {{ item.revision_number }}</span>
+      <span class="text-xs text-muted">{{ item.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>
+      <span class="text-xs">{% if item.written_by %}by {{ item.written_by }}{% else %}writer not known{% endif %}</span>
+      <span class="text-xs text-muted">
+        {%- if item.body_changed and item.metadata_changed %}text and header changed
+        {%- elif item.body_changed %}text changed
+        {%- elif item.metadata_changed %}header changed
+        {%- else %}no change{% endif %}
+        {%- if item.metadata_changed is none %} (header not known){% endif %}
+        {%- if item.origin == "backfill-current" %}, copied when MEHO began to keep revisions{% endif %}
+        {%- if item.restored_from %}, restored from an older revision{% endif -%}
+      </span>
+      {% if item.revision_id == page.current_revision_id %}
+        <span class="badge badge-sm">current</span>
+      {% else %}
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs"
+          hx-get="/ui/kb/{{ page.slug }}/history/{{ item.revision_id }}"
+          hx-target="#kb-revision-panel"
+          hx-swap="innerHTML"
+        >Compare with current</button>
+      {% endif %}
+    </li>
+  {% endfor %}
+</ol>
+{% if page.next_before %}
+  <button
+    type="button"
+    class="btn btn-ghost btn-sm mt-2"
+    hx-get="/ui/kb/{{ page.slug }}/history?before={{ page.next_before }}"
+    hx-target="this"
+    hx-swap="outerHTML"
+  >Older revisions</button>
+{% endif %}

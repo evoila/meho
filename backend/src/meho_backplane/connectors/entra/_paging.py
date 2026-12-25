@@ -84,16 +84,18 @@ class _Pager:
 
     def _stop(self, kind: str, limit: float, unit: str) -> None:
         self.result.truncated = True
-        self.result.omission = {
-            "kind": kind,
-            "pages_read": self.result.pages,
-            "rows_returned": len(self.result.rows),
-            "limit": limit,
-            "message": (
-                f"MEHO stopped at its limit of {limit:g} {unit}. Microsoft Graph has more "
-                f"rows that are not in this result. {_NARROW_HINT}"
-            ),
-        }
+        self.result.omissions.append(
+            {
+                "kind": kind,
+                "pages_read": self.result.pages,
+                "rows_returned": len(self.result.rows),
+                "limit": limit,
+                "message": (
+                    f"MEHO stopped at its limit of {limit:g} {unit}. Microsoft Graph has more "
+                    f"rows that are not in this result. {_NARROW_HINT}"
+                ),
+            }
+        )
 
 
 async def list_all_pages(

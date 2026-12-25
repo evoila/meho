@@ -127,6 +127,7 @@ from meho_backplane.api.v1.gateway import router as api_v1_gateway_router
 from meho_backplane.api.v1.health import router as api_v1_health_router
 from meho_backplane.api.v1.instance_settings import router as api_v1_instance_settings_router
 from meho_backplane.api.v1.kb import router as api_v1_kb_router
+from meho_backplane.api.v1.kb_history import router as api_v1_kb_history_router
 from meho_backplane.api.v1.memory import router as api_v1_memory_router
 from meho_backplane.api.v1.operation_overrides import (
     router as api_v1_operation_overrides_router,
@@ -1400,6 +1401,7 @@ app.include_router(api_v1_connector_detail_router)
 # ``kb.delete`` / ``kb.ingest`` -- bound via the ``audit_op_id`` /
 # ``audit_op_class`` contextvar overrides the chassis publisher honours.
 app.include_router(api_v1_kb_router)
+app.include_router(api_v1_kb_history_router)
 # G12.2-T3 (#1297) -- runbook template REST surface at
 # /api/v1/runbooks/templates*. Six routes (POST / GET / GET /{slug} /
 # PATCH /{slug} / POST /{slug}/publish / POST /{slug}/deprecate) that
@@ -1553,8 +1555,9 @@ app.include_router(api_v1_principal_blocks_router)
 app.include_router(api_v1_sessions_router)
 # Initiative #2415 (#2498) -- outbound long-poll command plane (runner-facing).
 # GET /gateway/{runner}/next (blocking long-poll: 200 with a claimed command
-# envelope or 204 on timeout) + POST /gateway/{runner}/result (200 / 404 / 409).
-# Both gate on the runner principal (#2502's require_runner + assert_runner_scope),
+# envelope or 204 on timeout) + POST /gateway/{runner}/result (200 / 404 / 409)
+# + POST /gateway/{runner}/effects (200 / 409).
+# All gate on the runner principal (#2502's require_runner + assert_runner_scope),
 # NOT an operator JWT -- a runner may only poll/report its own queue; every query
 # filters tenant_id. No HTTP enqueue endpoint (central enqueues via
 # gateway.queue.enqueue_command so authorization stays central). Mounted under the

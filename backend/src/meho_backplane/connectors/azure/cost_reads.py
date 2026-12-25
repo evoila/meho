@@ -33,10 +33,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
-from meho_backplane.connectors.adapters.http import json_payload_or_empty
 from meho_backplane.connectors.azure._errors import AzureApiError, AzureThrottledError
-from meho_backplane.connectors.azure._http import check_azure_url, send
-from meho_backplane.connectors.azure._paging import PagedRows, PageLimits, _Pager
+from meho_backplane.connectors.azure._paging import PagedRows, list_all_pages
 from meho_backplane.connectors.azure._paths import (
     COST_FORECAST_PATH,
     COST_MANAGEMENT_API_VERSION,
@@ -329,24 +327,13 @@ async def _post_all_pages(
     """POST a cost query or forecast and follow ``nextLink`` with the same body.
 
     Azure puts the next page's token into ``nextLink``; the next page is the
-    same request body sent to that link. Every link goes through the URL
-    check first. The page, time and row limits of :mod:`._paging` apply.
-    Returns the rows as objects and the name of Azure's cost column.
+    same request body sent to that link. Returns the rows as objects and the
+    name of Azure's cost column.
     """
-    pager = _Pager(PageLimits())
     cost_column: str | None = None
-    response = await send(
-        connector,
-        target,
-        "POST",
-        path,
-        operator=operator,
-        params={"api-version": COST_MANAGEMENT_API_VERSION},
-        json=body,
-        repeatable=True,
-    )
-    while True:
-        answer = json_payload_or_empty(response)
+
+    def read_page(answer: dict[str, Any]) -> tuple[object, object]:
+        nonlocal cost_column
         properties = answer.get("properties") if isinstance(answer, dict) else None
         page: dict[str, Any] = properties if isinstance(properties, dict) else {}
         keys, column = _column_keys(page.get("columns"))
@@ -357,17 +344,18 @@ async def _post_all_pages(
                 f"Azure target {target.name!r}: Azure's cost answer has no cost column "
                 "(PreTaxCost or Cost), so MEHO cannot read the amounts."
             )
-        if not pager.add(rows):
-            return pager.result, cost_column
-        next_link = page.get("nextLink")
-        if not isinstance(next_link, str) or not next_link:
-            return pager.result, cost_column
-        check_azure_url(target, next_link)
-        if not pager.may_read_more():
-            return pager.result, cost_column
-        response = await send(
-            connector, target, "POST", next_link, operator=operator, json=body, repeatable=True
-        )
+        return rows, page.get("nextLink")
+
+    paged = await list_all_pages(
+        connector,
+        target,
+        path,
+        operator=operator,
+        api_version=COST_MANAGEMENT_API_VERSION,
+        body=body,
+        read_page=read_page,
+    )
+    return paged, cost_column
 
 
 def omissions_block(paged: PagedRows) -> dict[str, Any]:

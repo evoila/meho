@@ -34,6 +34,8 @@ __all__ = [
     "RunnerConfigError",
     "RunnerSettings",
     "get_runner_settings",
+    "write_allowlist",
+    "write_verify_key",
 ]
 
 #: Fixed cadence between tick sweeps (60 s).
@@ -106,6 +108,27 @@ def _optional_env(name: str) -> str | None:
     if raw is None or not raw.strip():
         return None
     return raw.strip()
+
+
+def write_verify_key() -> str:
+    """The public key that checks a gateway command's signature, or ``""``.
+
+    Read straight from ``SATELLITE_WRITE_VERIFY_KEY``. The central settings
+    need a database and a Keycloak address, which a runner does not have.
+    """
+    return _optional_env("SATELLITE_WRITE_VERIFY_KEY") or ""
+
+
+def write_allowlist() -> str:
+    """This runner's own list of changes it may run, or ``""`` (none).
+
+    Read straight from ``SATELLITE_WRITE_ALLOWLIST``, like :func:`write_verify_key`.
+    The runner checks a change against this list too, not only MEHO at the
+    mint. A comma-separated list of ``op_pattern`` or
+    ``op_pattern@target_scope`` entries; without ``@`` an entry holds for every
+    target.
+    """
+    return _optional_env("SATELLITE_WRITE_ALLOWLIST") or ""
 
 
 @lru_cache(maxsize=1)

@@ -324,9 +324,41 @@ async def _never_answered_targets(tenant_id: uuid.UUID, targets: dict[str, Any])
         return await never_answered_ids(session, tenant_id, targets.values())
 
 
-def _makes_check_on(stored: Sensor | None, body: SensorCreate) -> bool:
-    """Whether the import puts a check on *body*'s target: a new one, or a moved one."""
-    return stored is None or target_name(stored.target) != target_name(body.target)
+async def _makes_check_on(
+    session: AsyncSession, tenant_id: uuid.UUID, stored: Sensor | None, target_id: uuid.UUID
+) -> bool:
+    """Whether the import puts a check on the target *target_id*: a new one, or a moved one.
+
+    A stored check can name its target by the name or by an alias, so the
+    targets are compared, not the names. A stored name that no single target
+    has counts as a move.
+    """
+    name = None if stored is None else target_name(stored.target)
+    if name is None:
+        return True
+    row = await _find_target(session, tenant_id, name)
+    return row is None or row.id != target_id
+
+
+async def _never_answered_problem(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    index: int,
+    name: str,
+    stored: Sensor | None,
+    target_id: uuid.UUID | None,
+) -> ImportProblem | None:
+    """The problem when the check *name* is put on *target_id*, a target that never answered.
+
+    ``None`` as *target_id* means that the target of the check may be used.
+    """
+    if target_id is None or not await _makes_check_on(session, tenant_id, stored, target_id):
+        return None
+    return ImportProblem(
+        kind="dashboard_import_target_never_answered",
+        loc=("body", "file", "sensors", str(index), "target"),
+        message=f"sensor {name!r}: {NEVER_ANSWERED_TEXT} Set force to import it anyway.",
+    )
 
 
 async def _stored_sensors(tenant_id: uuid.UUID, names: list[str]) -> dict[str, Sensor]:
@@ -335,8 +367,15 @@ async def _stored_sensors(tenant_id: uuid.UUID, names: list[str]) -> dict[str, S
         return {row.name: row for row in (await session.scalars(query)).all()}
 
 
-async def _check_file(tenant_id: uuid.UUID, request: DashboardImportRequest) -> list[SensorCreate]:
+async def _check_file(
+    tenant_id: uuid.UUID, request: DashboardImportRequest
+) -> tuple[list[SensorCreate], dict[str, uuid.UUID]]:
     """Check the whole file; return the create body of each Sensor.
+
+    The second value gives, for each Sensor on a target that has never
+    answered, the id of that target. It is empty with ``force``. The write
+    checks these Sensors again, because a stored Sensor can be deleted or
+    moved after this check.
 
     Raises:
         DashboardImportRefusedError: with every problem found.
@@ -347,6 +386,7 @@ async def _check_file(tenant_id: uuid.UUID, request: DashboardImportRequest) -> 
     stored = await _stored_sensors(tenant_id, [s.name for s in request.file.sensors])
     silent = set() if request.force else await _never_answered_targets(tenant_id, targets)
     bodies: list[SensorCreate] = []
+    on_silent: dict[str, uuid.UUID] = {}
     for index, sensor in enumerate(request.file.sensors):
         mapped = None if sensor.target is None else request.target_map.get(sensor.target)
         body = sensor.to_create(target_name=mapped)
@@ -369,20 +409,22 @@ async def _check_file(tenant_id: uuid.UUID, request: DashboardImportRequest) -> 
                     message=f"sensor {sensor.name!r}: {warning} Set force to import it anyway.",
                 )
             )
-        if target_row.id in silent and _makes_check_on(stored.get(sensor.name), body):
-            problems.append(
-                ImportProblem(
-                    kind="dashboard_import_target_never_answered",
-                    loc=("body", "file", "sensors", str(index), "target"),
-                    message=(
-                        f"sensor {sensor.name!r}: {NEVER_ANSWERED_TEXT} "
-                        "Set force to import it anyway."
-                    ),
+        if target_row.id in silent:
+            on_silent[sensor.name] = target_row.id
+            async with get_sessionmaker()() as session:
+                problem = await _never_answered_problem(
+                    session,
+                    tenant_id,
+                    index,
+                    sensor.name,
+                    stored.get(sensor.name),
+                    target_row.id,
                 )
-            )
+            if problem is not None:
+                problems.append(problem)
     if problems:
         raise DashboardImportRefusedError(problems)
-    return bodies
+    return bodies, on_silent
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +476,7 @@ async def _sync_sensors(
     tenant_id: uuid.UUID,
     created_by_sub: str,
     bodies: list[SensorCreate],
+    on_silent: dict[str, uuid.UUID],
     *,
     write: bool,
     now: datetime,
@@ -442,7 +485,8 @@ async def _sync_sensors(
 
     Raises:
         DashboardImportRefusedError: with every Sensor bound to a runner that
-            the file gives an op the runner cannot run. Nothing is written.
+            the file gives an op the runner cannot run, and every Sensor of
+            *on_silent* that is new or moved now. Nothing is written.
     """
     names = [b.name for b in bodies]
     query = select(Sensor).where(Sensor.tenant_id == tenant_id, Sensor.name.in_(names))
@@ -451,9 +495,17 @@ async def _sync_sensors(
     existing = {row.name: row for row in (await session.scalars(query)).all()}
     report: list[ImportedSensor] = []
     ids: dict[str, uuid.UUID | None] = {}
-    runner_problems: list[ImportProblem] = []
+    problems: list[ImportProblem] = []
     for index, body in enumerate(bodies):
         row = existing.get(body.name)
+        # Checked again here, under the lock: another request can delete or
+        # move the stored Sensor after the file check.
+        problem = await _never_answered_problem(
+            session, tenant_id, index, body.name, row, on_silent.get(body.name)
+        )
+        if problem is not None:
+            problems.append(problem)
+            continue
         if row is None:
             report.append(ImportedSensor(name=body.name, action="create"))
             ids[body.name] = None
@@ -486,7 +538,7 @@ async def _sync_sensors(
         changed = _changed(_current_sensor(row), _wanted_sensor(body))
         problem = await _bound_runner_problem(tenant_id, index, row, body)
         if problem is not None:  # checked again here, under the lock
-            runner_problems.append(problem)
+            problems.append(problem)
             continue
         action: ImportAction = "update" if changed else "unchanged"
         identity_sub = identity_after_change(row.identity_sub, created_by_sub, changed)
@@ -504,8 +556,8 @@ async def _sync_sensors(
             await _lock_and_require_operation(session, tenant_id, body)
             _update_sensor(row, body, now)
             row.identity_sub = identity_sub
-    if runner_problems:
-        raise DashboardImportRefusedError(runner_problems)
+    if problems:
+        raise DashboardImportRefusedError(problems)
     return report, ids
 
 
@@ -593,14 +645,14 @@ async def import_dashboard(
             import ran (nothing written).
     """
     now = now or datetime.now(UTC)
-    bodies = await _check_file(tenant_id, request)
+    bodies, on_silent = await _check_file(tenant_id, request)
     write = not request.dry_run
     async with get_sessionmaker()() as session:
         if write:
             await lock_connector_usage_shared(session)
         try:
             sensors, ids = await _sync_sensors(
-                session, tenant_id, created_by_sub, bodies, write=write, now=now
+                session, tenant_id, created_by_sub, bodies, on_silent, write=write, now=now
             )
             if write:
                 await session.flush()

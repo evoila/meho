@@ -34,11 +34,10 @@ One-per-file decisions that change an earlier written rule:
   `destructive` changes: an agent's request now waits for a person's
   approval. Agents still never approve (v0.1-spec §7).
 - [2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md)
-  — the topology map may be drawn by XYFlow and elkjs, on that one page only.
-  It changes three points: the Cytoscape.js map in decision #9, "No SPA
-  framework" in decision #9 (React as a drawing library inside the map only),
-  and "No CI changes" in decision #10 (one browser test job). It counts from
-  the day the project owner approves and merges it.
+  — the topology map is drawn with plain HTML and SVG, with elkjs for the
+  layout, on that one page only. React Flow and React were turned down on
+  2026-12-24. It changes two points: the Cytoscape.js map in decision #9 and
+  "No CI changes" in decision #10 (one browser test job).
 
 ---
 
@@ -170,9 +169,10 @@ Goal G10 (Operator web UI, [#336](https://github.com/evoila/meho/issues/336)) sh
 > and #10 stand as written; the pages stay server-built, the approvals page included.
 >
 > **Note (2026-12-22) — one exception, for the topology map only.** The map on
-> `/ui/topology?view=graph` may be drawn by XYFlow (React) with elkjs in place of
-> Cytoscape.js. HTMX and Jinja2 keep navigation, sign-in, forms and the detail drawer.
-> No other page may use React. Until the new map is live, Cytoscape.js stays. See
+> `/ui/topology?view=graph` will be drawn with plain HTML and SVG, with elkjs for the
+> layout, in place of Cytoscape.js. HTMX and Jinja2 keep navigation, sign-in, forms and
+> the detail drawer. No page may use React: the owner turned React Flow down on
+> 2026-12-24. Until the new map is live, Cytoscape.js stays. See
 > [2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md).
 
 - **HTMX 2** for partial-page swaps over the wire. GA Jun 2024; 2.x supported in perpetuity per [htmx.org/posts/2024-06-17-htmx-2-0-0-is-released](https://htmx.org/posts/2024-06-17-htmx-2-0-0-is-released/). Operator-driven actions (e.g., `meho vsphere vm.list`) render a Jinja2 template fragment that HTMX swaps into the page; no full-page reload.
@@ -206,8 +206,8 @@ The web UI is part of the backplane process. No separate deploy artifact, no sep
 > October 2026 internal decision would have relaxed it. That direction was withdrawn;
 > see the note under decision #9. The clause stands.
 >
-> **Note (2026-12-22).** The topology map may ship one more pre-built script and the
-> elkjs files under `/ui/static/`, and read its data as JSON from `/ui/topology/`. There
+> **Note (2026-12-22, changed 2026-12-24).** The topology map may ship its own script and
+> the pre-built elkjs worker under `/ui/static/`, and read its data as JSON from `/ui/topology/`. There
 > is still no SPA bundle, no npm in CI for the console, and no second image stage. CI may
 > get one browser test job. See
 > [2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md).
@@ -327,8 +327,9 @@ register is where they would have looked.
 
 *What changed:* the Cytoscape.js map draws every node on one canvas, so a keyboard or a
 screen reader cannot reach a node, and a node cannot be a normal HTML card. The record
-[2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md) allows XYFlow
-and elkjs on the topology map only. Everything else in #9 and #10 stands, and decision #11
+[2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md) allows plain
+HTML and SVG with elkjs on the topology map only. It first allowed XYFlow; the owner turned
+that down on 2026-12-24. Everything else in #9 and #10 stands, and decision #11
 does not change.
 
 *Initiatives needing re-evaluation:* none is open. The topology page came from Initiative

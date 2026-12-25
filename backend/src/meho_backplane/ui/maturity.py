@@ -97,6 +97,7 @@ SURFACE_FEATURE: dict[str, str] = {
     "policy": "approvals",
     "run-approvals": "approvals",
     "blocked-people": "auth_tenancy",
+    "roles": "auth_tenancy",
     "audit": "audit",
     # The settings file page writes tenant policies, conventions and targets.
     "settings": "auth_tenancy",

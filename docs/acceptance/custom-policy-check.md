@@ -180,6 +180,11 @@ audit row of the refused request is missing.
   nothing, and reads back each of these changes (see the point "When the
   run stops early" of this list).
 - Check 11 starts a run of the sensor `CPC_SENSOR_ID`.
+- Check 13 first reads the id of the target of `CPC_OP_DESTRUCTIVE`
+  (`GET /api/v1/targets/{name}`) and names it in the grant request. MEHO
+  counts the mark "high risk" of a target only for a target the grant names,
+  so an operation that is destructive only on that target is refused too.
+  When the id cannot be read, the check fails and asks for no grant.
 - Check 13 asks MEHO for a standing grant that MEHO must refuse: HTTP 422
   whose text says that delete-shaped operations are never grantable, or
   that a destructive call always waits for a person. Only this refusal
@@ -224,7 +229,10 @@ audit row of the refused request is missing.
   script prints one `[note]` line for it. An import of the tenant's policy
   file (checks 18 and 19) carries the work reference that its person step
   names, so an import of this run that still waits is withdrawn in the
-  same way.
+  same way. The import that puts the file back at the end has a work
+  reference too (the step `p-takeback`). After that person step, or when the
+  run stops there, the script reads the waiting requests once more and
+  withdraws that import if it still waits.
 - Each waiting request whose work reference starts with this run's
   reference and whose sender is none of the logins it knows prints
   `[left] request <id> (work reference of this run): not withdrawn, its sender is not known`.
@@ -308,7 +316,8 @@ passes ends with exit code 3.
 
 3. When the script prints `[person]`, do that step and answer `y`.
 
-Checks 18 and 19 ask an Admin to change the tenant's policy file. Export
+Checks 18 and 19, and the take-back at the end, ask an Admin to change the
+tenant's policy file. Export
 the file (`meho policy export`), add the text below, import it with the
 work reference that the person step names
 (`meho policy import --work-ref <reference> <file>`), and approve the
@@ -374,6 +383,9 @@ tenant's policy file, so they run last.
 
 What makes a check pass:
 
+- The run after an approval (checks 14 and 16) counts only from an answer HTTP
+  200. The script reads the request until its run ended, for at most two
+  minutes. When the last read fails, the check fails and names the HTTP code.
 - A call passes on its answer (runs, waits or refused), its audit row, the
   expected rule id on that row, and the caller kind on that row (`person`,
   `personal_agent`, `service_agent` or `system`). A rule marked `(shadow)`

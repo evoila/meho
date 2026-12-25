@@ -29,3 +29,15 @@ MEHO-authored descriptions, and do NOT redistribute the full vendor
 specs (kept as upstream provenance pointers). See
 docs/decisions/shipped-spec-provenance.md for the derivative-work /
 interoperability provenance record and human signoff of record.
+
+---
+
+This product bundles the layout worker of elkjs 0.12.2, located at
+src/meho_backplane/ui/static/src/vendor/elk-worker.min.js.
+Copyright (c) Kiel University and others. It is used under the Eclipse
+Public License 2.0 (EPL-2.0), not under Apache-2.0. The licence text is
+in elk-worker.LICENSE.txt in the same folder. The source code is
+available under EPL-2.0 at https://github.com/kieler/elkjs (tag 0.12.2)
+and https://github.com/eclipse-elk/elk (tag v0.12.2). MEHO only made the
+file smaller with esbuild and added a notice on top; the steps are in
+backend/scripts/build_elk_worker.py.

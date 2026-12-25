@@ -80,6 +80,7 @@ __all__ = [
     "STORE_AND_FORWARD_PROVENANCE",
     "EffectChainTamperError",
     "ingest_effect_records",
+    "ingest_other_effect_records",
     "quarantine_effect_chain",
 ]
 
@@ -180,6 +181,43 @@ async def ingest_effect_records(
         head_seq=last_seq,
     )
     return written
+
+
+async def ingest_other_effect_records(
+    session: AsyncSession,
+    *,
+    operator: Operator,
+    runner_id: str,
+    records: list[EffectAuditRecord],
+) -> int:
+    """Ingest *records* that came without a result. Returns the last ``seq`` of the chain.
+
+    A runner sends records again when it did not get the answer. Records up to
+    the head are skipped when they are the ones the centre has: they must form
+    a chain that ends in the head's hash. The rest goes through
+    :func:`ingest_effect_records`. Flushed, not committed.
+
+    Raises:
+        EffectChainTamperError: as :func:`ingest_effect_records`, and for
+            records up to the head that are not the ones the centre has.
+    """
+    head = await _load_head(session, tenant_id=operator.tenant_id, runner_id=runner_id)
+    head_seq = head.last_seq if head is not None else -1
+    known = [record for record in records if record.seq <= head_seq]
+    if head is not None and known:
+        last_seq, last_hash = known[0].seq - 1, known[0].prev_hash
+        for record in known:
+            _verify_link(record, runner_id=runner_id, last_seq=last_seq, last_hash=last_hash)
+            last_seq, last_hash = record.seq, record.record_hash
+        if (last_seq, last_hash) != (head.last_seq, head.last_hash):
+            raise EffectChainTamperError(
+                f"effect records for runner {runner_id!r} up to seq {last_seq} differ from "
+                f"the accepted chain, which ends at seq {head.last_seq}",
+                seq=last_seq,
+            )
+    new = [record for record in records if record.seq > head_seq]
+    await ingest_effect_records(session, operator=operator, runner_id=runner_id, records=new)
+    return new[-1].seq if new else head_seq
 
 
 def _verify_link(
@@ -340,12 +378,16 @@ async def _load_head(
     tenant_id: uuid.UUID,
     runner_id: str,
 ) -> RunnerEffectChain | None:
+    # Locked until the commit: the same records sent twice at once must not
+    # both continue the same head.
     return (
         await session.execute(
-            select(RunnerEffectChain).where(
+            select(RunnerEffectChain)
+            .where(
                 RunnerEffectChain.tenant_id == tenant_id,
                 RunnerEffectChain.runner_id == runner_id,
             )
+            .with_for_update()
         )
     ).scalar_one_or_none()
 

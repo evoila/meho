@@ -1411,7 +1411,8 @@ The steps to add a passkey on each kind of device are on the page
 **Lost passkey.** The person logs in with password and code, as before.
 Or an admin removes the passkey in the Keycloak admin console (Users → the
 person → **Credentials** → delete the passkey), and the person adds a new
-one.
+one. This does not remove the person's approval passkey, which MEHO keeps
+itself. See [I lost my passkey](../guides/i-lost-my-passkey.md).
 
 ### A realm that already runs
 

@@ -271,6 +271,8 @@ in Keycloak. Without a passkey on this page, the touch still works, but
 it goes through the sign-in page (see
 [Without a passkey on your MEHO account page](#without-a-passkey-on-your-meho-account-page)).
 
+Lost a device with a passkey? See [I lost my passkey](i-lost-my-passkey.md).
+
 ### Which approvals ask for it
 
 - An approve of a `dangerous` or `destructive` request in the
@@ -325,7 +327,7 @@ still waits, the window asks you to confirm that first.
 
 **On your phone.** Open the console on the phone and approve there, as
 above: the phone's passkey does the touch. A tap on the notification
-of a waiting approval opens the approvals page
+of a waiting approval opens that request
 (see [MEHO on your phone and laptop](phone-and-laptop.md)).
 
 **On the command line.** With `required`, `meho approvals approve`

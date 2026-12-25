@@ -19,7 +19,8 @@ so the request never waits for a push service.
   sent in the order they happened: a step waits until the step before it
   was sent, so a late first message never replaces the result.
 * The message holds the words, the tenant name, the request id and the
-  address of the approvals page. Never the request's operation, parameters
+  address that opens this request on the approvals page. A summary opens
+  the page itself. Never the request's operation, parameters
   or target. It is encrypted for each browser
   (:func:`~meho_backplane.web_push.encryption.encrypt`).
 * A person gets at most one "An approval waits" message per tenant per
@@ -81,7 +82,8 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
-#: The address the notification opens (on the MEHO the browser subscribed to).
+#: The page the notification opens (on the MEHO the browser subscribed to).
+#: A message about one request adds ``?open=<request id>``.
 APPROVALS_PAGE = "/ui/approvals"
 #: At most one message per person in this many seconds; then one summary.
 RATE_LIMIT_SECONDS = 30.0
@@ -129,9 +131,10 @@ class _Message:
     body: str
     tag: str
     topic: str
+    url: str = APPROVALS_PAGE
 
     def payload(self) -> bytes:
-        data = {"title": self.title, "body": self.body, "tag": self.tag, "url": APPROVALS_PAGE}
+        data = {"title": self.title, "body": self.body, "tag": self.tag, "url": self.url}
         return json.dumps(data, separators=(",", ":")).encode()
 
 
@@ -248,6 +251,7 @@ def _message_for(step: _Step, tenant_name: str) -> _Message:
         body=f"Tenant {tenant_name}. Request {step.request_id}.",
         tag=f"approval-{step.request_id}",
         topic=step.request_id.hex,
+        url=f"{APPROVALS_PAGE}?open={step.request_id}",
     )
 
 

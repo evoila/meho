@@ -45,7 +45,7 @@ from meho_backplane.ui.templating import get_jinja_env, reset_templating_for_tes
 _EXPECTED_SURFACE_HREFS = (
     "/ui/broadcast",
     "/ui/kb",
-    "/ui/topology",
+    "/ui/topology/estate",
     "/ui/connectors",
     "/ui/memory",
     # Agents console (G10.8-T1 #1825) -- a top-level sidebar surface.

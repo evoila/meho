@@ -341,7 +341,7 @@ def test_table_full_page_renders_seeded_nodes() -> None:
     body = response.text
     # Full-page chrome.
     assert "<title>Topology" in body
-    assert 'href="/ui/topology"' in body  # sidebar link
+    assert 'href="/ui/topology/estate"' in body  # sidebar link
     # All three seeded names render.
     assert "vmware-prod" in body
     assert "vm-app-01" in body

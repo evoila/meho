@@ -1,0 +1,179 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The estate overview: one card per target, and the links between targets.
+  Served by ui/routes/topology/estate.py.
+
+  Everything is in the page as plain, escaped HTML. Without the script the
+  cards stand in a grid and the links are a list with names. The script
+  (topology-estate.js) places the cards, draws the lines and turns the list
+  into small labels on the lines. It creates no HTML from text.
+
+  Nothing here changes data: no form, no drag, no delete.
+-#}
+{% from "_icons.html" import icon %}
+{% extends "base.html" %}
+
+{% block page_title %}Topology &middot; MEHO Operator Console{% endblock %}
+
+{% macro pills(items, label, kind) -%}
+  {% if items %}
+    <ul class="estate-pills" aria-label="{{ label }}" data-test="{{ kind }}">
+      {% for pill in items %}
+        <li class="estate-pill estate-pill--{{ kind }}" data-state="{{ pill.state }}">{{ pill.text }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+{%- endmacro %}
+
+{% block content %}
+<section class="space-y-4" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <header class="flex flex-wrap items-center justify-between gap-4">
+    <div>
+      <h1 class="flex items-center gap-2 text-2xl font-semibold">Topology{% include "_maturity_badge.html" %}</h1>
+      {% if page %}
+        <p class="text-sm text-muted" data-test="estate-totals">
+          {{ "{:,}".format(page.targets) }} target{{ "" if page.targets == 1 else "s" }},
+          {{ "{:,}".format(page.nodes) }} node{{ "" if page.nodes == 1 else "s" }}
+          ({{ "{:,}".format(page.assets) }} asset{{ "" if page.assets == 1 else "s" }}).
+          Read <time datetime="{{ page.as_of.isoformat() }}">{{ page.as_of.strftime("%Y-%m-%d %H:%M UTC") }}</time>.
+        </p>
+      {% endif %}
+    </div>
+    <nav class="join" aria-label="Topology views">
+      <a class="btn btn-sm btn-active join-item" href="/ui/topology/estate" aria-current="page">Estate</a>
+      <a class="btn btn-sm join-item" href="/ui/topology?view=table">Table</a>
+      <a class="btn btn-sm join-item" href="/ui/topology?view=graph">Graph</a>
+    </nav>
+  </header>
+
+  {% if not page %}
+    <div class="alert alert-error" role="alert" data-test="estate-unavailable">
+      <span>MEHO cannot read the topology now, so no number is shown. Load the page again in a moment.</span>
+    </div>
+  {% elif not page.cards %}
+    <div class="meho-card p-6 text-sm text-muted" data-test="estate-empty">
+      {% if page.paged %}
+        There are no targets on this page.
+        <a class="link" href="/ui/topology/estate">Go to the first page</a>.
+      {% else %}
+        There is nothing to show yet.
+        <a class="link" href="/ui/connectors">Add a target</a>, and MEHO finds what is behind it.
+      {% endif %}
+    </div>
+  {% else %}
+    {% if page.paged %}
+      <div class="flex flex-wrap items-center gap-3 text-sm text-muted" data-test="estate-paged">
+        <span>
+          {{ page.cards | length }} of {{ "{:,}".format(page.total_groups) }} targets are on this page.
+          Links to targets on other pages are not shown.
+        </span>
+        <a class="link" href="/ui/topology/estate">First page</a>
+        {% if page.next_cursor %}
+          <a class="link" href="/ui/topology/estate?cursor={{ page.next_cursor | urlencode }}">Next page</a>
+        {% endif %}
+      </div>
+    {% endif %}
+    {% if page.links_cut %}
+      <p class="text-sm text-warning" data-test="estate-links-cut">
+        There are more links than this page can hold. Some are not shown.
+      </p>
+    {% endif %}
+
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <p id="estate-message" class="text-sm text-muted" role="status"></p>
+      {# The script shows these when the map is drawn. #}
+      <div id="estate-zoom" class="join" role="group" aria-label="Zoom" hidden>
+        <button type="button" class="btn btn-sm join-item" data-zoom="out" aria-label="Zoom out">&minus;</button>
+        <button type="button" class="btn btn-sm join-item" data-zoom="fit">Fit</button>
+        <button type="button" class="btn btn-sm join-item" data-zoom="in" aria-label="Zoom in">+</button>
+      </div>
+    </div>
+
+    <div class="estate-split">
+      <div id="estate-view" class="estate-view" role="region" aria-label="Estate map">
+        <div id="estate-canvas" class="estate-canvas">
+          <svg id="estate-lines" class="estate-lines" aria-hidden="true"></svg>
+          <ul class="estate-cards" aria-label="Targets">
+            {% for card in page.cards %}
+              <li class="estate-card" data-group="{{ card.id }}" data-state="{{ card.worst }}">
+                <div class="flex items-start gap-3">
+                  <span class="estate-card__icon">{{ icon(card.icon, class="size-5") }}</span>
+                  <div class="min-w-0 flex-1">
+                    <h2 class="estate-card__name">{{ card.name }}</h2>
+                    <p class="text-xs text-muted">{{ card.product }}{% if card.removed %} &middot; target deleted{% endif %}</p>
+                  </div>
+                </div>
+                <p class="text-sm" data-test="count">
+                  <strong>{{ "{:,}".format(card.node_count) }}</strong> node{{ "" if card.node_count == 1 else "s" }}
+                  {%- if card.asset_count != card.node_count %}
+                    <span class="text-muted">({{ "{:,}".format(card.asset_count) }} asset{{ "" if card.asset_count == 1 else "s" }})</span>
+                  {%- endif %}
+                </p>
+                {{ pills(card.direct, "Health of " ~ card.name, "direct") }}
+                {{ pills(card.propagated, "Failures that reach " ~ card.name ~ " from other nodes", "propagated") }}
+                <p class="estate-note" data-test="freshness" data-state="{{ card.freshness.state }}">
+                  {{ icon("clock", class="size-3.5 shrink-0") }}
+                  {% if card.freshness_at %}
+                    <time datetime="{{ card.freshness_at.isoformat() }}" title="{{ card.freshness_at.strftime("%Y-%m-%d %H:%M UTC") }}">{{ card.freshness.text }}</time>
+                  {% else %}
+                    <span>{{ card.freshness.text }}</span>
+                  {% endif %}
+                </p>
+                <p class="estate-note" data-test="drift" data-state="{{ card.drift.state }}">
+                  {{ icon("activity", class="size-3.5 shrink-0") }}
+                  <span>{{ card.drift.text }}</span>
+                </p>
+                {% if card.node_count %}
+                  <button
+                    type="button"
+                    class="estate-expand"
+                    aria-expanded="false"
+                    aria-controls="estate-inside-{{ card.id }}"
+                    hidden
+                  >
+                    {{ icon("chevron-down", class="size-4 shrink-0") }}
+                    <span>Show what is inside</span>
+                    <span class="sr-only">{{ card.name }}</span>
+                  </button>
+                  <div id="estate-inside-{{ card.id }}" class="estate-inside" hidden></div>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+          {% if page.links %}
+            <h2 class="estate-links__title">Links between targets</h2>
+            <ul class="estate-links" aria-label="Links between targets">
+              {% for link in page.links %}
+                <li class="estate-link" data-a="{{ link.a }}" data-b="{{ link.b }}" title="{{ link.detail }}">
+                  <span class="estate-link__names">{{ link.a_name }} and {{ link.b_name }}:</span>
+                  <span>{{ "{:,}".format(link.count) }} link{{ "" if link.count == 1 else "s" }}</span>
+                  <span class="estate-link__detail">({{ link.detail }})</span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+        </div>
+      </div>
+
+      <aside
+        id="node-drawer"
+        class="card bg-base-100 border-base-300 border shadow-sm self-start"
+        aria-live="polite"
+        aria-label="Node detail drawer"
+      >
+        <div class="card-body text-sm text-muted">Open a card and pick a node to see its details.</div>
+      </aside>
+    </div>
+  {% endif %}
+
+  <p class="text-sm text-muted">
+    The <a class="link" href="/ui/topology?view=table">table</a> lists the nodes one by one.
+  </p>
+</section>
+{% endblock %}
+
+{% block scripts %}
+  <script src="/ui/static/src/app/topology-estate.js" defer></script>
+{% endblock %}

@@ -17769,6 +17769,59 @@
         }
       }
     },
+    "/ui/topology/estate": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Estate",
+        "description": "Every target as a card, with its counts, health, last read and links.",
+        "operationId": "ui_topology_estate_ui_topology_estate_get",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "nullable": true,
+              "description": "The last target of the page before.",
+              "title": "Cursor"
+            },
+            "description": "The last target of the page before."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. The page says so and shows no count.",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/expand": {
       "get": {
         "tags": [
@@ -46199,6 +46252,12 @@
             "type": "string",
             "title": "Name"
           },
+          "product": {
+            "type": "string",
+            "nullable": true,
+            "title": "Product",
+            "description": "Product of the target; null without a target."
+          },
           "removed": {
             "type": "boolean",
             "title": "Removed",
@@ -46217,6 +46276,7 @@
         "required": [
           "id",
           "name",
+          "product",
           "removed",
           "node_count",
           "asset_count"

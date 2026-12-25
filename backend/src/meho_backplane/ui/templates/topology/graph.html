@@ -81,7 +81,7 @@
         Interactive graph view: pan, zoom, click a node to inspect.
       </p>
     </div>
-    {# ---------- View toggle (table | graph) ----------
+    {# ---------- View toggle (estate | table | graph) ----------
        Plain anchor links -- a full-page nav re-renders the matching
        view from scratch. The current view ('graph') is rendered as a
        button-active style and the other view as a clickable link.
@@ -89,6 +89,7 @@
        toggle preserves operator state.
     -#}
     <div class="join" role="tablist" aria-label="View mode">
+      <a class="btn btn-sm join-item" role="tab" aria-selected="false" href="/ui/topology/estate">Estate</a>
       <a
         class="btn btn-sm join-item"
         role="tab"

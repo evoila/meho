@@ -248,6 +248,9 @@ missing browser or a missing CSS file is a failure.
   half-transparent layers count as they are drawn. Labels of the graph are
   measured on their own background, not on a node or line they may cross.
 
+- **Text that is not seen.** Text for screen readers only is left out, and
+  text cut off by a scrolling box counts as far as it is visible.
+
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.
 
@@ -596,7 +599,7 @@ Current as of Task #863 (refresh procedure documented in
 | htmx-ext-sse | 2.2.4 |
 | Alpine.js | 3.15.12 |
 | Cytoscape.js | 3.33.4 |
-| elkjs (layout worker, no page uses it yet) | 0.12.2 |
+| elkjs (layout worker of the estate overview) | 0.12.2 |
 
 `htmx-ext-sse` (`sse.min.js`) is the SSE extension HTMX 2 split out of
 core (HTMX 1 bundled it). It is loaded in `_head_assets.html` after
@@ -2932,6 +2935,7 @@ Topology UI), Task [#880](https://github.com/evoila/meho/issues/880)
 | Method | Path | Purpose |
 | ------ | ---- | ------- |
 | `GET` | `/ui/topology` | Full-page tabular surface. Accepts `?sort=`, `?direction=`, `?kind=`, `?q=` (name substring), and `?view=` (`table` or `graph`). Returns the full page on a normal browser navigation and the `_table_rows.html` fragment when the request carries `HX-Request: true` (HTMX sort / filter swap). |
+| `GET` | `/ui/topology/estate` | The [estate overview](#estate-overview-uitopologyestate). |
 | `GET` | `/ui/topology/node/{node_id}` | Per-node detail drawer fragment. Returns `_drawer.html` on a happy path; `_drawer_not_found.html` with HTTP 404 when the node id is unknown or belongs to another tenant. |
 
 Both routes need the `operator` role (`require_ui_operator`, the same as
@@ -3088,6 +3092,52 @@ pin both invariants.
   selection set. T1 doesn't ship a bulk-action endpoint; the selection
   state is exposed for a future button to consume.
 
+## Estate overview (`/ui/topology/estate`)
+
+The page the side menu opens for Topology: one card per target, one for the
+nodes without a target, and the links between them. `GET` only, role
+`operator`. The table and the graph stay at `/ui/topology`.
+
+**How it is built.** `ui/routes/topology/estate.py` puts the answers of
+`topology/overview.py`, `topology/estate_status.py` and `topology/drift.py`
+into `topology/estate.html`. The whole page is plain HTML from Jinja2, so
+without the script it is a grid of cards and a list of links.
+`static/src/app/topology-estate.js` then measures the cards, asks the elkjs
+worker for their places and draws the lines as SVG. There is no other library
+and no build step.
+
+**What a card shows.**
+
+- The icon and name of the product, the name of the target, and the exact
+  number of nodes (and of assets, when that is different).
+- What the nodes' own sensors say, with a solid border. Failures that only
+  reach a node from something it depends on have a dashed border. They do not
+  change the colour of the card.
+- When MEHO last read the target, and how many nodes it has not seen lately.
+- How many nodes changed in the last 24 hours. When the history is not
+  complete, the card says "At least" or "not known", never "No change".
+- A button that lists what is directly inside, 20 at a time
+  (`/ui/topology/api/expand`). A node in that list opens the detail drawer.
+
+**Rules.**
+
+- Only the overview knows which targets the caller may see. The page asks for
+  the health of those only, counts drift for those only, and shows no total of
+  the other two services.
+- When one of the reads fails, the page answers 503 and shows no number.
+- One page holds 500 targets and 500 links. It says when there are more.
+  `?cursor=` opens the next targets.
+- When the layout fails or takes longer than 20 seconds, the page goes back to
+  the grid and says so.
+- A name goes into the page as escaped text or with `textContent`. The script
+  has no `innerHTML`.
+- Nothing on the map can be moved, joined or deleted.
+- All colours are CSS variables, also those of the lines. So a change of the
+  theme needs no script.
+
+`tests/test_ui_topology_estate.py` tests the page and
+`tests/browser/estate_browser.py` the map in a real browser.
+
 ## Topology graph view (Task #881)
 
 Initiative [#342](https://github.com/evoila/meho/issues/342) (G10.5
@@ -3111,9 +3161,9 @@ captures the active mode for copy/paste.
 A replacement of Cytoscape.js is planned: plain HTML and SVG, with elkjs for
 the layout in a Web Worker
 ([decision](../decisions/2026-12-22-topology-canvas-island.md),
-[measurements](topology-canvas-benchmark.md)). The worker,
-`static/src/vendor/elk-worker.min.js`, is already in the image. No page uses
-it yet.
+[measurements](topology-canvas-benchmark.md)). The
+[estate overview](#estate-overview-uitopologyestate) is the first page drawn
+that way. This graph view still uses Cytoscape.js.
 
 ### Module layout
 

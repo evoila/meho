@@ -122,6 +122,7 @@ class OverviewGroup(_Answer):
 
     id: GroupId
     name: str
+    product: str | None = Field(description="Product of the target; null without a target.")
     removed: bool = Field(description="The target was deleted, but its nodes are still there.")
     node_count: int
     asset_count: int
@@ -171,6 +172,7 @@ class TopologyOverview(_Answer):
 class _TargetRow(Protocol):
     id: uuid.UUID
     name: str
+    product: str
     deleted_at: datetime | None
 
 
@@ -230,6 +232,7 @@ async def read_topology_overview(
         OverviewGroup(
             id=target_id,
             name=target.name,
+            product=target.product,
             removed=target.deleted_at is not None,
             node_count=nodes[str(target_id)],
             asset_count=nodes[str(target_id)] - repeats_in[str(target_id)],
@@ -242,6 +245,7 @@ async def read_topology_overview(
             OverviewGroup(
                 id=UNASSIGNED,
                 name=UNASSIGNED_LABEL,
+                product=None,
                 removed=False,
                 node_count=nodes[UNASSIGNED],
                 asset_count=nodes[UNASSIGNED] - repeats_in[UNASSIGNED],

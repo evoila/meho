@@ -1,8 +1,9 @@
 # Export to an OpenTelemetry collector
 
 Code: `backend/src/meho_backplane/otel_export/`. Tests:
-`backend/tests/test_otel_export.py`. Why it is built this way:
-[decision record](../decisions/2026-12-23-otlp-export.md).
+`backend/tests/test_otel_export.py` and, for each audit writer with a real
+local collector, `backend/tests/test_otel_export_writers.py`. Why it is
+built this way: [decision record](../decisions/2026-12-23-otlp-export.md).
 
 MEHO sends a scrubbed copy of each saved audit row to a collector, as OTLP
 logs, and a few counts, as OTLP metrics. PostgreSQL stays the record. The
@@ -31,11 +32,19 @@ stops the start. The collector must accept OTLP over HTTP with JSON (port
 1. A writer adds an `AuditLog` row. After the insert, a SQLAlchemy hook in
    `audit_feed.py` copies the allowed fields (`schema.py`).
 2. When the outer transaction is saved, a second hook gives the copy to the
-   exporter. A rolled-back row or savepoint is forgotten.
+   exporter, once for each audit id. A rolled-back row or savepoint is
+   forgotten, also a released savepoint when the outer transaction is rolled
+   back later.
 3. `OtlpExporter.offer` counts the event and adds it to a line of at most
    4096 events. It never waits.
 4. A background task sends the line every 5 seconds, 512 events at a time,
    and the counts every 60 seconds.
+
+The two hooks are the only source of events, so a new audit writer needs no
+code for the export. When the database refuses the full row of an operation
+and MEHO saves the short row, the event is made from the short row. An
+approval notice (web push, chat, add-on event) never makes an event: it can
+get lost, and it is not the record.
 
 The export wraps the whole lifespan in `main.py`, so it also covers the
 audit rows of the start and of the drain.
@@ -62,7 +71,7 @@ text of the collector.
 | `meho.otel_export.dropped` | `reason` |
 
 `/metrics` has the losses too, as `meho_otel_export_dropped_total`, by
-`reason`: `queue_full`, `refused`, `invalid` (the row did not fit the
+`reason`: `queue_full`, `refused`, `invalid` (a saved row did not fit the
 schema, or MEHO could not add it to the line) and `shutdown` (not sent when MEHO stopped).
 
 ## Add a field

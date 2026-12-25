@@ -546,6 +546,16 @@ class GatewayCommand(Base):
         nullable=False,
         server_default=sa.text("'safe'"),
     )
+    # --- Work item data for the runner (migration 0220) -----------------
+    # The connector, the handler, the principal and the connector package set
+    # of the command (``runner.wire.GatewayCommandDispatch``), stored by the
+    # mint. No credential value. NULL when the row was not made by the mint;
+    # the runner refuses a command without it.
+    dispatch: Mapped[dict[str, object] | None] = mapped_column(
+        _PORTABLE_JSON,
+        nullable=True,
+        default=None,
+    )
     # --- Un-reported-mint security alarm (#3193, migration 0094) --------
     # The one-way latch the un-reported-mint sweeper
     # (``gateway/unreported_mint.py``, the ``deadman.py`` mould) flips when a

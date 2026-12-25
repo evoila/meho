@@ -559,6 +559,63 @@ async def test_a_good_call_in_another_tenant_does_not_count() -> None:
         )
 
 
+async def _seed_preview(
+    target_id: uuid.UUID, extra: dict[str, Any], *, tenant_id: uuid.UUID = _TENANT_A
+) -> None:
+    """One audit row of a preview that read *target_id* and has the result ``ok``."""
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                occurred_at=datetime.now(UTC),
+                operator_sub="op-admin",
+                method="PREVIEW",
+                path="k8s.apply",
+                status_code=200,
+                payload={"preview": "target_read", "result_status": "ok", **extra},
+                tenant_id=tenant_id,
+                target_id=target_id,
+                event_class=AuditEventClass.OPERATION_EXECUTION.value,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_is_not_refused_after_a_preview_the_target_answered() -> None:
+    await _seed()
+    target_id = await _seed_silent_target("silent")
+    await _seed_preview(target_id, {"target_answered": True})
+    with bound_target_view(WHOLE_TENANT):
+        created = await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
+        )
+    assert created.name == "s1"
+
+
+@pytest.mark.parametrize(
+    ("extra", "tenant_id"),
+    [
+        pytest.param({"target_answered": False}, _TENANT_A, id="target-did-not-answer"),
+        pytest.param({"target_answered": None}, _TENANT_A, id="null"),
+        pytest.param({}, _TENANT_A, id="row-of-an-older-release"),
+        pytest.param({"target_answered": True}, _TENANT_B, id="another-tenant"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_preview_the_target_did_not_answer_does_not_count(
+    extra: dict[str, Any], tenant_id: uuid.UUID
+) -> None:
+    """The result ``ok`` alone says only that the preview was built."""
+    await _seed(_TENANT_A)
+    await _seed(_TENANT_B)
+    target_id = await _seed_silent_target("silent")
+    await _seed_preview(target_id, extra, tenant_id=tenant_id)
+    with pytest.raises(SensorTargetNeverAnsweredError), bound_target_view(WHOLE_TENANT):
+        await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
+        )
+
+
 @pytest.mark.asyncio
 async def test_a_mismatch_refusal_names_a_target_that_never_answered() -> None:
     """Both warnings come in the first refusal, so force does not skip one."""

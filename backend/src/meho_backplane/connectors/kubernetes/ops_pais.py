@@ -41,6 +41,7 @@ __all__ = [
     "MODEL_ENDPOINT",
     "OPS",
     "PAIS_CONFIGURATION",
+    "PAIS_NEEDS",
     "k8s_pais_model_endpoint_list",
     "k8s_pais_status",
     "model_endpoint_row",
@@ -51,7 +52,7 @@ _GROUP = "pais.vmware.com"
 PAIS_CONFIGURATION = VksKind("PAISConfiguration", _GROUP, ("v1alpha1",), "paisconfigurations")
 MODEL_ENDPOINT = VksKind("ModelEndpoint", _GROUP, ("v1alpha1",), "modelendpoints")
 
-_NEEDS = (
+PAIS_NEEDS = (
     "The Private AI Services operations need a vSphere Supervisor target where Private AI "
     "Services is installed."
 )
@@ -143,7 +144,7 @@ async def _list(
     row: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     api = VksApi(await connector._get_api_client(target, operator))
-    await api.require(kind, needs=_NEEDS)
+    await api.require(kind, needs=PAIS_NEEDS)
     rows = [row(item) for item in await api.list_all(kind, namespace=params.get("namespace"))]
     return {"rows": rows, "total": len(rows)}
 

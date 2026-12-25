@@ -926,3 +926,92 @@ def test_cluster_class_values_are_redacted_and_names_and_types_kept() -> None:
     properties = variable["schema"]["openAPIV3Schema"]["properties"]
     assert (properties["default"]["type"], properties["users"]["type"]) == ("string", "array")
     assert out["spec"]["patches"][0]["definitions"][0]["jsonPatches"][0]["path"] == "/a"
+
+
+# ---------------------------------------------------------------------------
+# VM Service virtual machines
+# ---------------------------------------------------------------------------
+
+_VM_VERSION = "vmoperator.vmware.com/v1alpha5"
+_VM_SECRET = "made-up-vm-value-5521"
+
+
+def _vm_object() -> dict[str, Any]:
+    """The places where the vendor's schema takes a value as plain text."""
+    return {
+        "apiVersion": _VM_VERSION,
+        "kind": "VirtualMachine",
+        "metadata": {"name": "demo", "annotations": {LAST_APPLIED_ANNOTATION: _VM_SECRET}},
+        "spec": {
+            "className": "gpu-large",
+            "bootstrap": {
+                "cloudInit": {
+                    "cloudConfig": {
+                        "runcmd": [["login", _VM_SECRET]],
+                        "write_files": [{"path": "/x", "content": _VM_SECRET}],
+                    }
+                },
+                "vAppConfig": {"properties": [{"key": "pw", "value": {"value": _VM_SECRET}}]},
+            },
+        },
+        "status": {"powerState": "PoweredOn"},
+    }
+
+
+@pytest.mark.parametrize("shape", ["alone", "named-items", "kind-less-items"])
+def test_virtual_machines_are_redacted_and_the_rest_kept(shape: str) -> None:
+    item = _vm_object()
+    if shape == "alone":
+        out = redact_kubernetes_payload(item)
+    else:
+        if shape == "kind-less-items":
+            del item["kind"], item["apiVersion"]
+        listed = {"apiVersion": _VM_VERSION, "kind": "VirtualMachineList", "items": [item]}
+        out = redact_kubernetes_payload(listed)["items"][0]
+    assert _VM_SECRET not in json.dumps(out)
+    assert item["spec"] == _vm_object()["spec"], "the input must not change"
+    assert (out["metadata"]["name"], out["spec"]["className"]) == ("demo", "gpu-large")
+    assert out["status"] == {"powerState": "PoweredOn"}
+    assert list(out["spec"]["bootstrap"]) == ["cloudInit", "vAppConfig"]
+
+
+def test_a_virtual_machine_of_another_product_is_unchanged() -> None:
+    item = {**_vm_object(), "apiVersion": "kubevirt.io/v1"}
+    assert redact_kubernetes_payload(item) == item
+
+
+@pytest.mark.parametrize("spec", [None, "text", [], {}, {"bootstrap": None}])
+def test_a_virtual_machine_without_settings_is_unchanged(spec: Any) -> None:
+    item = {"apiVersion": _VM_VERSION, "kind": "VirtualMachine", "spec": spec}
+    assert redact_kubernetes_payload(item) == item
+
+
+async def test_a_custom_resource_read_of_a_virtual_machine_holds_no_secret() -> None:
+    connector = _make_connector()
+    params = {
+        "group": "vmoperator.vmware.com",
+        "version": "v1alpha5",
+        "plural": "virtualmachines",
+        "fields": ["spec.bootstrap"],
+    }
+    # The API server leaves ``kind`` off the items of a list.
+    bare = {k: v for k, v in _vm_object().items() if k not in ("kind", "apiVersion")}
+    head = {"apiVersion": _VM_VERSION, "kind": "VirtualMachineList", "metadata": {}}
+    api = MagicMock(
+        list_cluster_custom_object=AsyncMock(return_value={**head, "items": [bare]}),
+        get_namespaced_custom_object=AsyncMock(return_value=_vm_object()),
+    )
+    module = "meho_backplane.connectors.kubernetes.connector"
+    with (
+        patch.object(connector, "_get_api_client", AsyncMock()),
+        patch(f"{module}.client.CustomObjectsApi", return_value=api),
+    ):
+        rows = (await connector.k8s_cr_list(_make_operator(), _TARGET, params))["rows"]
+        one = await connector.k8s_cr_info(
+            _make_operator(), _TARGET, {**params, "name": "demo", "namespace": "team-a"}
+        )
+    assert len(rows) == 1
+    for row in (*rows, one):
+        assert "gpu-large" in row["spec_excerpt"]
+        assert "PoweredOn" in row["status_excerpt"]
+        assert _VM_SECRET not in json.dumps(row)

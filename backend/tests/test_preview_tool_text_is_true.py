@@ -108,6 +108,7 @@ _EXAMPLE_IS_NOT_A_VALID_INPUT = frozenset(
         "gh.composite.branch_commit_files",
         "gh.composite.issue_comment",
         "gh.composite.issue_create",
+        "k8s.dlvm.create",
         "k8s.pais.configure",
         "k8s.pais.model_endpoint.set",
         "keycloak.role_mapping.client.remove",

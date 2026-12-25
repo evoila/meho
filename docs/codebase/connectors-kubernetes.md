@@ -2007,6 +2007,44 @@ Supervisor yet.
 
 Tests: `tests/test_connectors_k8s_pais_write.py`.
 
+### Create a deep learning VM -- `k8s.dlvm.create` (`ops_dlvm.py`)
+
+| Operation | Level | What it does | Vendor kind | Versions |
+|---|---|---|---|---|
+| `k8s.dlvm.create` | `dangerous`, each call waits for a person | Creates a virtual machine from a deep learning VM image, with a GPU VM class, and starts it | `VirtualMachine` (`vmoperator.vmware.com/v1alpha3` or `v1alpha2`) | VCF 5.2, 9.x |
+
+The object is the vendor's
+[example for 9.x](https://techdocs.broadcom.com/us/en/vmware-cis/private-ai/foundation-with-nvidia/9-0/private-ai-foundation-9-x/deploying-a-deep-learning-virtual-machine/deploy-a-deep-learning-virtual-machine-on-vsphere-with-tanzu.html)
+(read 2026-12-25). It is in the group `pais`. The approval, the retry, the
+strict field check and the lost answer work as for the
+[model endpoints](#change-ai-model-endpoints----k8spaismodel_endpoint-ops_pais_writepy).
+Not checked on a real Supervisor yet.
+
+- **Versions.** MEHO uses `v1alpha3` when the Supervisor serves it, else
+  `v1alpha2` (vSphere 8.0 Update 3, so VCF 5.2). Both have the same fields. An
+  older Supervisor is refused.
+- **The settings stay in a Secret.** `settings_from` names a Kubernetes Secret
+  of the namespace with the OVF properties: `user-data` (the start script,
+  base64), `password`, `vgpu-license`, `ngc-api-key`, and for a site without
+  internet `registry-uri`, `registry-user`, `registry-passwd` and `vgpu-url`.
+  The Secret must be there first. MEHO does not read it.
+- **The script in that Secret runs as root in the new VM.** The approval card
+  says so and names the Secret. Somebody who can change the Secret can change
+  the script after the approval, until the VM starts.
+- **It only creates.** The same call again changes nothing and says
+  `unchanged`. A VM of that name with other settings is refused. MEHO has no
+  operation that deletes a VM on a Supervisor yet: use the vendor's console or
+  `kubectl`.
+- **MEHO does not check the image and the VM class.** The Supervisor refuses
+  an image it does not know. A class without a GPU gives a VM without a GPU.
+- **How far it is:** read the object with `k8s.cr.info` (plural
+  `virtualmachines`). The conditions say what is missing.
+- **No address from outside.** The VM has the label `app=<name>`. A
+  `VirtualMachineService` with that selector gives it one, see the vendor's
+  page. `k8s.apply` can create it.
+
+Tests: `tests/test_connectors_k8s_dlvm.py`.
+
 ### What a MEHO install runs -- `k8s.meho.release.info` (`ops_meho_release.py`)
 
 The op shows what a MEHO install on a Kubernetes target runs today. It
@@ -2167,10 +2205,16 @@ It masks the two kinds of VMware Private AI Services (`pais.vmware.com`) too:
 - Both: every `env`, `envVars`, `proxy` and `credentials` field, and every
   annotation value. The names of fields and environment variables stay.
 
+And it masks the `VirtualMachine` of VM Service (`vmoperator.vmware.com`):
+every value in `spec.bootstrap` (start script, commands, OVF properties) and
+every annotation value. The keys stay. A `VirtualMachine` of another API group
+is not touched.
+
 The redactor is wired into `custom_resource_row`
 (`ops_customresource.py`), the projection both `k8s.cr.list` and
 `k8s.cr.info` share. It runs on every `kind: Secret`, every
-`kind: HelmChart` object and the two Private AI Services kinds, so a dynamic read pointed at core Secrets
+`kind: HelmChart` object, the two Private AI Services kinds and the
+`VirtualMachine` of VM Service, so a dynamic read pointed at core Secrets
 (`group=""` / `version="v1"` / `plural="secrets"`) or at the charts
 (`group="helm.cattle.io"` / `version="v1"` / `plural="helmcharts"`) is
 scrubbed before JSONFlux / audit / broadcast: a chart row's spec excerpt

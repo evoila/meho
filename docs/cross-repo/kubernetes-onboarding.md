@@ -76,7 +76,7 @@ person must approve it before it runs:
 | custom_resources | `k8s.crd.list`, `k8s.cr.list`, `k8s.cr.info` | — |
 | access | `k8s.auth.can_i`, `k8s.auth.rules`, `k8s.admission_webhook.list` | — |
 | vks (vSphere Supervisor targets) | `k8s.vks.cluster.list`, `k8s.vks.cluster.info`, `k8s.vks.machine.list`, `k8s.vks.release.list`, `k8s.vks.cluster_class.list` | — |
-| pais (vSphere Supervisor targets with Private AI Services) | `k8s.pais.status`, `k8s.pais.model_endpoint.list` | `k8s.pais.configure` (`dangerous`), `k8s.pais.model_endpoint.set` (`dangerous`), `k8s.pais.model_endpoint.delete` (`destructive`) |
+| pais (vSphere Supervisor targets with Private AI Services) | `k8s.pais.status`, `k8s.pais.model_endpoint.list` | `k8s.pais.configure` (`dangerous`), `k8s.pais.model_endpoint.set` (`dangerous`), `k8s.pais.model_endpoint.delete` (`destructive`), `k8s.dlvm.create` (`dangerous`) |
 | events | `k8s.event.list` | — |
 | logs | `k8s.logs` | — |
 | exec | — | `k8s.exec` (`dangerous`) |

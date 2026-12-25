@@ -450,7 +450,28 @@ def _k8s_finalizer(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> C
 
 def _k8s_pais(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
     """The Supervisor serves Private AI Services, and the named object exists."""
-    group, version = "pais.vmware.com", "v1alpha1"
+    spec = {"engine": "vLLM"}
+    return _k8s_supervisor(monkeypatch, params, "pais.vmware.com", "v1alpha1", spec)
+
+
+def _k8s_dlvm(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The Supervisor serves VM Service, and the VM is there with the wanted settings."""
+    spec = {
+        "className": params["vm_class"],
+        "imageName": params["image"],
+        "storageClass": params["storage_class"],
+        "bootstrap": {"vAppConfig": {"rawProperties": params["settings_from"]}},
+    }
+    return _k8s_supervisor(monkeypatch, params, "vmoperator.vmware.com", "v1alpha3", spec)
+
+
+def _k8s_supervisor(
+    monkeypatch: pytest.MonkeyPatch,
+    params: dict[str, Any],
+    group: str,
+    version: str,
+    spec: dict[str, Any],
+) -> Connector:
     endpoint = {
         "metadata": {
             "name": params.get("name", "default"),
@@ -459,7 +480,7 @@ def _k8s_pais(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connec
             "resourceVersion": "1",
             "generation": 1,
         },
-        "spec": {"engine": "vLLM"},
+        "spec": spec,
     }
     served = SimpleNamespace(name=group, versions=[SimpleNamespace(version=version)])
     root = "/apis/{group}/{version}"
@@ -469,7 +490,8 @@ def _k8s_pais(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connec
             "/apis/": SimpleNamespace(groups=[served]),
             root: SimpleNamespace(
                 resources=[
-                    SimpleNamespace(name=n) for n in ("modelendpoints", "paisconfigurations")
+                    SimpleNamespace(name=n)
+                    for n in ("modelendpoints", "paisconfigurations", "virtualmachines")
                 ]
             ),
             f"{root}/namespaces/{{namespace}}/{{plural}}/{{name}}": endpoint,
@@ -781,6 +803,18 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         {"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"},
     ),
     "k8s.cronjob.run": BuilderCase(_k8s_cronjob, _target("kubernetes"), {}),
+    "k8s.dlvm.create": BuilderCase(
+        _k8s_dlvm,
+        _target("kubernetes"),
+        {
+            "namespace": "team-a",
+            "name": "demo-dlvm",
+            "vm_class": "gpu-large",
+            "image": "vmi-1",
+            "storage_class": "gold",
+            "settings_from": "demo-config",
+        },
+    ),
     "k8s.pais.configure": BuilderCase(
         _k8s_pais, _target("kubernetes"), {"namespace": "team-a", "disable_indexing": True}
     ),

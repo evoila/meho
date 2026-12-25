@@ -3,8 +3,9 @@
 
 """How MEHO changes one object of Private AI Services on a Supervisor.
 
-:mod:`ops_pais_write` (model endpoints) and :mod:`ops_pais_configure` (the
-configuration of a namespace) say which fields there are; the work is here.
+:mod:`ops_pais_write` (model endpoints), :mod:`ops_pais_configure` (the
+configuration of a namespace) and :mod:`ops_dlvm` (deep learning VMs) say
+which fields there are; the work is here.
 
 **An approval belongs to one state of one object.** The card holds the ``uid``
 and the ``generation`` of the object, or says that there is none yet. An
@@ -79,6 +80,8 @@ class PaisObject:
     #: What the texts for people call it.
     noun: str
     status_read: str
+    #: Which target the kind needs, for the error text.
+    needs: str = PAIS_NEEDS
 
     def label(self, params: dict[str, Any]) -> str:
         return f"{self.noun} {params['namespace']}/{params['name']}"
@@ -112,6 +115,10 @@ class SpecField:
         return None if value is None else self.read(value)
 
 
+def _nothing_more(params: dict[str, Any]) -> dict[str, Any]:
+    return {}
+
+
 def _nothing_to_refuse(spec: dict[str, Any], wanted: dict[str, Any]) -> None:
     return None
 
@@ -129,6 +136,8 @@ class PaisSet:
     effect: Callable[[dict[str, Any]], str]
     #: Raises when the object there cannot take the given values.
     refuse: Callable[[dict[str, Any], dict[str, Any]], None] = _nothing_to_refuse
+    #: What a new object gets besides the parameters: ``labels`` and ``spec``.
+    start: Callable[[dict[str, Any]], dict[str, Any]] = _nothing_more
 
 
 def identity_of(obj: dict[str, Any], label: str) -> dict[str, Any]:
@@ -149,14 +158,14 @@ async def read_object(
     # ``get`` first: it checks the names before it sends anything.
     found = await api.get(what.kind, namespace=params["namespace"], name=params["name"])
     if found is None:
-        await api.require(what.kind, needs=PAIS_NEEDS)
+        await api.require(what.kind, needs=what.needs)
     return found
 
 
-def place_of(what: PaisObject, params: dict[str, Any]) -> dict[str, Any]:
+def place_of(what: PaisObject, plan: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     return {
         "group": what.kind.group,
-        "version": what.kind.versions[0],
+        "version": plan["version"],
         "namespace": params["namespace"],
         "plural": what.kind.plural,
     }
@@ -232,9 +241,8 @@ async def preview_api(ctx: PreviewContext) -> VksApi | None:
 # ---------------------------------------------------------------------------
 
 
-def _spec_patch(setting: PaisSet, changes: dict[str, Any]) -> dict[str, Any]:
-    """The part of the ``spec`` that changes. ``None`` takes a field away."""
-    patch: dict[str, Any] = {}
+def _spec_patch(setting: PaisSet, changes: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Add the fields that change to *patch*. ``None`` takes a field away."""
     for param, (_, value) in changes.items():
         spec_field = setting.fields[param]
         *parents, last = spec_field.path
@@ -250,6 +258,7 @@ async def _plan(setting: PaisSet, api: VksApi, params: dict[str, Any]) -> dict[s
     label = setting.what.label(params)
     wanted = {param: params[param] for param in setting.fields if param in params}
     found = await read_object(api, setting.what, params)
+    version = await api.served_version(setting.what.kind)
     if found is None:
         given = {param: value for param, value in wanted.items() if value is not None}
         if missing := setting.missing(given):
@@ -257,7 +266,7 @@ async def _plan(setting: PaisSet, api: VksApi, params: dict[str, Any]) -> dict[s
                 f"There is no {label} yet. A new one also needs: {', '.join(missing)}."
             )
         changes = {param: (None, value) for param, value in given.items()}
-        return {"action": "create", "identity": None, "changes": changes}
+        return {"action": "create", "identity": None, "changes": changes, "version": version}
     identity = identity_of(found, label)
     if found["metadata"].get("deletionTimestamp"):
         raise PaisChangeError(f"The {label} is being deleted. Wait until it is gone.")
@@ -270,7 +279,12 @@ async def _plan(setting: PaisSet, api: VksApi, params: dict[str, Any]) -> dict[s
         for param, value in wanted.items()
         if (old := setting.fields[param].current(spec)) != value
     }
-    return {"action": "change" if changes else "none", "identity": identity, "changes": changes}
+    return {
+        "action": "change" if changes else "none",
+        "identity": identity,
+        "changes": changes,
+        "version": version,
+    }
 
 
 def _shown_changes(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -292,26 +306,27 @@ async def run_set(
     custom = client.CustomObjectsApi(api_client)
 
     async def _send(plan: dict[str, Any]) -> Any:
-        spec = _spec_patch(setting, plan["changes"])
         # Strict: a field this release does not know is an error, never dropped.
         options: dict[str, Any] = {"field_manager": FIELD_MANAGER, "field_validation": "Strict"}
         if plan["action"] == "create":
+            start = setting.start(params)
+            metadata = {"name": params["name"], "namespace": params["namespace"]}
             body = {
-                "apiVersion": f"{what.kind.group}/{what.kind.versions[0]}",
+                "apiVersion": f"{what.kind.group}/{plan['version']}",
                 "kind": what.kind.kind,
-                "metadata": {"name": params["name"], "namespace": params["namespace"]},
-                "spec": spec,
+                "metadata": metadata | ({"labels": start["labels"]} if "labels" in start else {}),
+                "spec": _spec_patch(setting, plan["changes"], start.get("spec", {})),
             }
             return await custom.create_namespaced_custom_object(
-                **place_of(what, params), body=body, **options
+                **place_of(what, plan, params), body=body, **options
             )
         options["_content_type"] = "application/merge-patch+json"
         return await custom.patch_namespaced_custom_object(
-            **place_of(what, params),
+            **place_of(what, plan, params),
             name=params["name"],
             body={
                 "metadata": {"resourceVersion": plan["identity"]["resource_version"]},
-                "spec": spec,
+                "spec": _spec_patch(setting, plan["changes"], {}),
             },
             **options,
         )
@@ -419,7 +434,9 @@ def answer_schema(what: PaisObject, properties: dict[str, Any]) -> dict[str, Any
     }
 
 
-def set_answer_schema(what: PaisObject, *, done: str) -> dict[str, Any]:
+def set_answer_schema(
+    what: PaisObject, *, done: str, actions: tuple[str, ...] = ("created", "changed", "unchanged")
+) -> dict[str, Any]:
     """The answer of :func:`run_set`. *done* describes ``action``."""
     value = {
         "type": ["string", "integer", "boolean", "array", "null"],
@@ -430,7 +447,7 @@ def set_answer_schema(what: PaisObject, *, done: str) -> dict[str, Any]:
         {
             "action": {
                 "type": "string",
-                "enum": ["created", "changed", "unchanged"],
+                "enum": list(actions),
                 "description": done,
             },
             "changes": {

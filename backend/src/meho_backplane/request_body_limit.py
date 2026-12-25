@@ -7,7 +7,7 @@ MEHO reads a request body before it checks the login on most REST
 routes, so one oversized body would be buffered in full before it is
 refused. :class:`RequestBodyLimitMiddleware` is the one backstop for
 every route: it answers ``413`` as soon as a body is known to exceed
-:attr:`~meho_backplane.settings.Settings.http_max_request_body_bytes`.
+:data:`MAX_BODY_BYTES`.
 
 Two arms, like the ``/mcp`` cap it mirrors:
 
@@ -27,7 +27,7 @@ Two arms, like the ``/mcp`` cap it mirrors:
 
 Routes that already carry a tighter cap (``/mcp`` at 1 MiB, event
 ingest at 256 KiB, the kb upload at 512 KiB) keep it: this cap is the
-outer bound, not a replacement. The default of 32 MiB sits above the
+outer bound, not a replacement. It is fixed at 32 MiB, above the
 largest body MEHO accepts on purpose, the 20 MiB inline spec of the
 connector ingest route.
 """
@@ -41,11 +41,12 @@ import structlog
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from meho_backplane.settings import get_settings
-
-__all__ = ["RequestBodyLimitMiddleware", "RequestBodyTooLargeError"]
+__all__ = ["MAX_BODY_BYTES", "RequestBodyLimitMiddleware", "RequestBodyTooLargeError"]
 
 _log = structlog.get_logger()
+
+#: The largest HTTP request body MEHO reads: 32 MiB.
+MAX_BODY_BYTES: Final = 32 * 1024 * 1024
 
 _STATUS_TOO_LARGE: Final[int] = 413
 
@@ -81,30 +82,12 @@ def _declared_length(scope: Scope) -> int | None:
     return None
 
 
-class _Cap:
-    """The byte cap, read from the settings only once a request carries body bytes.
-
-    A body-less request (``GET /``, the probes) never touches the
-    settings, so the app answers those before its settings exist.
-    """
-
-    def __init__(self) -> None:
-        self._value: int | None = None
-
-    @property
-    def value(self) -> int:
-        if self._value is None:
-            self._value = get_settings().http_max_request_body_bytes
-        return self._value
-
-
 class _BodyGuard:
     """Counts the body bytes the app reads and notes when the response starts."""
 
-    def __init__(self, receive: Receive, send: Send, cap: _Cap) -> None:
+    def __init__(self, receive: Receive, send: Send) -> None:
         self._receive = receive
         self._send = send
-        self._cap = cap
         self.total = 0
         self.response_started = False
 
@@ -114,8 +97,8 @@ class _BodyGuard:
             body = message.get("body", b"")
             if body:
                 self.total += len(body)
-                if self.total > self._cap.value:
-                    raise RequestBodyTooLargeError(self._cap.value)
+                if self.total > MAX_BODY_BYTES:
+                    raise RequestBodyTooLargeError(MAX_BODY_BYTES)
         return message
 
     async def send(self, message: Message) -> None:
@@ -125,7 +108,7 @@ class _BodyGuard:
 
 
 class RequestBodyLimitMiddleware:
-    """Refuse HTTP request bodies above the configured byte cap with ``413``."""
+    """Refuse HTTP request bodies above :data:`MAX_BODY_BYTES` with ``413``."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -135,19 +118,18 @@ class RequestBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        cap = _Cap()
         declared = _declared_length(scope)
-        if declared is not None and declared > 0 and declared > cap.value:
+        if declared is not None and declared > MAX_BODY_BYTES:
             _log.warning(
                 "request_body_too_large",
                 path=scope.get("path"),
                 declared_bytes=declared,
-                max_bytes=cap.value,
+                max_bytes=MAX_BODY_BYTES,
             )
-            await self._send_too_large(send, cap.value)
+            await self._send_too_large(send, MAX_BODY_BYTES)
             return
 
-        guard = _BodyGuard(receive, send, cap)
+        guard = _BodyGuard(receive, send)
         try:
             await self.app(scope, guard.receive, guard.send)
         except RequestBodyTooLargeError as exc:

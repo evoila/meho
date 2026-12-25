@@ -332,7 +332,7 @@ reachability/identity surface — `status`, response `headers`, the
 body's `body_size` / `body_sha256` — but **never the response body**. It
 is a reachability/identity probe, not a fetch/exfil path (the anti-exfil
 floor). The body is read under the same response-body cap as every
-connector call (`MEHO_CONNECTOR_MAX_RESPONSE_BYTES`, 100 MiB by default):
+connector call (100 MiB, fixed):
 the bytes on the wire and the decoded bytes each stay under it, and an
 answer that names more than one content coding is refused before its body
 is read. Then the result has `reason="body_too_large"`, `reachable=true`,

@@ -55,7 +55,7 @@ backplane replica runs the reader code. The steps are in
 [`result-spill.md`](result-spill.md#dedicated-result-cache-store-3639).
 
 **Record size cap.** One stored record is capped at
-`RESULT_HANDLE_MAX_RECORD_BYTES` (default 16 MiB) when it is written. A
+16 MiB (`MAX_RECORD_BYTES`, fixed) when it is written. A
 read checks the same cap **before** it decodes anything
 (`ResultHandleStore.fetch_record`). Older code capped rows only, so an
 old record can be larger. Such a record is a miss: the caller gets the
@@ -67,8 +67,7 @@ returned.
 ## Bounded executor for result reads
 
 **What it is.** Every result read (paging, query, and `path` read) runs
-on a dedicated thread pool, `RESULT_QUERY_EXECUTOR_WORKERS` threads
-(default 4). The code is in `operations/result_read_admission.py` and
+on a dedicated pool of 4 threads (`EXECUTOR_WORKERS`, fixed). The code is in `operations/result_read_admission.py` and
 `operations/result_query.py`.
 
 **Admission comes first.** A read must pass three checks before the
@@ -215,8 +214,8 @@ else `keep`. Decode time and heap depend on the machine.
 | Setting | Current default | Needed | Recommended | Action | Basis |
 |---|---:|---:|---:|---|---|
 | `resultCache.maxmemory` | 805,306,368 | 687,865,856 | 738,197,504 | keep | 32 records at the cap (20971520 bytes each in Valkey) + baseline |
-| `RESULT_REDUCTION_MAX_DECODED_BYTES` | 67,108,864 | 27,700,166 | 50,331,648 | keep | payload that fills the 16777216-byte record cap x 1.25 |
-| `RESULT_REDUCTION_MAX_NODES` | 2,000,000 | 2,126,026 | 2,750,000 | raise | payload that fills the 16777216-byte record cap x 1.25 |
+| `AdmissionGuard.max_decoded_bytes` | 67,108,864 | 27,700,166 | 50,331,648 | keep | payload that fills the 16777216-byte record cap x 1.25 |
+| `AdmissionGuard.max_nodes` | 2,000,000 | 2,126,026 | 2,750,000 | raise | payload that fills the 16777216-byte record cap x 1.25 |
 | `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` | 262,144 | 22,687 | 65,536 | lower | largest completed response x 1.25 |
 | `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES` | 2,097,152 | 1,038,460 | 1,310,720 | keep | largest full read page x 1.25 |
 
@@ -258,7 +257,7 @@ Peak heap for 4 parallel decodes of the largest record: 212,287,304 bytes.
   profiles measured. A page of other text needs its own measurement.
 - **Worker memory.** Decoding one 16 MiB record takes about 53 MB of
   Python heap; four parallel decodes peak at about 212 MB. Size the
-  backplane pod memory for `RESULT_QUERY_EXECUTOR_WORKERS` times that.
+  backplane pod memory for that: at most 4 decodes run at once.
 - **Worker time.** Decoding a full 16 MiB record took under half a
   second, well inside the 10 s deadline.
 

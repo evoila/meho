@@ -123,16 +123,10 @@ class LimitSettings(BaseModel):
         recoverable "narrow and retry" error at once; a worker that is still
         busy keeps its slot until it finishes. Default 10 seconds. Env
         ``RESULT_QUERY_TIMEOUT_SECONDS``.
-    result_query_executor_workers:
-        Size of the dedicated worker pool that runs ``result_query`` work,
-        and of the process-wide gate both result reads (paging and query)
-        must pass before the store is read (#3640). The gate does not queue:
-        when every slot is busy a read is refused with a recoverable
-        "capacity" error. Default 4. Env ``RESULT_QUERY_EXECUTOR_WORKERS``.
     result_query_tenant_concurrency:
         Most result reads one tenant may run at the same time in this
-        process (#3640). Only binds when it is lower than
-        ``result_query_executor_workers``. Default 4. Env
+        process (#3640). One copy of MEHO runs at most 4 result reads at
+        once, so only a value under 4 changes anything. Default 4. Env
         ``RESULT_QUERY_TENANT_CONCURRENCY``.
     result_query_rate_per_minute:
         Per-``(tenant, principal)`` fixed-window cap on result reads, shared
@@ -154,24 +148,6 @@ class LimitSettings(BaseModel):
         the smallest payload that would trigger reduction. Operators tune it
         via ``JSONFLUX_SAMPLE_BYTE_BUDGET``. Read once per reduce through
         :func:`get_settings`'s cache.
-    composite_max_depth:
-        Hard cap on the recursion depth a composite operation
-        (``source_kind='composite'``) may reach via successive
-        ``dispatch_child(...)`` calls. Composite handlers orchestrate
-        multi-step flows (e.g. vSphere VM provisioning ~5 atomic
-        calls) and may legitimately nest a composite inside another
-        composite, but unbounded recursion is a foot-gun: a handler
-        that accidentally re-dispatches itself would spin forever
-        and exhaust the audit-log + DB-pool capacity before failing.
-        Default 8 -- four levels above any realistic v0.2 composite
-        depth (sequential vSphere VM creation is depth-1, an
-        operator-authored composite of composites is depth-2; 8
-        gives 4x headroom for legitimate use while catching the
-        runaway pattern in seconds rather than minutes). Operators
-        whose connectors need deeper composition override via the
-        ``COMPOSITE_MAX_DEPTH`` env var. Read once per
-        ``dispatch_child`` call -- no caching beyond
-        :func:`get_settings`'s :func:`lru_cache`.
     """
 
     broadcast_announce_rate_per_minute: int = Field(default=10, ge=0)
@@ -214,13 +190,6 @@ class LimitSettings(BaseModel):
     #: (same ``<tenant-uuid>=<int>`` CSV shape). Set via
     #: ``DISPATCH_MAX_CONCURRENT_OPS_OVERRIDES``.
     dispatch_max_concurrent_ops_overrides: str = ""
-    #: #3500 -- safety TTL (seconds) armed on a concurrency slot so a slot
-    #: leaked by a crashed worker self-heals rather than wedging a
-    #: principal forever. The normal path releases the slot when the op
-    #: finishes; this only bounds the crash case, so it is set generously
-    #: (an hour) to avoid expiring a genuinely long-running op's slot
-    #: early. Set via ``DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS``.
-    dispatch_concurrency_slot_ttl_seconds: int = Field(default=3600, gt=0)
     #: #3500 -- per-tenant cap on new MCP sessions per minute. MEHO holds
     #: no session store, so this bounds ``initialize`` handshakes per
     #: window (each is one new session) -- the cheap, deterministic proxy
@@ -233,13 +202,6 @@ class LimitSettings(BaseModel):
     #: ``mcp_session_start_limit_per_minute`` (same ``<tenant-uuid>=<int>``
     #: CSV shape). Set via ``MCP_SESSION_START_LIMIT_PER_MINUTE_OVERRIDES``.
     mcp_session_start_limit_per_minute_overrides: str = ""
-    #: Byte cap on every HTTP request body, enforced by
-    #: :class:`meho_backplane.request_body_limit.RequestBodyLimitMiddleware`
-    #: with a ``413`` answer. Sits above the largest body MEHO accepts on
-    #: purpose (the 20 MiB inline spec of the connector ingest route);
-    #: routes with a tighter cap of their own keep it. Set via
-    #: ``HTTP_MAX_REQUEST_BODY_BYTES``.
-    http_max_request_body_bytes: int = Field(default=32 * 1024 * 1024, ge=1024)
     #: Look-back window (minutes) for the dispatch-time target-activity
     #: advisory (#2550, #3762). A write-class dispatch on a target where
     #: another agent holds an active claim, whose newest step is inside
@@ -273,13 +235,6 @@ class LimitSettings(BaseModel):
     #: before any Valkey call.
     checks_notify_suppression_window_minutes: int = Field(default=30, ge=0)
     result_handle_max_spill_rows: int = Field(default=10000, gt=0)
-    result_handle_max_record_bytes: int = Field(default=16777216, gt=0)
-    # Bounds captured-JSON catalog work before the reducer serializes or
-    # profiles a detected collection. These are deliberately separate from
-    # transport/decompression and lazy result-query output limits.
-    result_reduction_max_decoded_bytes: int = Field(default=67108864, gt=0)
-    result_reduction_max_depth: int = Field(default=64, gt=0)
-    result_reduction_max_nodes: int = Field(default=2000000, gt=0)
     # #3366 -- bounds on the ``result_query`` structured query surface. These
     # are the query interface's own resource ceilings; it inherits neither the
     # spill row cap above nor the reducer's hardcoded TTL.
@@ -288,7 +243,6 @@ class LimitSettings(BaseModel):
     result_query_max_output_bytes: int = Field(default=262144, gt=0)
     result_query_timeout_seconds: int = Field(default=10, gt=0)
     # #3640 -- admission for the two result-read paths.
-    result_query_executor_workers: int = Field(default=4, gt=0)
     result_query_tenant_concurrency: int = Field(default=4, gt=0)
     result_query_rate_per_minute: int = Field(default=0, ge=0)
     # #3641 -- terminal wire ceilings, measured after encoding on the MCP
@@ -297,7 +251,6 @@ class LimitSettings(BaseModel):
     result_complete_response_wire_max_bytes: int = Field(default=262144, gt=0)
     result_query_response_wire_max_bytes: int = Field(default=2097152, gt=0)
     jsonflux_sample_byte_budget: int = Field(default=4096, gt=0)
-    composite_max_depth: int = Field(default=8, gt=0)
 
     @field_validator("result_complete_response_wire_max_bytes")
     @classmethod
@@ -346,9 +299,6 @@ def limit_env() -> dict[str, Any]:
             "DISPATCH_MAX_CONCURRENT_OPS_OVERRIDES",
             "",
         ).strip(),
-        dispatch_concurrency_slot_ttl_seconds=int(
-            os.environ.get("DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS", "3600"),
-        ),
         mcp_session_start_limit_per_minute=_int_env_or_default(
             "MCP_SESSION_START_LIMIT_PER_MINUTE",
             DEFAULT_MCP_SESSION_START_LIMIT_PER_MINUTE,
@@ -357,9 +307,6 @@ def limit_env() -> dict[str, Any]:
             "MCP_SESSION_START_LIMIT_PER_MINUTE_OVERRIDES",
             "",
         ).strip(),
-        http_max_request_body_bytes=int(
-            os.environ.get("HTTP_MAX_REQUEST_BODY_BYTES", str(32 * 1024 * 1024)),
-        ),
         dispatch_activity_advisory_window_minutes=int(
             os.environ.get("DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES", "30"),
         ),
@@ -374,18 +321,6 @@ def limit_env() -> dict[str, Any]:
         ),
         result_handle_max_spill_rows=int(
             os.environ.get("RESULT_HANDLE_MAX_SPILL_ROWS", "10000"),
-        ),
-        result_handle_max_record_bytes=int(
-            os.environ.get("RESULT_HANDLE_MAX_RECORD_BYTES", "16777216"),
-        ),
-        result_reduction_max_decoded_bytes=int(
-            os.environ.get("RESULT_REDUCTION_MAX_DECODED_BYTES", "67108864"),
-        ),
-        result_reduction_max_depth=int(
-            os.environ.get("RESULT_REDUCTION_MAX_DEPTH", "64"),
-        ),
-        result_reduction_max_nodes=int(
-            os.environ.get("RESULT_REDUCTION_MAX_NODES", "2000000"),
         ),
         result_query_max_output_rows=int(
             os.environ.get("RESULT_QUERY_MAX_OUTPUT_ROWS", "500"),
@@ -402,9 +337,6 @@ def limit_env() -> dict[str, Any]:
         result_query_timeout_seconds=int(
             os.environ.get("RESULT_QUERY_TIMEOUT_SECONDS", "10"),
         ),
-        result_query_executor_workers=int(
-            os.environ.get("RESULT_QUERY_EXECUTOR_WORKERS", "4"),
-        ),
         result_query_tenant_concurrency=int(
             os.environ.get("RESULT_QUERY_TENANT_CONCURRENCY", "4"),
         ),
@@ -413,8 +345,5 @@ def limit_env() -> dict[str, Any]:
         ),
         jsonflux_sample_byte_budget=int(
             os.environ.get("JSONFLUX_SAMPLE_BYTE_BUDGET", "4096"),
-        ),
-        composite_max_depth=int(
-            os.environ.get("COMPOSITE_MAX_DEPTH", "8"),
         ),
     )

@@ -615,7 +615,7 @@ Body (`KbImportRequest`, unknown fields are a `422`):
 
 At most 1000 pages per request (`MAX_PAGES`) and 1,000,000 characters
 per page (`MAX_PAGE_CHARS`). The whole request body must also stay
-under `HTTP_MAX_REQUEST_BODY_BYTES` (32 MiB by default); a bigger body
+under 32 MiB; a bigger body
 gets `413`. A bigger wiki sends several requests. Two pages with the
 same slug are found only when they sit in the same request.
 

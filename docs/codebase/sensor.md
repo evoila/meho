@@ -336,7 +336,7 @@ deployment without a reachable result store evaluates the same way.
 The evidence stays small: a breaching aggregate samples at most 5 rows,
 as before (next section). The runner never evaluates the stored rows
 through the handle, so the spill caps (`RESULT_HANDLE_MAX_SPILL_ROWS`,
-`RESULT_HANDLE_MAX_RECORD_BYTES`) do not bound the check: the capture is
+`MAX_RECORD_BYTES`) do not bound the check: the capture is
 the payload as the handler returned it.
 
 Tests: `tests/test_sensor_runner_full_result.py` drives the real

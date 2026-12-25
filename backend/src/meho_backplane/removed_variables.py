@@ -140,6 +140,15 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AGENT_INVOKE_MAX_DEPTH": _fixed_value("4"),
     "AGENT_MAX_OUTPUT_TOKENS": _fixed_value("4096"),
     "AGENT_SYNC_TIMEOUT_SECONDS": _fixed_value("30 seconds"),
+    "COMPOSITE_MAX_DEPTH": _fixed_value("8"),
+    "DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS": _fixed_value("3600 seconds"),
+    "HTTP_MAX_REQUEST_BODY_BYTES": _fixed_value("33554432 bytes (32 MiB)"),
+    "MEHO_CONNECTOR_MAX_RESPONSE_BYTES": _fixed_value("104857600 bytes (100 MiB)"),
+    "RESULT_HANDLE_MAX_RECORD_BYTES": _fixed_value("16777216 bytes (16 MiB)"),
+    "RESULT_QUERY_EXECUTOR_WORKERS": _fixed_value("4"),
+    "RESULT_REDUCTION_MAX_DECODED_BYTES": _fixed_value("67108864 bytes (64 MiB)"),
+    "RESULT_REDUCTION_MAX_DEPTH": _fixed_value("64"),
+    "RESULT_REDUCTION_MAX_NODES": _fixed_value("2000000"),
     "KB_SEARCH_PLAIN_SENTENCES": (
         "a knowledge search always looks for any word when no passage holds every word"
     ),

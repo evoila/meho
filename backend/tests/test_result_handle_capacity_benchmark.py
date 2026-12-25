@@ -146,11 +146,11 @@ def test_recommendations_follow_the_documented_rules() -> None:
     assert cache.current == CHART_MAXMEMORY_BYTES
     assert cache.action == "keep"
 
-    decoded = recs["RESULT_REDUCTION_MAX_DECODED_BYTES"]
+    decoded = recs["AdmissionGuard.max_decoded_bytes"]
     assert decoded.needed == 2 * _CAP  # 2 decoded bytes per stored byte
     assert decoded.recommended == round_up(2 * _CAP * 1.25, 16 * MIB)
 
-    nodes = recs["RESULT_REDUCTION_MAX_NODES"]
+    nodes = recs["AdmissionGuard.max_nodes"]
     assert nodes.needed == 200_000 * 16  # the wider profile wins
     assert nodes.recommended == 4_000_000
     assert nodes.action == "raise"
@@ -193,8 +193,8 @@ def test_markdown_table_names_every_limit_and_profile() -> None:
 
     for setting in (
         "resultCache.maxmemory",
-        "RESULT_REDUCTION_MAX_DECODED_BYTES",
-        "RESULT_REDUCTION_MAX_NODES",
+        "AdmissionGuard.max_decoded_bytes",
+        "AdmissionGuard.max_nodes",
         "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
         "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES",
     ):

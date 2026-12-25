@@ -10,7 +10,6 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from meho_backplane.jsonflux.query.result_catalog import AdmissionGuard, build_catalog
-from meho_backplane.settings import get_settings
 
 
 def test_catalog_is_immutable_all_row_and_permutation_stable() -> None:
@@ -124,21 +123,3 @@ def test_default_admission_depth_allows_64_levels_and_rejects_65() -> None:
 
     assert AdmissionGuard().check(accepted) is True
     assert AdmissionGuard().check(rejected) is False
-
-
-def test_admission_limits_load_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The three reducer admission limits use explicit positive env settings."""
-    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
-    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
-    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("RESULT_REDUCTION_MAX_DECODED_BYTES", "123")
-    monkeypatch.setenv("RESULT_REDUCTION_MAX_DEPTH", "45")
-    monkeypatch.setenv("RESULT_REDUCTION_MAX_NODES", "678")
-    get_settings.cache_clear()
-    try:
-        settings = get_settings()
-        assert settings.result_reduction_max_decoded_bytes == 123
-        assert settings.result_reduction_max_depth == 45
-        assert settings.result_reduction_max_nodes == 678
-    finally:
-        get_settings.cache_clear()

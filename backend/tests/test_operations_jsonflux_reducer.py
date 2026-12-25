@@ -1003,26 +1003,6 @@ async def test_admission_rejects_unencodable_huge_integer_before_serialization(
     assert reduced["status"] == "unprofiled"
 
 
-async def test_admission_guard_uses_configured_settings_limits(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Reducer-created guards read the configured work limits before reduction."""
-
-    class _Settings:
-        result_reduction_max_decoded_bytes = 67_108_864
-        result_reduction_max_depth = 64
-        result_reduction_max_nodes = 1
-
-    monkeypatch.setattr(reducer_module, "get_settings", lambda: _Settings())
-    reduced, handle = await JsonFluxReducer(sample_byte_budget=4096).reduce(
-        {"results": [{"ok": 1}]}, None
-    )
-
-    assert handle is not None
-    assert handle.fetch_more.drill_in.reason == "admission_limit_exceeded"
-    assert reduced["reason"] == "admission_limit_exceeded"
-
-
 async def test_admission_fallback_envelope_is_bounded_without_raw_values() -> None:
     """A normal JSON encoder sees only bounded fallback metadata, never input rows."""
     deep: dict[str, object] = {"leaf": "x" * 10_000}
@@ -1892,48 +1872,44 @@ async def test_reduce_advertises_the_real_byte_capped_store_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reducer count/rationale and read-back match the persisted byte prefix."""
-    monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", "5000")
-    get_settings.cache_clear()
-    try:
-        redis = _ResultStoreRedis()
-        store = ResultHandleStore(redis)  # type: ignore[arg-type]
-        rows = [{"seq": i, "blob": "x" * 2000} for i in range(5)]
-        context = {
-            "op_id": "inventory.list",
-            "operator_sub": "op-a",
-            "tenant_id": "00000000-0000-0000-0000-00000000a0a0",
-        }
+    monkeypatch.setattr("meho_backplane.connectors.result_handle_store.MAX_RECORD_BYTES", 5000)
+    redis = _ResultStoreRedis()
+    store = ResultHandleStore(redis)  # type: ignore[arg-type]
+    rows = [{"seq": i, "blob": "x" * 2000} for i in range(5)]
+    context = {
+        "op_id": "inventory.list",
+        "operator_sub": "op-a",
+        "tenant_id": "00000000-0000-0000-0000-00000000a0a0",
+    }
 
-        _reduced, handle = await JsonFluxReducer(store=store, max_spill_rows=100).reduce(
-            {"results": rows}, None, context
-        )
+    _reduced, handle = await JsonFluxReducer(store=store, max_spill_rows=100).reduce(
+        {"results": rows}, None, context
+    )
 
-        assert handle is not None
-        stored = await store.fetch_rows(
-            tenant_id=uuid.UUID(context["tenant_id"]),
-            operator_sub="op-a",
-            handle_id=handle.handle_id,
-        )
-        assert stored is not None
-        assert 0 < stored.stored_rows < len(rows)
-        assert [row["seq"] for row in stored.rows] == list(range(stored.stored_rows))
-        assert (
-            f"Only the first {stored.stored_rows} rows are stored"
-            in handle.fetch_more.drill_in.rationale
-        )
+    assert handle is not None
+    stored = await store.fetch_rows(
+        tenant_id=uuid.UUID(context["tenant_id"]),
+        operator_sub="op-a",
+        handle_id=handle.handle_id,
+    )
+    assert stored is not None
+    assert 0 < stored.stored_rows < len(rows)
+    assert [row["seq"] for row in stored.rows] == list(range(stored.stored_rows))
+    assert (
+        f"Only the first {stored.stored_rows} rows are stored"
+        in handle.fetch_more.drill_in.rationale
+    )
 
-        window = await store.fetch_window(
-            tenant_id=uuid.UUID(context["tenant_id"]),
-            operator_sub="op-a",
-            handle_id=handle.handle_id,
-            offset=0,
-            limit=50,
-        )
-        assert window is not None
-        assert window.stored_rows == stored.stored_rows
-        assert window.truncated is True
-    finally:
-        get_settings.cache_clear()
+    window = await store.fetch_window(
+        tenant_id=uuid.UUID(context["tenant_id"]),
+        operator_sub="op-a",
+        handle_id=handle.handle_id,
+        offset=0,
+        limit=50,
+    )
+    assert window is not None
+    assert window.stored_rows == stored.stored_rows
+    assert window.truncated is True
 
 
 # ---------------------------------------------------------------------------

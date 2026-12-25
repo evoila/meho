@@ -16,7 +16,7 @@ Coverage matrix (G0.6-T7 / Task #398 acceptance criteria):
   just payload).
 * Audit tree retrievable via SQL: ``SELECT id, parent_audit_id,
   op_id`` returns the expected tree shape.
-* :attr:`Settings.composite_max_depth` wired (default 8); exceeding
+* :data:`MAX_DEPTH` is checked (8, fixed); exceeding
   it raises :class:`CompositeRecursionLimitExceeded` with the depth
   + op_id chain.
 * Composite-inside-composite (legitimate, depth-2) succeeds and
@@ -560,8 +560,7 @@ async def test_get_dispatch_child_raises_when_depth_cap_breached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Attempted depth > cap raises :class:`CompositeRecursionLimitExceeded`."""
-    monkeypatch.setenv("COMPOSITE_MAX_DEPTH", "2")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.composite.MAX_DEPTH", 2)
 
     async def _fake_dispatch(**_kwargs: Any) -> OperationResult:  # pragma: no cover
         raise AssertionError("dispatch should not fire on over-depth")
@@ -855,8 +854,7 @@ async def test_dispatch_composite_recursion_cap_blocks_overdepth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Over-depth dispatch -> ``connector_error`` + no audit row for rejected sub-op."""
-    monkeypatch.setenv("COMPOSITE_MAX_DEPTH", "2")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.composite.MAX_DEPTH", 2)
 
     register_connector_v2(
         product="vault",
@@ -932,14 +930,6 @@ async def test_dispatch_composite_recursion_cap_blocks_overdepth(
     assert by_id[depth_2.id].payload["result_status"] == "error"
     assert by_id[depth_0.id].payload["result_status"] == "ok"
     assert by_id[depth_1.id].payload["result_status"] == "ok"
-
-
-@pytest.mark.asyncio
-async def test_dispatch_composite_default_max_depth_is_eight() -> None:
-    """The default :attr:`Settings.composite_max_depth` is 8."""
-    # No env override -> default value matches the documented contract.
-    settings = get_settings()
-    assert settings.composite_max_depth == 8
 
 
 @pytest.mark.asyncio

@@ -1229,15 +1229,8 @@ class JsonFluxReducer:
         return get_settings().jsonflux_sample_byte_budget
 
     def _resolve_admission_guard(self) -> AdmissionGuard:
-        """Read the catalog work limits lazily with the other reducer knobs."""
-        if self._admission_guard is not None:
-            return self._admission_guard
-        settings = get_settings()
-        return AdmissionGuard(
-            max_decoded_bytes=settings.result_reduction_max_decoded_bytes,
-            max_depth=settings.result_reduction_max_depth,
-            max_nodes=settings.result_reduction_max_nodes,
-        )
+        """The guard given to the constructor, else one with the fixed limits."""
+        return self._admission_guard or AdmissionGuard()
 
 
 def _detect_collection(

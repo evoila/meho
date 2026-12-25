@@ -400,7 +400,7 @@ The code is [`operations/_composite_version_guard.py`](../../backend/src/meho_ba
 
 ### Bounded recursion + cycle detection
 
-A misbehaving handler that calls `dispatch_child(...)` recursively cannot exhaust the call stack. `composite_depth_var` (a `ContextVar[int]` initialised at `0` for top-level dispatches) is pre-incremented inside the `dispatch_child` callable; the next depth is compared against `Settings.composite_max_depth` (default `8`, configurable via the `COMPOSITE_MAX_DEPTH` env var per [`settings.py`](../../backend/src/meho_backplane/settings.py)). An over-depth call raises `CompositeRecursionLimitExceeded` **before** the recursive dispatch fires — no audit row is written for the rejected sub-op; the parent composite's generic exception branch surfaces it as `connector_error`.
+A misbehaving handler that calls `dispatch_child(...)` recursively cannot exhaust the call stack. `composite_depth_var` (a `ContextVar[int]` initialised at `0` for top-level dispatches) is pre-incremented inside the `dispatch_child` callable; the next depth is compared against `MAX_DEPTH` (`8`, fixed in `operations/composite.py`). An over-depth call raises `CompositeRecursionLimitExceeded` **before** the recursive dispatch fires — no audit row is written for the rejected sub-op; the parent composite's generic exception branch surfaces it as `connector_error`.
 
 The exception carries an `op_id_chain` tuple of every nesting level so operators see exactly which dispatch blew the cap when the parent re-raises.
 

@@ -8,7 +8,7 @@ turns the numbers into recommended values for four limits:
 
 * the result-cache Valkey ``maxmemory`` (chart ``resultCache.maxmemory``);
 * the reducer's work guard on the decoded input: decoded bytes and nodes
-  (``RESULT_REDUCTION_MAX_DECODED_BYTES`` / ``RESULT_REDUCTION_MAX_NODES``);
+  (``AdmissionGuard.max_decoded_bytes`` / ``AdmissionGuard.max_nodes``);
 * the wire ceiling for a completed ``call_operation`` response
   (``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES``);
 * the wire ceiling for a ``result_query`` response
@@ -54,9 +54,15 @@ from uuid import uuid4
 import msgspec
 import structlog
 
-from meho_backplane.connectors.result_handle_store import ResultHandleStore, _StoredPayload
+from meho_backplane.connectors.result_handle_store import (
+    MAX_RECORD_BYTES,
+    ResultHandleStore,
+    _StoredPayload,
+)
 from meho_backplane.connectors.schemas import OperationResult
+from meho_backplane.jsonflux.query.result_catalog import AdmissionGuard
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
+from meho_backplane.operations.result_read_admission import EXECUTOR_WORKERS
 from meho_backplane.settings import Settings
 
 if __package__ in (None, ""):
@@ -277,15 +283,15 @@ def derive_recommendations(
             f"{full_size_handles} records at the cap ({cap_cache} bytes each in Valkey) + baseline",
         ),
         _rec(
-            "RESULT_REDUCTION_MAX_DECODED_BYTES",
-            _default("result_reduction_max_decoded_bytes"),
+            "AdmissionGuard.max_decoded_bytes",
+            AdmissionGuard().max_decoded_bytes,
             decoded,
             round_up(decoded * headroom, 16 * MIB),
             f"payload that fills the {max_record_bytes}-byte record cap x {headroom}",
         ),
         _rec(
-            "RESULT_REDUCTION_MAX_NODES",
-            _default("result_reduction_max_nodes"),
+            "AdmissionGuard.max_nodes",
+            AdmissionGuard().max_nodes,
             nodes,
             round_up(nodes * headroom, 250_000),
             f"payload that fills the {max_record_bytes}-byte record cap x {headroom}",
@@ -483,11 +489,11 @@ def measure_profile(
 
 def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     """Measure every profile and derive the recommendations."""
-    cap = _default("result_handle_max_record_bytes")
+    cap = MAX_RECORD_BYTES
     results = [measure_profile(p, args.rows, max_record_bytes=cap) for p in PROFILES]
     measurements = [m for m, _ in results]
     largest = max((raw for _, raw in results), key=len)
-    workers = _default("result_query_executor_workers")
+    workers = EXECUTOR_WORKERS
     recs = derive_recommendations(
         measurements,
         full_size_handles=args.full_size_handles,

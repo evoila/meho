@@ -45,7 +45,6 @@ from meho_backplane._settings.approvals import (
 from meho_backplane._settings.credentials import CredentialSettings, credential_env
 from meho_backplane._settings.identity import IdentitySettings, identity_env
 from meho_backplane._settings.limits import (
-    RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES,
     LimitSettings,
     limit_env,
 )
@@ -56,7 +55,6 @@ __all__ = [
     "AGENT_FACING",
     "AGENT_MODEL_BACKENDS",
     "APPROVAL_PRESENCE_TOUCH_MODES",
-    "RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES",
     "Settings",
     "get_settings",
     "parse_bool_env",

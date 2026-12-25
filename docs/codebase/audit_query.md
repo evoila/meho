@@ -80,7 +80,9 @@ checked for each step),
 asked for hidden values), `reveal_console_only` (a person's token or a
 service login asked for hidden values outside a value page of the web
 console), `level_rose_since_approval` (an approved call resumed, and its
-level in force is now higher than the level on the approval card) or
+level in force is now higher than the level on the approval card),
+`permission_narrowed` (a permission restriction of the caller's session,
+hosted agent run or login client, [permission-narrowing.md](permission-narrowing.md)) or
 `policy_denied` (any other refusal). In an
 agent run that a person started, `agent_grant_denied` means the agent's
 own grant refused the call, and `role_insufficient` means the role did.

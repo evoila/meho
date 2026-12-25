@@ -13,6 +13,7 @@ import pytest
 from fastapi.responses import JSONResponse
 from structlog.testing import capture_logs
 
+from meho_backplane import answer_limits
 from meho_backplane.connectors.schemas import (
     DrillInUnavailableReason,
     FetchMore,
@@ -22,7 +23,6 @@ from meho_backplane.connectors.schemas import (
     ResultHandle,
 )
 from meho_backplane.operations.delivery_budget import (
-    RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES,
     bound_complete_response,
     handle_is_readable,
     measure_call_operation_bytes,
@@ -117,7 +117,7 @@ def _ok(
     )
 
 
-_LIMIT = RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+_LIMIT = answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
 
 
 def test_in_budget_response_is_unchanged() -> None:

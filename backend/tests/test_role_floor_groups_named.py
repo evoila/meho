@@ -24,10 +24,9 @@ _FLOOR_MODULES = (
     "meho_backplane.connectors.policy",
     "meho_backplane.connectors.topology.ops",
     "meho_backplane.connectors.tools",
-    "meho_backplane.connectors.spaces.registry",
 )
 
-_NAMED_PREFIXES = ("targets.", "topology.", "spaces.", "policy.")
+_NAMED_PREFIXES = ("targets.", "topology.", "policy.")
 _NAMED_OPERATIONS = ("tools.sign_out", "addon.set_operations")
 
 

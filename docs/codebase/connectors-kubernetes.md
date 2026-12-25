@@ -1919,6 +1919,43 @@ The fields come from the vendor's
   here". A target that does not know the kind, a refused read or a broken
   answer is an error.
 
+### Change AI model endpoints -- `k8s.pais.model_endpoint.*` (`ops_pais_write.py`)
+
+| Operation | Level | What it does |
+|---|---|---|
+| `k8s.pais.model_endpoint.set` | `dangerous`, each call waits for a person | Creates a `ModelEndpoint`, or changes the given fields of one: model, registry login (the name of a Kubernetes Secret), model id, type, engine, replicas, VM class, storage class, zone |
+| `k8s.pais.model_endpoint.delete` | `destructive`, preview first | Deletes one `ModelEndpoint` |
+
+Same target and vendor reference as the reads. Not checked on a real
+Supervisor yet.
+
+- **Only the start.** The answer comes when the Supervisor took the change.
+  `k8s.pais.model_endpoint.list` shows when the model is ready or gone. After
+  a lost answer, read the list before the next call.
+- **`set` changes only the given fields.** Settings that MEHO does not show
+  (`inferenceServerCustomization`: command line, environment, image) stay as
+  they are. The answer has the old value of each changed field, and `set`
+  takes it back. `null` takes a `zone` or a `registry_login` away. The same
+  values again change nothing.
+- **The approval holds for one state of one object.** The card shows the
+  object with its `uid` and `generation`, and old and new values. When the
+  approved run finds another object, another generation, or an object where
+  the card said "create", it changes nothing.
+- **No lost update.** Each write carries the `resourceVersion` that MEHO has
+  just read. On HTTP 409 MEHO reads and compares again, up to five times.
+- **Refused before a person sees it:** a new endpoint without a needed field,
+  an endpoint that is being deleted, a missing endpoint for `delete`, a
+  target without the kind, a refused read.
+- **`model` is an address from the caller:** the Supervisor loads the model
+  from the registry in it. So no standing grant and no run approval covers
+  `set`. A text with a scheme or a login in it is refused.
+- **No route to make.** The vendor's controller makes the
+  `InferenceGatewayRoute` of an endpoint in its own namespace.
+- MEHO sends `fieldValidation=Strict`: a field that the installed release
+  does not know is an error, never dropped.
+
+Tests: `tests/test_connectors_k8s_pais_write.py`.
+
 ### What a MEHO install runs -- `k8s.meho.release.info` (`ops_meho_release.py`)
 
 The op shows what a MEHO install on a Kubernetes target runs today. It

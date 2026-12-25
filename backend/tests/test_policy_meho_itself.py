@@ -29,7 +29,6 @@ _MEHO_PACKAGES = (
     "inventory",
     "policy",
     "secret",
-    "spaces",
     "targets",
     "tools",
     "topology",

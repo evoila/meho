@@ -46,6 +46,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane import answer_limits
 from meho_backplane.api.v1.read_docs import router as read_docs_router
 from meho_backplane.api.v1.retrieve import router as retrieve_router
 from meho_backplane.auth.corpus import (
@@ -73,7 +74,6 @@ from meho_backplane.mcp.tools.knowledge import (
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import BLOCK_START, wrap_untrusted_text
 from tests._kb_embedding_stub import fake_embedding_service
 from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
@@ -627,7 +627,7 @@ async def test_the_size_limit_counts_the_wiki_status() -> None:
     without_wiki = {key: value for key, value in whole.items() if key != "wiki"}
     limit = measure_delivered_wire_bytes(without_wiki, structured=False)
 
-    with patch.object(get_settings(), "result_complete_response_wire_max_bytes", limit):
+    with patch.object(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", limit):
         response, _ = await _search(_operator())
 
     assert measure_delivered_wire_bytes(response, structured=False) <= limit
@@ -651,13 +651,12 @@ def _three_store_two_wiki() -> tuple[list[RetrievalHit], AsyncMock]:
 async def _ordered_search(*, limit: int | None = None) -> tuple[dict[str, Any], list[str]]:
     """Run the search; return the answer and the recorded slugs."""
     store, corpus = _three_store_two_wiki()
-    settings = get_settings()
     record = AsyncMock()
     with patch(_RECORD_SEAM, new=record):
         if limit is None:
             response, _ = await _search(_operator(), store=store, corpus=corpus)
         else:
-            with patch.object(settings, "result_complete_response_wire_max_bytes", limit):
+            with patch.object(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", limit):
                 response, _ = await _search(_operator(), store=store, corpus=corpus)
     recorded = [slug for slug, _owner in record.await_args.args[1]]
     return response, recorded

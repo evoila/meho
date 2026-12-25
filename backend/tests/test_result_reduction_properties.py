@@ -24,7 +24,6 @@ exactly with no extra dependency.
 from __future__ import annotations
 
 import random
-import types
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -147,15 +146,6 @@ def _context() -> dict[str, Any]:
     return {"op_id": "example.list", "operator_sub": _SUB, "tenant_id": str(_TENANT)}
 
 
-def _read_settings() -> Any:
-    return types.SimpleNamespace(
-        result_query_max_output_rows=500,
-        result_query_max_output_bytes=262144,
-        result_query_timeout_seconds=10,
-        result_query_response_wire_max_bytes=2097152,
-    )
-
-
 def _encode(value: Any) -> bytes:
     return msgspec.json.encode(value)
 
@@ -191,7 +181,6 @@ async def test_raw_read_back_is_byte_equal_under_row_permutation(
     """Paging, a flat query, and a raw-only ``select`` return the captured bytes."""
     rows = _admitted_rows(seed)
     operator = _operator()
-    monkeypatch.setattr(rq, "get_settings", _read_settings)
 
     for order in _permutations(seed, rows):
         store = MemoryResultStore()

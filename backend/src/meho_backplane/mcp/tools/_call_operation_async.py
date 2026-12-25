@@ -29,6 +29,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.result_handle_store import result_profile_scope
 from meho_backplane.connectors.schemas import OperationResult
@@ -268,9 +269,7 @@ def _stored_result_with_run_details(
         "extras": {**(stored_extras if isinstance(stored_extras, dict) else {}), **run_extras},
     }
     result = OperationResult.model_validate(merged)
-    bounded = bound_complete_response(
-        result, get_settings().result_complete_response_wire_max_bytes
-    )
+    bounded = bound_complete_response(result, answer_limits.COMPLETE_ANSWER_WIRE_BYTES)
     return bounded.model_dump(mode="json")
 
 

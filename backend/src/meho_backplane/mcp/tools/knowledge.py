@@ -72,6 +72,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Final
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.docs_search import DocsChunk
 from meho_backplane.kb.exact_search import KbSearchMode, search_exact
@@ -123,7 +124,6 @@ from meho_backplane.mcp.tools._short_tool_texts import (
     SEARCH_KNOWLEDGE_SHORT,
 )
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import (
     with_data_notice,
     wrap_untrusted_strings,
@@ -294,7 +294,7 @@ async def _search_knowledge_handler(
     extra: dict[str, Any] = {"wiki": _wiki_status_payload(wiki)} if wiki is not None else {}
     response = _bounded_search_response(
         [payload for payload, _ in ordered],
-        get_settings().result_complete_response_wire_max_bytes,
+        answer_limits.COMPLETE_ANSWER_WIRE_BYTES,
         extra=with_data_notice({**extra, **answer}),
     )
     delivered = [hit for _, hit in ordered[: len(response["hits"])] if hit is not None]

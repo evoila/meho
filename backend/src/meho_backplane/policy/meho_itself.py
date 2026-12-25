@@ -4,7 +4,7 @@
 """The connectors of MEHO itself.
 
 An operation of one of these connectors works on MEHO: its policy, its
-secret store, its tool logins, its targets, its topology, its spaces, its
+secret store, its tool logins, its targets, its topology, its
 audit log, its inventory, its add-ons. It counts as high risk in every call, with or
 without a target (:func:`~meho_backplane.policy.level.level_in_force`).
 
@@ -27,7 +27,6 @@ MEHO_OWN_CONNECTORS: Final[frozenset[str]] = frozenset(
         "inventory-1.x",
         "policy-registry-1.x",
         "secret-broker-1.x",
-        "spaces-records-1.x",
         "targets-registry-1.x",
         "tools-admin-1.x",
         "topology-graph-1.x",

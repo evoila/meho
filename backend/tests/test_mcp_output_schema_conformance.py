@@ -42,6 +42,7 @@ from fastapi.testclient import TestClient
 
 import meho_backplane.operations.meta_tools as meta_tools
 import meho_backplane.operations.result_query as result_query_core
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
@@ -64,7 +65,6 @@ from meho_backplane.operations.addon_pairing_schemas import PairAddonRequest
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.operations.meta_tools import SEARCH_OUTCOMES
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES, get_settings
 from meho_backplane.topology.resolvers import NodeNotFoundError
 from meho_backplane.topology.schemas import TopologyEdge, TopologyEdgeEndpoint
 from tests._agent_grants import give_read_everything
@@ -705,11 +705,9 @@ async def test_call_operation_over_wire_ceiling_keeps_completed_status(
     ``delivery="unavailable"`` (this op mints no handle). It still conforms
     to the declared ``outputSchema`` and fits the ceiling.
     """
-    monkeypatch.setenv(
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        str(RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES),
+    monkeypatch.setattr(
+        answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     )
-    get_settings.cache_clear()
     client, _op = client_with_operator
     await _seed_tenant()
     real_dispatch = meta_tools.dispatch
@@ -717,7 +715,7 @@ async def test_call_operation_over_wire_ceiling_keeps_completed_status(
     async def padded_dispatch(*args: Any, **kwargs: Any) -> OperationResult:
         result = await real_dispatch(*args, **kwargs)
         assert isinstance(result.result, dict)
-        padding = {"padding": "x" * (2 * RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES)}
+        padding = {"padding": "x" * (2 * answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES)}
         return result.model_copy(update={"result": {**result.result, **padding}})
 
     with (
@@ -745,8 +743,8 @@ async def test_call_operation_over_wire_ceiling_keeps_completed_status(
     assert "handle" in payload and payload["handle"] is None
     assert payload["result"] is None
     assert "Do not re-invoke" in payload["extras"]["remediation"]
-    assert payload["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert measure_delivered_wire_bytes(payload) <= RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+    assert payload["extras"]["delivery_max_bytes"] == answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    assert measure_delivered_wire_bytes(payload) <= answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
@@ -762,11 +760,9 @@ def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     the ``receipt_too_large`` error envelope before dispatch: no run, no
     audit row. The envelope still conforms to the declared ``outputSchema``.
     """
-    monkeypatch.setenv(
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        str(RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES),
+    monkeypatch.setattr(
+        answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     )
-    get_settings.cache_clear()
     client, _op = client_with_operator
     dispatch_mock = AsyncMock()
     with patch.object(meta_tools, "dispatch", new=dispatch_mock):
@@ -782,8 +778,8 @@ def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     payload = _assert_conforms("call_operation", response, is_error=True)
     assert payload["status"] == "error", payload
     assert payload["extras"]["error_code"] == "receipt_too_large"
-    assert payload["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert payload["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+    assert payload["extras"]["receipt_bytes"] > answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    assert payload["extras"]["delivery_max_bytes"] == answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     assert uuid.UUID(payload["audit_id"])
     assert payload["result"] is None
     assert "did not run" in payload["error"]
@@ -938,7 +934,7 @@ def _memory_retrieval_hit(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("max_bytes", [None, 3 * RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES])
+@pytest.mark.parametrize("max_bytes", [None, 3 * answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES])
 def test_search_memory_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -946,8 +942,7 @@ def test_search_memory_conforms(
 ) -> None:
     """Bounded Memory hits conform, both complete and partial (#3751)."""
     if max_bytes is not None:
-        monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(max_bytes))
-        get_settings.cache_clear()
+        monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", max_bytes)
     client, op = client_with_operator
     hits = [
         _memory_retrieval_hit(

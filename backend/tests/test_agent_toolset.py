@@ -70,6 +70,7 @@ from structlog.testing import capture_logs
 
 import meho_backplane.agent.toolset as toolset_mod
 import meho_backplane.agent.toolset_discovery as toolset_discovery
+from meho_backplane import answer_limits
 from meho_backplane.agent import AgentDefinition, PydanticAgentRun
 from meho_backplane.agent import run as agent_run_module
 from meho_backplane.agent.hosted_context import (
@@ -943,8 +944,7 @@ async def test_read_context_resource_omits_oversized_body(
 ) -> None:
     """A body over the shared read limit is omitted whole, never cut."""
     await _insert_convention(_TENANT_A, "long-rule", "Long rule", "y" * 4000)
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "1024")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 1024)
     uri = f"meho://tenant/{_TENANT_A}/conventions/long-rule"
 
     result = await read_context_resource(_tenant_operator(_TENANT_A), {"uri": uri})

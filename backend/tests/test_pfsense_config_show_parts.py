@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock
 import pytest
 from jsonschema import Draft202012Validator
 
+from meho_backplane import answer_limits
 from meho_backplane.connectors.pfsense import PFSENSE_OPS
 from meho_backplane.connectors.pfsense.config_sections import (
     ENVELOPE_RESERVE_BYTES,
@@ -50,7 +51,6 @@ from meho_backplane.operations.delivery_budget import measure_delivered_wire_byt
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.meta_tools import call_operation, call_operation_with_approval
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 from tests._config_text_reads import FILES, TENANT, arguments, finish, person, seed, start
 
@@ -98,7 +98,7 @@ async def commands(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncMock]:
 
 
 def _limit() -> int:
-    return get_settings().result_complete_response_wire_max_bytes
+    return answer_limits.COMPLETE_ANSWER_WIRE_BYTES
 
 
 async def _approved(params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -259,8 +259,7 @@ async def test_a_small_section_comes_back_with_its_xml_at_a_small_limit(
     commands: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With the delivery limit at 8,192 bytes, half of it stays for the answer."""
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", "8192")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", 8192)
     assert _limit() == 8192
     assert answer_budget(8192) == 4096
     monkeypatch.setitem(FILES, "pfsense_config", _LARGE)

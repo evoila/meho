@@ -254,12 +254,11 @@ class CredentialSettings(BaseModel):
     # the SIGNING (private) key and stamps a signature on every remote-write
     # capability at mint; the runner holds only the VERIFICATION (public) key,
     # provisioned at enrollment, and verifies the signature offline before
-    # executing. Split fields so each deployment populates only the key its
-    # role needs (private on central, public on the runner) -- a compromised
-    # runner never holds the signing secret. Both are base64-encoded raw
-    # 32-byte Ed25519 keys; default ``""`` is fail-closed -- remote-write
-    # mints (central) and remote-write executions (edge) are refused until the
-    # respective key is provisioned. Production renders these from a
+    # executing. The runner reads its key from its own environment
+    # (``runner/settings.py::write_verify_key``), so it is no field here, and
+    # a compromised runner never holds the signing secret. A base64-encoded
+    # raw 32-byte Ed25519 key; default ``""`` is fail-closed -- every command
+    # mint is refused until the key is provisioned. Production renders it from a
     # Vault-managed secret into the pod env (same chain as DATABASE_URL);
     # generate a pair with ``python -c 'import base64; from
     # cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey;
@@ -267,19 +266,6 @@ class CredentialSettings(BaseModel):
     # print(base64.b64encode(k.private_bytes_raw()).decode());
     # print(base64.b64encode(k.public_key().public_bytes_raw()).decode())'``.
     satellite_write_signing_key: SecretStr = SecretStr("")
-    satellite_write_verify_key: str = ""
-    # Initiative #2901 (#3190) -- the runner's OWN remote-write capability
-    # allowlist (mechanism 2), provisioned at enrollment beside the
-    # verification key. The DB-free edge cannot read the central
-    # ``runner_write_allowlist`` table, so it re-checks its own config mirror
-    # in ``executor._screen_item`` (defence in depth: an item allowlisted at
-    # the mint is still refused if this config disagrees). Format: a
-    # comma-separated list of ``op_pattern`` or ``op_pattern@target_scope``
-    # tokens (``@`` omitted => ``target_scope='*'``), e.g.
-    # ``"k8s.label@*,k8s.annotate"``; default ``""`` is
-    # fail-closed (no remote-write executes at the edge until provisioned).
-    # Central-only deployments (no runner role) leave this unset.
-    satellite_write_allowlist: str = ""
     ui_session_encryption_key: SecretStr = SecretStr("")
     # Dedicated custody key for encrypted credential-write approval handoffs.
     # Unlike the optional UI key this is required only when such an approval parks.
@@ -550,8 +536,6 @@ def credential_env() -> dict[str, Any]:
         satellite_write_signing_key=SecretStr(
             os.environ.get("SATELLITE_WRITE_SIGNING_KEY", "").strip()
         ),
-        satellite_write_verify_key=os.environ.get("SATELLITE_WRITE_VERIFY_KEY", "").strip(),
-        satellite_write_allowlist=os.environ.get("SATELLITE_WRITE_ALLOWLIST", "").strip(),
         ui_session_encryption_key=SecretStr(
             os.environ.get("UI_SESSION_ENCRYPTION_KEY", "").strip()
         ),

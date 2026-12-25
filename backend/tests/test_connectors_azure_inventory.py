@@ -144,7 +144,7 @@ class _Clock:
 @pytest.fixture(autouse=True)
 def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
     fake = _Clock()
-    for module in (_http, _paging, _graph_set):
+    for module in (_http, _paging):
         monkeypatch.setattr(module, "_monotonic", fake.monotonic)
     monkeypatch.setattr(_http, "_sleep", fake.sleep)
     yield fake
@@ -444,6 +444,9 @@ async def test_the_subscription_list_follows_its_own_next_link(azure: AzureConne
     [
         "https://attacker.example.net/subscriptions?%24skiptoken=x",
         f"https://{ARM_HOST}/subscriptions/{SUBSCRIPTION_B}/resources?%24skiptoken=x",
+        f"https://{ARM_HOST}/subscriptions/{SUBSCRIPTION_B}?%24skiptoken=x",
+        f"https://{ARM_HOST}/subscriptions%2F{SUBSCRIPTION_B}?%24skiptoken=x",
+        f"https://{ARM_HOST}/subscriptions/../providers?%24skiptoken=x",
         f"http://{ARM_HOST}/subscriptions?%24skiptoken=x",
         f"https://someone:pw@{ARM_HOST}/subscriptions?%24skiptoken=x",
         f"https://{ARM_HOST}:8443/subscriptions?%24skiptoken=x",

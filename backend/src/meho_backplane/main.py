@@ -1549,8 +1549,9 @@ app.include_router(api_v1_principal_blocks_router)
 app.include_router(api_v1_sessions_router)
 # Initiative #2415 (#2498) -- outbound long-poll command plane (runner-facing).
 # GET /gateway/{runner}/next (blocking long-poll: 200 with a claimed command
-# envelope or 204 on timeout) + POST /gateway/{runner}/result (200 / 404 / 409).
-# Both gate on the runner principal (#2502's require_runner + assert_runner_scope),
+# envelope or 204 on timeout) + POST /gateway/{runner}/result (200 / 404 / 409)
+# + POST /gateway/{runner}/effects (200 / 409).
+# All gate on the runner principal (#2502's require_runner + assert_runner_scope),
 # NOT an operator JWT -- a runner may only poll/report its own queue; every query
 # filters tenant_id. No HTTP enqueue endpoint (central enqueues via
 # gateway.queue.enqueue_command so authorization stays central). Mounted under the

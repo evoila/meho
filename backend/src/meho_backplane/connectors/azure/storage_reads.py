@@ -41,7 +41,7 @@ from meho_backplane.connectors.azure._http import send
 from meho_backplane.connectors.azure._paging import (
     PagedRows,
     PageLimits,
-    _Pager,
+    Pager,
     list_all_pages,
 )
 from meho_backplane.connectors.azure._paths import (
@@ -276,7 +276,7 @@ async def blob_list_impl(
     limit = max_results(params.get("max_results"), target.name)
     account = await find_account(connector, operator, target, name)
     path, _, fixed_query = BLOB_LIST_PATH.format(container=container).partition("?")
-    pager = _Pager(PageLimits(max_rows=limit))
+    pager = Pager(PageLimits(max_rows=limit))
     marker: str | None = None
     while True:
         query = dict(parse_qsl(fixed_query))

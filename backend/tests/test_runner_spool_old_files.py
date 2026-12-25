@@ -14,6 +14,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import traceback
 import uuid
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,11 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.runner.client import RunnerClient
 from meho_backplane.runner.loop import RunnerState, run_one_tick
 from meho_backplane.runner.result_clean import clean_result
-from meho_backplane.runner.spool import ExecutedCommandStore, ResultSpool
+from meho_backplane.runner.spool import (
+    CommandStoreStateError,
+    ExecutedCommandStore,
+    ResultSpool,
+)
 from meho_backplane.runner.wire import (
     RESULTS_PER_BATCH_MAX,
     RunnerAssignment,
@@ -346,18 +351,19 @@ def test_an_unreadable_spool_file_logs_no_secret_value(tmp_path: Path) -> None:
     assert _SECRET not in _log_text(logs)
 
 
-def test_an_unreadable_stored_command_result_logs_no_secret_value(tmp_path: Path) -> None:
+def test_an_unreadable_stored_command_result_is_an_error_without_the_secret_value(
+    tmp_path: Path,
+) -> None:
     store = ExecutedCommandStore(tmp_path)
     command_id = str(uuid.uuid4())
     bad = _result("c1") | {"result": f"token {_SECRET}"}
     (tmp_path / f"{command_id}.json").write_text(json.dumps(bad), encoding="utf-8")
 
-    with capture_logs() as logs:
-        assert store.load_result(command_id) is None
+    with pytest.raises(CommandStoreStateError, match="ValidationError") as caught:
+        store.load_result(command_id)
 
-    assert [entry["event"] for entry in logs] == ["runner_executed_store_unreadable"]
-    assert logs[0]["error"] == "ValidationError"
-    assert _SECRET not in _log_text(logs)
+    # The runner loop logs the whole traceback of an error it does not expect.
+    assert _SECRET not in "".join(traceback.format_exception(caught.value))
 
 
 def test_an_old_long_set_aside_file_still_gives_every_notice(tmp_path: Path) -> None:

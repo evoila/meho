@@ -5840,6 +5840,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>New results are always written to the result cache. When the install has no result cache of its own, that is the broadcast store, as before. Results stored before the update stay readable until they expire. <code>RESULT_CACHE_WRITER_ENABLED</code> and the chart key <code>resultCache.writerEnabled</code> are gone, and Helm refuses a values file that still sets the key.</td>
+<td>Remove <code>resultCache.writerEnabled</code> from your values file and <code>RESULT_CACHE_WRITER_ENABLED</code> from <code>extraEnv</code>. If you had <code>resultCache.enabled: true</code> with the writer off, check that MEHO can reach the result cache: new results go there after the update.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td><code>MEHO_RUNNER_KEY_DIR</code>, <code>MEHO_RUNNER_SPOOL_DIR</code>, <code>MEHO_RUNNER_SPOOL_MAX_FILES</code>, <code>MEHO_RUNNER_TICK_INTERVAL_SECONDS</code>, <code>MEHO_RUNNER_VAULT_TIMEOUT_SECONDS</code>, <code>SESSION_STORE_MAX_UPLOAD_BYTES</code> (<code>config.sessionStore.maxUploadBytes</code>), <code>SESSION_STORE_MAX_UNPACKED_BYTES</code> (<code>config.sessionStore.maxUnpackedBytes</code>), <code>SESSION_STORE_MAX_FILES</code> (<code>config.sessionStore.maxFiles</code>), and <code>KB_SIMILAR_MIN_SCORE</code> are now fixed at their defaults (<code>/var/lib/meho/runner-key</code>, <code>/var/lib/meho/runner-spool</code>, 1000, 60 s, 10 s, 25 MiB, 64 MiB, 2000, and 0.85).</td>
 <td>On a runner with another key folder, mount its volume at <code>/var/lib/meho/runner-key</code> before updating; remove these variables from <code>extraEnv</code> or runner env and remove the three keys from <code>config.sessionStore</code> in your Helm values file.</td>
 </tr>

@@ -96,7 +96,6 @@ from meho_backplane.kb.file_walker import KbFileParseError, parse_front_matter
 from meho_backplane.kb.page_export import KbExportPage, KbExportRemoval, KbExportSkip, plan_entry
 from meho_backplane.kb.provenance import read_provenance
 from meho_backplane.kb.schemas import KB_SOURCE
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -176,18 +175,15 @@ def wiki_exact_filters(
     """Return the filters the wiki's index may apply, or ``None``.
 
     The same rule for ``search_knowledge`` and ``POST /api/v1/retrieve``.
-    With ``KB_WIKI_FILTERED_SEARCH`` off the answer is always ``None``, so
-    every filter skips the wiki as before. With it on, the answer is a value
-    only when the search has no time window, is not in the shared scope, has
-    no ``kind``, and its filters are only ``product`` and/or ``version``,
-    each a string that is not blank and at most 128 characters long, the
-    longest value ``read_docs`` takes. Anything else gives ``None``. A value
+    The answer is a value only when the search has no time window, is not in
+    the shared scope, has no ``kind``, and its filters are only ``product``
+    and/or ``version``, each a string that is not blank and at most 128
+    characters long, the longest value ``read_docs`` takes. Anything else
+    gives ``None``. A value
     is kept as the caller gave it, spaces included, so the index gets the
     same string the knowledge store filters by, and ``read_docs`` reads its
     hits with that same string.
     """
-    if not get_settings().kb_wiki_filtered_search:
-        return None
     if has_time_window or shared_scope or kind is not None or not filters:
         return None
     if not set(filters) <= {"product", "version"}:

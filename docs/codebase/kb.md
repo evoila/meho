@@ -1119,8 +1119,7 @@ until the entry is deleted.
    once its entry has passages, so no entry shows twice. The time
    window is checked in the same SQL, before the `LIMIT` (see
    [Search filters](#search-filters-5726)).
-   With the switch `KB_SEARCH_PLAIN_SENTENCES` on (the default), a question that
-   no passage matches word for word, in the own tenant or in the shared
+   A question that no passage matches word for word, in the own tenant or in the shared
    scope, gets a word search in all of them where a passage needs only one
    of the first 32 different words of the question ([retrieval.md](./retrieval.md#any-word-fallback-for-the-knowledge-search-6784)).
 3. Unless `scope="tenant"`, add the hits of the shared scope
@@ -1146,8 +1145,8 @@ the lesson header (`mcp/tools/_search_filters.py`):
 `search_knowledge` also takes `scope`: `all` (default), `tenant` or
 `shared`. A named filter wins over the same key in `filters`.
 
-With `KB_SEARCH_WORD_HINT` on (Helm: `config.kbSearchWordHint`; on by default), `search_knowledge` tells
-the agent to search with a few key words, and its answer has `word_match`
+`search_knowledge` tells the agent to search with a few key words, and its
+answer has `word_match`
 (`some` or `none`). See "MCP `search_knowledge` tool surface" in
 `retrieval.md`.
 
@@ -1210,9 +1209,7 @@ query and `limit`:
 1. The caller needs the docs add-on (`meho-docs` capability).
 2. A search with `filters`, header filters, a time window or
    `scope="shared"` (REST: `kind` or `metadata_filters`) does not search
-   the wiki: the wiki cannot apply them. The switch
-   `KB_WIKI_FILTERED_SEARCH` (Helm: `config.kbWikiFilteredSearch`; setting `kb_wiki_filtered_search`, on by
-   default) makes one exception, decided by
+   the wiki: the wiki cannot apply them. There is one exception, decided by
    `kb/wiki_search.py::wiki_exact_filters` for both paths: a search
    whose only filters are `product` and/or `version` (each a non-blank
    string of at most 128 characters, the longest value `read_docs`
@@ -1230,10 +1227,7 @@ query and `limit`:
    result of `forwarded_scope`). Otherwise the wiki is not searched,
    `reason` is `filtered`, and the message says the index does not apply
    product and version as exact filters. Any other filter gives
-   `filtered` as before. With the switch off, every filter skips the
-   wiki, and the answer and the audit fields are as before. The
-   off/on/off measurement is tracked on the Initiative of the knowledge
-   search work (#6758).
+   `filtered`.
 3. The same entitlement and readiness check as `search_docs`
    (`resolve_entitled_ready_collection`, capability
    `meho-docs:<collection>`), then the same docs search service
@@ -1265,39 +1259,25 @@ query and `limit`:
 
 The answer:
 
-- MCP: the wiki hits follow the store hits in `hits`. Each is a
+- MCP: the wiki hits and the store hits take turns in `hits`. Each wiki hit is a
   `DocsChunk` with `source: "wiki"`, `collection` set and its
   `source_url` (the source link the index sent, for a Git page its path
   and commit), its text wrapped as untrusted. The store hits keep their
   shape. `wiki` holds `collection`, `searched`, `reason`, `message`,
   `hit_count` and `duplicate_count`. The size limit counts the whole
-  answer, `wiki` included. When the answer is too large, the
-  lowest-ranked hits are left out first, so wiki hits go before store
-  hits.
-- With `KB_WIKI_INTERLEAVE` on (Helm: `config.kbWikiInterleave`; setting `kb_wiki_interleave`, on by
-  default), `hits` takes the two lists in turns: store hit 1, wiki hit 1,
+  answer, `wiki` included.
+- `hits` takes the two lists in turns: store hit 1, wiki hit 1,
   store hit 2, wiki hit 2, and so on; the rest of the longer list
   follows (`mcp/tools/knowledge.py::_ordered_hits`). The two engines give
   scores that cannot be compared, so turns are used and not a score
-  sort. The size limit still leaves out the last places first, now from
-  both lists. MEHO records as retrieved only the store hits that are in
-  the delivered part of `hits`. With the switch off, the order is as
-  described above. The REST answer does not change. The switch is on
-  by default since release 0.50.
-- The tool text follows the same switch
-  (`mcp/tools/_kb_wiki_order_text.py`). With it on, the description of
-  `search_knowledge` (full and short) says "store hits and knowledge repo
-  hits in turns (each list best first)" in place of "best first". The
-  full description and the cut text say "hits at the end of the list were
-  left out" in place of "low hits" and "lower-ranked hits": a cut can drop
-  the first knowledge repo hit, the best of its list. With it off, the
-  whole `tools/list` entry is the same as before, byte for byte (a test
-  compares it with the exact bytes main sent, saved in
-  `tests/fixtures/search_knowledge_tools_list_main_full.json` and
-  `..._short.json`).
-  The text has no switch of its own: the measurement of
-  `KB_WIKI_INTERLEAVE` under #6758 measures the order and this text
-  together.
+  sort. The size limit leaves out the last places first, from both
+  lists. MEHO records as retrieved only the store hits that are in
+  the delivered part of `hits`. The REST answer has its own field for the
+  wiki hits (see below).
+- The description of `search_knowledge` (full and short) says "store hits
+  and knowledge repo hits in turns (each list best first)". The full
+  description and the cut text say "hits at the end of the list were left
+  out": a cut can drop the first knowledge repo hit, the best of its list.
 - REST: `RetrieveResponse.wiki` is a `KbWikiSearch` with the hits in
   `wiki.hits`; `null` on every other call. `meho kb search` prints the
   wiki hits after the table, or the line that says why the wiki was not

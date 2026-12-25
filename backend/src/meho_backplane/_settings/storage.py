@@ -76,9 +76,9 @@ class StorageSettings(BaseModel):
         binds to (G0.4-T2 #259). Default ``BAAI/bge-small-en-v1.5`` —
         384-dim, Apache-2.0, English-optimised, matches v0.1-spec
         L391's chosen model. Operators on non-English tenancies can
-        swap via ``RETRIEVAL_EMBEDDING_MODEL`` to another fastembed-
-        supported identifier. The ``documents.embedding`` column is
-        hard-pinned to ``vector(384)`` by migration ``0003``, so only a
+        swap via ``RETRIEVAL_EMBEDDING_MODEL``. The supported choice for
+        more than one language is ``intfloat/multilingual-e5-small``.
+        The ``documents.embedding`` column is hard-pinned to ``vector(384)`` by migration ``0003``, so only a
         model with 384 dimensions fits. **A model change also needs
         ``python -m meho_backplane.retrieval.reembed``**: stored vectors
         stay from the old model until it has run, and until then
@@ -369,10 +369,13 @@ class StorageSettings(BaseModel):
         default=BAKED_MODEL_CACHE_DIR,
         min_length=1,
     )
-    # #6785 -- how many index groups the meaning half of the search looks
-    # into. 0 sets nothing and keeps the server default (1). Above 0, the
-    # vector query sets ``ivfflat.probes`` for its own transaction.
-    retrieval_ivfflat_probes: int = Field(default=0, ge=0, le=100, json_schema_extra=AGENT_FACING)
+    # #6785 -- how many of the 100 index groups the meaning half of the search
+    # looks into; the vector query sets ``ivfflat.probes`` for its own
+    # transaction. 100 (default) reads all groups, so the list is complete
+    # also on an index that was built on an empty table, as every new install
+    # has. A lower number is faster on a very large store but can miss
+    # entries. 0 sets nothing and keeps the server default (1).
+    retrieval_ivfflat_probes: int = Field(default=100, ge=0, le=100, json_schema_extra=AGENT_FACING)
     # L8 + L14 (#101) — root the server-side kb bulk-ingest is confined
     # to. The ingest ``directory`` argument is resolved (symlinks
     # followed) and rejected unless it lands within this root, so a
@@ -539,7 +542,7 @@ def storage_env() -> dict[str, Any]:
             "RETRIEVAL_MODEL_CACHE_DIR",
             BAKED_MODEL_CACHE_DIR,
         ),
-        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "0")),
+        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "100")),
         kb_ingest_root=os.environ.get(
             "KB_INGEST_ROOT",
             "/opt/meho/kb-ingest",

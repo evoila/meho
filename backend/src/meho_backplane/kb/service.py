@@ -144,7 +144,6 @@ from meho_backplane.retrieval.retriever import (
     retrieve,
 )
 from meho_backplane.retrieval.time_window import TimeWindow
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "KbIngestRootError",
@@ -617,7 +616,7 @@ async def kb_any_word(
     include_shared: bool,
     time_window: TimeWindow | None = None,
     principal_sub: str | None = None,
-) -> bool | None:
+) -> bool:
     """Decide once, for one whole knowledge search, whether to use any word (#6784).
 
     The rule: if a passage in ANY searched tenant holds every word of the
@@ -629,12 +628,9 @@ async def kb_any_word(
     (the caller has an entry with the same slug, or the limit) still counts:
     the question then keeps the every-word search, as it does today.
 
-    Returns ``None`` when the ``KB_SEARCH_PLAIN_SENTENCES`` switch is off (no
-    extra query, the callers pass nothing new to ``retrieve``), else the
-    answer to pass as ``any_word`` to every ``retrieve`` of the search.
+    Returns the answer to pass as ``any_word`` to every ``retrieve`` of the
+    search.
     """
-    if not get_settings().kb_search_plain_sentences:
-        return None
     targets: list[tuple[uuid.UUID, dict[str, Any] | None]] = []
     if own_filters is not None:
         targets.append((tenant_id, own_filters or None))

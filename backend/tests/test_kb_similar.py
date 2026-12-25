@@ -212,13 +212,8 @@ async def test_same_product_and_version_comes_before_close_meaning() -> None:
     assert filters() == [{"product": "vcenter", "version": "8.0"}, None]
 
 
-@pytest.mark.parametrize("switch", ["false", "true"])
-async def test_search_needs_every_word_with_the_plain_sentences_switch(
-    switch: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_search_needs_every_word() -> None:
     """The check passes ``any_word=False`` and never asks ``kb_any_word``."""
-    monkeypatch.setenv("KB_SEARCH_PLAIN_SENTENCES", switch)
-    get_settings.cache_clear()
     tenant = uuid.uuid4()
     await _seed(tenant, "snapshot-revert")
     mock, _ = _fake_retrieve(tenant, close={"snapshot-revert": 0.93})

@@ -110,6 +110,10 @@ _REMOVED_FIELDS = (
     "agent_invoke_max_depth",
     "agent_max_output_tokens",
     "agent_sync_timeout_seconds",
+    "kb_search_plain_sentences",
+    "kb_search_word_hint",
+    "kb_wiki_filtered_search",
+    "kb_wiki_interleave",
 )
 
 #: The upgrade rows: together they name every removed variable.

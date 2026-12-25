@@ -48,11 +48,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "k8s_node_list_resources",
         "keycloak_answer_realm",
         "file_ref_params",
-        "kb_search_plain_sentences",
-        "kb_search_word_hint",
         "kb_similar_check",
-        "kb_wiki_filtered_search",
-        "kb_wiki_interleave",
         "keycloak_rights_change_cards",
         "knowledge_upkeep_enabled",
         "mcp_approval_exit_code",
@@ -73,7 +69,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-#: The ten agent-facing switches that are on when nothing sets them.
+#: The six agent-facing switches that are on when nothing sets them.
 #: ``topology_estate_graph`` is on by default per owner decision (6 Dec 2026);
 #: every other agent-facing switch is off.
 ON_BY_DEFAULT: frozenset[str] = frozenset(
@@ -83,10 +79,6 @@ ON_BY_DEFAULT: frozenset[str] = frozenset(
         "embedding_model_health_check",
         "k8s_apply_one_approval_hint",
         "k8s_apply_preview_dry_run",
-        "kb_search_plain_sentences",
-        "kb_search_word_hint",
-        "kb_wiki_filtered_search",
-        "kb_wiki_interleave",
         "topology_estate_graph",
     }
 )
@@ -348,23 +340,30 @@ def test_version_lists_each_switch_at_its_default(
 
     expected = sorted(name.upper() for name in AGENT_FACING_SETTINGS)
     assert list(body["agent_switches"]) == expected
-    on = {name for name, value in body["agent_switches"].items() if value}
+    numbers = {name.upper() for name in INT_SETTINGS}
+    assert {name: body["agent_switches"][name] for name in numbers} == {
+        "RETRIEVAL_IVFFLAT_PROBES": 100
+    }
+    on = {name for name, value in body["agent_switches"].items() if value} - numbers
     assert on == {name.upper() for name in ON_BY_DEFAULT}
     off_values = {
-        value for name, value in body["agent_switches"].items() if name.lower() not in ON_BY_DEFAULT
+        value
+        for name, value in body["agent_switches"].items()
+        if name not in numbers and name.lower() not in ON_BY_DEFAULT
     }
     assert off_values == {False}
     assert {"git_sha", "build_date", "chart_version"} <= set(body)
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 10
+    assert len(ON_BY_DEFAULT) == 6
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 
 
 def test_only_the_named_agent_facing_fields_have_the_default_on() -> None:
-    on = {name for name in AGENT_FACING_SETTINGS if Settings.model_fields[name].default}
+    switches = AGENT_FACING_SETTINGS - INT_SETTINGS
+    on = {name for name in switches if Settings.model_fields[name].default}
     assert on == set(ON_BY_DEFAULT)
 
 

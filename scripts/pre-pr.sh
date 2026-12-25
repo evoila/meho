@@ -156,8 +156,8 @@ if [ -f "scripts/ci/check_private_names.py" ]; then
     python3 scripts/ci/check_private_names.py --base "$MERGE_BASE" --require-list
     pass "private-names"
   else
-    python3 scripts/ci/check_private_names.py --base "$MERGE_BASE"
-    pass "private-names(no-list)"
+    # No step is recorded as passed here, because no name was checked.
+    echo "pre-pr: WARN — private names not checked (PRIVATE_NAME_LIST is not set); CI checks them." >&2
   fi
 fi
 

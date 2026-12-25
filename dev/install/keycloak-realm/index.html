@@ -4948,6 +4948,10 @@ next upgrade. On your own Keycloak, create it by hand as above, then run
 it binds an existing <code>meho-web-approve</code> to <code>meho approval sign-in level</code>.
 It does not create the client, because the client needs the console's
 secret.</p>
+<p>When the secret of <code>meho-web</code> is in Vault, you can create the client
+through MEHO: call <code>keycloak.client.create</code> with
+<code>client_secret_ref: "vault:&lt;path&gt;#&lt;field&gt;"</code>. MEHO reads the secret itself,
+so nobody has to copy it.</p>
 <h4 id="add-the-approval-flow-to-a-running-realm-through-meho">Add the approval flow to a running realm through MEHO<a class="headerlink" href="#add-the-approval-flow-to-a-running-realm-through-meho" title="Permanent link">&para;</a></h4>
 <p>The operation <code>keycloak.authflow.ensure_approval_flow</code> adds the flow
 <code>meho approval sign-in level</code> to the realm of a Keycloak target (its

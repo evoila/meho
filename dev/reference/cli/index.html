@@ -21343,6 +21343,8 @@
 </code></pre></div>
 <ul>
 <li><code>--backplane</code> — backplane URL (defaults to the URL from the most recent <code>meho login</code>)</li>
+<li><code>--client-secret-mount</code> — Vault KV-v2 mount point of the client secret (default 'secret')</li>
+<li><code>--client-secret-ref</code> — where the client secret is stored, for example vault:<path>#<field>; MEHO reads it (the secret is never passed inline)</li>
 <li><code>--json</code> — emit the full OperationResult envelope as JSON</li>
 <li><code>--representation-file</code>, <code>-f</code> — path to a JSON file with the ClientRepresentation body (required)</li>
 <li><code>--target</code> — target slug to dispatch against (required)</li>
@@ -21387,6 +21389,8 @@
 <ul>
 <li><code>--backplane</code> — backplane URL (defaults to the URL from the most recent <code>meho login</code>)</li>
 <li><code>--client-id</code> — the human clientId (resolved to UUID when --id is absent)</li>
+<li><code>--client-secret-mount</code> — Vault KV-v2 mount point of the client secret (default 'secret')</li>
+<li><code>--client-secret-ref</code> — where the client secret is stored, for example vault:<path>#<field>; MEHO reads it (the secret is never passed inline)</li>
 <li><code>--id</code> — the client's internal UUID (skips name→UUID resolution)</li>
 <li><code>--json</code> — emit the full OperationResult envelope as JSON</li>
 <li><code>--representation-file</code>, <code>-f</code> — path to a JSON file with the partial ClientRepresentation body (required)</li>

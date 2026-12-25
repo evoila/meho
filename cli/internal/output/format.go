@@ -694,12 +694,12 @@ func approvalsPosture(op api.OperatorIdentity) string {
 	if op.TenantId != nil {
 		role = op.TenantRole
 	}
-	switch {
-	case role == api.TenantRoleTenantAdmin:
+	switch role {
+	case api.TenantRoleTenantAdmin:
 		return approvalsAdmin
-	case role == api.TenantRoleOperator:
+	case api.TenantRoleOperator:
 		return approvalsOperator
-	case role == api.TenantRoleReadOnly:
+	case api.TenantRoleReadOnly:
 		return approvalsReader
 	}
 	return approvalsOther

@@ -51,7 +51,7 @@ still inside its backoff window.
 Expected refusals (#4952)
 -------------------------
 
-Three failures are expected outcomes, not crashes, and are not logged with
+Four failures are expected outcomes, not crashes, and are not logged with
 a stack trace:
 
 * The target's sign-in needs a person. The scheduled run carries
@@ -74,6 +74,9 @@ a stack trace:
   check runner's service login is not set up, or the path is the same
   secret as ``secret_ref``
   (:class:`~meho_backplane.targets.background_login.BackgroundLoginUnavailableError`).
+* The target's password is kept at a site (a ``local:`` reference), so only
+  the runner of that site can read it
+  (:class:`~meho_backplane.connectors._shared.local_creds.LocalSecretKeptAtSiteError`).
 * No connector supports the target's product
   (:class:`~meho_backplane.connectors.resolver.NoMatchingConnector`).
   That is a problem in the target record, not in the code.
@@ -113,6 +116,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.runner_identity import check_runner_jwt
 from meho_backplane.connectors._shared.credential_backend import parse_credential_scheme
+from meho_backplane.connectors._shared.local_creds import LocalSecretKeptAtSiteError
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
@@ -158,6 +162,10 @@ _NO_BACKGROUND_LOGIN: tuple[str, str] = (
     "skipped_no_credentials",
     "the scheduled refresh cannot use the target's background login, and it never "
     "uses the main login instead; the detail names what to fix",
+)
+_KEPT_AT_A_SITE: tuple[str, str] = (
+    "skipped_no_credentials",
+    "the target's password is kept at a site, and only the runner of that site reads it",
 )
 _NO_CONNECTOR: tuple[str, str] = (
     "no_connector",
@@ -362,6 +370,8 @@ def _classify_expected_refusal(exc: Exception, target: Target) -> tuple[str, str
     """Return ``(outcome, reason)`` when *exc* is an expected refusal, else ``None``."""
     if isinstance(exc, BackgroundLoginUnavailableError):
         return _NO_BACKGROUND_LOGIN
+    if isinstance(exc, LocalSecretKeptAtSiteError):
+        return _KEPT_AT_A_SITE
     # A refresh with a background login has a token: its errors are real ones.
     if not target.background_secret_ref and _needs_a_person(exc, target):
         return _NEEDS_A_PERSON

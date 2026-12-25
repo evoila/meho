@@ -46,6 +46,7 @@ from prometheus_client import REGISTRY
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultUnreachableError
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
+from meho_backplane.connectors._shared.local_creds import LocalSecretKeptAtSiteError
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
@@ -324,9 +325,13 @@ async def _refresh_twice(target: Target, exc: Exception) -> tuple[Mock, Mock]:
             OperatorTokenRequiredError("operator-context credential read requires a token"),
             "skipped_no_credentials",
         ),
+        (
+            LocalSecretKeptAtSiteError("this password is kept at a site; only a runner reads it"),
+            "skipped_no_credentials",
+        ),
         (NoMatchingConnector("no connector for product"), "no_connector"),
     ],
-    ids=["no_credentials", "no_connector"],
+    ids=["no_credentials", "kept_at_a_site", "no_connector"],
 )
 async def test_expected_refusal_warns_each_attempt_without_traceback(
     exc: Exception, outcome: str

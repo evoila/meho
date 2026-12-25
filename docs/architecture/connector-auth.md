@@ -210,7 +210,7 @@ For a target tagged `shared_service_account`:
 | --- | --- | --- | --- |
 | Shared VCF helper (used by the VMware connectors of the enterprise pack) | `backend/src/meho_backplane/connectors/_shared/vcf_auth.py` | `CredentialsCache` | Credential dict cache; per-target `{username, password}`. |
 | harbor | `backend/src/meho_backplane/connectors/harbor/connector.py` | `_creds_cache` (in `_load_credentials`) | Credential dict cache; per-target `{username, password}` consumed via HTTP Basic. |
-| SSH adapter (every connector built on `SshConnector`) | `backend/src/meho_backplane/connectors/adapters/ssh.py` | `_connections` (in `_connect`) | Open SSH connection pool, keyed on `(tenant_id, id, secret_ref, caller kind, caller sub, change time)`. The change time is the target's `connection_changed_at` (else `updated_at`), so after a change of host, port, secret reference, secret field map or any other connection setting, a call uses only a connection opened with the values it was given. When the pool keeps a connection with a newer change time, it closes every connection of the same target with an older one, and a call with older values does not log in (`SshTargetChangedError`). Not a credential cache: an entry is a logged-in session, so it is handed back only to the caller whose own Vault read opened it. The caller kind keeps the check runner, a call without a token (a runbook verification) and an operator-less probe in their own slots, also when they run under a person's `sub`. `invalidate_credentials` drops every caller's connection to the target. |
+| SSH adapter (every connector built on `SshConnector`) | `backend/src/meho_backplane/connectors/adapters/ssh.py` | `_connections` (in `_connect`) | Open SSH connection pool, keyed on `(tenant_id, id, secret_ref, caller kind, caller sub, change time)`. The change time is the target's `connection_changed_at` (else `updated_at`), so after a change of host, port, secret reference, secret field map or any other connection setting, a call uses only a connection opened with the values it was given. When the pool keeps a connection with a newer change time, it closes every connection of the same target with an older one, and a call with older values does not log in (`SshTargetChangedError`). Not a credential cache: an entry is a logged-in session, so it is handed back only to the caller whose own Vault read opened it. The caller kind keeps the check runner, a satellite runner, a call without a token (a runbook verification) and an operator-less probe in their own slots, also when they run under a person's `sub`. `invalidate_credentials` drops every caller's connection to the target. |
 
 The other public connectors follow the same pattern: a `SecretReaders` list
 and an `invalidate_credentials` hook. They are `argocd`, `azure`, `entra`,
@@ -239,7 +239,9 @@ The guard has two parts:
   their own caller: the check runner has its own token and Vault role but
   may run a Sensor under its creator's `sub`, so its kind
   (`check_runner_dispatch`) is part of the key and it never counts as
-  that person. The vendor login stays shared: a new
+  that person. A satellite runner is its own kind too: its read of a
+  password kept at its site counts for no other caller, also not for one
+  with the same `sub`. The vendor login stays shared: a new
   caller gets the cached token after their read, without a second login
   (some vendors allow only one active session per user). A read counts for
   the exact `secret_ref` the target held at the read. A target change

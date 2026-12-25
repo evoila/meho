@@ -446,13 +446,11 @@ async def _count_auth(
     a refused login adds one, a result whose call succeeded sets the count
     back to 0. Returns the warning mail to send after the commit, or ``None``.
     """
-    settings = get_settings()
     parked = await count_auth_outcome(
         session,
         sensor.id,
         auth_failed=item.error_code == AUTH_FAILED_ERROR_CODE,
         dispatch_ok=item.status == "ok",
-        threshold=settings.sensor_auth_failure_park_threshold,
     )
     if not parked:
         return None

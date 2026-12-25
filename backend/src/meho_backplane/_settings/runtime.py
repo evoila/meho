@@ -265,16 +265,6 @@ class RuntimeSettings(BaseModel):
     flight_recorder_reaper_enabled: bool = True
     flight_recorder_reaper_tick_interval_seconds: int = Field(default=3600, ge=60, le=86400)
     flight_recorder_reaper_max_per_tick: int = Field(default=500, ge=1, le=10000)
-    # Initiative #2415 (#2501) -- gateway runner dead-man switch.
-    # The stale threshold is ``gateway_runner_stale_after_multiplier x
-    # GATEWAY_LONGPOLL_MAX_WAIT_SECONDS`` (30s) -- default 3x = 90s. It must
-    # clear the runner's real idle cadence: the runner fetches its assignment
-    # every ``tick_interval_seconds`` (#2499, default 60s), re-stamping
-    # last_seen_at each tick even when idle, so 90s > 60s leaves ~1.5 poll
-    # cadences of slack. Invariant: keep multiplier x
-    # GATEWAY_LONGPOLL_MAX_WAIT_SECONDS >= the runner tick_interval_seconds
-    # or a healthy idle runner false-trips.
-    gateway_runner_stale_after_multiplier: int = Field(default=3, ge=1, le=100)
     # G11.1-T1 #808 — agent runtime LLM access. The bounded tool-use loop
     # (``meho_backplane.agent``) runs against Anthropic for the G11
     # initiative; multi-provider routing is G11.5. ``anthropic_api_key``
@@ -351,27 +341,15 @@ class RuntimeSettings(BaseModel):
     vcf_paif_oidc_scope: str = ""
     # G11.3-T2 #823 — cron + one-off trigger scheduler. ``tick_interval``
     # bounds how often the loop scans for due triggers; the default
-    # A Sensor whose target refuses the login this many times in a row is
-    # paused, so a stale credential is not tried on every tick.
-    sensor_auth_failure_park_threshold: int = Field(default=3, ge=1, le=1000)
-    # #2763 — evaluation-loop watchdog. A stall is "no completed runner tick
-    # for stall_after_ticks x tick interval" (default 6 x 10 s = 60 s).
-    # Floor of 2: a threshold at or below one tick interval would flag every
-    # ordinary sleep-then-tick gap. The watchdog always starts alongside the
-    # checks runner (a watchdog with its own kill switch is how the
-    # silent-stall class stays invisible).
-    sensor_runner_stall_after_ticks: int = Field(default=6, ge=2, le=1000)
     # Initiative #2416 (#2507) — tiered-triage investigator wiring. A Dashboard
     # green→non-green transition (detected at #2505's persist seam) fires a
     # diagnose-only agent run via ``AgentInvoker.run_scheduled`` against the
     # tenant's enabled definition whose name matches ``checks_investigator_agent``
     # (opt-in: absent/disabled ⇒ the wiring logs and skips). A deep investigation
     # routinely outlives ``agent.limits.SYNC_TIMEOUT_SECONDS`` (converts to async), so
-    # ``checks_investigation_poll_timeout_seconds`` bounds the background poll that
-    # waits for the terminal finding before the memory write-back. Set via
-    # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
+    # ``checks.investigate`` polls for the finding for a fixed time. Set via
+    # ``CHECKS_INVESTIGATOR_AGENT``.
     checks_investigator_agent: str = "checks-investigator"
-    checks_investigation_poll_timeout_seconds: int = Field(default=600, ge=1, le=86400)
     # With this switch on, the stored result of a check run whose call failed
     # also names the HTTP status of the call, or the phase when no HTTP
     # answer came. Off by default: the result is as before. Set via
@@ -568,9 +546,6 @@ def runtime_env() -> dict[str, Any]:
         flight_recorder_reaper_max_per_tick=int(
             os.environ.get("FLIGHT_RECORDER_REAPER_MAX_PER_TICK", "500"),
         ),
-        gateway_runner_stale_after_multiplier=int(
-            os.environ.get("GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER", "3"),
-        ),
         anthropic_api_key=SecretStr(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
         agent_default_model=os.environ.get(
             "AGENT_DEFAULT_MODEL",
@@ -606,18 +581,9 @@ def runtime_env() -> dict[str, Any]:
             os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip()
         ),
         vcf_paif_oidc_scope=os.environ.get("VCF_PAIF_OIDC_SCOPE", "").strip(),
-        sensor_auth_failure_park_threshold=int(
-            os.environ.get("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3"),
-        ),
-        sensor_runner_stall_after_ticks=int(
-            os.environ.get("SENSOR_RUNNER_STALL_AFTER_TICKS", "6"),
-        ),
         checks_investigator_agent=os.environ.get(
             "CHECKS_INVESTIGATOR_AGENT",
             "checks-investigator",
-        ),
-        checks_investigation_poll_timeout_seconds=int(
-            os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
         runner_check_results_retention_days=int(

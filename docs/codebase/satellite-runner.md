@@ -873,18 +873,14 @@ per flip (`method='INTERNAL'`, `path='gateway.runner.stale'`, payload
 advisory lock is a no-op or two replicas race, and make an immediate
 second tick a natural no-op.
 
-**Threshold.** `threshold_seconds = gateway_runner_stale_after_multiplier
-× GATEWAY_LONGPOLL_MAX_WAIT_SECONDS` — the multiplier (default 3) times the
-gateway queue's exported `GATEWAY_LONGPOLL_MAX_WAIT_SECONDS` (30 s), i.e. a
-default 90 s. The number is never re-hardcoded here; it is imported from the
-gateway queue package. What 90 s must clear is the runner's real idle
-cadence: the satellite runner is a sweep-then-sleep interval-tick loop
-(`runner/loop.py`) that fetches its assignment every `tick_interval_seconds`
-(#2499, default 60 s) — an authenticated request that re-stamps
-`last_seen_at` — even when idle. A runner without a verification key does not
-long-poll, so the 30 s unit is a convenient multiplicand, not the runner cadence.
-**Invariant:** keep `multiplier × GATEWAY_LONGPOLL_MAX_WAIT_SECONDS ≥ runner
-tick_interval_seconds` (90 s ≥ 60 s) or a healthy idle runner false-trips.
+**Threshold.** A runner counts as silent 90 seconds after its last request.
+The value is fixed in the code: `gateway/deadman.py::STALE_AFTER_SECONDS`,
+three times the gateway queue's `GATEWAY_LONGPOLL_MAX_WAIT_SECONDS` (30 s).
+It must stay above the time between two requests of a healthy idle runner,
+or such a runner is flagged: the runner loop (`runner/loop.py`) fetches its
+assignment every `tick_interval_seconds` (#2499, default 60 s), and each
+fetch stamps `last_seen_at`. A runner without a verification key does not
+long-poll, so the 30 s are not the pace of the runner.
 
 **Recovery is data-driven, never sweeper-driven.** The sweeper only ever
 *sets* `stale_at`. An accepted result ingestion (`POST /checks/results`
@@ -1008,7 +1004,7 @@ A Sensor with `runner_name = <runner>` is a check of that runner:
   `ConnectorAuthError`, or an `httpx.HTTPStatusError` with a status that
   `is_auth_failed_status` counts (`401`, `440`). The
   centre counts it with `checks/auth_park.py::count_auth_outcome`, like a
-  central check, pauses the Sensor at `SENSOR_AUTH_FAILURE_PARK_THRESHOLD`
+  central check, pauses the Sensor after 3 in a row (`AUTH_FAILURE_LIMIT`)
   and sends the pause mail. A paused Sensor leaves the runner's list.
 - **Time.** The time of a counted result is the central clock, read after
   the runner's row lock is held, and always later than the Sensor's
@@ -1168,9 +1164,8 @@ ORM row via `from_attributes`, so the CLI `runner-principal list` /
 / revoke stay on `meho runner-principal` (#2502).
 
 **Always on.** The dead-man check always runs, every 30 s, and no setting
-turns it off. A runner cannot opt out either, because the stamp is a side
-effect of each request. **Setting:** `GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER`
-(default 3).
+turns it off or changes the 90 seconds. A runner cannot opt out either,
+because the stamp is a side effect of each request.
 
 ## Runner login with a key pair made at the site
 

@@ -415,7 +415,7 @@ class RunnerPrincipal(Base):
     # central clock, never a client-supplied value -- the exact discipline
     # ``web_session.last_seen_at`` follows (``models.py`` above). The central
     # dead-man sweeper flips a runner's workloads stale once this falls behind
-    # ``gateway_runner_stale_after_multiplier x GATEWAY_LONGPOLL_MAX_WAIT_SECONDS``.
+    # ``gateway.deadman.STALE_AFTER_SECONDS``.
     # ``0061`` carries the ``NOT NULL`` server-default ``now()`` so pre-existing
     # and freshly-registered rows are initialised; the ORM ``default`` supplies
     # the tz-aware value on ORM inserts.

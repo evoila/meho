@@ -11,7 +11,7 @@ interval-tick loop the FastAPI lifespan owns that flips a lapsed runner's
 marker (``stale_at``) once the runner's central-clock ``last_seen_at``
 (stamped on every runner-plane request by
 :func:`~meho_backplane.auth.runner_guard.assert_runner_scope`) falls
-behind ``N x GATEWAY_LONGPOLL_MAX_WAIT_SECONDS``.
+behind :data:`STALE_AFTER_SECONDS`.
 
 The stamp half lives in the runner guard (piggybacked on the existing
 request cycle — no dedicated heartbeat endpoint, per the #1501 lesson: a
@@ -95,10 +95,10 @@ from meho_backplane.memory.audit import (
     write_internal_audit_row,
 )
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "GATEWAY_RUNNER_STALE_PATH",
+    "STALE_AFTER_SECONDS",
     "clear_runner_stale",
     "start_gateway_deadman_sweeper",
     "stop_gateway_deadman_sweeper",
@@ -109,6 +109,13 @@ _log = structlog.get_logger(__name__)
 #: How often the sweep looks for silent runners. Fixed: no install can turn
 #: this alarm off.
 TICK_INTERVAL_SECONDS: Final[int] = 30
+
+#: A runner counts as silent this long after its last request: 3 x 30 s = 90 s.
+#: It must stay above the time between two requests of a healthy idle runner,
+#: which fetches its assignment every ``tick_interval_seconds`` (#2499,
+#: default 60 s, :func:`meho_backplane.runner.loop.run_one_tick`). Else a
+#: healthy runner is flagged.
+STALE_AFTER_SECONDS: Final[int] = 3 * GATEWAY_LONGPOLL_MAX_WAIT_SECONDS
 
 #: Canonical internal-audit ``path`` for a dead-man flip. Defined here (the
 #: module that owns the ``stale_at`` lifecycle) next to the sweeper, mould
@@ -128,26 +135,6 @@ _DEADMAN_ADVISORY_LOCK_KEY: int = (
     )
     & 0x7FFF_FFFF_FFFF_FFFF
 )
-
-
-def _threshold_seconds() -> int:
-    """Central-clock staleness threshold: ``multiplier x unit``.
-
-    The threshold is ``gateway_runner_stale_after_multiplier`` times
-    :data:`~meho_backplane.gateway.queue.GATEWAY_LONGPOLL_MAX_WAIT_SECONDS`
-    (30 s) — 3 x 30 s = 90 s by default. What it must clear is the runner's
-    real idle cadence: the satellite runner is a sweep-then-sleep
-    interval-tick loop (:func:`meho_backplane.runner.loop.run_one_tick`)
-    that fetches its assignment every ``tick_interval_seconds`` (#2499's
-    ``GET /checks/assignment``, default 60 s) — an authenticated
-    runner-plane request that re-stamps ``last_seen_at`` — even when idle.
-    There is no long-poll client on the runner, so the 30 s unit is a
-    convenient multiplicand, not the runner's cadence. Invariant: keep
-    ``multiplier x GATEWAY_LONGPOLL_MAX_WAIT_SECONDS >= runner
-    tick_interval_seconds`` (90 s >= 60 s) or a healthy idle runner
-    false-trips. Never re-hardcode the number here.
-    """
-    return get_settings().gateway_runner_stale_after_multiplier * GATEWAY_LONGPOLL_MAX_WAIT_SECONDS
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -180,7 +167,7 @@ async def _run_one_tick() -> None:
     """
     tick_started = time.perf_counter()
     now = datetime.now(UTC)
-    cutoff = now - timedelta(seconds=_threshold_seconds())
+    cutoff = now - timedelta(seconds=STALE_AFTER_SECONDS)
     sessionmaker = get_sessionmaker()
     # (tenant_id, runner_name, lapse_seconds) for each flip this tick won.
     flipped: list[tuple[uuid.UUID, str, float]] = []
@@ -231,7 +218,7 @@ async def _run_one_tick() -> None:
     _log.info(
         "gateway_deadman_tick_done",
         flipped=len(flipped),
-        threshold_seconds=_threshold_seconds(),
+        threshold_seconds=STALE_AFTER_SECONDS,
         duration_ms=duration_ms,
     )
 
@@ -389,7 +376,7 @@ async def _sweeper_loop() -> None:
     _log.info(
         "gateway_deadman_sweeper_started",
         interval_seconds=TICK_INTERVAL_SECONDS,
-        threshold_seconds=_threshold_seconds(),
+        threshold_seconds=STALE_AFTER_SECONDS,
     )
     while True:
         await asyncio.sleep(TICK_INTERVAL_SECONDS)

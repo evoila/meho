@@ -110,29 +110,6 @@ class LimitSettings(BaseModel):
     #: ``mcp_session_start_limit_per_minute`` (same ``<tenant-uuid>=<int>``
     #: CSV shape). Set via ``MCP_SESSION_START_LIMIT_PER_MINUTE_OVERRIDES``.
     mcp_session_start_limit_per_minute_overrides: str = ""
-    #: Look-back window (minutes) for the dispatch-time target-activity
-    #: advisory (#2550, #3762). A write-class dispatch on a target where
-    #: another agent holds an active claim, whose newest step is inside
-    #: this window, carries a compact ``extras["target_activity_advisory"]``
-    #: on its response. ``0`` disables the feature entirely (no archive
-    #: read on any dispatch).
-    dispatch_activity_advisory_window_minutes: int = Field(default=30, ge=0)
-    #: Dedupe window (minutes) for the dispatch-time checks-alert
-    #: advisory (#2718). A successful dispatch by a caller whose tenant
-    #: has a Dashboard with a ``degraded``/``critical``
-    #: ``last_rollup_state`` memo carries a compact
-    #: ``extras["checks_alert_advisory"]`` once per (caller, dashboard,
-    #: state) window. ``0`` disables the feature entirely (no DB read on
-    #: any dispatch).
-    checks_alert_advisory_window_minutes: int = Field(default=30, ge=0)
-    #: Dedupe window (minutes) for the dispatch-time reflex advisory
-    #: (#3133). A successful MCP-session dispatch that trips a coordination
-    #: heuristic (no prior ``meho_broadcast_recent`` this session, or a
-    #: write-class op with no active announce claim) carries a compact
-    #: ``extras["reflex_advisory"]`` one-liner, once per (session,
-    #: heuristic) window via a Valkey ``SET NX EX``. ``0`` disables the
-    #: feature entirely (no session resolution or I/O on any dispatch).
-    reflex_advisory_window_minutes: int = Field(default=30, ge=0)
     #: Flap-suppression window (minutes) for Dashboard transition email
     #: (#2732). The first crossing into a non-green state mails; repeat
     #: crossings into the *same* state inside the window are suppressed
@@ -183,15 +160,6 @@ def limit_env() -> dict[str, Any]:
             "MCP_SESSION_START_LIMIT_PER_MINUTE_OVERRIDES",
             "",
         ).strip(),
-        dispatch_activity_advisory_window_minutes=int(
-            os.environ.get("DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES", "30"),
-        ),
-        checks_alert_advisory_window_minutes=int(
-            os.environ.get("CHECKS_ALERT_ADVISORY_WINDOW_MINUTES", "30"),
-        ),
-        reflex_advisory_window_minutes=int(
-            os.environ.get("REFLEX_ADVISORY_WINDOW_MINUTES", "30"),
-        ),
         checks_notify_suppression_window_minutes=int(
             os.environ.get("CHECKS_NOTIFY_SUPPRESSION_WINDOW_MINUTES", "30"),
         ),

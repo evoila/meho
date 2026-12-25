@@ -556,8 +556,8 @@ of a target is no longer valid, every run starts a new login that fails.
 So the runner counts
 the runs in a row where the dispatcher answered `connector_auth_failed`
 (the run's evidence then carries `error_code`). The count is the column
-`sensor.auth_failure_count` (migration `0164`). It reaches
-`SENSOR_AUTH_FAILURE_PARK_THRESHOLD` (default 3): the runner sets
+`sensor.auth_failure_count` (migration `0164`). At 3
+(`AUTH_FAILURE_LIMIT`, fixed) the runner sets
 `status='paused'` with `status_reason='auth_failed:ConnectorAuthError'` and
 stops calling the target. Only a run whose call to the target succeeded
 sets the count back to 0; a timeout, another failed call or a run that

@@ -43,8 +43,6 @@ Design contract (mirrors the #2550 mould):
   A green tenant pays only the SELECT. Neither the cost nor the fragment
   grows when a correlated failure reddens a whole tenant at once -- the
   case both bounds exist for.
-* **``0`` disables.** ``CHECKS_ALERT_ADVISORY_WINDOW_MINUTES`` (default
-  30) short-circuits before any I/O when ``0``.
 * **Memo-backed states only.** The advisory reads the transition memo,
   not the on-read rollup, so a staleness-derived ``unknown`` (which the
   memo never holds mid-window) is not reflected -- a deliberate,
@@ -71,7 +69,6 @@ from meho_backplane.broadcast.client import get_broadcast_client
 from meho_backplane.checks.acknowledgement import DashboardAckState, acknowledged_dashboards
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import CheckDashboard
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "CHECKS_ADVISORY_EXTRAS_KEY",
@@ -83,6 +80,9 @@ _log = structlog.get_logger(__name__)
 #: The ``extras`` key the advisory rides on the ``OperationResult`` --
 #: sibling of :data:`meho_backplane.broadcast.target_advisory.ADVISORY_EXTRAS_KEY`.
 CHECKS_ADVISORY_EXTRAS_KEY: Final[str] = "checks_alert_advisory"
+
+#: One caller hears about one Dashboard state at most once in this time. Fixed.
+WINDOW_MINUTES: Final[int] = 30
 
 #: Memo states that surface. ``degraded`` / ``critical`` only -- ``ok``
 #: needs no nudge, ``skip`` is a deliberate opt-out, and ``unknown`` in
@@ -258,8 +258,6 @@ async def build_checks_alert_advisory(operator: Operator) -> dict[str, Any]:
     acknowledged (#4128) also carries ``acknowledged: true`` and
     ``acknowledged_until`` (see :func:`_entry`). The empty-dict short-circuits, in order:
 
-    * the feature is disabled (``checks_alert_advisory_window_minutes
-      == 0`` -- checked before any DB or Valkey I/O);
     * the tenant has no Dashboard with a ``degraded`` / ``critical``
       memo (the indexed SELECT is the only I/O paid);
     * every non-green Dashboard was already announced to this caller in
@@ -280,9 +278,6 @@ async def build_checks_alert_advisory(operator: Operator) -> dict[str, Any]:
     is swallowed by the broad guard, warn-logged as
     ``checks_alert_advisory_failed``, and yields ``{}``.
     """
-    window_minutes = get_settings().checks_alert_advisory_window_minutes
-    if window_minutes <= 0:
-        return {}
     try:
         rows, acked = await _non_green_dashboards(operator.tenant_id)
         if not rows:
@@ -299,7 +294,7 @@ async def build_checks_alert_advisory(operator: Operator) -> dict[str, Any]:
                     entry,
                 )
             )
-        entries = await _claim_unannounced(candidates, window_minutes * 60)
+        entries = await _claim_unannounced(candidates, WINDOW_MINUTES * 60)
     except Exception:
         # Advisory is best-effort awareness; any failure (a DB or Valkey
         # teardown included) must never convert a successful dispatch

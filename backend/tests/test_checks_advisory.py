@@ -88,7 +88,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
-    monkeypatch.setenv("CHECKS_ALERT_ADVISORY_WINDOW_MINUTES", "30")
     get_settings.cache_clear()
     reset_broadcast_client_for_testing()
     yield
@@ -204,25 +203,8 @@ def _patch_nx(store: _FakeNxStore) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Disable knob + green tenant
+# Green tenant
 # ---------------------------------------------------------------------------
-
-
-async def test_window_zero_short_circuits_no_db_no_valkey(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``0`` disables the feature -- no sessionmaker call, no Valkey call."""
-    monkeypatch.setenv("CHECKS_ALERT_ADVISORY_WINDOW_MINUTES", "0")
-    get_settings.cache_clear()
-    db_stub = MagicMock(side_effect=AssertionError("DB must not be touched"))
-    valkey_pipeline = MagicMock(side_effect=AssertionError("Valkey must not be touched"))
-    with (
-        patch("meho_backplane.checks.advisory.get_sessionmaker", new=db_stub),
-        patch.object(get_broadcast_client(), "pipeline", new=valkey_pipeline),
-    ):
-        advisory = await build_checks_alert_advisory(_operator())
-    assert advisory == {}
-    db_stub.assert_not_called()
 
 
 async def test_green_tenant_yields_empty_and_no_valkey_call() -> None:

@@ -5928,6 +5928,11 @@ Rows of the next release are in this table at once.</p>
 <td>The scheduler, the checks runner (and its watchdog), the event drain, and the topology refresh always run at fixed intervals (30 s, 10 s, 10 s, and 3600 s), knowledge upkeep runs weekly (604800 s), and <code>SCHEDULER_ENABLED</code>, <code>SCHEDULER_TICK_INTERVAL_SECONDS</code>, <code>SENSOR_RUNNER_ENABLED</code>, <code>SENSOR_RUNNER_TICK_INTERVAL_SECONDS</code>, <code>EVENT_DRAIN_ENABLED</code>, <code>EVENT_DRAIN_TICK_INTERVAL_SECONDS</code>, <code>TOPOLOGY_REFRESH_INTERVAL_SECONDS</code>, and <code>KNOWLEDGE_UPKEEP_INTERVAL_SECONDS</code> (Helm key <code>config.knowledgeUpkeepIntervalSeconds</code>) are gone.</td>
 <td>Remove <code>config.knowledgeUpkeepIntervalSeconds</code> from your Helm values file and remove those eight variables from <code>extraEnv</code>.</td>
 </tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
+<td>A satellite runner can read the passwords of its site from a folder at that site. The target's <code>secret_ref</code> is <code>local:&lt;name&gt;</code>, and the runner reads the file <code>&lt;name&gt;</code> from the folder that <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> names. The central MEHO stores only the name. A runner without this setting works as before.</td>
+<td>Nothing, unless a check at a site needs a password. Then upgrade the central MEHO first and the runner after it, put the password file at the site, and set <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> on the runner. The steps are at https://evoila.github.io/meho/latest/guides/satellite-gateway/#passwords-kept-at-the-site.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

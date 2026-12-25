@@ -2938,6 +2938,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#passwords-kept-at-the-site" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Passwords kept at the site
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#changes-through-a-satellite-not-built-yet" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3517,6 +3528,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#passwords-kept-at-the-site" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Passwords kept at the site
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#changes-through-a-satellite-not-built-yet" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3730,13 +3752,68 @@ Prefer sensors with a <code>runner_name</code>.</p>
 <p>While the switch is on, MEHO keeps the raw rows of runner results for 7 days
 (<code>RUNNER_CHECK_RESULTS_RETENTION_DAYS</code>; <code>0</code> keeps them). With the switch off,
 the clean-up job deletes none of them.</p>
+<h2 id="passwords-kept-at-the-site">Passwords kept at the site<a class="headerlink" href="#passwords-kept-at-the-site" title="Permanent link">&para;</a></h2>
+<p>A check that needs a password reads it from a folder at the site. The
+password never travels from central, and central never sees it. The target
+holds only a name:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>targets<span class="w"> </span>update<span class="w"> </span>site-harbor<span class="w"> </span>--secret-ref<span class="w"> </span>local:site-harbor
+</code></pre></div>
+<p>The runner reads the file <code>site-harbor</code> from the folder that
+<code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> names. You fill the folder; MEHO never
+writes it. Without this setting the runner reads no <code>local:</code> password.</p>
+<p><strong>The file.</strong> One file holds one secret: a JSON object with the fields the
+connector needs, the same field names as in Vault.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"username"</span><span class="p">:</span><span class="w"> </span><span class="s2">"meho-read"</span><span class="p">,</span><span class="w"> </span><span class="nt">"password"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;password&gt;"</span><span class="p">}</span>
+</code></pre></div>
+<ul>
+<li>The name has letters, digits, <code>.</code>, <code>_</code> and <code>-</code>. A name with <code>/</code> or <code>..</code>, or
+  with <code>.</code> or <code>-</code> at the start, is refused.</li>
+<li>Every field needs a value. The largest file is 1 MiB.</li>
+<li>The runner refuses a file that other users can use, or that its group can
+  change.</li>
+</ul>
+<p><strong>On a Linux host</strong>, make a folder that only the runner user can read. The
+MEHO image runs as user <code>1001</code>:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>install<span class="w"> </span>-d<span class="w"> </span>-m<span class="w"> </span><span class="m">0700</span><span class="w"> </span>-o<span class="w"> </span><span class="m">1001</span><span class="w"> </span>/etc/meho-runner/secrets
+sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0600</span><span class="w"> </span>-o<span class="w"> </span><span class="m">1001</span><span class="w"> </span>/dev/null<span class="w"> </span>/etc/meho-runner/secrets/site-harbor
+sudoedit<span class="w"> </span>/etc/meho-runner/secrets/site-harbor
+</code></pre></div>
+<p>In the <a href="#enroll-and-deploy-a-satellite">Compose example</a>, take the <code>#</code> away
+from the line with this folder in <code>compose.yaml</code> and from
+<code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> in <code>runner.env</code>.</p>
+<p><strong>On Kubernetes</strong>, make one Secret with one key for each file. Give the
+<a href="#enroll-and-deploy-a-satellite">Helm chart</a> these values, so the pod gets the
+files read-only:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">extraEnv</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MEHO_RUNNER_LOCAL_SECRETS_DIR</span>
+<span class="w">    </span><span class="nt">value</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/run/meho-secrets</span>
+<span class="nt">extraVolumes</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">site-secrets</span>
+<span class="w">    </span><span class="nt">secret</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">secretName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho-runner-site-secrets</span>
+<span class="w">      </span><span class="nt">defaultMode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0440</span>
+<span class="nt">extraVolumeMounts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">site-secrets</span>
+<span class="w">    </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/run/meho-secrets</span>
+<span class="w">    </span><span class="nt">readOnly</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</code></pre></div>
+<p>Keep <code>defaultMode: 0440</code>. Without it, other users can read the files, and the
+runner refuses them.</p>
+<p><strong>Use read-only accounts.</strong> A person who takes over the runner can read every
+password in this folder. They reach the systems of that one site, and no
+password of central or of another site.</p>
+<p><strong>A new password.</strong> Change the file. The runner can use the login it already
+has for up to 15 minutes, or longer when the system keeps the old session
+open. Restart the runner to use the new password at once.</p>
+<p>Central cannot use a <code>local:</code> password. A call from central to such a target
+fails with "this password is kept at a site; only a runner reads it".</p>
 <h2 id="changes-through-a-satellite-not-built-yet">Changes through a satellite (not built yet)<a class="headerlink" href="#changes-through-a-satellite-not-built-yet" title="Permanent link">&para;</a></h2>
 <p>A satellite cannot run a change today. The runner side is there: a runner
 with a verification key asks MEHO for signed commands, checks the signature
 and its own allowlist, runs each command once, and reports the result with
 audit records. Two parts are missing: the run after an approval does not send
-the change to a runner yet, and a runner cannot read a password for a change
-from a store at its site yet.
+the change to a runner yet, and a runner does not use a password kept at its
+site for a change yet.
 Run changes from the central MEHO, through the normal approval flow.
 <code>dangerous</code> and <code>destructive</code> operations will never run on a satellite.</p>
 <h2 id="enroll-and-deploy-a-satellite">Enroll and deploy a satellite<a class="headerlink" href="#enroll-and-deploy-a-satellite" title="Permanent link">&para;</a></h2>
@@ -3968,6 +4045,21 @@ tenant_admin writes for each runner (step 4 above) also still works.</p>
 <td>Only <code>safe</code> reads run on a satellite; run changes centrally through the approval path (see <a href="#changes-through-a-satellite-not-built-yet">Changes through a satellite</a>).</td>
 </tr>
 <tr>
+<td>A check is <code>unknown</code> with the reason "password missing at the site"</td>
+<td>The folder at the site has no file with the name in the target's <code>secret_ref</code>.</td>
+<td>Put the file there, or correct the name after <code>local:</code>.</td>
+</tr>
+<tr>
+<td>A check is <code>unknown</code> with <code>LocalSecretsNotSetUpError</code></td>
+<td><code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> is not set on the runner.</td>
+<td>Set it to the folder with the passwords and restart the runner.</td>
+</tr>
+<tr>
+<td>A check is <code>unknown</code> with <code>LocalSecretError</code></td>
+<td>The runner refused the password file: its mode, its name or its content is wrong.</td>
+<td>Read the runner's log line <code>runner_item_handler_raised</code>. It names the file and the cause, never the content.</td>
+</tr>
+<tr>
 <td>Results are stored after the uplink comes back</td>
 <td>The uplink was down; results spooled to disk and re-posted when it recovered. Results of a sensor with a <code>runner_name</code> count as check results.</td>
 <td>Nothing — this is the spool working. If the spool fills (<code>SPOOL_MAX_FILES</code>), fix the uplink.</td>
@@ -3987,9 +4079,10 @@ tenant_admin writes for each runner (step 4 above) also still works.</p>
 <h2 id="what-is-not-built-yet">What is not built yet<a class="headerlink" href="#what-is-not-built-yet" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Changes through a satellite.</li>
-<li>Reads that need a stored password (the runner has no Vault login of its own).</li>
+<li>Reads with a password in the central Vault or in Google Secret Manager (the
+  runner has no login of its own there). Keep the password
+  <a href="#passwords-kept-at-the-site">at the site</a>.</li>
 <li>Generic operations (made from an API spec) on a satellite.</li>
-<li>A chart or installer.</li>
 <li>The per-check interval.</li>
 <li>A CLI command or page that shows runner results.</li>
 </ul>

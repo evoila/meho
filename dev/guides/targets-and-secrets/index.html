@@ -2373,6 +2373,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-password-kept-at-a-site-local" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A password kept at a site (local:)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#share-one-secret-between-targets-or-not" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3769,6 +3780,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-password-kept-at-a-site-local" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A password kept at a site (local:)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#share-one-secret-between-targets-or-not" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4427,6 +4449,11 @@ registration (422 <code>secret_ref_project_not_allowed</code>), and a stored
 target in such a project fails every dispatch with
 <code>connector_error: GcpSecretManagerReadError</code> until the project is
 listed. The same list applies to <code>gsm:</code> refs in operation parameters.</p>
+<h3 id="a-password-kept-at-a-site-local">A password kept at a site (<code>local:</code>)<a class="headerlink" href="#a-password-kept-at-a-site-local" title="Permanent link">&para;</a></h3>
+<p>For a target that only a satellite runner reaches, the password can stay at
+the site: <code>secret_ref: local:&lt;name&gt;</code>. The runner reads the file <code>&lt;name&gt;</code> from
+a folder at its site. Central stores the name only and refuses to read it.
+See <a href="../satellite-gateway/#passwords-kept-at-the-site">Passwords kept at the site</a>.</p>
 <h3 id="share-one-secret-between-targets-or-not">Share one secret between targets, or not<a class="headerlink" href="#share-one-secret-between-targets-or-not" title="Permanent link">&para;</a></h3>
 <p>MEHO lets two targets name the same <code>secret_ref</code>. Use one secret for
 several targets only when one account is right for all of them. This is

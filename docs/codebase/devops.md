@@ -2897,6 +2897,62 @@ the six shards, so every test still runs before a change lands on `main`.
   checks the test folders with `folder_problems` (see "Where tests go" in
   [how-code-is-organised.md](how-code-is-organised.md)).
 
+### CI scope and reused results
+
+**The check `CI scope`.** A green CI result does not always mean that every
+test ran. The job `ci-scope` says in one line what the run tested. The line
+is in the step summary and in a notice of the check:
+
+| Line | When |
+| --- | --- |
+| `full` | all six unit shards ran; also every merge-queue and nightly run |
+| `test map from <date> (commit <sha>): N of M tests` | the test map picked the tests |
+| `one connector: <name>` | only the tests of one connector ran |
+| `no backend change: ...` | only the tests that read files outside `backend/` ran |
+| `docs only: no Python tests` | the pull request changes only docs |
+| `pull request from a fork: no Python tests` | our runners do not run fork code |
+| `carried over from run <id> on commit <sha>; own change since then: ...` | the run reused an earlier result |
+
+The job fails when the `changes` job failed or an answer is missing. It names
+the scope only. The required final checks say whether the tests passed.
+
+**Reused result.** With the repository variable `MEHO_CI_CARRY_OVER` set to
+`on`, a push can reuse the result of an earlier full green run of the same
+pull request. `scripts/ci/ci_carry_over.py` decides this in the `changes` job.
+All of these must be true:
+
+- It is the first attempt of a pull request run, from a branch of this
+  repository. The merge queue and the nightly run never reuse a result. A
+  re-run of all jobs runs everything, so that is the way to force a full run.
+- No newer run of the pull request is red, cancelled or still running.
+- The earlier run ran everything: its job list shows the lint job, the light
+  tests, all six unit shards and both required final checks as `success`. So a
+  run that reused a result is never reused itself.
+- Since that run, the pull request itself changed only docs, or nothing. A file
+  that came in only from `main` does not count. A file that both `main` and the
+  pull request changed counts as a change of the pull request, also when the
+  branch did not merge `main`. So does an edit of `main` that a merge dropped.
+
+Docs are the files under `docs/` and the `.md` files outside `backend/`. A test
+can read a `.md` file under `backend/`, so such a file means the full run.
+
+Every doubt means the full run, for example an answer of GitHub that cannot be
+read. The notice "No earlier result reused" then says why.
+
+**What still runs.** `backend_python` becomes `false`, so the lint, unit, light
+and timing jobs skip, and `Python tests that read files outside backend` must
+pass. No integration test file runs. The migration tests, the secret-hiding
+compare, the connector package template, Go, Helm and the scans run as on any
+other push.
+
+**What gets weaker.** The newest `main` is not tested together with the pull
+request on this push. The merge queue runs everything on the real mix before
+the code reaches `main`, so a problem costs one red queue run.
+
+**Switch on and off.** Set `MEHO_CI_CARRY_OVER` to `on`. Delete the variable, or
+set any other value, to switch it off for the next push. Tests:
+`backend/tests/test_ci_carry_over.py`.
+
 ### Test map run (#5642)
 
 A pull request that would run all the `python-unit-shard` legs can run

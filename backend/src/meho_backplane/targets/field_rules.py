@@ -213,6 +213,12 @@ def check_target_secret_ref(value: str, field: str = "secret_ref") -> str:
     if not value.strip():
         raise FixedMessageError(f"{field} must not be blank")
     if not is_safe_secret_ref(value):
+        if parse_credential_scheme(value) == LOCAL_CREDENTIAL_SCHEME:
+            raise FixedMessageError(
+                f'{field} must have a plain file name after "local:": letters (a-z, A-Z), '
+                'digits (0-9), "-", "_" and ".", with no "/" and no "..", '
+                'and it must not start with "." or "-"'
+            )
         raise FixedMessageError(
             f'{field} may use only letters (a-z, A-Z), digits (0-9), "-", "_", "." and "/", '
             'and must not start with "-"'

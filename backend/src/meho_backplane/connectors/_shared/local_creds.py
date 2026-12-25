@@ -90,8 +90,9 @@ def _read_file(folder: Path, name: str) -> bytes:
             f"the password file {name!r} is a link to a place outside the folder"
         )
     try:
-        # O_NONBLOCK: opening a pipe must not wait for a writer.
-        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        # O_NONBLOCK: opening a pipe must not wait for a writer. O_NOFOLLOW: the
+        # links are resolved above; a link put there since then is refused.
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
         raise LocalSecretMissingError(LOCAL_SECRET_MISSING_TEXT) from None
     with os.fdopen(descriptor, "rb") as handle:
@@ -123,7 +124,9 @@ def _parse_fields(content: bytes, name: str) -> dict[str, object]:
             f"the password file {name!r} is not a JSON object with fields, "
             'for example {"username": "", "password": ""} with each value filled in'
         )
-    if any(value is None or value == "" for value in fields.values()):
+    if any(
+        value is None or (isinstance(value, str) and not value.strip()) for value in fields.values()
+    ):
         raise LocalSecretError(f"the password file {name!r} has a field with no value")
     return fields
 

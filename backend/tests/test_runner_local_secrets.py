@@ -42,9 +42,11 @@ from meho_backplane.connectors._shared.vault_creds import (
     load_basic_credentials,
     load_vault_secret_data,
 )
+from meho_backplane.connectors._shared.vcf_auth import CredentialsCache
 from meho_backplane.connectors._shared.wrapped_creds import screen_remote_write_credential
 from meho_backplane.connectors.harbor import HarborConnector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
+from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.redaction.target_secrets import forget_all_login_secrets
 from meho_backplane.runner.client import RunnerClient
@@ -57,7 +59,7 @@ from meho_backplane.runner.wire import (
     RunnerPrincipal,
     RunnerWorkItem,
 )
-from meho_backplane.targets.field_rules import is_safe_secret_ref
+from meho_backplane.targets.field_rules import check_target_secret_ref, is_safe_secret_ref
 
 #: A made-up password; only the target system may see it.
 _PASSWORD = "zq-made-up-site-4b8e2d"
@@ -239,6 +241,25 @@ async def test_a_name_that_is_not_a_plain_file_name_is_refused(folder: Path, nam
         with pytest.raises(LocalSecretError, match="plain file name"):
             await _load(f"local:{name}")
     assert not is_safe_secret_ref(f"local:{name}")
+    with pytest.raises(FixedMessageError, match="plain file name"):
+        check_target_secret_ref(f"local:{name}")
+
+
+async def test_a_link_put_in_place_after_the_check_is_refused(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = _write(folder.parent, "outside", '{"password": "p"}')
+    real_open = os.open
+
+    def swap_then_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path).name == _NAME:
+            (folder / _NAME).unlink()
+            (folder / _NAME).symlink_to(outside)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    with pytest.raises(LocalSecretError, match="could not be read"):
+        await _load(f"local:{_NAME}")
 
 
 def test_a_target_may_name_a_password_kept_at_a_site() -> None:
@@ -281,6 +302,7 @@ async def test_without_the_setting_the_runner_reads_no_local_password(
         "{}",
         json.dumps({"username": _PASSWORD, "password": None}),
         json.dumps({"username": _PASSWORD, "password": ""}),
+        json.dumps({"username": _PASSWORD, "password": " \n"}),
         b"\xff\xfe\x00" + _PASSWORD.encode(),
         "[" * 100_000,
         '{"password": "' + _PASSWORD * 60_000 + '"}',
@@ -295,6 +317,7 @@ async def test_without_the_setting_the_runner_reads_no_local_password(
         "no field",
         "null value",
         "empty value",
+        "blank value",
         "not UTF-8",
         "deep",
         "too large",
@@ -406,5 +429,19 @@ async def test_a_kept_login_token_works_on_the_runner_only(folder: Path) -> None
     system = _central_operator().model_copy(update={"raw_jwt": "", "in_code_kind": "system"})
     with pytest.raises(OperatorTokenRequiredError):
         await get(system)
+    same_name = _central_operator().model_copy(update={"sub": _runner_operator().sub})
+    for person in (_central_operator(), same_name):
+        with pytest.raises(LocalSecretKeptAtSiteError):
+            await get(person)
+
+
+async def test_kept_credentials_work_on_the_runner_only(folder: Path) -> None:
+    """The same rule for the cache of user names and passwords."""
+    cache = CredentialsCache(load_basic_credentials, product_label="test")
+    target: Any = _item().target_descriptor
+    runner = _runner_operator()
+
+    assert (await cache.get(target, runner))["password"] == _PASSWORD
+    same_name = _central_operator().model_copy(update={"sub": runner.sub})
     with pytest.raises(LocalSecretKeptAtSiteError):
-        await get(_central_operator())
+        await cache.get(target, same_name)

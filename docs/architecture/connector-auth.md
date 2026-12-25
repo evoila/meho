@@ -239,7 +239,9 @@ The guard has two parts:
   their own caller: the check runner has its own token and Vault role but
   may run a Sensor under its creator's `sub`, so its kind
   (`check_runner_dispatch`) is part of the key and it never counts as
-  that person. The vendor login stays shared: a new
+  that person. A satellite runner is its own kind too: its read of a
+  password kept at its site counts for no other caller, also not for one
+  with the same `sub`. The vendor login stays shared: a new
   caller gets the cached token after their read, without a second login
   (some vendors allow only one active session per user). A read counts for
   the exact `secret_ref` the target held at the read. A target change

@@ -5,7 +5,7 @@
 
 Every path the Azure connector calls is a constant in this module, so one CI
 check can compare each of them with Azure's own API description files
-(``backend/tests/test_connectors_azure_spec_reconcile.py``). A typo, a
+(``backend/tests/connectors/azure/test_connectors_azure_spec_reconcile.py``). A typo, a
 renamed endpoint or a wrong API version then fails in CI and not on a
 customer system. Later reads add their paths here, and each new ``*_PATH``
 constant gets one line in that check.

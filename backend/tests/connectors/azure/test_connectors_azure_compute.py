@@ -49,7 +49,9 @@ from meho_backplane.operations._handler_resolve import (
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.settings import get_settings
-from tests._azure_fixtures import (
+from tests._result_store_helpers import MemoryResultStore
+from tests._write_words import write_word_in_op_id
+from tests.connectors.azure._azure_fixtures import (
     ARM_BASE,
     SUBSCRIPTION_A,
     AzureTargetStub,
@@ -59,8 +61,6 @@ from tests._azure_fixtures import (
     token_answer,
     token_url,
 )
-from tests._result_store_helpers import MemoryResultStore
-from tests._write_words import write_word_in_op_id
 
 GROUP = "rg-example"
 COMPUTE_URL = f"{ARM_BASE}/subscriptions/{SUBSCRIPTION_A}/providers/Microsoft.Compute"

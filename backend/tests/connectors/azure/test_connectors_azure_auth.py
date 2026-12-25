@@ -26,7 +26,7 @@ from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.azure.session import AzureCredentials, AzureTargetConfigError
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.operations._lookup import parse_connector_id
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     CLIENT_A,
     CLIENT_B,
     OBJECT_B,

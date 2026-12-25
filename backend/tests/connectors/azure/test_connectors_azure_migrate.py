@@ -58,7 +58,7 @@ from meho_backplane.operations._validate import validate_params
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.result_query import run_result_query
 from meho_backplane.settings import get_settings
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     ARM_BASE,
     ARM_HOST,
     CLIENT_A,

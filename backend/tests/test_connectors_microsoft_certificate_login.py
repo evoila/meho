@@ -37,9 +37,16 @@ from meho_backplane.connectors._shared.microsoft_login import (
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.entra.connector import EntraConnector
 from meho_backplane.connectors.entra.session import EntraSecretShapeError, parse_credentials
-from tests._azure_fixtures import CLIENT_A, SECRET_A, TENANT_A, fake_jwt, operator, token_url
 from tests._entra_fixtures import ENTRA_SECRET_REF, EntraTargetStub
 from tests.conftest import MehoLogs
+from tests.connectors.azure._azure_fixtures import (
+    CLIENT_A,
+    SECRET_A,
+    TENANT_A,
+    fake_jwt,
+    operator,
+    token_url,
+)
 
 _TOKEN_URL = token_url()
 _SCOPE = "https://graph.microsoft.com/.default"

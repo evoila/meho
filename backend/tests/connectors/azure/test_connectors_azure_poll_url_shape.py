@@ -15,7 +15,7 @@ import pytest
 
 from meho_backplane.connectors.azure._errors import AzureUrlRefusedError
 from meho_backplane.connectors.azure._polling import check_poll_url
-from tests._azure_fixtures import ARM_BASE, SUBSCRIPTION_A, AzureTargetStub
+from tests.connectors.azure._azure_fixtures import ARM_BASE, SUBSCRIPTION_A, AzureTargetStub
 
 _SUB = f"{ARM_BASE}/subscriptions/{SUBSCRIPTION_A}"
 _OP_ID = "22222222-0000-0000-0000-00000000f001"

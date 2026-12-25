@@ -57,7 +57,8 @@ from meho_backplane.operations._handler_resolve import (
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.meta_tools import search_operations
 from meho_backplane.settings import get_settings
-from tests._azure_fixtures import (
+from tests._result_store_helpers import MemoryResultStore
+from tests.connectors.azure._azure_fixtures import (
     ARM_BASE,
     OBJECT_B,
     SUBSCRIPTION_A,
@@ -69,7 +70,6 @@ from tests._azure_fixtures import (
     token_answer,
     token_url,
 )
-from tests._result_store_helpers import MemoryResultStore
 
 API_VERSION = "2026-08-01"
 RESOURCE_GROUP = "rg-example"

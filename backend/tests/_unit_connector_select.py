@@ -34,7 +34,8 @@ The short run is safe only when:
 
 * every changed file that is not ``.md`` is in one folder
   ``backend/src/meho_backplane/connectors/<name>/``, or is a test file of
-  that connector (``backend/tests/test_connectors_<name>_*.py``,
+  that connector (a Python file under ``backend/tests/connectors/<name>/``,
+  or flat ``backend/tests/test_connectors_<name>_*.py``,
   ``backend/tests/test_connectors_<name>.py``,
   ``backend/tests/_<name>_fixtures.py``);
 * the folder is a connector: not ``_shared`` or another folder that starts
@@ -223,7 +224,7 @@ WALKS_SOMETHING_ELSE: dict[str, str] = {
     "tests/test_chart_core_keycloak.py": "the Keycloak subchart login theme folder",
     "tests/test_checks_events.py": "the backend source for removed CHECKS_AGENT_EVENTS",
     "tests/test_connector_overlay_build.py": "a temp output folder of the overlay build",
-    "tests/test_connectors_azure_spec_reconcile.py": "the azure spec files",
+    "tests/connectors/azure/test_connectors_azure_spec_reconcile.py": "the azure spec files",
     "tests/test_connectors_bind9_atomic.py": "a temp folder",
     "tests/test_capture_secret_scan.py": "the saved test captures",
     "tests/test_docs_site_links.py": "the docs site links in the backend and CLI source",
@@ -438,8 +439,16 @@ def connector_closure(name: str, importers: dict[str, set[str | None]]) -> froze
     return frozenset(seen)
 
 
-def _test_owner(filename: str, names: frozenset[str]) -> str | None:
-    """Return the connector a test file name belongs to (longest name wins)."""
+def _test_owner(path: PurePosixPath, names: frozenset[str]) -> str | None:
+    """Return the connector a file under ``tests/`` belongs to, or ``None``.
+
+    ``path`` is relative to ``backend/``. The folder
+    ``tests/connectors/<name>/`` decides. For a file outside those folders
+    the file name decides (longest connector name wins).
+    """
+    if path.parts[:2] == ("tests", "connectors"):
+        return path.parts[2] if len(path.parts) > 3 and path.parts[2] in names else None
+    filename = path.name
     owners = [
         name
         for name in names
@@ -465,8 +474,11 @@ def detect(changed: Iterable[str], repo_root: Path) -> str:
         parts = pure.parts
         if path.startswith(f"{SRC_CONNECTORS}/") and len(parts) > 5:
             src_hits.add(parts[4])
-        elif len(parts) == 3 and parts[:2] == ("backend", "tests"):
-            owner = _test_owner(parts[2], names)
+        elif path.endswith(".py") and (
+            (len(parts) == 3 and parts[:2] == ("backend", "tests"))
+            or parts[:3] == ("backend", "tests", "connectors")
+        ):
+            owner = _test_owner(pure.relative_to("backend"), names)
             if owner is None:
                 return ""
             test_hits.add(owner)
@@ -511,8 +523,8 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
     if missing:
         raise ValueError(f"contract test files not found: {', '.join(missing)}")
 
-    # Helper modules (not test files) that use one of the connectors. A test
-    # that imports such a helper is selected too.
+    # Helper modules (not test files) that belong to one of the connectors or
+    # use one. A test that imports such a helper is selected too.
     tests_root = backend_root / "tests"
     helpers = {
         path.stem
@@ -520,7 +532,15 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
         if not path.name.startswith("test_")
         and path.name != "conftest.py"
         and "integration" not in path.relative_to(tests_root).parts[:1]
-        and referenced_connectors(path.read_text(encoding="utf-8"), None, names) & closure
+        and (
+            # The bare name of an __init__.py would match nearly every test.
+            (
+                path.name != "__init__.py"
+                and _test_owner(PurePosixPath(path.relative_to(backend_root).as_posix()), names)
+                in closure
+            )
+            or referenced_connectors(path.read_text(encoding="utf-8"), None, names) & closure
+        )
     }
     helper_pattern = (
         re.compile(r"\b(" + "|".join(re.escape(stem) for stem in sorted(helpers)) + r")\b")
@@ -530,7 +550,7 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
 
     selected = set(contract_tests(backend_root).intersection(files))
     for name in files:
-        if _test_owner(PurePosixPath(name).name, names) in closure:
+        if _test_owner(PurePosixPath(name), names) in closure:
             selected.add(name)
             continue
         text = (backend_root / name).read_text(encoding="utf-8")

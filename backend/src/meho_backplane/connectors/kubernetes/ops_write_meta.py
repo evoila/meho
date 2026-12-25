@@ -54,7 +54,8 @@ _SCALE_SCHEMA: dict[str, Any] = {
         "replicas": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 1000,
+            # The Kubernetes API file has ``ScaleSpec.replicas`` as an int32.
+            "maximum": 2147483647,
             "description": "Desired replica count. 0 scales the Deployment down to nothing.",
         },
     },

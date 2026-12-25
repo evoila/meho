@@ -6,7 +6,8 @@
 A DNS server sends the questions it cannot answer itself to its forwarders.
 ``Set-DnsServerForwarder`` replaces the whole forwarder list, so
 ``forwarder.set`` is safe to run twice: the same list gives the same result.
-After the change the handler reads the settings back and returns them.
+An empty list removes every forwarder with ``Remove-DnsServerForwarder``. After
+the change the handler reads the settings back and returns them.
 
 Injection safety: each address is checked with :mod:`ipaddress` and written
 back in its normal form inside a single-quoted literal, so only an IP address
@@ -18,6 +19,8 @@ References
 
 * ``Get-DnsServerForwarder`` / ``Set-DnsServerForwarder``:
   https://learn.microsoft.com/en-us/powershell/module/dnsserver/set-dnsserverforwarder
+* ``Remove-DnsServerForwarder``:
+  https://learn.microsoft.com/en-us/powershell/module/dnsserver/remove-dnsserverforwarder
 """
 
 from __future__ import annotations
@@ -41,13 +44,15 @@ __all__ = [
     "windows_dns_forwarder_set",
 ]
 
-#: Most forwarders one call may set. A server rarely needs more than a few.
-MAX_FORWARDERS: int = 8
+#: Most forwarders one call may set. Windows documents no limit. This one keeps
+#: the encoded script inside the 8191 characters of a Windows command line.
+MAX_FORWARDERS: int = 50
 
 _READ_SCRIPT: str = (
     "$f = Get-DnsServerForwarder; "
     "ConvertTo-Json -Compress -Depth 3 -InputObject @{ "
-    "ip_addresses = @($f.IPAddress | ForEach-Object { $_.IPAddressToString }); "
+    "ip_addresses = @($f.IPAddress | Where-Object { $_ } "
+    "| ForEach-Object { $_.IPAddressToString }); "
     "use_root_hint = [bool]$f.UseRootHint; "
     "timeout_seconds = [int]$f.Timeout; "
     "enable_reordering = [bool]$f.EnableReordering }"
@@ -55,9 +60,9 @@ _READ_SCRIPT: str = (
 
 
 def normalise_forwarders(raw: Any) -> list[str]:
-    """Check *raw* is a list of 1 to 8 distinct IP addresses; return them in normal form."""
-    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_FORWARDERS:
-        raise ValueError(f"ip_addresses must be a list of 1 to {MAX_FORWARDERS} IP addresses")
+    """Check *raw* is a list of distinct IP addresses (or empty); return them in normal form."""
+    if not isinstance(raw, list) or len(raw) > MAX_FORWARDERS:
+        raise ValueError(f"ip_addresses must be a list of 0 to {MAX_FORWARDERS} IP addresses")
     out: list[str] = []
     for item in raw:
         if not isinstance(item, str):
@@ -78,7 +83,23 @@ def _forwarder_dict(payload: Any) -> dict[str, Any]:
     addresses = payload.get("ip_addresses")
     if isinstance(addresses, str):
         addresses = [addresses]
-    return {**payload, "ip_addresses": addresses if isinstance(addresses, list) else []}
+    # An empty list means "no forwarders", so an unreadable answer must not look like one.
+    if not isinstance(addresses, list) or not all(isinstance(a, str) for a in addresses):
+        raise ValueError("the forwarder read did not return a list of addresses")
+    return {**payload, "ip_addresses": addresses}
+
+
+def _change_statements(addresses: list[str], root_hint_clause: str) -> str:
+    """The statements that set *addresses*, or remove every forwarder when it is empty."""
+    if addresses:
+        literal = "@(" + ", ".join(ps_single_quote(a) for a in addresses) + ")"
+        return f"Set-DnsServerForwarder -IPAddress {literal}{root_hint_clause}; "
+    # The flag goes first: when the server refuses it, the list is still there.
+    flag = f"Set-DnsServerForwarder{root_hint_clause}; " if root_hint_clause else ""
+    return (
+        f"{flag}$old = @((Get-DnsServerForwarder).IPAddress | Where-Object {{ $_ }}); "
+        "if ($old.Count -gt 0) { Remove-DnsServerForwarder -IPAddress $old -Force }; "
+    )
 
 
 async def windows_dns_forwarder_list(
@@ -105,13 +126,13 @@ async def windows_dns_forwarder_set(
     if use_root_hint is not None and not isinstance(use_root_hint, bool):
         raise ValueError("use_root_hint must be true or false")
 
-    address_literal = "@(" + ", ".join(ps_single_quote(a) for a in addresses) + ")"
     root_hint_clause = ""
     if use_root_hint is not None:
         root_hint_clause = " -UseRootHint " + ("$true" if use_root_hint else "$false")
     script = (
         "$ErrorActionPreference = 'Stop'; "
-        f"Set-DnsServerForwarder -IPAddress {address_literal}{root_hint_clause}; " + _READ_SCRIPT
+        + _change_statements(addresses, root_hint_clause)
+        + _READ_SCRIPT
     )
     result = _forwarder_dict(await pwsh_run(connector, target, script, operator=operator))
     return {**result, "op_class": "write"}
@@ -187,9 +208,9 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         handler_attr="windows_dns_forwarder_set",
         summary="Replace the DNS server's forwarder list.",
         description=(
-            "Runs Set-DnsServerForwarder -IPAddress with 1 to 8 addresses, which replaces "
-            "the whole list, and can set the root-hint flag. Then reads the forwarders "
-            "back. Safe to run twice. A person must approve it."
+            "Runs Set-DnsServerForwarder -IPAddress, which replaces the whole list, and can "
+            "set the root-hint flag. An empty list removes every forwarder. Then reads the "
+            "forwarders back. Safe to run twice. A person must approve it."
         ),
         parameter_schema={
             "type": "object",
@@ -202,10 +223,12 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
                         "minLength": 2,
                         "description": "One IPv4 or IPv6 address of a DNS server.",
                     },
-                    "minItems": 1,
                     "maxItems": MAX_FORWARDERS,
                     "uniqueItems": True,
-                    "description": "The new forwarders, in the order the server should ask them.",
+                    "description": (
+                        "The new forwarders, in the order the server should ask them. An "
+                        "empty list removes every forwarder."
+                    ),
                 },
                 "use_root_hint": {
                     "type": "boolean",
@@ -217,7 +240,10 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
             },
             "required": ["ip_addresses"],
             "additionalProperties": False,
-            "examples": [{"ip_addresses": ["192.0.2.53", "198.51.100.53"]}],
+            "examples": [
+                {"ip_addresses": ["192.0.2.53", "198.51.100.53"]},
+                {"ip_addresses": [], "use_root_hint": True},
+            ],
         },
         response_schema={
             "type": "object",
@@ -256,7 +282,9 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
                 "whole list."
             ),
             "parameter_hints": {
-                "ip_addresses": "Required. 1 to 8 IP addresses, no host names.",
+                "ip_addresses": (
+                    f"Required. Up to {MAX_FORWARDERS} IP addresses, no host names. [] removes all."
+                ),
                 "use_root_hint": "Optional. Leave it out to keep the current value.",
             },
             "output_shape": (

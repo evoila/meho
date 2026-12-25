@@ -11,7 +11,7 @@ values a checked target sent back. These tests check:
   forged end marker inside it cannot close the envelope early;
 * numbers and MEHO's own fields are not wrapped, and each answer carries
   ``data_notice``;
-* an answer over ``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`` leaves out its
+* an answer over ``answer_limits.COMPLETE_ANSWER_WIRE_BYTES`` leaves out its
   last rows, says ``delivery: partial`` and how many, and stays under the
   limit;
 * for the sensor reads, ``next_offset`` / ``next_cursor`` of a cut page lead
@@ -33,6 +33,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.checks.repository import record_sensor_result
 from meho_backplane.checks.schemas import SensorCreate
@@ -80,8 +81,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _small_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(_SMALL_LIMIT))
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", _SMALL_LIMIT)
 
 
 def _operator(tenant_id: uuid.UUID = _TENANT_A) -> Operator:

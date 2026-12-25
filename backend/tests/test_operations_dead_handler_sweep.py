@@ -29,6 +29,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -59,6 +60,16 @@ _DEAD_INSTALLER_STATUS_REF = (
 _NEWER_ONLY_REF = "meho_backplane.connectors.future_release.typed_ops.newer_only_handler"
 _RETIRED_COMPOSITES = frozenset(
     {"vmware.composite.host.network_uplinks", "vmware.composite.host.vsan_health"}
+)
+#: The seven operations of Spaces, which left the MEHO core.
+_SPACES_OPS = (
+    "spaces.assign",
+    "spaces.drift",
+    "spaces.import",
+    "spaces.member.disable",
+    "spaces.overview",
+    "spaces.reassign",
+    "spaces.unassign",
 )
 
 
@@ -141,6 +152,7 @@ def test_retired_list_names_the_retired_ops() -> None:
     expected = {RetiredOp("vmware", "9.0", "vmware-rest", op_id) for op_id in _RETIRED_COMPOSITES}
     expected.add(RetiredOp("migration", "1.x", "migration-assess", "migration.inventory.csv"))
     expected.add(RetiredOp("installer", "9.1", "installer-rest", "installer.sddc.status"))
+    expected |= {RetiredOp("spaces", "1.x", "spaces-records", op_id) for op_id in _SPACES_OPS}
     assert expected == RETIRED_OPS
 
 
@@ -187,6 +199,41 @@ async def test_retire_removes_old_installer_status_row_once(
         assert await retire_dead_handler_rows() == []
     assert not [e for e in second if e.get("op_id") == "installer.sddc.status"]
     assert set(await _rows()) == {(None, "installer.sddc.bringup.status")}
+
+
+@pytest.mark.asyncio
+async def test_retire_removes_the_seven_spaces_rows_and_no_row_of_a_tenant() -> None:
+    """An upgraded install loses the built-in Spaces rows, also one that is switched off.
+
+    A row of a tenant with the same op id, and an operation of another
+    connector with a Spaces op id, stay: they are not the built-in ones.
+    """
+    tenant = uuid.uuid4()
+    spaces: dict[str, Any] = {
+        "source_kind": "typed",
+        "version": "1.x",
+        "handler_ref": "meho_backplane.connectors.spaces.overview.spaces_overview",
+    }
+    for op_id in _SPACES_OPS:
+        await _seed(
+            op_id=op_id,
+            product="spaces",
+            impl_id="spaces-records",
+            is_enabled=op_id != "spaces.drift",
+            **spaces,
+        )
+    await _seed(
+        op_id="spaces.overview",
+        product="spaces",
+        impl_id="spaces-records",
+        tenant_id=tenant,
+        **spaces,
+    )
+    await _seed(op_id="spaces.assign", product="other", impl_id="other-records", **spaces)
+
+    assert await retire_dead_handler_rows() == list(_SPACES_OPS)
+    assert set(await _rows()) == {(tenant, "spaces.overview"), (None, "spaces.assign")}
+    assert await retire_dead_handler_rows() == []
 
 
 @pytest.mark.asyncio

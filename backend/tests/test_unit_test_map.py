@@ -475,11 +475,180 @@ def test_python_setup_means_the_full_suite_also_with_a_record(repo: Path, path: 
     assert picked.line == f"full suite: the Python setup changed ({path})"
 
 
-@pytest.mark.parametrize("path", ["backend/tests/conftest.py", "backend/tests/_helpers.py"])
-def test_test_helper_means_the_full_suite(repo: Path, path: str) -> None:
+HELPER = "backend/tests/_helpers.py"
+
+
+@pytest.mark.parametrize("path", ["backend/tests/conftest.py", "backend/tests/__init__.py"])
+def test_a_file_that_pytest_loads_by_itself_means_the_full_suite(repo: Path, path: str) -> None:
     picked = _pick(repo, [path])
 
     assert picked.line == f"full suite: a test helper changed ({path})"
+
+
+def test_changed_helper_picks_the_test_files_that_import_it(repo: Path) -> None:
+    _write_tree(
+        repo,
+        {
+            "backend/tests/_more.py": "from ._helpers import S\n",
+            "backend/tests/test_core.py": (
+                "from tests import _more\n\n\ndef test_core():\n    pass\n"
+            ),
+        },
+    )
+
+    picked = _pick(repo, [HELPER])
+
+    # One file imports the helper itself, the other through a second helper.
+    assert picked.tests == [CONTRACT, "tests/test_core.py", "tests/test_via_helper.py"]
+    assert picked.line.endswith(": 5 of 10 tests"), "the map's count: 3 + 1, and the contract test"
+
+
+def test_changed_helper_that_is_named_in_a_patch_string_picks_the_test_file(repo: Path) -> None:
+    source = "from unittest import mock\n\n\ndef test_u():\n    mock.patch('tests._helpers.S')\n"
+    _write_tree(repo, {"backend/tests/test_unrelated.py": source})
+
+    assert "tests/test_unrelated.py" in _pick(repo, [HELPER]).tests
+
+
+@pytest.mark.parametrize("user", ["", "backend/tests/_more.py", "backend/tests/integration/_x.py"])
+def test_changed_helper_that_no_unit_test_imports_means_the_full_suite(
+    repo: Path, user: str
+) -> None:
+    _write_tree(repo, {"backend/tests/_alone.py": "X = 1\n"})
+    if user:
+        _write_tree(repo, {user: "from tests import _alone\n"})
+
+    picked = _pick(repo, ["backend/tests/_alone.py"])
+
+    assert picked.tests == []
+    assert picked.line == (
+        "full suite: a test helper changed that no test file imports (backend/tests/_alone.py)"
+    )
+
+
+@pytest.mark.parametrize(
+    "conftest",
+    [
+        "from tests._helpers import S\n",
+        "from tests._more import S\n",
+        "def pytest_configure():\n    from tests import _helpers\n",
+        "pytest_plugins = ['tests._helpers']\n",
+    ],
+    ids=["direct", "through-a-helper", "inside-a-function", "as-a-plugin"],
+)
+def test_changed_helper_that_a_conftest_uses_means_the_full_suite(
+    repo: Path, conftest: str
+) -> None:
+    _write_tree(
+        repo,
+        {
+            "backend/tests/_more.py": "from ._helpers import S\n",
+            "backend/tests/conftest.py": conftest,
+        },
+    )
+
+    picked = _pick(repo, [HELPER])
+
+    assert picked.tests == []
+    assert picked.line == (
+        f"full suite: a test helper of backend/tests/conftest.py changed ({HELPER})"
+    )
+
+
+def test_changed_helper_that_reaches_a_unit_conftest_through_the_integration_conftest(
+    repo: Path,
+) -> None:
+    """``tests/acceptance/conftest.py`` takes fixtures from ``tests/integration/conftest.py``."""
+    _write_tree(
+        repo,
+        {
+            "backend/tests/integration/conftest.py": "from tests._helpers import S\n",
+            "backend/tests/acceptance/conftest.py": "from tests.integration.conftest import S\n",
+            "backend/tests/acceptance/test_accept.py": "def test_a():\n    pass\n",
+        },
+    )
+
+    picked = _pick(repo, [HELPER])
+
+    assert picked.tests == []
+    assert picked.line == (
+        f"full suite: a test helper of backend/tests/acceptance/conftest.py changed ({HELPER})"
+    )
+
+
+def test_integration_conftest_that_no_unit_conftest_imports_changes_no_pick(repo: Path) -> None:
+    _write_tree(repo, {"backend/tests/integration/conftest.py": "from tests._helpers import S\n"})
+
+    assert _pick(repo, [HELPER]).tests == [CONTRACT, "tests/test_via_helper.py"]
+
+
+def test_two_helpers_that_import_each_other_pick_the_files_that_import_either(repo: Path) -> None:
+    _write_tree(
+        repo,
+        {
+            "backend/tests/_a.py": "from tests import _b\n",
+            "backend/tests/_b.py": "from tests import _a\n",
+            "backend/tests/test_core.py": "from tests import _b\n\n\ndef test_core():\n    pass\n",
+        },
+    )
+
+    assert _pick(repo, ["backend/tests/_a.py"]).tests == [CONTRACT, "tests/test_core.py"]
+
+
+def test_deleted_helper_picks_the_files_that_still_import_it(repo: Path) -> None:
+    (repo / HELPER).unlink()
+
+    assert _pick(repo, [HELPER]).tests == [CONTRACT, "tests/test_via_helper.py"]
+
+    (repo / "backend/tests/test_via_helper.py").unlink()
+    assert _pick(repo, [HELPER]).line == (
+        f"full suite: a test helper changed that no test file imports ({HELPER})"
+    )
+
+
+# --- pick: what counts as an import --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"""Read meho_backplane.schemas first."""\n',
+        "# See meho_backplane.schemas.\nX = 1  # meho_backplane.schemas\n",
+        'class C:\n    """Like meho_backplane.schemas.S."""\n',
+        'def f():\n    """Like meho_backplane.schemas.S."""\n',
+        'async def f():\n    """Like meho_backplane.schemas.S."""\n',
+        'X = 1\n"""The X of meho_backplane.schemas."""\n',
+    ],
+    ids=["module", "comment", "class", "function", "async-function", "note-under-a-name"],
+)
+def test_a_module_named_in_a_docstring_or_comment_is_no_import(repo: Path, text: str) -> None:
+    assert connector_select.imported_names(text, None) == set()
+
+    _write_tree(repo, {"backend/tests/test_unrelated.py": f"{text}\n\ndef test_u():\n    pass\n"})
+    assert "tests/test_unrelated.py" not in _pick(repo, [f"{SRC}/schemas.py"]).tests
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mock.patch('meho_backplane.schemas.S')\n",
+        "mock.patch('meho_backplane.' 'schemas.S')\n",
+        "mock.patch(f'meho_backplane.schemas.{X}')\n",
+        "import meho_backplane\nX = meho_backplane.schemas.S()\n",
+        "def f(x: 'meho_backplane.schemas.S') -> None: ...\n",
+        "from meho_backplane.schemas import S\n",
+        "from meho_backplane import schemas\n",
+        "def f():\n    import meho_backplane.schemas as s\n",
+    ],
+)
+def test_a_module_named_in_code_is_an_import(repo: Path, text: str) -> None:
+    _write_tree(repo, {"backend/tests/test_unrelated.py": f"{text}\n\ndef test_u():\n    pass\n"})
+
+    assert "tests/test_unrelated.py" in _pick(repo, [f"{SRC}/schemas.py"]).tests
+
+
+def test_a_file_that_python_cannot_read_counts_as_importing_everything() -> None:
+    assert connector_select.imported_names("def (:\n", None) is None
 
 
 # --- pick: files that are not Python (the record of read files) ----------------
@@ -962,7 +1131,7 @@ def test_changed_test_file_picks_its_own_tests(repo: Path) -> None:
 
 
 def test_new_test_file_counts_its_parameter_cases(repo: Path) -> None:
-    cases = ", ".join(str(n) for n in range(test_map.MAX_TESTS + 500))
+    cases = ", ".join(str(n) for n in range(12_500))
     _write_tree(
         repo,
         {
@@ -976,7 +1145,7 @@ def test_new_test_file_counts_its_parameter_cases(repo: Path) -> None:
     picked = _pick(repo, ["backend/tests/test_big.py"])
 
     assert picked.tests == []
-    assert picked.line == "full suite: the test map picked 2,501 tests, the limit is 1,999"
+    assert picked.line == "full suite: the test map picked 12,501 tests, the limit is 11,999"
 
 
 def test_changed_test_file_counts_its_new_cases_and_keeps_the_map_count_otherwise(
@@ -1058,15 +1227,23 @@ def test_changed_test_file_counts_its_new_cases_and_keeps_the_map_count_otherwis
         ),
     ],
 )
-def test_uncertain_count_of_a_changed_test_file_means_the_full_suite(
+def test_uncertain_count_of_a_changed_test_file_is_twice_the_count_of_the_map(
     repo: Path, source: str, reason: str
 ) -> None:
-    _write_tree(repo, {"backend/tests/test_core.py": "import pytest\n\n\n" + source})
+    text = "import pytest\n\n\n" + source
+    _write_tree(repo, {"backend/tests/test_core.py": text})
 
     picked = _pick(repo, ["backend/tests/test_core.py"])
 
+    assert picked.tests == [CONTRACT, "tests/test_core.py"]
+    # The map says 3 tests: 2 x 3, plus the contract test.
+    assert picked.line.endswith(": 7 of 10 tests")
+
+    # The map does not know a new file, so there is no count to use.
+    _write_tree(repo, {"backend/tests/test_new.py": text})
+    picked = _pick(repo, ["backend/tests/test_new.py", "backend/tests/test_core.py"])
     assert picked.tests == []
-    assert picked.line == f"full suite: cannot count the tests of tests/test_core.py ({reason})"
+    assert picked.line == f"full suite: cannot count the tests of tests/test_new.py ({reason})"
 
 
 def test_pytestmark_with_parametrize_counts_its_cases(repo: Path) -> None:
@@ -1082,8 +1259,8 @@ def test_pytestmark_with_parametrize_counts_its_cases(repo: Path) -> None:
     # 2 cases of test_core, 2 x 3 of test_more, plus the contract test.
     assert _pick(repo, ["backend/tests/test_core.py"]).line.endswith(": 9 of 10 tests")
 
-    # The mark stored in a module-level name: 2,500 cases, counted in full.
-    cases = ", ".join(str(n) for n in range(test_map.MAX_TESTS + 500))
+    # The mark stored in a module-level name: 12,500 cases, counted in full.
+    cases = ", ".join(str(n) for n in range(12_500))
     core.write_text(
         f"import pytest\n\nCASES = pytest.mark.parametrize('n', [{cases}])\npytestmark = CASES\n"
         "\n\ndef test_core(n):\n    pass\n",
@@ -1092,7 +1269,7 @@ def test_pytestmark_with_parametrize_counts_its_cases(repo: Path) -> None:
     picked = _pick(repo, ["backend/tests/test_core.py"])
 
     assert picked.tests == []
-    assert picked.line == "full suite: the test map picked 2,501 tests, the limit is 1,999"
+    assert picked.line == "full suite: the test map picked 12,501 tests, the limit is 11,999"
 
 
 def test_fixture_with_params_multiplies_the_count(repo: Path) -> None:
@@ -1109,7 +1286,7 @@ def test_fixture_with_params_multiplies_the_count(repo: Path) -> None:
 
     # The map says 3 items; a parametrized fixture in a conftest.py above the
     # file multiplies the file's own count: 1 test x 3 params here.
-    cases = ", ".join(str(n) for n in range(1000))
+    cases = ", ".join(str(n) for n in range(4000))
     _write_tree(
         repo,
         {
@@ -1122,7 +1299,7 @@ def test_fixture_with_params_multiplies_the_count(repo: Path) -> None:
     )
     assert _pick(repo, ["backend/tests/test_core.py"]).line.endswith(": 4 of 10 tests")
 
-    # The test grows to 1,000 cases: pytest collects 3,000, so the full suite runs.
+    # The test grows to 4,000 cases: pytest collects 12,000, so the full suite runs.
     core.write_text(
         f"import pytest\n\n\n@pytest.mark.parametrize('n', [{cases}])\n"
         "def test_core(shared, n):\n    pass\n",
@@ -1131,7 +1308,7 @@ def test_fixture_with_params_multiplies_the_count(repo: Path) -> None:
     picked = _pick(repo, ["backend/tests/test_core.py"])
 
     assert picked.tests == []
-    assert picked.line == "full suite: the test map picked 3,001 tests, the limit is 1,999"
+    assert picked.line == "full suite: the test map picked 12,001 tests, the limit is 11,999"
 
     # Every conftest.py above the file counts: 3 x 2 params for a file in a subfolder.
     _write_tree(
@@ -1164,8 +1341,8 @@ def test_empty_list_counts_as_one_item(repo: Path) -> None:
     # 4 tests x 1 (more than the 3 the map says), plus the contract test.
     assert _pick(repo, ["backend/tests/test_core.py"]).line.endswith(": 5 of 10 tests")
 
-    # The unused fixture does not hide 2,500 cases from the limit.
-    cases = ", ".join(str(n) for n in range(2500))
+    # The unused fixture does not hide 12,500 cases from the limit.
+    cases = ", ".join(str(n) for n in range(12_500))
     core.write_text(
         "import pytest\n\n\n@pytest.fixture(params=[])\ndef unused(request):\n"
         f"    return request.param\n\n\n@pytest.mark.parametrize('n', [{cases}])\n"
@@ -1175,7 +1352,7 @@ def test_empty_list_counts_as_one_item(repo: Path) -> None:
     picked = _pick(repo, ["backend/tests/test_core.py"])
 
     assert picked.tests == []
-    assert picked.line == "full suite: the test map picked 2,501 tests, the limit is 1,999"
+    assert picked.line == "full suite: the test map picked 12,501 tests, the limit is 11,999"
 
     # The same for such a fixture in a conftest.py above the file.
     _write_tree(
@@ -1211,15 +1388,24 @@ def test_empty_list_counts_as_one_item(repo: Path) -> None:
         ),
     ],
 )
-def test_uncertain_conftest_means_the_full_suite_for_a_changed_test_file(
+def test_uncertain_conftest_means_the_full_suite_for_a_new_test_file(
     repo: Path, conftest: str, reason: str
 ) -> None:
-    _write_tree(repo, {"backend/tests/conftest.py": "import pytest\n\n\n" + conftest})
+    _write_tree(
+        repo,
+        {
+            "backend/tests/conftest.py": "import pytest\n\n\n" + conftest,
+            "backend/tests/test_new.py": "def test_n():\n    pass\n",
+        },
+    )
 
-    picked = _pick(repo, ["backend/tests/test_core.py"])
+    picked = _pick(repo, ["backend/tests/test_new.py"])
 
     assert picked.tests == []
-    assert picked.line == f"full suite: cannot count the tests of tests/test_core.py ({reason})"
+    assert picked.line == f"full suite: cannot count the tests of tests/test_new.py ({reason})"
+
+    # A changed file that the map knows counts twice the map's count: 2 x 3 + 1.
+    assert _pick(repo, ["backend/tests/test_core.py"]).line.endswith(": 7 of 10 tests")
 
     # A test id from the map keeps the map's count: the conftest is not read.
     assert _pick(repo, [f"{SRC}/core.py"]).line.endswith(": 4 of 10 tests")
@@ -1333,13 +1519,32 @@ def test_unit_test_file_names_are_unique() -> None:
     assert {name: paths for name, paths in names.items() if len(paths) > 1} == {}
 
 
-def test_too_many_tests_means_the_full_suite(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(test_map, "MAX_TESTS", 4)
+def test_the_limits_of_a_picked_run() -> None:
+    """Each job stays as long as one picked job was, and 6 jobs is the full suite's number."""
+    assert (test_map.ITEMS_PER_SHARD, test_map.MAX_SHARDS) == (2000, 6)
 
-    picked = _pick(repo, [f"{SRC}/core.py"])
 
-    assert picked.tests == []
-    assert picked.line == "full suite: the test map picked 4 tests, the limit is 3"
+@pytest.mark.parametrize(
+    ("count", "shards"),
+    [(2, 1), (1_999, 1), (2_000, 1), (2_001, 2), (4_000, 2), (11_999, 6), (12_000, 0)],
+)
+def test_the_number_of_jobs_follows_the_picked_tests(repo: Path, count: int, shards: int) -> None:
+    # One case less than the count: the contract test is always there.
+    cases = ", ".join(str(n) for n in range(count - 1))
+    source = (
+        f"import pytest\n\n\n@pytest.mark.parametrize('n', [{cases}])\ndef test_n(n):\n    pass\n"
+    )
+    _write_tree(repo, {"backend/tests/test_big.py": source})
+
+    picked = _pick(repo, ["backend/tests/test_big.py"])
+
+    assert picked.shards == shards
+    if shards:
+        assert picked.line.endswith(f": {count:,} of 10 tests")
+        assert picked.tests == ["tests/test_big.py", CONTRACT]
+    else:
+        assert picked.tests == []
+        assert picked.line == "full suite: the test map picked 12,000 tests, the limit is 11,999"
 
 
 def test_old_map_means_the_full_suite(repo: Path) -> None:
@@ -1431,18 +1636,23 @@ def test_pick_command_writes_the_list_only_for_a_selected_run(
 ) -> None:
     monkeypatch.setattr(test_map, "datetime", _FrozenDatetime)
     out = repo / "selection.txt"
+    shards = repo / "shards.txt"
     args = ["pick", "--map", str(repo / "map.json"), "--out", str(out), "--repo-root", str(repo)]
+    args += ["--shards-out", str(shards)]
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SRC}/core.py\n"))
     assert test_map._main(args) == 0
     assert out.read_text(encoding="utf-8") == f"{CONTRACT}\ntests/test_core.py::test_core\n"
+    assert shards.read_text(encoding="utf-8") == "1\n"
     assert "test map from 2026-11-02" in capfd.readouterr().out
 
     out.unlink()
+    shards.unlink()
     (repo / "map.json").write_text("{not json", encoding="utf-8")
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SRC}/core.py\n"))
     assert test_map._main(args) == 0
     assert not out.exists()
+    assert not shards.exists()
     assert capfd.readouterr().out.startswith("full suite: the test map tool failed (")
 
 
@@ -1497,12 +1707,15 @@ def _run_map_step(
     artifacts: list[dict[str, Any]] | None = None,
     *,
     map_age: timedelta = timedelta(0),
+    shards_text: str | None = None,
 ) -> tuple[str, str, Path, list[str]]:
     """Run the real step ``map`` of the ``changes`` job.
 
     A fake ``gh`` lists ``artifacts`` (default: one from a run of this repo
     on main) and applies the step's own ``--jq`` filter with the real ``jq``.
     Any download gives the zip of the fake map, made ``map_age`` ago.
+    ``shards_text`` is what the tool writes as the number of jobs instead of
+    the right number.
     Returns the step's stdout, the value of ``test_map``, the folder of the
     picked list and the ``gh`` calls. All outputs are in
     :func:`_map_outputs`.
@@ -1511,6 +1724,13 @@ def _run_map_step(
     _write_tree(repo, TREE)
     for name in ("_unit_test_map.py", "_unit_connector_select.py"):
         shutil.copy(BACKEND_DIR / "tests" / name, repo / "backend" / "tests" / name)
+    if shards_text is not None:
+        tool = repo / "backend" / "tests" / "_unit_test_map.py"
+        right = 'f"{picked.shards}\\n"'
+        assert tool.read_text(encoding="utf-8").count(right) == 1
+        tool.write_text(
+            tool.read_text(encoding="utf-8").replace(right, repr(shards_text)), encoding="utf-8"
+        )
     # The real tool reads the real contract set: make those files exist.
     _write_tree(repo, {f"backend/{name}": "" for name in connector_select.CONTRACT_TESTS})
     _git(repo, "init", "-q")
@@ -1642,11 +1862,43 @@ def test_ci_pull_request_with_a_schema_change_runs_the_picked_tests(tmp_path: Pa
     assert set(connector_select.CONTRACT_TESTS) <= set(picked)
     assert stdout.startswith("test map from ")
     assert stdout.count("\n") == 1, "one line"
-    assert _map_outputs(tmp_path)["old_map"] == ""
+    outputs = _map_outputs(tmp_path)
+    assert outputs["old_map"] == ""
+    assert (outputs["test_map_shards"], outputs["test_map_matrix"]) == ("1", "[1]")
 
     report, summary = _report_after_map(tmp_path)
     assert report == f"::notice title=Unit tests::{stdout}"
     assert summary == f"Unit tests: {stdout}"
+
+
+@needs_git
+def test_ci_a_big_pick_gives_one_job_for_each_2000_tests(tmp_path: Path) -> None:
+    cases = ", ".join(str(n) for n in range(4_500))
+    source = f"import pytest\n\n\n@pytest.mark.parametrize('n', [{cases}])\ndef test_n(n): ...\n"
+    _stdout, selected, _folder, _calls = _run_map_step(
+        tmp_path, "pull_request", {"backend/tests/test_big.py": source}
+    )
+
+    assert selected == "true"
+    outputs = _map_outputs(tmp_path)
+    assert (outputs["test_map_shards"], outputs["test_map_matrix"]) == ("3", "[1, 2, 3]")
+
+
+@needs_git
+@pytest.mark.parametrize("text", ["", "0\n", "7\n", "2.5\n", "two\n", "1\n2\n", "[1]\n", "-1\n"])
+def test_ci_a_broken_number_of_jobs_means_the_full_suite(tmp_path: Path, text: str) -> None:
+    stdout, selected, folder, _calls = _run_map_step(
+        tmp_path,
+        "pull_request",
+        {f"{SRC}/schemas.py": "class S:\n    x = 1\n"},
+        shards_text=text,
+    )
+
+    assert selected == "false"
+    assert not (folder / "selection.txt").exists(), "nothing to upload"
+    assert stdout == "full suite: the number of jobs for the picked tests is not known\n"
+    outputs = _map_outputs(tmp_path)
+    assert (outputs["test_map_shards"], outputs["test_map_matrix"]) == ("", "")
 
 
 @needs_git
@@ -1877,12 +2129,18 @@ def test_ci_report_step_matches_the_jobs_that_run() -> None:
     assert upload["with"]["name"] == "unit-test-selection"
 
 
-def test_ci_unit_shards_run_the_picked_tests_in_one_job() -> None:
+def test_ci_unit_shards_run_the_picked_tests_in_the_jobs_the_tool_asked_for() -> None:
     shard = _jobs()["python-unit-shard"]
     matrix = shard["strategy"]["matrix"]["shard"]
-    assert "needs.changes.outputs.test_map == 'true'" in matrix
-    assert "'[1]'" in matrix
-    assert "Python unit tests picked by the test map" in shard["name"]
+    picked = "needs.changes.outputs.test_map == 'true' && needs.changes.outputs.test_map_matrix"
+    assert picked in matrix
+    assert (
+        "format('Python unit tests picked by the test map {0}/{1}', matrix.shard,"
+        " needs.changes.outputs.test_map_shards)"
+    ) in shard["name"]
+    outputs = _jobs()["changes"]["outputs"]
+    assert outputs["test_map_shards"] == "${{ steps.map.outputs.test_map_shards }}"
+    assert outputs["test_map_matrix"] == "${{ steps.map.outputs.test_map_matrix }}"
 
     names = [step.get("name", "") for step in shard["steps"]]
     download = _step("python-unit-shard", name="Download the picked unit tests")
@@ -1894,7 +2152,16 @@ def test_ci_unit_shards_run_the_picked_tests_in_one_job() -> None:
     pytest_step = shard["steps"][pytest_index]
     assert pytest_step["env"]["TEST_MAP"] == "${{ needs.changes.outputs.test_map }}"
     assert 'elif [ "${TEST_MAP}" = "true" ]; then' in pytest_step["run"]
-    assert "unit-test-selection/selection.txt" in pytest_step["run"]
+    assert pytest_step["env"]["TEST_MAP_SHARDS"] == "${{ needs.changes.outputs.test_map_shards }}"
+    assert 'TOTAL="${TEST_MAP_SHARDS}"' in pytest_step["run"]
+    assert (
+        'tests/_unit_shard_split.py --shard "${SHARD}" --total "${TOTAL}"'
+        ' < "${RUNNER_TEMP}/unit-test-selection/selection.txt"'
+    ) in pytest_step["run"]
+    # A part with no tests fails its job.
+    assert pytest_step["run"].index("selected 0 test files") < pytest_step["run"].index(
+        "uv run pytest"
+    )
 
     times = _step("python-unit-shard", name="Upload per-test times (input for the shard split)")
     assert "needs.changes.outputs.test_map != 'true'" in times["if"]

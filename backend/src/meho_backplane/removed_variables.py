@@ -155,6 +155,14 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "KB_WIKI_INTERLEAVE": (
         "search_knowledge always lists store hits and knowledge repo hits in turns"
     ),
+    "JSONFLUX_SAMPLE_BYTE_BUDGET": _fixed_value("4096 bytes"),
+    "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES": _fixed_value("262144 bytes"),
+    "RESULT_HANDLE_MAX_SPILL_ROWS": _fixed_value("10000 rows"),
+    "RESULT_QUERY_MAX_OUTPUT_BYTES": _fixed_value("262144 bytes"),
+    "RESULT_QUERY_MAX_OUTPUT_ROWS": _fixed_value("500 rows"),
+    "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES": _fixed_value("2097152 bytes"),
+    "RESULT_QUERY_TIMEOUT_SECONDS": _fixed_value("10 seconds"),
+    "SPACES_ENABLED": "Spaces is no longer part of MEHO; nothing replaces it",
 }
 
 #: The names that stop the start when set to a true value, with what

@@ -115,6 +115,14 @@ _REMOVED_FIELDS = (
     "kb_search_word_hint",
     "kb_wiki_filtered_search",
     "kb_wiki_interleave",
+    "jsonflux_sample_byte_budget",
+    "result_complete_response_wire_max_bytes",
+    "result_handle_max_spill_rows",
+    "result_query_max_output_bytes",
+    "result_query_max_output_rows",
+    "result_query_response_wire_max_bytes",
+    "result_query_timeout_seconds",
+    "spaces_enabled",
 )
 
 #: The upgrade rows: together they name every removed variable.

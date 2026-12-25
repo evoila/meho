@@ -44,6 +44,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
@@ -51,7 +52,10 @@ from meho_backplane.connectors.schemas import FingerprintResult, OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations import (
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations.meta_tools import (
     SEARCH_CLASSIFY_MIN_HITS,
     SEARCH_NARROWING_MAX,
@@ -69,7 +73,7 @@ from meho_backplane.operations.meta_tools import (
     search_operations,
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
-from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES, get_settings
+from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import VENDOR_TEXT_RULE
 
 # ---------------------------------------------------------------------------
@@ -1709,10 +1713,9 @@ async def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     the ceiling. The call comes back as a ``receipt_too_large`` error
     envelope, and the dispatcher is never called.
     """
-    monkeypatch.setenv(
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES)
+    monkeypatch.setattr(
+        answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     )
-    get_settings.cache_clear()
     dispatch_mock = AsyncMock()
     monkeypatch.setattr("meho_backplane.operations.meta_tools.dispatch", dispatch_mock)
     operator = _make_operator(tenant_id=_TENANT_A)
@@ -1724,8 +1727,8 @@ async def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     assert result["status"] == "error"
     assert result["op_id"] == op_id
     assert result["extras"]["error_code"] == "receipt_too_large"
-    assert result["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert result["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+    assert result["extras"]["receipt_bytes"] > answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    assert result["extras"]["delivery_max_bytes"] == answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     assert result["audit_id"] is not None
     assert result["delivery"] is None
     assert "did not run" in result["error"]
@@ -1737,10 +1740,9 @@ async def test_call_operation_realistic_op_id_runs_at_the_floor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A 256-character ASCII op_id fits the floor, so the pre-check lets it run."""
-    monkeypatch.setenv(
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES)
+    monkeypatch.setattr(
+        answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     )
-    get_settings.cache_clear()
     op_id = "x" * 256
     dispatch_mock = AsyncMock(
         return_value=OperationResult(

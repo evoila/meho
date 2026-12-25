@@ -548,7 +548,7 @@ class ResultHandle(BaseModel):
     *count* (``sample_rows_returned``) but does not duplicate the rows, so
     an object-heavy list op ships one bounded copy of the sample rather
     than two. The reducer sizes ``sample_rows`` to a serialized-byte budget
-    (``jsonflux_sample_byte_budget``), not only a row count, so the preview
+    (``answer_limits.SAMPLE_BYTES``), not only a row count, so the preview
     stays inline-consumable regardless of per-row object size; the full set
     is reachable via ``result_query`` (see ``fetch_more.drill_in``).
 

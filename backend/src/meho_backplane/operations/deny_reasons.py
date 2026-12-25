@@ -29,6 +29,9 @@ text.
 * ``level_rose_since_approval`` — an approved call resumed, and its level
   in force is now higher than the level on the approval card (for example
   its target got the "high risk" mark), so the approval does not cover it.
+* ``permission_narrowed`` — a permission restriction of the caller's
+  session, hosted agent run or login client does not allow the call, or that
+  restriction ended.
 * ``policy_denied`` — any other refusal.
 
 The codes and texts hold no secret: they name operations, grant patterns,
@@ -49,6 +52,7 @@ __all__ = [
     "INGESTED_CREDENTIAL_MINT_REFUSED",
     "INSUFFICIENT_ROLE",
     "LEVEL_ROSE_SINCE_APPROVAL",
+    "PERMISSION_NARROWED",
     "POLICY_DENIED",
     "READ_SCOPE_DENIED",
     "REVEAL_CONSOLE_ONLY",
@@ -71,6 +75,7 @@ REVEAL_CONSOLE_ONLY: Final[str] = "reveal_console_only"
 #: An imported (generic) ``credential_mint`` operation with no Vault sink.
 INGESTED_CREDENTIAL_MINT_REFUSED: Final[str] = "ingested_credential_mint_refused"
 LEVEL_ROSE_SINCE_APPROVAL: Final[str] = "level_rose_since_approval"
+PERMISSION_NARROWED: Final[str] = "permission_narrowed"
 POLICY_DENIED: Final[str] = "policy_denied"
 
 #: The agent grant resolver (``auth/permissions.py``) starts its text with
@@ -101,6 +106,8 @@ def deny_reason_code(reason: str) -> str:
     """
     if reason.startswith(f"{READ_SCOPE_DENIED}:"):
         return READ_SCOPE_DENIED
+    if reason.startswith(f"{PERMISSION_NARROWED}:"):
+        return PERMISSION_NARROWED
     if reason.startswith(f"{INSUFFICIENT_ROLE}:"):
         return INSUFFICIENT_ROLE
     if reason.startswith(f"{AGENT_STEPS_NOT_DECLARED}:"):

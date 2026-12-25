@@ -24,7 +24,6 @@ These tests check:
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -32,6 +31,7 @@ import pytest
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.mcp.handlers import handle_tools_call
@@ -235,8 +235,7 @@ def test_memory_search_boundary_is_unchanged(monkeypatch: pytest.MonkeyPatch) ->
     both = _memory_evidence._search_response(hits, 0)
     counted = measure_delivered_wire_bytes(both)
     assert sent_wire_bytes(both) < counted
-    limit = SimpleNamespace(result_complete_response_wire_max_bytes=counted - 1)
-    monkeypatch.setattr(_memory_evidence, "get_settings", lambda: limit)
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", counted - 1)
     response = _memory_evidence.bounded_search_response(hits)
     assert response["hits"] == [hits[0]]
     assert response["delivery"] == "partial"
@@ -250,15 +249,9 @@ def test_memory_read_limit_counts_the_text_that_is_sent(
     data = {"locator": "<locator>", "body": "x, y: z, " * 40}
     sent = _body_len(json.dumps(data))
     memory = memory_resource
-    monkeypatch.setattr(
-        memory, "get_settings", lambda: SimpleNamespace(result_query_response_wire_max_bytes=sent)
-    )
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", sent)
     memory._check_read_wire_limit(data)
-    monkeypatch.setattr(
-        memory,
-        "get_settings",
-        lambda: SimpleNamespace(result_query_response_wire_max_bytes=sent - 1),
-    )
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", sent - 1)
     with pytest.raises(McpInvalidParamsError):
         memory._check_read_wire_limit(data)
 

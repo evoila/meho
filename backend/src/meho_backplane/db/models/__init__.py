@@ -29,6 +29,7 @@ from meho_backplane.db.models import (
     checks,
     grants,
     knowledge,
+    narrowing,
     operations,
     policy,
     principals,
@@ -99,6 +100,7 @@ from meho_backplane.db.models.checks import (
 )
 from meho_backplane.db.models.grants import *  # noqa: F403
 from meho_backplane.db.models.knowledge import *  # noqa: F403
+from meho_backplane.db.models.narrowing import *  # noqa: F403
 from meho_backplane.db.models.operations import *  # noqa: F403
 from meho_backplane.db.models.policy import *  # noqa: F403
 from meho_backplane.db.models.principals import *  # noqa: F403
@@ -135,6 +137,7 @@ __all__ += agents.__all__
 __all__ += addons.__all__
 __all__ += runners.__all__
 __all__ += grants.__all__
+__all__ += narrowing.__all__
 __all__ += state.__all__
 __all__ += scheduler.__all__
 __all__ += approvals.__all__

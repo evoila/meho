@@ -116,7 +116,7 @@ _TEXT_SAYS: dict[tuple[bool, bool], tuple[str, ...]] = {
 
 #: The operations whose first schema example is not a valid input: it fails the
 #: schema check (a placeholder value) or the check that runs ahead of the wait
-#: for approval (it needs a realm that only a real target has).
+#: for approval (it needs a realm or an object that only a real target has).
 _EXAMPLE_IS_NOT_A_VALID_INPUT = frozenset(
     {
         "azure.role.assignment.create",
@@ -124,6 +124,7 @@ _EXAMPLE_IS_NOT_A_VALID_INPUT = frozenset(
         "gh.composite.branch_commit_files",
         "gh.composite.issue_comment",
         "gh.composite.issue_create",
+        "k8s.pais.model_endpoint.set",
         "keycloak.role_mapping.client.remove",
         "keycloak.user.credential.delete",
         "keycloak.user.disable",

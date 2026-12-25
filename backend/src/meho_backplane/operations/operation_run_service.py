@@ -65,7 +65,6 @@ from meho_backplane.db.models import (
     OperationRunStatus,
 )
 from meho_backplane.operations import operation_run as run_lifecycle
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "MAX_RUN_WAIT_SECONDS",
@@ -295,7 +294,6 @@ class OperationRunService:
         mcp_profile: str | None = None,
     ) -> uuid.UUID:
         """Insert a ``pending`` row + claim this worker's lease; commit; return id."""
-        settings = get_settings()
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             row = await run_lifecycle.create_run(
@@ -314,7 +312,7 @@ class OperationRunService:
                 session,
                 row,
                 owner=owner,
-                ttl_seconds=settings.operation_run_lease_ttl_seconds,
+                ttl_seconds=run_lifecycle.LEASE_TTL_SECONDS,
             )
             await session.commit()
             return row.id
@@ -479,7 +477,7 @@ class OperationRunService:
         longer ours to keep alive. Each beat opens its own short-lived
         committed transaction (the conditional ``UPDATE`` is atomic).
         """
-        ttl_seconds = get_settings().operation_run_lease_ttl_seconds
+        ttl_seconds = run_lifecycle.LEASE_TTL_SECONDS
         interval = max(1.0, ttl_seconds / 2.0)
         sessionmaker = get_sessionmaker()
         while True:

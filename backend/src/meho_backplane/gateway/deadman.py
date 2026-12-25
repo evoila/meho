@@ -72,6 +72,7 @@ import hashlib
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Final
 
 import sqlalchemy as sa
 import structlog
@@ -104,6 +105,10 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+#: How often the sweep looks for silent runners. Fixed: no install can turn
+#: this alarm off.
+TICK_INTERVAL_SECONDS: Final[int] = 30
 
 #: Canonical internal-audit ``path`` for a dead-man flip. Defined here (the
 #: module that owns the ``stale_at`` lifecycle) next to the sweeper, mould
@@ -381,14 +386,13 @@ async def _sweeper_loop() -> None:
     loop continues; ``CancelledError`` propagates so lifespan shutdown can
     stop the task cleanly.
     """
-    interval = get_settings().gateway_deadman_tick_interval_seconds
     _log.info(
         "gateway_deadman_sweeper_started",
-        interval_seconds=interval,
+        interval_seconds=TICK_INTERVAL_SECONDS,
         threshold_seconds=_threshold_seconds(),
     )
     while True:
-        await asyncio.sleep(get_settings().gateway_deadman_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await _run_one_tick()
         except asyncio.CancelledError:
@@ -398,16 +402,15 @@ async def _sweeper_loop() -> None:
                 "gateway_deadman_tick_failed",
                 exc_info=True,
             )
-        note_loop_tick("gateway_deadman", get_settings().gateway_deadman_tick_interval_seconds)
+        note_loop_tick("gateway_deadman", TICK_INTERVAL_SECONDS)
 
 
 def start_gateway_deadman_sweeper() -> asyncio.Task[None]:
     """Start the background sweeper loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind
-    ``GATEWAY_DEADMAN_ENABLED`` (default on — that is what "mandatory"
-    means: central enforcement is on by default and a runner cannot opt
-    out of heartbeating because the stamp is a request side effect). The
+    Always started in :func:`meho_backplane.main.lifespan`: no install can
+    turn it off, and a runner cannot opt out of heartbeating because the
+    stamp is a request side effect. The
     returned task is cancelled on lifespan shutdown; the caller awaits the
     cancellation so the loop unwinds cleanly. Returning the task (rather
     than fire-and-forgetting) keeps a strong reference alive — an

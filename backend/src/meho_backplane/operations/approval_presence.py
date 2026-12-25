@@ -556,9 +556,8 @@ async def _delete_failed_starts_of_ended_requests(session: AsyncSession, now: da
     A request waits while its status is ``pending`` and its deadline has
     not passed. This is the rule of the approve path: it refuses a request
     past its deadline also while the status still says ``pending`` (the
-    expiry run is late, or ``APPROVAL_EXPIRY_ENABLED`` is off). Every
-    other request was approved, rejected or withdrawn, it ended, or it is
-    gone. Returns how many rows went.
+    expiry run is late). Every other request was approved, rejected or
+    withdrawn, it ended, or it is gone. Returns how many rows went.
     """
     still_waits = select(ApprovalRequest.id).where(
         ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,

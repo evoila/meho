@@ -51,6 +51,9 @@ _TEST_MODE: Final[str] = (
 )
 
 
+_ALWAYS_RUNS: Final[str] = "this safety job always runs and has no switch"
+
+
 def _fixed_claim(name: str) -> str:
     return f"the claim is always {name}; the login server must send it"
 
@@ -166,6 +169,22 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES": _fixed_value("2097152 bytes"),
     "RESULT_QUERY_TIMEOUT_SECONDS": _fixed_value("10 seconds"),
     "SPACES_ENABLED": "Spaces is no longer part of MEHO; nothing replaces it",
+    "APPROVAL_EXPIRY_ENABLED": _ALWAYS_RUNS,
+    "APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS": _fixed_value("300 seconds"),
+    "GRANT_EXPIRY_ENABLED": _ALWAYS_RUNS,
+    "GRANT_EXPIRY_TICK_INTERVAL_SECONDS": _fixed_value("300 seconds"),
+    "GATEWAY_DEADMAN_ENABLED": _ALWAYS_RUNS,
+    "GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS": _fixed_value("30 seconds"),
+    "GATEWAY_UNREPORTED_MINT_ENABLED": _ALWAYS_RUNS,
+    "GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS": _fixed_value("60 seconds"),
+    "AGENT_RUN_REAPER_ENABLED": _ALWAYS_RUNS,
+    "AGENT_RUN_REAPER_TICK_INTERVAL_SECONDS": _fixed_value("30 seconds"),
+    "AGENT_RUN_REAPER_MAX_PER_TICK": _fixed_value("50"),
+    "AGENT_RUN_LEASE_TTL_SECONDS": _fixed_value("60 seconds"),
+    "OPERATION_RUN_REAPER_ENABLED": _ALWAYS_RUNS,
+    "OPERATION_RUN_REAPER_TICK_INTERVAL_SECONDS": _fixed_value("30 seconds"),
+    "OPERATION_RUN_REAPER_MAX_PER_TICK": _fixed_value("50"),
+    "OPERATION_RUN_LEASE_TTL_SECONDS": _fixed_value("60 seconds"),
 }
 
 #: The names that stop the start when set to a true value, with what

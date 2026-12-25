@@ -449,15 +449,13 @@ def _old_with_no_deadline() -> dict[str, Any]:
 
 @pytest.mark.parametrize("overdue", [_past_deadline, _old_with_no_deadline])
 def test_the_clean_up_deletes_the_failed_start_of_a_pending_request_past_its_deadline(
-    monkeypatch: pytest.MonkeyPatch, overdue: Any
+    overdue: Any,
 ) -> None:
-    """The expiry run is off, so the status still says ``pending`` after the deadline.
+    """The expiry run is late, so the status still says ``pending`` after the deadline.
 
     An approve of such a request is refused, so the clean-up does not keep
     its failed start.
     """
-    monkeypatch.setenv("APPROVAL_EXPIRY_ENABLED", "false")
-    get_settings.cache_clear()
     touch = _Touch()
     waiting, no_deadline = _seed_touch_request(), _seed_touch_request()
     for request_id in (touch.rid, waiting, no_deadline):

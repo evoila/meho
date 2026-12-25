@@ -109,10 +109,8 @@ stamped a deadline — the machinery was shipped but inert):
 2. **Sweep periodically.** `operations/approval_expiry.py` runs a
    dedicated background sweeper (mirroring the sibling
    `agents/grant_expiry.py` and `memory/expiry.py` sweepers): a
-   lifespan-owned `asyncio` task on a fixed cadence
-   (`approval_expiry_tick_interval_seconds`, default 300s), gated on
-   `APPROVAL_EXPIRY_ENABLED` so an operator running an external sweep does
-   not double-expire. Each tick enumerates tenants and calls
+   lifespan-owned `asyncio` task that always runs, every 300 s
+   (`TICK_INTERVAL_SECONDS` in the module). No setting turns it off. Each tick enumerates tenants and calls
    `expire_stale_requests` under a per-tenant **system operator**
    (`system:approval-expiry`, `OPERATOR` role) — the same per-tenant
    system-operator shape `topology/scheduler.py` uses, required because
@@ -211,9 +209,8 @@ too. The expiry reuses the TTL path (`_expire_request`): one
 `approval.decision` audit row each, under `system:approval-expiry`, with
 `reason: "release_changed"`, `request_release` and `running_release` in
 the payload. A request already past its deadline expires as the TTL sweep
-would expire it, with no extra reason. This runs whether or not
-`APPROVAL_EXPIRY_ENABLED` is set: it is part of the approval rule, not the
-TTL clean-up. A failure is logged and the start goes on; the check below
+would expire it, with no extra reason. This is part of the approval rule,
+not the TTL clean-up. A failure is logged and the start goes on; the check below
 still stops any old approval from running. Right after it, the start-up
 clean-up above ends every approved request of another release that was
 never started, with the same reason.
@@ -5363,7 +5360,7 @@ row. The row goes in one of three ways:
   request waits while its status is `pending` and its deadline has not
   passed. This is the rule of the approve path, which refuses a request
   past its deadline also while the status still says `pending` (for
-  example with `APPROVAL_EXPIRY_ENABLED=false`).
+  example before the next expiry run).
 
 A failed start and an approve of one request take turns. Keeping a
 failed start, dropping it and the approve's read-and-delete each first

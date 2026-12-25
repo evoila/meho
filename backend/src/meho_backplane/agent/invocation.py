@@ -422,8 +422,7 @@ async def _heartbeat_loop(
     *on_lease_lost* is called when the lease is lost, so a run that was
     cancelled on another worker stops making model and tool calls.
     """
-    settings = get_settings()
-    ttl_seconds = settings.agent_run_lease_ttl_seconds
+    ttl_seconds = limits.RUN_LEASE_SECONDS
     # Heartbeat at half the TTL so a single missed beat (a transient DB
     # blip, a short GC pause) still leaves one full window of slack before
     # the reaper reclaims -- the same two-window margin the reaper's
@@ -899,7 +898,7 @@ class AgentInvoker:
                 session,
                 row,
                 owner=owner,
-                ttl_seconds=get_settings().agent_run_lease_ttl_seconds,
+                ttl_seconds=limits.RUN_LEASE_SECONDS,
             )
             run_id = row.id
             add_run_session(
@@ -2141,7 +2140,6 @@ async def _record_child_run(
     entry = await service.get(operator.tenant_id, definition.name)
     if entry is None:
         raise AgentRunError(f"agent definition {definition.name!r} no longer exists")
-    settings = get_settings()
     # The child runs on the same runtime as its parent, and the live
     # resolver sends every tier to one backend, so the parent's model
     # (bound for the parent's tool calls) is the child's model too (#5850).
@@ -2169,7 +2167,7 @@ async def _record_child_run(
             session,
             row,
             owner=owner,
-            ttl_seconds=settings.agent_run_lease_ttl_seconds,
+            ttl_seconds=limits.RUN_LEASE_SECONDS,
         )
         child_run_id = row.id
         await session.commit()

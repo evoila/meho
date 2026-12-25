@@ -127,6 +127,22 @@ _REMOVED_FIELDS = (
     "result_query_response_wire_max_bytes",
     "result_query_timeout_seconds",
     "spaces_enabled",
+    "agent_run_lease_ttl_seconds",
+    "agent_run_reaper_enabled",
+    "agent_run_reaper_max_per_tick",
+    "agent_run_reaper_tick_interval_seconds",
+    "approval_expiry_enabled",
+    "approval_expiry_tick_interval_seconds",
+    "gateway_deadman_enabled",
+    "gateway_deadman_tick_interval_seconds",
+    "gateway_unreported_mint_enabled",
+    "gateway_unreported_mint_tick_interval_seconds",
+    "grant_expiry_enabled",
+    "grant_expiry_tick_interval_seconds",
+    "operation_run_lease_ttl_seconds",
+    "operation_run_reaper_enabled",
+    "operation_run_reaper_max_per_tick",
+    "operation_run_reaper_tick_interval_seconds",
 )
 
 #: The upgrade rows: together they name every removed variable.

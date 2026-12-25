@@ -264,7 +264,7 @@ class EnforcementContext:
     #: How long a cancelled run that is not charged yet still counts as a run
     #: in progress. The worker that runs it charges it within one heartbeat,
     #: so the lease time is enough; a worker that died never charges it.
-    cancel_charge_window_seconds: int = 60
+    cancel_charge_window_seconds: int = limits.RUN_LEASE_SECONDS
 
     @classmethod
     def from_settings(cls, settings: Settings) -> EnforcementContext:
@@ -279,7 +279,7 @@ class EnforcementContext:
             degrade_threshold=limits.BUDGET_DEGRADE_THRESHOLD,
             global_kill_switch=settings.agent_runs_disabled_global,
             disabled_tenants=parse_disabled_tenants(settings.agent_runs_disabled_tenants),
-            cancel_charge_window_seconds=settings.agent_run_lease_ttl_seconds,
+            cancel_charge_window_seconds=limits.RUN_LEASE_SECONDS,
         )
 
 

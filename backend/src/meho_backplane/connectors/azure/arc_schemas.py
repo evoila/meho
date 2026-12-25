@@ -131,7 +131,8 @@ _PAGING_FIELDS: Final[dict[str, Any]] = {
     },
     "omission": _text("What was left out and how to narrow the request, when truncated."),
     "omission_kind": _text(
-        "Which limit stopped the list: row_limit, page_limit, time_limit or result_truncated."
+        "Why rows are missing: row_limit, page_limit, time_limit, result_truncated, "
+        "page_failed or subscription_limit."
     ),
     "pages_read": _count("How many pages MEHO read from Azure."),
 }

@@ -1019,9 +1019,9 @@ jobs:
           || needs.changes.outputs.third_site_more == 'on' && '[1, 5, 6]'
           || needs.changes.outputs.third_site == 'on' && '[1, 2, 3, 5, 6]'
           || '[1, 2, 3, 4, 5, 6]') }}
-    # 35-min cap: hang backstop only. Expected job wall is ~17-21 min (setup
-    # ~2-3 min + pytest ~15-19 min). Setup plus the 1500 s budget stays under
-    # the cap. So a shard whose pytest ends after 1500 s but before the cap
+    # 40-min cap: hang backstop only. Expected job wall is ~22-29 min (setup
+    # ~2-3 min + pytest ~20-26 min). Setup plus the 1800 s budget stays under
+    # the cap. So a shard whose pytest ends after 1800 s but before the cap
     # fails on the budget check with its measured time. A shard whose pytest
     # still runs at the cap is stopped by this limit, and the budget check
     # does not run. A 20-min cap once cut good shards. The perf-budget step
@@ -1030,7 +1030,7 @@ jobs:
     # stalled download cannot use up the job's time. The
     # old lane's OOM/heartbeat history (why the whole-suite lane dropped --cov
     # and pinned -n 3) is preserved verbatim in the pytest step comment below.
-    timeout-minutes: 35
+    timeout-minutes: 40
     env:
       # Surfaced as a job-level env var purely so the Docker Hub login
       # step can test it in an `if:`. The `secrets` context is NOT
@@ -1807,7 +1807,7 @@ jobs:
           # kept 660 s when the shard count went 3 → 4: the 3 shards had
           # reached 580-660 s; the #4655 measurement put the slowest of 4
           # shards at ~470 s with the same budget. The budget still fires below the
-          # 35-min job `timeout-minutes` hang backstop. This step measures the
+          # 40-min job `timeout-minutes` hang backstop. This step measures the
           # pytest wall, always prints it (trend visibility), and FAILS at the
           # budget so a regression is caught at the PR that causes it.
           # MEASURE before raising budget_s (see #793/#827/#898): re-run with
@@ -1852,7 +1852,7 @@ jobs:
           # slowest measured shard (1212 s) uses 81 percent and the average
           # shard (about 1040 s) about 70 percent. The gate stays on as the
           # early warning. The job limit went from 30 to 35 minutes, so it
-          # still sits above setup plus 1500 s.
+          # still sat above setup plus 1500 s.
           # Fixture timing of shard 3 of 6 (MEHO_FIXTURE_TIMING_FILE +
           # MEHO_LIFESPAN_TIMING, -n 3 --dist loadscope, local run on
           # 2026-11-27, all tests passed). Top five fixtures: `kc` 334 setups
@@ -1862,7 +1862,22 @@ jobs:
           # `operation_catalog_write` 206 calls 47.1 s,
           # `_preload_embedding_model` 206 calls 6.9 s,
           # `_eager_import_connectors` 211 calls 0.3 s.
-          budget_s=1500
+          # All six shards: 1800 s since 2026-12-25. On 2026-12-24 five merge-queue
+          # runs (51616998240, 51664173985, 51679374729, 51679377746,
+          # 51684041325) had shards that failed only on time: 1508-1579 s,
+          # every test passed. The green merge-queue runs 51647727440,
+          # 51659680357, 51659912891, 51689535861 and 51689538448 took
+          # 1203-1455 s. The cause is more tests: the measured test time in
+          # tests/_unit_shard_durations.json went from 13292 s in 1447 files
+          # (2026-11-27) to 21230 s in 2053 files. A new split does not help:
+          # the file times were refreshed on 2026-12-22 (#8526), and in run
+          # 51679377746 five of the six shards were over 1500 s. A seventh
+          # shard still needs a seventh runner (see above). Against 1800 s
+          # the slowest measured shard (1579 s) uses 88 percent, so the next
+          # step is faster tests or more shards, not a higher budget. The job
+          # limit went from 35 to 40 minutes, so it still sits above setup
+          # (up to 149 s in runs 51679377746 and 51689535861) plus 1800 s.
+          budget_s=1800
           # A runner site job sets MEHO_CI_SITE_TIME_FACTOR, because a site
           # runs a shard slower than our own pool. There the time limit of one
           # test is 180 s times the factor, and the budget only warns: it is
@@ -1880,8 +1895,8 @@ jobs:
           # so a test that stops making progress fails
           # on its own after the limit with its name and a stack dump of every
           # thread, instead of sitting silent (one dot per test, no names)
-          # until the 35-min job cap. The shard then still lands inside the
-          # 1500 s budget below. Mirrors the python-coverage job's guard;
+          # until the 40-min job cap. The shard then still lands inside the
+          # 1800 s budget below. Mirrors the python-coverage job's guard;
           # --timeout-method=signal (NOT thread) is load-bearing under xdist:
           # thread calls os._exit(), which xdist reads as a worker crash and
           # whose stack dump it swallows. 180 s is ~3x the slowest honest
@@ -2071,12 +2086,12 @@ jobs:
         # `site2_more` with the extra shard).
         shard: ${{ fromJSON(needs.changes.outputs.second_site_more == 'on' && '[3, 5, 6]' || '[5, 6]') }}
     # On the first attempt (on the site): the cap of python-unit-shard
-    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # (40 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
     # runs a shard slower than our own pool, so a slow shard ends by itself
-    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # and is not cut. A later attempt runs on our own pool and keeps 40
     # minutes. A job that waits for a runner is not stopped by it: the job
     # `second-site-watchdog` covers that.
-    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
+    timeout-minutes: ${{ github.run_attempt == '1' && 60 || 40 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
@@ -2239,12 +2254,12 @@ jobs:
         # `site3_more` with the extra shards).
         shard: ${{ fromJSON(needs.changes.outputs.third_site_more == 'on' && '[2, 3, 4]' || '[4]') }}
     # On the first attempt (on the site): the cap of python-unit-shard
-    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # (40 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
     # runs a shard slower than our own pool, so a slow shard ends by itself
-    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # and is not cut. A later attempt runs on our own pool and keeps 40
     # minutes. A job that waits for a runner is not stopped by it: the job
     # `second-site-watchdog` covers that.
-    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
+    timeout-minutes: ${{ github.run_attempt == '1' && 60 || 40 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
@@ -2358,7 +2373,7 @@ jobs:
         # The extra shards of the sites leave out shard 3, or shards 2 and 3.
         shard: ${{ fromJSON(needs.changes.outputs.second_site_more == 'on' && '[2]' || needs.changes.outputs.second_site == 'on' && '[2, 3]' || needs.changes.outputs.third_site_more == 'on' && '[1]' || '[1, 2, 3]') }}
     # Same cap as python-unit-shard.
-    timeout-minutes: 35
+    timeout-minutes: 40
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
@@ -5396,7 +5411,7 @@ jobs:
   # stops the run when a shard waited 30 minutes and the site started no job
   # in that time (#7200), right after a fresh read of the jobs, so the check
   # goes red instead. A site that started a job is busy, not down: the job
-  # then waits up to 35 minutes more (the time limit of a shard), and so does
+  # then waits up to 40 minutes more (the time limit of a shard), and so does
   # a shard of this run that started on the site. When the job cannot read
   # this run's jobs, or cannot decide, it stops the run too, so the run never
   # waits on the site.
@@ -5420,8 +5435,8 @@ jobs:
       matrix:
         site: ${{ fromJSON((needs.changes.outputs.second_site == 'on' && needs.changes.outputs.third_site == 'on') && '["site2", "site3"]' || needs.changes.outputs.second_site == 'on' && '["site2"]' || '["site3"]') }}
     runs-on: ubuntu-latest
-    # Backstop only: the script stops itself after about 66 minutes.
-    timeout-minutes: 75
+    # Backstop only: the script stops itself after about 71 minutes.
+    timeout-minutes: 80
     # `actions: write` is what cancelling a run needs. Only this job gets it.
     # `contents: read` is listed again because a job-level block replaces
     # the workflow-wide one.

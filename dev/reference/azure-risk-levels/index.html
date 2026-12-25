@@ -3498,7 +3498,7 @@
 -->
 
 <h1 id="azure-and-entra-id-risk-levels">Azure and Entra ID risk levels<a class="headerlink" href="#azure-and-entra-id-risk-levels" title="Permanent link">&para;</a></h1>
-<p>MEHO has 92 operations for the Microsoft cloud: 86 for Azure (<code>azure-arm-2026.10</code>) and 6 for Entra ID (<code>entra-graph-1.0</code>). 81 of them only read. The other 11 change something.</p>
+<p>MEHO has 98 operations for the Microsoft cloud: 92 for Azure (<code>azure-arm-2026.10</code>) and 6 for Entra ID (<code>entra-graph-1.0</code>). 84 of them only read. The other 14 change something.</p>
 <h2 id="how-to-read-the-tables">How to read the tables<a class="headerlink" href="#how-to-read-the-tables" title="Permanent link">&para;</a></h2>
 <p><strong>Risk level</strong> is the level of a call on a normal target. <strong>Needs approval</strong> is what MEHO's default policy does with a call of someone who may use the operation:</p>
 <ul>
@@ -3567,6 +3567,24 @@
 <td><code>dangerous</code></td>
 <td><code>dangerous</code></td>
 <td>yes, on every call</td>
+</tr>
+<tr>
+<td><code>azure.migrate.aks_assessment.create</code></td>
+<td><code>caution</code></td>
+<td><code>caution</code></td>
+<td>yes, except in the web console</td>
+</tr>
+<tr>
+<td><code>azure.migrate.avs_assessment.create</code></td>
+<td><code>caution</code></td>
+<td><code>caution</code></td>
+<td>yes, except in the web console</td>
+</tr>
+<tr>
+<td><code>azure.migrate.sql_assessment.create</code></td>
+<td><code>caution</code></td>
+<td><code>caution</code></td>
+<td>yes, except in the web console</td>
 </tr>
 <tr>
 <td><code>azure.role.assignment.create</code></td>
@@ -3944,6 +3962,42 @@
 <tr>
 <td><code>migrate</code></td>
 <td><code>azure.migrate.site.list</code></td>
+<td><code>safe</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>migrate_assessment</code></td>
+<td><code>azure.migrate.aks_assessment.create</code></td>
+<td><code>caution</code></td>
+<td>yes, except in the web console</td>
+</tr>
+<tr>
+<td><code>migrate_assessment</code></td>
+<td><code>azure.migrate.aks_assessment.show</code></td>
+<td><code>safe</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>migrate_assessment</code></td>
+<td><code>azure.migrate.avs_assessment.create</code></td>
+<td><code>caution</code></td>
+<td>yes, except in the web console</td>
+</tr>
+<tr>
+<td><code>migrate_assessment</code></td>
+<td><code>azure.migrate.avs_assessment.show</code></td>
+<td><code>safe</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>migrate_assessment</code></td>
+<td><code>azure.migrate.sql_assessment.create</code></td>
+<td><code>caution</code></td>
+<td>yes, except in the web console</td>
+</tr>
+<tr>
+<td><code>migrate_assessment</code></td>
+<td><code>azure.migrate.sql_assessment.show</code></td>
 <td><code>safe</code></td>
 <td>no</td>
 </tr>

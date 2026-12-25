@@ -118,17 +118,52 @@ async def check_database() -> None:
         await session.execute(text("SELECT 1"))
 
 
+def _check_group_identity(group: Mapping[str, Any], *, group_id: str, name: str, what: str) -> None:
+    """Confirm the group reply identifies the group we asked for."""
+    returned_id = group.get("id")
+    if not isinstance(returned_id, str) or not returned_id or returned_id != group_id:
+        raise RealmStageError(f"{what}: Keycloak sent a reply in another form (id)")
+    has_name = "name" in group
+    has_path = "path" in group
+    if not has_name and not has_path:
+        raise RealmStageError(f"{what}: Keycloak sent a reply in another form (name or path)")
+    if has_name and (not isinstance(group["name"], str) or group["name"] != name):
+        raise RealmStageError(f"{what}: Keycloak sent a reply in another form (name)")
+    if has_path and (not isinstance(group["path"], str) or group["path"] != f"/{name}"):
+        raise RealmStageError(f"{what}: Keycloak sent a reply in another form (path)")
+
+
+def _tenant_ids_from(attributes: Mapping[str, Any], *, what: str) -> frozenset[uuid.UUID]:
+    """Read the tenant UUID from a group's ``meho_tenant`` attribute, failing closed."""
+    if "meho_tenant" not in attributes:
+        return frozenset()
+    values = attributes["meho_tenant"]
+    if not isinstance(values, list) or len(values) != 1:
+        raise RealmStageError(f"{what}: Keycloak sent a reply in another form (meho_tenant)")
+    value = values[0]
+    if not isinstance(value, str):
+        raise RealmStageError(f"{what}: Keycloak sent a reply in another form (meho_tenant)")
+    try:
+        return frozenset({uuid.UUID(value.split(":", 1)[0])})
+    except ValueError:
+        raise RealmStageError(
+            f"{what}: Keycloak sent a reply in another form (meho_tenant UUID)"
+        ) from None
+
+
 async def tenants_of_groups(
     admin: Admin, groups: GroupLookup, names: set[str]
 ) -> dict[str, frozenset[uuid.UUID]]:
     """The tenants of each MEHO group (``meho_tenant`` is ``<uuid>:<name>:<role>``).
 
-    A group that is gone, or whose attribute names no tenant id, has none; its
-    lines then go into the row without a tenant, so nothing is lost.
+    A group that is gone, or that legitimately has no ``meho_tenant`` attribute,
+    has no tenant; its lines then go into the row without a tenant, so nothing
+    is lost. Malformed group or tenant metadata raises :class:`RealmStageError`
+    before any Keycloak write.
     """
     found: dict[str, frozenset[uuid.UUID]] = {}
     for name in sorted(names):
-        ids: set[uuid.UUID] = set()
+        ids: frozenset[uuid.UUID] = frozenset()
         group_id = await groups(name)
         if group_id is not None:
             what = f"cannot read the tenant of group {name}"
@@ -136,14 +171,15 @@ async def tenants_of_groups(
             group = json_object(
                 expect(await admin.call("GET", path), 200, what=what).data, what=what
             )
-            attributes = json_object(group.get("attributes") or {}, what=what)
-            values = attributes.get("meho_tenant") or []
-            for value in values if isinstance(values, list) else []:
-                try:
-                    ids.add(uuid.UUID(str(value).split(":", 1)[0]))
-                except ValueError:
-                    continue
-        found[name] = frozenset(ids)
+            _check_group_identity(group, group_id=group_id, name=name, what=what)
+            raw_attributes = group.get("attributes")
+            attributes = (
+                {}
+                if raw_attributes is None
+                else json_object(raw_attributes, what=f"{what}, its attributes")
+            )
+            ids = _tenant_ids_from(attributes, what=what)
+        found[name] = ids
     return found
 
 

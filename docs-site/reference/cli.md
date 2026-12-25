@@ -4396,7 +4396,7 @@ meho policy explain [CONNECTOR_ID OP_ID] [flags]
 
 - `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
 - `--file` — a policy file that is not imported
-- `--groups` — ask for a login in these groups: Readers, Operators, SA-Operators, Admins, Approvers
+- `--groups` — ask for a login in these groups: Readers, Operators, Admins
 - `--json` — print the server's answer as JSON
 - `--me` — ask for yourself
 - `--principal` — with --groups: person, agent or service

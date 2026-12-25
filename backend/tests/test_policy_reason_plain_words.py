@@ -34,6 +34,7 @@ from meho_backplane.db.models import (
     ServicePrincipalGrant,
     Target,
 )
+from meho_backplane.operations._dispatch.approval_card import _no_preview_text
 from meho_backplane.operations._validate import (
     CREDENTIAL_WAIT_NOTE,
     REFUSALS_BEFORE_MODEL,
@@ -45,7 +46,6 @@ from meho_backplane.operations.decide_call import (
     ROLE_WAIT_NOTE,
     RULE_TEXTS,
 )
-from meho_backplane.operations.dispatcher import _no_preview_text
 from meho_backplane.operations.grant_cover_check import GRANT_COVER_REFUSAL
 from meho_backplane.operations.role_floors import (
     READER_CHANGE_SENTENCE,

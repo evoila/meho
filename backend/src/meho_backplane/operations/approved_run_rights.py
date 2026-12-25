@@ -625,9 +625,9 @@ async def _call_level_now(
     registered: str,
 ) -> str:
     """The call's level in force now, stamped as at the park with *registered*."""
+    from meho_backplane.operations._dispatch.approval_card import stamp_card_levels
     from meho_backplane.operations.call_level import call_level
     from meho_backplane.operations.decide_call import _card_level
-    from meho_backplane.operations.dispatcher import stamp_card_levels
 
     level = await call_level(run.tenant_id, descriptor, target, params, machine=run.machine)
     card: dict[str, Any] = {}

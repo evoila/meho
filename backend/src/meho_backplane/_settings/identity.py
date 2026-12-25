@@ -16,20 +16,18 @@ from meho_backplane._settings._env import (
     parse_bool_env,
 )
 
-#: The five MEHO login groups (``docs/decisions/login-role-groups.md``).
+#: The three MEHO login groups (``docs/decisions/login-role-groups.md``).
 #: A person must be in exactly one of them. Override with
 #: ``JWT_ROLE_GROUPS`` (comma-separated).
 _DEFAULT_JWT_ROLE_GROUPS: tuple[str, ...] = (
     "MEHO-Readers",
     "MEHO-Operators",
-    "MEHO-SA-Operators",
     "MEHO-Admins",
-    "MEHO-Approvers",
 )
 
 
 def _parse_jwt_role_groups(raw: str) -> tuple[str, ...]:
-    """Parse the comma-separated override, falling back to the five default groups.
+    """Parse the comma-separated override, falling back to the three default groups.
 
     An empty / whitespace-only value keeps the built-in default groups so
     the one-group check never silently disappears on a blank env var.
@@ -94,10 +92,8 @@ class IdentitySettings(BaseModel):
     jwt_role_groups:
         Names of the login groups that give a person their tenant and
         role (``docs/decisions/login-role-groups.md``). Default: the
-        five groups ``MEHO-Readers``, ``MEHO-Operators``,
-        ``MEHO-SA-Operators``, ``MEHO-Admins`` and ``MEHO-Approvers``.
-        MEHO reads the old group ``MEHO-SA-Operators`` as Operators and
-        ``MEHO-Approvers`` as Readers.
+        three groups ``MEHO-Readers``, ``MEHO-Operators`` and
+        ``MEHO-Admins``.
         A person must be in exactly one of them: in two, Keycloak copies
         ``tenant_role`` from whichever group it finds first, so the role
         is unpredictable. ``verify_jwt`` reads the token's ``groups``

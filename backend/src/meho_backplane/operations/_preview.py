@@ -1445,7 +1445,7 @@ def describe_preview_provenance(
 #: Top-level ``proposed_effect`` key carrying the mandatory blast-radius
 #: statement for the ``destructive`` tier (#3197, decision requirement 3).
 #: A destructive op's preview builder returns it inside its preview dict;
-#: :func:`~meho_backplane.operations.dispatcher._build_proposed_effect`
+#: :func:`~meho_backplane.operations._dispatch.approval_card._build_proposed_effect`
 #: promotes it to the top level (alongside ``safety_level`` / ``op_class``)
 #: so the reviewer surface and the mandatory-block gate read it without
 #: reaching into ``preview``.

@@ -235,8 +235,8 @@ async def live_card(
     # The two helpers of the park path, so the live card has the exact
     # shape of the stored one. Imported late: both modules import from the
     # approval queue at load time.
+    from meho_backplane.operations._dispatch.approval_card import _build_proposed_effect
     from meho_backplane.operations._request_preview import _resolve_descriptor
-    from meho_backplane.operations.dispatcher import _build_proposed_effect
 
     resolved = await _resolve_descriptor(
         operator=operator, connector_id=connector_id, op_id=op_id, target=target

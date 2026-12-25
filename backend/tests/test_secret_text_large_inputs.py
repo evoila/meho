@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 import yaml
 
-from meho_backplane.operations import dispatcher as dispatcher_module
+from meho_backplane.operations._dispatch import redact_answer
 from meho_backplane.operations._secret_values import hide_secret_values
 from meho_backplane.redaction.middleware import RedactionMiddlewareResult
 from meho_backplane.redaction.secret_markup import _xml_text
@@ -108,7 +108,7 @@ async def test_large_text_value_lets_other_work_go_on() -> None:
     worker = asyncio.create_task(other_work())
     await asyncio.sleep(0)
     ticks_before = ticks
-    result = await dispatcher_module._protect_secret_values(
+    result = await redact_answer._protect_secret_values(
         redaction, op_id="test.text.read", secret_view="hidden"
     )
     done.set()

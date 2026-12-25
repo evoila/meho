@@ -38,6 +38,11 @@ leaves the file, a refused fresh batch is spooled), so nothing is lost.
 It loads config (surfacing :class:`RunnerConfigError` to the caller for a
 clean exit 1), then runs the async loop under :func:`asyncio.run` with
 SIGTERM/SIGINT wired to cancel the loop task for a clean exit 0.
+
+Between two ticks the runner takes signed gateway commands when it has the
+key to check them (:mod:`meho_backplane.runner.commands`). This runs in the
+same task as the ticks: a tick waits for a running command, and a runner that
+hangs stops asking MEHO for work.
 """
 
 from __future__ import annotations
@@ -62,6 +67,7 @@ from meho_backplane.runner.client import (
     RunnerClientError,
     RunnerWireVersionMismatchError,
 )
+from meho_backplane.runner.commands import CommandWorker, open_command_worker
 from meho_backplane.runner.executor import execute_work_item
 from meho_backplane.runner.login import open_signed_jwt_login
 from meho_backplane.runner.settings import RunnerSettings, get_runner_settings
@@ -502,6 +508,7 @@ async def _run_loop(settings: RunnerSettings) -> None:
         token=None if provider is not None else settings.runner_token,
         token_provider=provider,
     ) as client:
+        commands = open_command_worker(settings, client)
         while True:
             try:
                 await run_one_tick(
@@ -511,7 +518,25 @@ async def _run_loop(settings: RunnerSettings) -> None:
                 raise
             except Exception:
                 _log().warning("runner_tick_failed", exc_info=True)
-            await asyncio.sleep(settings.tick_interval_seconds)
+            await _wait_for_next_tick(commands, settings.tick_interval_seconds)
+
+
+async def _wait_for_next_tick(commands: CommandWorker | None, seconds: float) -> None:
+    """Wait *seconds* until the next tick, and take gateway commands meanwhile.
+
+    A failure of the command work is logged and never stops the ticks; the
+    runner tries again after the next tick.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    if commands is not None:
+        try:
+            await commands.serve_until(deadline)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log().warning("runner_commands_failed", exc_info=True)
+    await asyncio.sleep(max(0.0, deadline - loop.time()))
 
 
 def _install_signal_handlers(loop: asyncio.AbstractEventLoop, task: asyncio.Task[None]) -> None:

@@ -54,7 +54,8 @@ import pytest
 _MARK: Final[str] = "console_value_page"
 _SOURCE: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 _PACKAGE: Final[str] = _SOURCE.name
-_DISPATCHER: Final[str] = "operations/dispatcher.py"
+#: The module that hides or reveals the secret fields of an answer.
+_REDACT_ANSWER: Final[str] = "operations/_dispatch/redact_answer.py"
 
 #: The page function of each console value page: the only functions that may set the mark.
 _PAGE_FUNCTIONS: Final[dict[str, str]] = {
@@ -681,7 +682,7 @@ def test_the_function_that_puts_values_back_has_one_caller() -> None:
             if _calls(function, "reveal_hidden_values"):
                 callers.append(f"{relative}:{function.name}")
 
-    assert callers == [f"{_DISPATCHER}:_protect_secret_values"]
+    assert callers == [f"{_REDACT_ANSWER}:_protect_secret_values"]
 
 
 def test_one_place_picks_the_revealed_view_and_it_asks_the_function() -> None:
@@ -705,11 +706,11 @@ def test_one_place_picks_the_revealed_view_and_it_asks_the_function() -> None:
                 ):
                     pickers.append(f"{relative}:{function.name}")
 
-    assert pickers == [f"{_DISPATCHER}:_secret_view"]
+    assert pickers == [f"{_REDACT_ANSWER}:_secret_view"]
     (view,) = [
         function
         for relative, tree in _modules()
-        if relative == _DISPATCHER
+        if relative == _REDACT_ANSWER
         for function in _functions(tree)
         if function.name == "_secret_view"
     ]

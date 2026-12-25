@@ -1,0 +1,65 @@
+/* Made by backend/scripts/generate_keycloak_theme.py from the meho-ui package.
+ * Do not edit by hand. When meho-ui changes a value, run the script again:
+ *   cd backend && uv run python scripts/generate_keycloak_theme.py
+ */
+
+:root {
+  color-scheme: light;
+  --meho-color-base-100: #FFFFFF;
+  --meho-color-base-200: #F4F2F2;
+  --meho-color-base-300: #B7D5EE;
+  --meho-color-base-content: #545866;
+  --meho-color-primary: #1D39AA;
+  --meho-color-primary-content: #FFFFFF;
+  --meho-color-secondary: #1276D1;
+  --meho-color-secondary-content: #FFFFFF;
+  --meho-color-accent: #0FD8A2;
+  --meho-color-accent-content: #1B2C56;
+  --meho-color-neutral: #1B2C56;
+  --meho-color-neutral-content: #FFFFFF;
+  --meho-color-info: #1D39AA;
+  --meho-color-info-content: #FFFFFF;
+  --meho-color-success: #0FD8A2;
+  --meho-color-success-content: #1B2C56;
+  --meho-color-warning: #E8A317;
+  --meho-color-warning-content: #1B2C56;
+  --meho-color-error: #D62828;
+  --meho-color-error-content: #FFFFFF;
+  --meho-color-headline: #1B2C56;
+  --meho-radius-field: 0.5rem;
+  --meho-radius-box: 0.875rem;
+  --meho-font-display: "Rubik", ui-sans-serif, system-ui, sans-serif;
+  --meho-font-sans: "Lato", ui-sans-serif, system-ui, sans-serif;
+  --meho-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --meho-focus-ring-width: 3px;
+  --meho-focus-ring-color: #1D39AA;
+  --meho-focus-ring-offset: 2px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --meho-color-base-100: #162037;
+    --meho-color-base-200: #0E1424;
+    --meho-color-base-300: #1E2C50;
+    --meho-color-base-content: #C8CFDD;
+    --meho-color-primary: #7D95F5;
+    --meho-color-primary-content: #0E1424;
+    --meho-color-secondary: #4FA6F2;
+    --meho-color-secondary-content: #0E1424;
+    --meho-color-accent: #0FD8A2;
+    --meho-color-accent-content: #0E1424;
+    --meho-color-neutral: #2C3C68;
+    --meho-color-neutral-content: #F2F4F8;
+    --meho-color-info: #7D95F5;
+    --meho-color-info-content: #0E1424;
+    --meho-color-success: #0FD8A2;
+    --meho-color-success-content: #0E1424;
+    --meho-color-warning: #E8A317;
+    --meho-color-warning-content: #0E1424;
+    --meho-color-error: #F46E6E;
+    --meho-color-error-content: #0E1424;
+    --meho-color-headline: #E8ECF6;
+    --meho-focus-ring-color: #7D95F5;
+  }
+}

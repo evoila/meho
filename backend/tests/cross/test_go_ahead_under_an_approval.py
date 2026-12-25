@@ -37,15 +37,26 @@ _GO_AHEAD_PLACES: dict[str, tuple[str, ...]] = {
         "approved_step_refusal_now",
         "run_step_wait_reason",
     ),
-    "operations/dispatcher.py::_dispatch_now": ("run_step_wait_reason",),
+    "operations/_dispatch/policy_step.py::_judge_step_of_approved_run": ("run_step_wait_reason",),
 }
 
 #: Each path that runs a call that waited for a person, and the checks it calls.
 _CHECKED_PATHS: dict[str, set[str]] = {
-    "operations/dispatcher.py::_dispatch_now": {"approved_run_refusal", "run_step_wait_reason"},
+    "operations/_dispatch/policy_step.py::_recheck_approved_call": {"approved_run_refusal"},
+    "operations/_dispatch/policy_step.py::_judge_step_of_approved_run": {"run_step_wait_reason"},
     "operations/composite.py::_gate_subop": {"approved_step_refusal_now", "run_step_wait_reason"},
     "operations/approval_rerun.py::_rights_refusal": {"approved_run_refusal"},
 }
+
+#: The way of every call through the dispatcher to those checks: each function calls the next.
+_DISPATCH_WAY: tuple[tuple[str, str], ...] = (
+    ("operations/dispatcher.py::dispatch", "_dispatch_now"),
+    ("operations/dispatcher.py::_dispatch_now", "decide_call"),
+    ("operations/_dispatch/policy_step.py::decide_call", "_recheck_approved_call"),
+    ("operations/_dispatch/policy_step.py::decide_call", "_decide_new_call"),
+    ("operations/_dispatch/policy_step.py::_decide_new_call", "_judge_new_call"),
+    ("operations/_dispatch/policy_step.py::_judge_new_call", "_judge_step_of_approved_run"),
+)
 
 #: The functions that ask ``may_go_ahead`` for one kind of call.
 _ASKERS = {
@@ -116,6 +127,14 @@ def test_every_go_ahead_under_an_approval_asks_the_one_check() -> None:
     for key, checks in _CHECKED_PATHS.items():
         for check in checks:
             assert _calls(functions[key], check), f"{key} does not call {check}"
+    for caller, called in _DISPATCH_WAY:
+        assert _calls(functions[caller], called), f"{caller} does not call {called}"
+    # Only one place runs an operation, and only after ``decide_call`` in the same function.
+    runners = [key for key, node in functions.items() if _calls(node, "_execute_and_audit")]
+    assert runners == ["operations/dispatcher.py::_dispatch_now"]
+    now = functions[runners[0]]
+    (decided,), (run,) = _calls(now, "decide_call"), _calls(now, "_execute_and_audit")
+    assert decided.lineno < run.lineno, "the operation runs before the policy decided"
     deciders = {"approved_step_refusal_now", "run_step_wait_reason", "_not_covered"}
     assert _calls(functions["operations/run_step_rules.py::run_step_wait_reason"], "_not_covered")
     assert deciders >= {name for names in _GO_AHEAD_PLACES.values() for name in names}

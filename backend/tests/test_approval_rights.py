@@ -341,18 +341,17 @@ async def test_rest_list_and_show_carry_the_answer_for_the_caller(
 
 
 @pytest.mark.asyncio
-async def test_rest_an_sa_operators_token_is_read_as_an_operator_and_sees_no(
+async def test_rest_a_token_of_a_retired_group_reads_no_request(
     _client: tuple[httpx.AsyncClient, Any],  # noqa: F811
 ) -> None:
     ac, key = _client
-    own = await _park("destructive", requester="op-sa")
+    own = await _park("caution", requester="op-sa")
     token = _read_token(key, "op-sa", groups=["MEHO-SA-Operators"])
 
     shown = await ac.get(f"/api/v1/approvals/{own}", headers={"Authorization": f"Bearer {token}"})
 
-    assert shown.status_code == 200, shown.text
-    assert shown.json()["may_approve"] is False
-    assert shown.json()["may_approve_reason"] == "own_change"
+    assert shown.status_code == 401, shown.text
+    assert shown.json()["detail"].startswith("retired_role_group:")
 
 
 @pytest.mark.asyncio

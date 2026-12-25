@@ -109,36 +109,20 @@ def _listed(entries: list[str], **extra: Any) -> dict[str, Any]:
     ("entry_a", "groups_a", "entry_b", "groups_b", "want"),
     [
         pytest.param(
-            "SA-Operators",
-            "/MEHO-SA-Operators",
+            "Admins",
+            "/MEHO-Admins",
             "Operators",
             "/MEHO-lab-b-Operators",
             (False, False),
-            id="self-approval-group-of-tenant-a",
-        ),
-        pytest.param(
-            "Approvers",
-            "/MEHO-Approvers",
-            "Readers",
-            "/MEHO-lab-b-Readers",
-            (False, False),
-            id="approver-group-of-tenant-a",
+            id="admin-group-of-tenant-a",
         ),
         pytest.param(
             "Operators",
             "/MEHO-Operators",
-            "SA-Operators",
-            "/MEHO-lab-b-SA-Operators",
+            "Admins",
+            "/MEHO-lab-b-Admins",
             (False, False),
-            id="self-approval-group-of-tenant-b",
-        ),
-        pytest.param(
-            "Readers",
-            "/MEHO-Readers",
-            "Approvers",
-            "/MEHO-lab-b-Approvers",
-            (False, False),
-            id="approver-group-of-tenant-b",
+            id="admin-group-of-tenant-b",
         ),
     ],
 )
@@ -168,9 +152,9 @@ async def test_a_group_of_another_tenant_decides_no_kind_in_this_tenant(
 
 _A_READERS = _entry(_TENANT_A, "lab-a", "Readers")
 _A_OPERATORS = _entry(_TENANT_A, "lab-a", "Operators")
-_A_SA = _entry(_TENANT_A, "lab-a", "SA-Operators")
+_A_RETIRED = _entry(_TENANT_A, "lab-a", "SA-Operators")
 _B_OPERATORS = _entry(_TENANT_B, "lab-b", "Operators")
-_B_SA = _entry(_TENANT_B, "lab-b", "SA-Operators")
+_B_RETIRED = _entry(_TENANT_B, "lab-b", "SA-Operators")
 
 #: The login shapes of ``test_auth_current_tenant.py`` and
 #: ``test_auth_self_approver.py``, each with the tenant header of the
@@ -201,7 +185,9 @@ _SHAPES: list[Any] = [
     ),
     pytest.param(_person(platform_admin=True), str(_TENANT_C), id="platform-admin-no-list"),
     pytest.param(
-        _listed([_A_SA, _B_OPERATORS], platform_admin=True), "lab-a", id="platform-admin-own-group"
+        _listed([_A_RETIRED, _B_OPERATORS], platform_admin=True),
+        "lab-a",
+        id="platform-admin-own-group",
     ),
     # test_auth_self_approver.py
     pytest.param(_person(groups=[]), None, id="groups-empty"),
@@ -237,7 +223,7 @@ _SHAPES: list[Any] = [
     pytest.param(_person(groups=True), None, id="groups-true"),
     pytest.param(_person(groups=["/MEHO-SA-Operators", 42]), None, id="groups-bad-entry"),
     pytest.param(_person(groups=["/MEHO-SA-Operators", {"n": 1}]), None, id="groups-dict-entry"),
-    pytest.param(_listed([_A_SA], groups=["/MEHO-SA-Operators"]), None, id="list-sa"),
+    pytest.param(_listed([_A_RETIRED], groups=["/MEHO-SA-Operators"]), None, id="list-sa"),
     *[
         pytest.param(
             _listed([_entry(_TENANT_A, "lab-a", kind)], groups=[f"/MEHO-{kind}"]),
@@ -247,7 +233,7 @@ _SHAPES: list[Any] = [
         for kind in ("Readers", "Operators", "Admins", "Approvers")
     ],
     pytest.param(
-        _listed([_A_OPERATORS, _B_SA], groups=["/MEHO-Operators", "/MEHO-lab-b-SA-Operators"]),
+        _listed([_A_OPERATORS, _B_RETIRED], groups=["/MEHO-Operators", "/MEHO-lab-b-SA-Operators"]),
         None,
         id="sa-entry-of-another-tenant",
     ),
@@ -260,20 +246,20 @@ _SHAPES: list[Any] = [
         id="tenants-claim-not-a-list",
     ),
     pytest.param(
-        _listed([_A_SA, "bad-entry"], groups=["/MEHO-SA-Operators"]),
+        _listed([_A_RETIRED, "bad-entry"], groups=["/MEHO-SA-Operators"]),
         None,
         id="good-entry-next-to-a-bad-one",
     ),
     pytest.param(
-        _listed([_A_OPERATORS, _B_SA], groups=["/MEHO-Operators"]), "lab-b", id="switch-to-sa"
+        _listed([_A_OPERATORS, _B_RETIRED], groups=["/MEHO-Operators"]), "lab-b", id="switch-to-sa"
     ),
     pytest.param(
-        _listed([_A_SA, "bad-entry", _B_SA], groups=["/MEHO-SA-Operators"]),
+        _listed([_A_RETIRED, "bad-entry", _B_RETIRED], groups=["/MEHO-SA-Operators"]),
         "lab-b",
         id="switch-after-a-bad-entry",
     ),
     pytest.param(
-        _listed([_A_READERS, _B_SA], groups=["/MEHO-SA-Operators"]),
+        _listed([_A_READERS, _B_RETIRED], groups=["/MEHO-SA-Operators"]),
         None,
         id="status-answer-unchosen",
     ),
@@ -308,16 +294,6 @@ async def test_without_stored_bindings_no_login_notes_a_bound_kind(
 @pytest.mark.parametrize(
     ("claims", "want_approver"),
     [
-        pytest.param(
-            _person(groups=["/MEHO-Approvers"], tenant_role="read_only"),
-            False,
-            id="approver-group-no-claim",
-        ),
-        pytest.param(
-            _person(groups=["/MEHO-Approvers"], tenant_role="read_only", approver=False),
-            False,
-            id="approver-group-claim-false",
-        ),
         pytest.param(
             _person(groups=["/MEHO-Readers"], tenant_role="read_only", approver=True),
             False,

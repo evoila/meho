@@ -23,8 +23,10 @@ on each login client copies them into the token.
 | `MEHO-Admins` | `tenant_admin` | Manage the tenant. |
 
 A realm made by an older MEHO version can also have `MEHO-SA-Operators`
-and `MEHO-Approvers`. MEHO reads them as `MEHO-Operators` and
-`MEHO-Readers`. A new realm does not have them, so a recipe that maps people into them stops the setup.
+and `MEHO-Approvers`. These two groups give no access: MEHO refuses the
+login with `401 retired_role_group` and names the group. Move each person
+to one of the three groups above. A new realm does not have the two
+groups, so a recipe that maps people into them stops the setup.
 
 `MEHO-Platform-Admins` is separate. It adds `platform_admin` to the
 token and gives no tenant or role. Only the first admin needs it.

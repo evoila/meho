@@ -47,12 +47,12 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.mcp.tools.operations import _preview_operation_handler
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations._dispatch.approval_card import _destructive_binding_refusal
 from meho_backplane.operations._request_preview import (
     PARAMS_DIGEST_KEY,
     compute_preview_hash,
     preview_dispatch,
 )
-from meho_backplane.operations.dispatcher import _destructive_binding_refusal
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.redaction import clear_overrides
 from meho_backplane.session_store.models import AgentSessionEvent

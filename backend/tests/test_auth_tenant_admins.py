@@ -38,7 +38,8 @@ from meho_backplane.auth.tenant_admins import (
     tenant_admin_ids,
 )
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
-from meho_backplane.operations import dispatcher, grant_approval
+from meho_backplane.operations import grant_approval
+from meho_backplane.operations._dispatch import park_call
 from meho_backplane.operations._errors import result_awaiting_approval
 from meho_backplane.operations.approval_queue import rights_change_note
 from meho_backplane.operations.composite import enforce_subop_policy
@@ -411,7 +412,7 @@ async def _ask(
     )
     descriptor = _descriptor()
     descriptor.op_id = op_id
-    return await dispatcher._handle_needs_approval(
+    return await park_call._handle_needs_approval(
         op_id=op_id,
         connector_id="demo-1",
         operator=operator,

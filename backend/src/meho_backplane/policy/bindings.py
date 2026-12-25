@@ -5,8 +5,7 @@
 
 The ``bindings`` section of a tenant's policy file gives a login group one
 one of three group kinds (``Readers``, ``Operators``, ``Admins``) and a
-set of categories. The old kinds ``SA-Operators`` and ``Approvers`` are
-still accepted: MEHO reads them as ``Operators`` and ``Readers``:
+set of categories:
 
 .. code-block:: yaml
 
@@ -35,8 +34,6 @@ The rules (:func:`bind`):
   match give two kinds, the login is refused with 401
   ``multiple_bound_kinds``. This counts every binding that matches, also
   one of another base level, so groups of two base levels never pass.
-  The one exception is the shipped self-approval group next to one other
-  shipped group (see the shipped bindings below).
 * One base level per login stays. Vault reads the ``tenant_role`` claim
   of the token, so a binding never changes the role. When the one kind
   that matches has another role than the token, it is left out and
@@ -48,14 +45,11 @@ The rules (:func:`bind`):
 * A tenant whose stored policy has no bindings (or that has no stored
   policy) uses the shipped bindings
   (:func:`shipped_bindings`): the groups of the ``JWT_ROLE_GROUPS``
-  setting and the old group ``MEHO-SA-Operators``, as top-level full
-  paths, with
-  every category. They count only for a login without a tenant list
+  setting, as top-level full paths, with every category. They count only
+  for a login without a tenant list
   (``meho_tenants``). The ``groups`` claim is not per tenant, so for a
   login with a list the list entry of the tenant decides, as with the
-  switch off. The old self-approval group counts as ``Operators``. Next to
-  another shipped group it does not count for the kind: that group's kind
-  stays, as with the switch off.
+  switch off.
 * A shipped binding counts only when its kind gives the same ``approver``
   and ``self_approver`` flags as the login has today. Else it is left
   out and logged. MEHO does not read an ``approver`` claim of the token,
@@ -81,7 +75,6 @@ from typing import Any, Final
 
 import structlog
 
-from meho_backplane.auth.jwt import OLD_SA_OPERATORS_GROUP
 from meho_backplane.auth.operator import (
     Operator,
     PrincipalKind,
@@ -90,7 +83,7 @@ from meho_backplane.auth.operator import (
     is_human_principal,
 )
 from meho_backplane.policy.classification import Scope, Taxonomy
-from meho_backplane.policy.document import ACCEPTED_KINDS, ALL_CATEGORIES, GROUP_KINDS, read_kind
+from meho_backplane.policy.document import ALL_CATEGORIES, GROUP_KINDS
 from meho_backplane.settings import Settings
 
 __all__ = [
@@ -151,10 +144,6 @@ class BindingEntry:
     attribute: str | None = None
     principal: str = "person"
 
-    def __post_init__(self) -> None:
-        # An old kind is read as the new one (SA-Operators as Operators).
-        object.__setattr__(self, "kind", RoleGroup(read_kind(self.kind.value)))
-
     def matches(self, principal: str, paths: frozenset[str], attributes: frozenset[str]) -> bool:
         """True when the login is of the binding's kind and has its group."""
         if principal != self.principal:
@@ -177,7 +166,7 @@ def _entry(raw: Any, ref: str) -> BindingEntry:
     if (group is None) == (attribute is None) or (group is not None and group[:1] != "/"):
         raise ValueError(f"{ref}: `match` needs a full group path or an attribute.")
     try:
-        kind = RoleGroup(read_kind(str(raw.get("kind"))))
+        kind = RoleGroup(str(raw.get("kind")))
     except ValueError as exc:
         raise ValueError(f"{ref}: `kind` is not a group kind.") from exc
     return BindingEntry(
@@ -206,11 +195,13 @@ def bindings_from_document(document: Mapping[str, Any] | None) -> list[BindingEn
 
 
 def _kind_of_name(name: str) -> str | None:
-    """The group kind a group name ends with (``MEHO-SA-Operators`` → ``SA-Operators``)."""
+    """The group kind a group name ends with (``SG-MEHO-Operators`` → ``Operators``)."""
     key = name.casefold()
-    for kind in sorted(ACCEPTED_KINDS, key=len, reverse=True):
+    if key.endswith("sa-operators"):  # a retired kind, not ``Operators``
+        return None
+    for kind in GROUP_KINDS:
         if key == kind.casefold() or key.endswith("-" + kind.casefold()):
-            return read_kind(kind)
+            return kind
     return None
 
 
@@ -218,16 +209,14 @@ def shipped_binding_documents(settings: Settings) -> list[dict[str, Any]]:
     """The shipped bindings in the stored form.
 
     Each group of ``JWT_ROLE_GROUPS`` whose name ends with a group kind
-    gets that kind; the old group ``MEHO-SA-Operators`` gets
-    ``Operators``. Each is matched by
-    its top-level full path and gets every category.
+    gets that kind. Each is matched by its top-level full path and gets
+    every category.
     """
     kinds: dict[str, str] = {}
     for name in settings.jwt_role_groups:
         kind = _kind_of_name(name.strip("/"))
         if kind is not None:
             kinds["/" + name.strip("/")] = kind
-    kinds["/" + OLD_SA_OPERATORS_GROUP] = RoleGroup.OPERATORS.value
     return [
         {"match": {"group": path}, "kind": kind, "categories": [ALL_CATEGORIES]}
         for path, kind in kinds.items()
@@ -262,7 +251,7 @@ def token_groups(claims: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[s
 
     Only an entry of the ``groups`` claim that starts with ``/`` is a full
     path; a short name is left out. The ``groups`` claim must be a list of
-    texts, as for the self-approval group today; the ``meho_groups`` claim
+    texts, as for the one-group check at sign-in; the ``meho_groups`` claim
     may also be one text. When either claim is anything else, the login
     matches no binding at all: anything unclear gives no kind.
     """
@@ -293,19 +282,6 @@ def bind(
     matched = [entry for entry in entries if entry.matches(principal, paths, attributes)]
     log = structlog.get_logger(__name__)
     kinds = sorted({entry.kind for entry in matched}, key=lambda kind: GROUP_KINDS.index(kind))
-    if (
-        len(kinds) == 2
-        and RoleGroup.OPERATORS in kinds
-        and all(e.ref.startswith(_SHIPPED) for e in matched)
-    ):
-        # Only shipped bindings match: one role group and the old
-        # self-approval group, which MEHO reads as Operators and which may not
-        # be a role group (two role groups are refused before this). With the
-        # switch off the role group decides the kind, so the shipped bindings
-        # keep that.
-        keep = next(kind for kind in kinds if kind is not RoleGroup.OPERATORS)
-        kinds = [keep]
-        matched = [entry for entry in matched if entry.kind is keep]
     if len(kinds) > 1:
         log.warning(
             "multiple_bound_kinds",
@@ -388,7 +364,7 @@ def binding_mistakes(document: Mapping[str, Any], *, scope: Scope, taxonomy: Tax
                 f"`bindings[{index}]`: a runner cannot get a role. A runner only runs "
                 "what MEHO has already decided."
             )
-        elif principal != "person" and read_kind(str(raw.get("kind"))) in _APPROVING_KINDS:
+        elif principal != "person" and str(raw.get("kind")) in _APPROVING_KINDS:
             mistakes.append(
                 f"`bindings[{index}]` gives an agent or a service a group kind that may "
                 "approve. Only a person approves, with a click in the web interface or a "

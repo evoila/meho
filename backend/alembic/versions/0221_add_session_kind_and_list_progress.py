@@ -3,8 +3,8 @@
 
 """Add ``web_session.session_kind`` and ``approval_presence_challenge.list_progress``.
 
-Revision ID: 0220
-Revises: 0219
+Revision ID: 0221
+Revises: 0220
 Create Date: 2026-12-24
 
 ``session_kind`` says how a console sign-in started: from the installed
@@ -23,8 +23,8 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = "0220"
-down_revision: str | None = "0219"
+revision: str = "0221"
+down_revision: str | None = "0220"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

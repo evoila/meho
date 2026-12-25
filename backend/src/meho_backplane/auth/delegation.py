@@ -149,7 +149,6 @@ def delegated_operator(operator: Operator) -> Operator:
             "agent_role_capped": capped,
             "approver": False,
             "self_approver": False,
-            "old_group": None,
             "platform_admin": False,
             "role_from_platform_admin": False,
             "bound_kind": None,

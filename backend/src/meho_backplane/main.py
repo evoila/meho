@@ -287,6 +287,7 @@ from meho_backplane.operations.stored_answer_retention import (
 )
 from meho_backplane.operations.stored_credential_values import clear_stored_credential_values
 from meho_backplane.operations.unpriced_model import warn_if_model_unpriced
+from meho_backplane.otel_export import otel_export
 from meho_backplane.removed_variables import check_removed_variables
 from meho_backplane.request_body_limit import RequestBodyLimitMiddleware
 from meho_backplane.request_usage.retention import (
@@ -1067,20 +1068,23 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     size budget is not the first thing a future contributor has to
     refactor when adding a fourth background loop.
     """
-    await _run_lifespan_startup()
-    reset_drain_state()
-    undo_stop_hook = install_stop_signal_hook()
-    tasks: _BackgroundTasks | None = None
-    try:
-        async with operation_catalog_write():
-            tasks = await _start_background_tasks_or_none()
-        yield
-    finally:
-        if tasks is not None:
-            await _drain_running_operations()
-            await _stop_background_tasks(tasks)
-        undo_stop_hook()
+    # Outermost, so it also copies the audit rows of the start and of the
+    # drain. A wrong OTEL_EXPORTER_OTLP_ENDPOINT stops the start here.
+    async with otel_export(get_settings().otel_exporter_otlp_endpoint):
+        await _run_lifespan_startup()
         reset_drain_state()
+        undo_stop_hook = install_stop_signal_hook()
+        tasks: _BackgroundTasks | None = None
+        try:
+            async with operation_catalog_write():
+                tasks = await _start_background_tasks_or_none()
+            yield
+        finally:
+            if tasks is not None:
+                await _drain_running_operations()
+                await _stop_background_tasks(tasks)
+            undo_stop_hook()
+            reset_drain_state()
 
 
 def api_docs_enabled() -> bool:
@@ -1546,8 +1550,9 @@ app.include_router(api_v1_principal_blocks_router)
 app.include_router(api_v1_sessions_router)
 # Initiative #2415 (#2498) -- outbound long-poll command plane (runner-facing).
 # GET /gateway/{runner}/next (blocking long-poll: 200 with a claimed command
-# envelope or 204 on timeout) + POST /gateway/{runner}/result (200 / 404 / 409).
-# Both gate on the runner principal (#2502's require_runner + assert_runner_scope),
+# envelope or 204 on timeout) + POST /gateway/{runner}/result (200 / 404 / 409)
+# + POST /gateway/{runner}/effects (200 / 409).
+# All gate on the runner principal (#2502's require_runner + assert_runner_scope),
 # NOT an operator JWT -- a runner may only poll/report its own queue; every query
 # filters tenant_id. No HTTP enqueue endpoint (central enqueues via
 # gateway.queue.enqueue_command so authorization stays central). Mounted under the

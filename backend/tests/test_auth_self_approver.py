@@ -3,8 +3,7 @@
 
 """Tests for the self-approval flag on the person.
 
-MEHO reads the old group SA-Operators as Operators, so no default group
-sets ``Operator.self_approver``. ``Operator.may_self_approve`` is the one
+No default group sets ``Operator.self_approver``. ``Operator.may_self_approve`` is the one
 question the approval checks ask; it says yes for a MEHO-Admin. The flag is
 off by default and every unclear token gives ``False``. A machine login
 never gets it.
@@ -33,7 +32,7 @@ with warnings.catch_warnings():
 from meho_backplane.auth import current_tenant
 from meho_backplane.auth.current_tenant import select_current_tenant
 from meho_backplane.auth.jwt import _operator_from_claims, clear_jwks_cache, verify_jwt
-from meho_backplane.auth.operator import Operator, PrincipalKind, RoleGroup, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.settings import get_settings
 
 _ISSUER: str = "https://keycloak.test/realms/meho"
@@ -97,24 +96,13 @@ def test_token_without_groups_or_tenants_gives_no_flag() -> None:
 
 
 @pytest.mark.parametrize(
-    "group", ["MEHO-SA-Operators", "/MEHO-SA-Operators", "meho-sa-operators", "/Meho-SA-operators"]
-)
-def test_sa_operators_group_is_read_as_operators(group: str) -> None:
-    operator = _operator(_claims(groups=[group]))
-    assert operator.self_approver is False
-    assert operator.may_self_approve is False
-    assert operator.tenant_role is TenantRole.OPERATOR
-
-
-@pytest.mark.parametrize(
     "groups",
     [
         pytest.param([], id="empty"),
         pytest.param(["MEHO-Operators"], id="operators"),
         pytest.param(["MEHO-Admins"], id="admins"),
-        pytest.param(["MEHO-Approvers"], id="approvers"),
-        pytest.param(["MEHO-SA-Operators-old"], id="longer-name"),
-        pytest.param(["MEHO-lab-a-SA-Operators"], id="other-tenant-group"),
+        pytest.param(["MEHO-Operators-old"], id="longer-name"),
+        pytest.param(["MEHO-lab-a-Operators"], id="other-tenant-group"),
         pytest.param([42, None], id="not-strings"),
     ],
 )
@@ -122,7 +110,7 @@ def test_other_groups_give_no_flag(groups: list[Any]) -> None:
     assert _operator(_claims(groups=groups)).self_approver is False
 
 
-@pytest.mark.parametrize("raw", ["MEHO-SA-Operators", {"MEHO-SA-Operators": True}, True])
+@pytest.mark.parametrize("raw", ["MEHO-Operators", {"MEHO-Operators": True}, True])
 def test_malformed_groups_claim_gives_no_flag(raw: Any) -> None:
     with capture_logs() as logs:
         operator = _operator(_claims(groups=raw))
@@ -133,10 +121,10 @@ def test_malformed_groups_claim_gives_no_flag(raw: Any) -> None:
 @pytest.mark.parametrize(
     "groups",
     [
-        pytest.param(["MEHO-SA-Operators", 42], id="number-after"),
-        pytest.param([None, "MEHO-SA-Operators"], id="none-before"),
-        pytest.param(["MEHO-SA-Operators", ["MEHO-SA-Operators"]], id="nested-list"),
-        pytest.param(["/MEHO-SA-Operators", {"name": "x"}], id="dict-after-path"),
+        pytest.param(["MEHO-Operators", 42], id="number-after"),
+        pytest.param([None, "MEHO-Operators"], id="none-before"),
+        pytest.param(["MEHO-Operators", ["MEHO-Operators"]], id="nested-list"),
+        pytest.param(["/MEHO-Operators", {"name": "x"}], id="dict-after-path"),
     ],
 )
 def test_groups_list_with_a_bad_entry_gives_no_flag(groups: list[Any]) -> None:
@@ -167,34 +155,9 @@ def test_two_role_groups_in_lower_case_refuse_the_login() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_current_tenant_sa_entry_is_read_as_operators() -> None:
-    operator = _operator(_claims(meho_tenants=[f"{_TENANT_A}:lab-a:SA-Operators"]))
-    assert operator.self_approver is False
-    assert operator.may_self_approve is False
-    assert operator.tenant_role is TenantRole.OPERATOR
-
-
-@pytest.mark.parametrize("group", ["Readers", "Operators", "Admins", "Approvers"])
+@pytest.mark.parametrize("group", ["Readers", "Operators", "Admins"])
 def test_current_tenant_other_entry_gives_no_flag(group: str) -> None:
     operator = _operator(_claims(meho_tenants=[f"{_TENANT_A}:lab-a:{group}"]))
-    assert operator.self_approver is False
-
-
-def test_sa_entry_of_another_tenant_gives_no_flag() -> None:
-    """SA-Operators of tenant B never counts while working in tenant A."""
-    operator = _operator(
-        _claims(
-            meho_tenants=[f"{_TENANT_A}:lab-a:Operators", f"{_TENANT_B}:lab-b:SA-Operators"],
-        )
-    )
-    assert operator.self_approver is False
-
-
-def test_list_wins_over_the_groups_claim() -> None:
-    """With a ``meho_tenants`` claim, only the list counts."""
-    operator = _operator(
-        _claims(groups=["MEHO-SA-Operators"], meho_tenants=[f"{_TENANT_A}:lab-a:Operators"])
-    )
     assert operator.self_approver is False
 
 
@@ -202,28 +165,28 @@ def test_list_wins_over_the_groups_claim() -> None:
     "raw",
     [
         pytest.param([], id="empty-list"),
-        pytest.param(["not-a-uuid:lab-a:SA-Operators"], id="bad-entry"),
-        pytest.param(f"{_TENANT_A}:lab-a:SA-Operators", id="string-not-list"),
+        pytest.param(["not-a-uuid:lab-a:Operators"], id="bad-entry"),
+        pytest.param(f"{_TENANT_A}:lab-a:Operators", id="string-not-list"),
     ],
 )
 def test_malformed_tenants_claim_gives_no_flag(raw: Any) -> None:
     """A present but bad list never falls back to the ``groups`` claim."""
-    operator = _operator(_claims(groups=["MEHO-SA-Operators"], meho_tenants=raw))
+    operator = _operator(_claims(groups=["MEHO-Operators"], meho_tenants=raw))
     assert operator.self_approver is False
 
 
-_GOOD_SA_ENTRY = f"{_TENANT_A}:lab-a:SA-Operators"
+_GOOD_ENTRY = f"{_TENANT_A}:lab-a:Operators"
 
 
 @pytest.mark.parametrize(
     "raw",
     [
-        pytest.param([_GOOD_SA_ENTRY, "not-a-uuid:lab-a:SA-Operators"], id="bad-uuid-after"),
-        pytest.param([f"{_TENANT_B}:lab-b", _GOOD_SA_ENTRY], id="two-parts-before"),
-        pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_B}:Lab_B:Readers"], id="bad-tenant-name"),
-        pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_B}:lab-b:Bosses"], id="unknown-group"),
-        pytest.param([_GOOD_SA_ENTRY, 42], id="number"),
-        pytest.param([None, _GOOD_SA_ENTRY], id="none"),
+        pytest.param([_GOOD_ENTRY, "not-a-uuid:lab-a:Operators"], id="bad-uuid-after"),
+        pytest.param([f"{_TENANT_B}:lab-b", _GOOD_ENTRY], id="two-parts-before"),
+        pytest.param([_GOOD_ENTRY, f"{_TENANT_B}:Lab_B:Readers"], id="bad-tenant-name"),
+        pytest.param([_GOOD_ENTRY, f"{_TENANT_B}:lab-b:Bosses"], id="unknown-group"),
+        pytest.param([_GOOD_ENTRY, 42], id="number"),
+        pytest.param([None, _GOOD_ENTRY], id="none"),
     ],
 )
 def test_good_entry_next_to_a_bad_entry_gives_no_flag(raw: Any) -> None:
@@ -244,7 +207,7 @@ def test_good_entry_next_to_a_bad_entry_gives_no_flag(raw: Any) -> None:
 def test_list_entry_decides_whatever_the_group_is_called() -> None:
     """The role comes from the group's ``meho_tenant`` value, not from its name."""
     operator = _operator(
-        _claims(groups=["sa-ops-team"], meho_tenants=[f"{_TENANT_A}:lab-a:SA-Operators"])
+        _claims(groups=["sa-ops-team"], meho_tenants=[f"{_TENANT_A}:lab-a:Operators"])
     )
     assert operator.self_approver is False
     assert operator.tenant_role is TenantRole.OPERATOR
@@ -268,7 +231,7 @@ def test_two_entries_for_the_current_tenant_refuse_the_login() -> None:
     with pytest.raises(HTTPException) as exc:
         _operator(
             _claims(
-                meho_tenants=[f"{_TENANT_A}:lab-a:SA-Operators", f"{_TENANT_A}:lab-a:Readers"],
+                meho_tenants=[f"{_TENANT_A}:lab-a:Operators", f"{_TENANT_A}:lab-a:Readers"],
             )
         )
     assert exc.value.status_code == 401
@@ -279,13 +242,13 @@ def test_two_entries_for_the_current_tenant_refuse_the_login() -> None:
 # The flag follows the current tenant of the request (#5239)
 # ---------------------------------------------------------------------------
 
-_ENTRY_A_OPERATORS = f"{_TENANT_A}:lab-a:Operators"
-_ENTRY_B_SA = f"{_TENANT_B}:lab-b:SA-Operators"
+_ENTRY_A_READERS = f"{_TENANT_A}:lab-a:Readers"
+_ENTRY_B_OPERATORS = f"{_TENANT_B}:lab-b:Operators"
 
 
-async def test_switching_to_the_sa_tenant_gives_the_operator_role_and_no_flag() -> None:
+async def test_switching_tenants_gives_the_role_of_that_tenant_and_no_flag() -> None:
     """The role is read again from the entry of the tenant the request names."""
-    operator = _operator(_claims(meho_tenants=[_ENTRY_A_OPERATORS, _ENTRY_B_SA]))
+    operator = _operator(_claims(meho_tenants=[_ENTRY_A_READERS, _ENTRY_B_OPERATORS]))
     assert operator.tenant_id == _TENANT_A
     assert operator.self_approver is False
 
@@ -303,7 +266,7 @@ async def test_switching_to_the_sa_tenant_gives_the_operator_role_and_no_flag() 
 async def test_switching_tenants_keeps_the_flag_off_after_a_bad_entry() -> None:
     """A bad entry turns the flag off in every tenant, also after a switch."""
     operator = _operator(
-        _claims(meho_tenants=[_ENTRY_A_OPERATORS, _ENTRY_B_SA, "not-a-uuid:lab-c:Readers"])
+        _claims(meho_tenants=[_ENTRY_A_READERS, _ENTRY_B_OPERATORS, "not-a-uuid:lab-c:Readers"])
     )
     assert operator.tenants_claim_malformed is True
     in_b = await select_current_tenant(operator, "lab-b")
@@ -315,9 +278,9 @@ async def test_switching_tenants_keeps_the_flag_off_after_a_bad_entry() -> None:
 async def test_platform_admin_in_a_tenant_without_a_group_counts_as_an_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A platform admin acts as ``tenant_admin`` there, never as an SA-Operator.
+    """A platform admin acts as ``tenant_admin`` there, never by that flag.
 
-    The SA-Operators flag stays off, but an admin may approve their own
+    The self-approval flag stays off, but an admin may approve their own
     change (#5969), so ``may_self_approve`` is on.
     """
     tenant_c = uuid.uuid4()
@@ -326,7 +289,7 @@ async def test_platform_admin_in_a_tenant_without_a_group_counts_as_an_admin(
         return tenant_c
 
     monkeypatch.setattr(current_tenant, "_find_existing_tenant", _lookup)
-    operator = _operator(_claims(platform_admin=True, meho_tenants=[_ENTRY_B_SA]))
+    operator = _operator(_claims(platform_admin=True, meho_tenants=[_ENTRY_B_OPERATORS]))
     assert operator.self_approver is False
     in_c = await select_current_tenant(operator, "team-c")
     assert in_c.tenant_id == tenant_c
@@ -339,7 +302,7 @@ async def test_platform_admin_in_a_tenant_without_a_group_counts_as_an_admin(
 async def test_status_answer_without_a_chosen_tenant_gets_no_flag() -> None:
     """``tenant_chosen=False`` holds the first entry; it must not be used."""
     operator = _operator(
-        _claims(meho_tenants=[f"{_TENANT_A}:lab-a:SA-Operators", _ENTRY_B_SA]),
+        _claims(meho_tenants=[f"{_TENANT_A}:lab-a:Operators", _ENTRY_B_OPERATORS]),
     )
     unchosen = await select_current_tenant(operator, None, allow_unchosen=True)
     assert unchosen.tenant_chosen is False
@@ -363,8 +326,8 @@ async def test_status_answer_without_a_chosen_tenant_gets_no_flag() -> None:
 @pytest.mark.parametrize(
     "carrier",
     [
-        pytest.param({"groups": ["MEHO-SA-Operators"]}, id="groups"),
-        pytest.param({"meho_tenants": [f"{_TENANT_A}:lab-a:SA-Operators"]}, id="tenants"),
+        pytest.param({"groups": ["MEHO-Operators"]}, id="groups"),
+        pytest.param({"meho_tenants": [f"{_TENANT_A}:lab-a:Operators"]}, id="tenants"),
     ],
 )
 def test_machine_login_never_gets_the_flag(
@@ -434,18 +397,8 @@ async def test_admin_without_a_chosen_tenant_may_not_self_approve() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_flag_changes_nothing_else() -> None:
-    plain = _operator(_claims(groups=["MEHO-Operators"]))
-    sa = _operator(_claims(groups=["MEHO-SA-Operators"]))
-    assert sa.tenant_role is plain.tenant_role is TenantRole.OPERATOR
-    assert sa.approver is plain.approver is False
-    assert sa.old_group is RoleGroup.SA_OPERATORS
-    excluded = {"self_approver", "old_group"}
-    assert sa.model_dump(exclude=excluded) == plain.model_dump(exclude=excluded)
-
-
 def test_operator_stays_frozen() -> None:
-    operator = _operator(_claims(groups=["MEHO-SA-Operators"]))
+    operator = _operator(_claims(groups=["MEHO-Operators"]))
     with pytest.raises(ValidationError):
         operator.self_approver = True
     assert operator.self_approver is False
@@ -474,7 +427,7 @@ def _mint(key: Any, payload_extra: dict[str, Any]) -> str:
         return token.decode("ascii") if isinstance(token, bytes) else token
 
 
-def test_verify_jwt_reads_an_old_group_as_the_operator_role() -> None:
+def test_verify_jwt_refuses_a_retired_group() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         key = JsonWebKey.generate_key("RSA", 2048, options={"kid": "kid-sa"}, is_private=True)
@@ -496,8 +449,8 @@ def test_verify_jwt_reads_an_old_group_as_the_operator_role() -> None:
         with TestClient(app) as client:
             sa = client.get("/whoami", headers={"Authorization": f"Bearer {sa_token}"})
             plain = client.get("/whoami", headers={"Authorization": f"Bearer {plain_token}"})
-    assert sa.status_code == 200, sa.text
-    assert sa.json() == {"may_self_approve": False}
+    assert sa.status_code == 401, sa.text
+    assert sa.json()["detail"].startswith("retired_role_group: ")
     assert plain.json() == {"may_self_approve": False}
 
 

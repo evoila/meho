@@ -39,8 +39,8 @@ from meho_backplane.connectors.registry import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, IngestedAuthProfile
+from meho_backplane.operations._dispatch.connector_step import _resolve_connector_instance
 from meho_backplane.operations._request_preview import _build_ingested_preview
-from meho_backplane.operations.dispatcher import _resolve_connector_instance
 from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.connector_registration import resolve_authoring_kind
 from meho_backplane.operations.ingest.exceptions import ConnectorNotFoundError

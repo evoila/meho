@@ -65,6 +65,7 @@ from meho_backplane.operations import (
     reset_dispatcher_caches,
 )
 from meho_backplane.operations._audit import parent_audit_id_var
+from meho_backplane.operations._dispatch import find_operation
 from meho_backplane.operations.composite import (
     COMPOSITE_DEPTH_TOP_LEVEL,
     composite_depth_var,
@@ -698,7 +699,6 @@ async def test_dispatch_composite_direct_session_bypasses_descriptor_lookup(
     instance and no *second* ``lookup_descriptor`` (the catalog round-trip
     a ``dispatch_child`` sub-op would trigger) occurs.
     """
-    import meho_backplane.operations.dispatcher as dispatcher_module
 
     _direct_session_calls.clear()
 
@@ -740,14 +740,14 @@ async def test_dispatch_composite_direct_session_bypasses_descriptor_lookup(
 
     # Count descriptor lookups: the top-level composite op resolves one;
     # a direct-session sub-call must resolve none (that's the whole point).
-    real_lookup = dispatcher_module.lookup_descriptor
+    real_lookup = find_operation.lookup_descriptor
     lookup_calls = {"n": 0}
 
     async def _counting_lookup(**kwargs: Any) -> Any:
         lookup_calls["n"] += 1
         return await real_lookup(**kwargs)
 
-    monkeypatch.setattr(dispatcher_module, "lookup_descriptor", _counting_lookup)
+    monkeypatch.setattr(find_operation, "lookup_descriptor", _counting_lookup)
 
     operator = _make_operator()
     target = _FakeTarget(product="directsvc")

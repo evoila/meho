@@ -173,6 +173,7 @@ def test_every_contract_test_file_exists() -> None:
 WALKS_SOMETHING_ELSE = {
     "tests/acceptance/test_g41_kb_canary.py": "a sample knowledge folder",
     "tests/test_audit_client_identity.py": "the backend source for removed audit env vars",
+    "tests/test_chart_core_keycloak.py": "the Keycloak subchart login theme folder",
     "tests/test_checks_events.py": "the backend source for removed CHECKS_AGENT_EVENTS",
     "tests/test_connector_overlay_build.py": "a temp output folder of the overlay build",
     "tests/test_connectors_azure_spec_reconcile.py": "the azure spec files",
@@ -184,6 +185,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
     "tests/test_kb_write_secret_check.py": "the kb package source files",
     "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
+    "tests/test_keycloak_login_theme.py": "the Keycloak subchart login theme folder",
     "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
     "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",
@@ -198,6 +200,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ci_pull_test_images.py": "the integration test files",
     "tests/test_integration_container_start_guard.py": "the integration test files",
     "tests/test_runner_checks_count.py": "the backend source for removed RUNNER_CHECKS_ENABLED",
+    "tests/test_runner_commands_end_to_end.py": "a temp runner folder",
     "tests/test_runner_entrypoint.py": "the backend source for removed runner and upload env vars",
     "tests/test_runner_spool_old_files.py": "a temp runner spool folder",
     "tests/test_sensor_runner.py": "the backend source for removed work-loop env vars",

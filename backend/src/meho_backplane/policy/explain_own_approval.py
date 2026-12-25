@@ -86,7 +86,7 @@ def request_of_call(
     The fields the approve checks read, set as the park sets them
     (:func:`~meho_backplane.operations.approval_queue.create_pending_request`).
     The card holds the two levels as the dispatcher stamps them
-    (:func:`~meho_backplane.operations.dispatcher.stamp_card_levels`):
+    (:func:`~meho_backplane.operations._dispatch.approval_card.stamp_card_levels`):
     *level_in_force*, the level the call decision worked out, in
     ``safety_level``, and the level of the operation's own row in
     ``registered_level``. So the approve rule is asked at the level in
@@ -96,7 +96,7 @@ def request_of_call(
     (:func:`~meho_backplane.operations.people_behind.find_people_behind`).
     Call it with the call's actor bound, as the call has it.
     """
-    from meho_backplane.operations.dispatcher import stamp_card_levels
+    from meho_backplane.operations._dispatch.approval_card import stamp_card_levels
 
     effect: dict[str, object] = {}
     stamp_card_levels(effect, descriptor.safety_level, level_in_force)

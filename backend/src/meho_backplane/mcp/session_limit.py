@@ -15,9 +15,8 @@ tenant bounds session creation -- the abuse vector at the stand (a
 visitor tab-spamming reconnects, a client relaunch loop).
 
 Same fixed-window ``INCR`` + ``EXPIRE`` shape as the dispatch and
-announce limiters, keyed per tenant. A cap of ``0`` (the default)
-disables it with no Valkey round-trip, so existing tenants are
-unaffected until an operator opts in.
+announce limiters, keyed per tenant. Defaults to ``60`` new sessions per
+minute in code; a cap of ``0`` disables it with no Valkey round-trip.
 """
 
 from __future__ import annotations

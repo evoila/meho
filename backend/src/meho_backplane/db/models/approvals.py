@@ -810,7 +810,7 @@ class ApprovalPresenceChallenge(Base):
       (:mod:`meho_backplane.operations.approval_lists`): a hash per line
       until the touch is used, then where the run of the list is (the step,
       the state, one sentence and the time of the note). NULL on every
-      other touch. Added by migration ``0220``.
+      other touch. Added by migration ``0221``.
 
     A daily clean-up deletes rows that were never used and are older than
     14 days. Added by migration ``0157``.

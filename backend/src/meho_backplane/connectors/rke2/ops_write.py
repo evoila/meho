@@ -16,7 +16,7 @@ gate parks a USER dispatch at ``needs-approval`` and floors an agent, and the
 handler runs only on the ``_approved=True`` resume path.
 
 THE audit rule: the dispatcher persists the **raw** handler result on the
-audit row (``dispatcher.py`` ``raw_payload=redaction.raw``); connector-boundary
+audit row (``reduce_answer.py`` ``raw_payload=redaction.raw``); connector-boundary
 redaction never scrubs ``raw_payload``. So the only reliable control is that
 this handler **never returns the token** -- old or new, not the value, not in
 any field. Neither value ever reaches the world-readable ``/proc/<pid>/cmdline``

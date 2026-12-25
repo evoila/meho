@@ -523,7 +523,6 @@ async def test_role_group_gives_tenant_and_role(
     operator = await _verify(fresh_keycloak, access_token, monkeypatch)
     assert str(operator.tenant_id) == _TENANT_ID
     assert operator.tenant_role.value == want_role
-    # MEHO reads MEHO-Approvers as Readers: the claim does not set the flag.
     assert operator.approver is False
 
 
@@ -604,8 +603,9 @@ def test_upgrade_replaces_fixed_mappers_and_second_run_changes_nothing(
             n for n, m in mappers.items() if m["protocolMapper"] == "oidc-hardcoded-claim-mapper"
         ]
         assert fixed == [], f"{client_id} still has fixed-value mappers: {fixed}"
-        for name in ("tenant-id", "tenant-role", "approver"):
+        for name in ("tenant-id", "tenant-role"):
             assert mappers[name]["protocolMapper"] == "oidc-usermodel-attribute-mapper"
+        assert "approver" not in mappers
 
     second = _run_bootstrap(meho_binary, fresh_keycloak, _UPGRADE_REALM)
     changed = [

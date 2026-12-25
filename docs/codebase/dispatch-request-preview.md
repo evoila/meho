@@ -207,7 +207,7 @@ preview_dispatch(operator, connector_id, op_id, target, params)
         │       connector's composite_supported_version_range)
         ├─ params carry reveal_secret: true ? → the checks of the call before
         │       its policy gate, with the call's own function
-        │       (dispatcher.stop_before_gate): wrong params → the audit row
+        │       (_dispatch.call_checks.stop_before_gate): wrong params → the audit row
         │       cannot be stored → over the per-minute limit → all slots of
         │       the limit on calls at the same time are taken → the reveal
         │       does not come from a console value page. The first one that
@@ -377,11 +377,11 @@ functions the call uses:
 
 1. An `op_id` whose answer could not be delivered: `receipt_too_large`.
 2. A blocked login, then a MEHO instance that stops
-   (`dispatcher.new_call_refusal`): `principal_blocked`,
+   (`_dispatch.call_checks.new_call_refusal`): `principal_blocked`,
    `meho_shutting_down`.
 3. The op and the target, as for every preview.
 4. The checks between the catalog choice and the policy gate
-   (`dispatcher.stop_before_gate`, the one function of the call and of this
+   (`_dispatch.call_checks.stop_before_gate`, the one function of the call and of this
    preview):
    - wrong params: `invalid_params` (or `invalid_op_schema`), with the
      call's text, the first ten errors and `validation_errors_suppressed`.
@@ -540,7 +540,7 @@ than the op the governance/audit gate authorised (the gate keys on
 
 The body is redacted through `apply_connector_boundary_redaction(body,
 connector_id=..., tenant=..., op=...)` — the exact seam
-`dispatcher._apply_redaction_middleware` calls on the connector response.
+`_dispatch.redact_answer._apply_redaction_middleware` calls on the connector response.
 It resolves the per-`(connector_id, tenant, op)` `RedactionPolicy`
 (falling through to the conservative default) and runs the Tier-1 engine
 (plus Tier-2 Presidio when the policy carries a `tier2` block). A body

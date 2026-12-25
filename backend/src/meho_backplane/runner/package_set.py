@@ -117,6 +117,10 @@ class PackageSet:
         folder = handler_ref.removeprefix(_CONNECTOR_MODULE_PREFIX).split(".", 1)[0]
         return self.folders.get(folder)
 
+    def needed_for_handler(self, handler_ref: str) -> str | None:
+        """The package set digest a work item for *handler_ref* carries, or ``None`` (built in)."""
+        return self.digest if self.package_for_handler(handler_ref) is not None else None
+
 
 @functools.cache
 def local_package_set() -> PackageSet:

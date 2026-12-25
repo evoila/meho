@@ -285,7 +285,7 @@ changes.
 wraps `resolve_connector(target)` and translates the two exception
 classes above to structured `(cls, label, exception_message)`
 tuples. Both the dispatcher's connector-resolution step
-([`_resolve_connector_instance`](../../backend/src/meho_backplane/operations/dispatcher.py))
+([`_resolve_connector_instance`](../../backend/src/meho_backplane/operations/_dispatch/connector_step.py))
 and the `/api/v1/targets/{name}/probe` route consult this helper. The
 operation preview, the catalog guard and the Sensor connector-fit check
 use it too. One source of truth means these surfaces never disagree on

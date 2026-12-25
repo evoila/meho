@@ -33,7 +33,7 @@ func TestExplainSendsTheQuestionAndPrintsTheAnswer(t *testing.T) {
 	var got seen
 	srv := server(t, 200, explainWait, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>",
-		"--groups", "Operators,SA-Operators", "--principal", "agent", "--target", "<target-name>",
+		"--groups", "Operators,Admins", "--principal", "agent", "--target", "<target-name>",
 		"--file", writeFile(t), "--backplane", srv.URL)
 	if err != nil {
 		t.Fatalf("explain: %v; stderr=%s", err, stderr)
@@ -48,7 +48,7 @@ func TestExplainSendsTheQuestionAndPrintsTheAnswer(t *testing.T) {
 	if body["principal"] != "agent" || body["target"] != "<target-name>" || body["file"] != testFile {
 		t.Errorf("question not sent: %v", body)
 	}
-	if groups, _ := body["groups"].([]any); len(groups) != 2 || groups[1] != "SA-Operators" {
+	if groups, _ := body["groups"].([]any); len(groups) != 2 || groups[1] != "Admins" {
 		t.Errorf("groups not sent: %v", body["groups"])
 	}
 	for _, want := range []string{

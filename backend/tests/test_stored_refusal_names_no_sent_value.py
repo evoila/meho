@@ -37,6 +37,7 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.operations import dispatcher
+from meho_backplane.operations._dispatch import policy_step
 from meho_backplane.operations._validate import validate_params
 from meho_backplane.operations.operation_run import OperationRunNotFoundError
 from meho_backplane.operations.operation_run_service import OperationRunService
@@ -167,7 +168,7 @@ async def test_a_refused_machine_secret_ref_is_stored_without_the_path(
     async def _runs_at_once(**_: Any) -> tuple[PermissionVerdict, str | None]:
         return PermissionVerdict.AUTO_EXECUTE, None
 
-    monkeypatch.setattr(dispatcher, "policy_gate", _runs_at_once)
+    monkeypatch.setattr(policy_step, "policy_gate", _runs_at_once)
 
     result = await dispatcher.dispatch(
         operator=_service_operator(),

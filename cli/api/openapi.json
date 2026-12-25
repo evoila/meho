@@ -12140,6 +12140,89 @@
         }
       }
     },
+    "/api/v1/gateway/{runner}/effects": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Report Effect Records",
+        "description": "Take effect audit records of ``{runner}`` that no result report carried.\n\nAuthenticated as the runner principal for ``{runner}``. The records must\ncontinue the runner's chain. Records MEHO already has are not stored\nagain, so a runner that did not get the answer sends the same records\nagain. Returns ``200`` with the number of the last record MEHO has;\n``409`` when the records do not continue the chain (nothing is stored).",
+        "operationId": "report_effect_records_api_v1_gateway__runner__effects_post",
+        "parameters": [
+          {
+            "name": "runner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Runner"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Wire-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Wire-Version"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Package-Set",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Package-Set"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayEffectsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayEffectsAck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/checks/assignment/{runner}": {
       "put": {
         "tags": [
@@ -36249,7 +36332,7 @@
           "op_id"
         ],
         "title": "CallOperationBody",
-        "description": "Request body for the ``POST /api/v1/operations/call`` route.\n\nMirrors the :func:`call_operation` ``arguments`` shape so the route\nand the MCP handler share validation. ``target`` accepts either\nshape and ``None``:\n\n* **Bare string** -- ``target: \"prod-k8s\"``. The forward-preferred\n  shape; matches ``query_topology`` / ``query_audit`` so an agent\n  can carry a target name across the read and the write surfaces\n  without reshape. G0.13-T2 (#1132) widening of #780.\n* **Dict** -- ``target: {\"name\": \"prod-k8s\"}``. The original\n  shape; the handler resolves the ``name`` field and (optionally)\n  reads ``fqdn`` for vhost routing. Still accepted unchanged.\n* **None** -- the operation does not need a target (typed handlers\n  that don't read it; composite handlers that do their own\n  resolution).\n\nBoth shapes normalise to the same dict before dispatch, so the\nresolver and the connectors see one canonical form. A bare-string\n``target`` is equivalent to ``{\"name\": <string>}`` -- no ``fqdn``\noverride can be passed via the string shape; callers that need\nthe override stay on the dict.\n\nRecognised keys on the ``target`` dict:\n\n* ``name`` (required when ``target`` is supplied as a dict) -- the\n  slug or alias the resolver looks up in the targets registry.\n* ``fqdn`` (optional) -- per-call override for the resolved\n  target's ``fqdn`` column. Honoured by connectors that read\n  ``target.fqdn`` for vhost routing (G3.6 VCF Automation:\n  the appliance enforces strict ``Host:`` matching and returns\n  404 with empty body when reached by IP without the correct\n  vhost set). The override mutates the resolved Target in\n  memory only; the database row is not modified. Any other key\n  in the dict is silently ignored, mirroring the documented\n  forward-compatibility posture in the MCP tool schema.\n\n``extra=\"forbid\"`` (G0.9-T2 / #729) rejects unknown *body* fields\nwith 422 ``extra_forbidden`` -- a typo in ``connector_id`` or an\nunknown sibling field still fails loud. The ``target`` field's\nown union widening is orthogonal: bare-string is now a first-class\nvalid value, not an unknown field. A ``target`` of any *other* JSON\ntype (``12345``, ``true``, ``[...]``) is NOT a 422 -- it rides the\ndispatcher envelope as ``target_invalid_type`` (#2110; see\n:data:`_TargetArg`), so every target-failure mode is HTTP 200 +\n``extras.error_code``. ``params`` itself is a\nfree-form ``dict`` because per-op parameter shape is enforced by\nthe descriptor's ``parameter_schema`` further down the dispatch\npath; only the meta-tool body's own fields are constrained here.\n\n``work_ref`` (work_ref I1-T2 #1657) is the optional external\nchange-ticket reference -- an opaque typed-URI string\n(``\"gh:evoila/meho#7\"``) correlating this dispatch to the\nout-of-band change record that authorised it. When supplied, it is\nthe per-op override the Goal #1651 design calls for:\n:func:`_call_operation_impl` binds it onto\n:data:`~meho_backplane.operations._audit.work_ref_var` for the\nduration of the dispatch, so the DISPATCH ``audit_log`` row carries\nit ahead of any ambient ``Meho-Work-Ref`` header bound at the\nchassis boundary. ``None`` leaves the ambient binding (or NULL)\nuntouched. The field stores an opaque string -- no validation, no\ntracker API call (Goal #1651 ships the field only)."
+        "description": "Request body for the ``POST /api/v1/operations/call`` route.\n\nMirrors the :func:`call_operation` ``arguments`` shape so the route\nand the MCP handler share validation. ``target`` accepts either\nshape and ``None``:\n\n* **Bare string** -- ``target: \"prod-k8s\"``. The forward-preferred\n  shape; matches ``query_topology`` / ``query_audit`` so an agent\n  can carry a target name across the read and the write surfaces\n  without reshape. G0.13-T2 (#1132) widening of #780.\n* **Dict** -- ``target: {\"name\": \"prod-k8s\"}``. The original\n  shape; the handler resolves the ``name`` field and (optionally)\n  reads ``fqdn`` for vhost routing. Still accepted unchanged.\n* **None** -- the operation does not need a target (typed handlers\n  that don't read it; composite handlers that do their own\n  resolution).\n\nBoth shapes normalise to the same dict before dispatch, so the\nresolver and the connectors see one canonical form. A bare-string\n``target`` is equivalent to ``{\"name\": <string>}`` -- no ``fqdn``\noverride can be passed via the string shape; callers that need\nthe override stay on the dict.\n\nRecognised keys on the ``target`` dict:\n\n* ``name`` (required when ``target`` is supplied as a dict) -- the\n  slug or alias the resolver looks up in the targets registry.\n* ``fqdn`` (optional) -- per-call override for the resolved\n  target's ``fqdn`` column. Honoured by connectors that read\n  ``target.fqdn`` for vhost routing (G3.6 VCF Automation:\n  the appliance enforces strict ``Host:`` matching and returns\n  404 with empty body when reached by IP without the correct\n  vhost set). The override mutates the resolved Target in\n  memory only; the database row is not modified. Any other key\n  in the dict is silently ignored, mirroring the documented\n  forward-compatibility posture in the MCP tool schema.\n\n``extra=\"forbid\"`` (G0.9-T2 / #729) rejects unknown *body* fields\nwith 422 ``extra_forbidden`` -- a typo in ``connector_id`` or an\nunknown sibling field still fails loud. The ``target`` field's\nown union widening is orthogonal: bare-string is now a first-class\nvalid value, not an unknown field. A ``target`` of any *other* JSON\ntype (``12345``, ``true``, ``[...]``) is NOT a 422 -- it rides the\ndispatcher envelope as ``target_invalid_type`` (#2110; see\n:data:`_TargetArg`), so every target-failure mode is HTTP 200 +\n``extras.error_code``. ``params`` itself is a\nfree-form ``dict`` because per-op parameter shape is enforced by\nthe descriptor's ``parameter_schema`` further down the dispatch\npath; only the meta-tool body's own fields are constrained here.\n\n``work_ref`` (work_ref I1-T2 #1657) is the optional external\nchange-ticket reference -- an opaque typed-URI string\n(``\"gh:evoila/meho#7\"``) correlating this dispatch to the\nout-of-band change record that authorised it. When supplied, it is\nthe per-op override the Goal #1651 design calls for:\n:func:`_call_operation_impl` binds it onto\n:data:`~meho_backplane.operations._audit.work_ref_var` for the\nduration of the dispatch, so the DISPATCH ``audit_log`` row carries\nit ahead of any ambient ``Meho-Work-Ref`` header bound at the\nchassis boundary. That holds for REST; over MCP an id other than the\nheader's is refused (:mod:`meho_backplane.mcp.work_ref_conflict`).\n``None`` leaves the ambient binding (or NULL) untouched. The field\nstores an opaque string -- no validation, no tracker API call (Goal\n#1651 ships the field only)."
       },
       "CandidateHint": {
         "properties": {
@@ -41789,6 +41872,44 @@
         "title": "FreshnessCompare",
         "description": "Age comparator over a timestamp carried in the payload.\n\nThe observed value is the timestamp: an RFC3339 string (which **must**\ncarry a timezone offset -- a naive string is ``unknown`` because a\nhost-TZ-dependent comparison is banned) or an ``int``/``float`` of epoch\nseconds interpreted as UTC. ``age = now - timestamp``; ``age >\nmax_age_seconds`` is ``critical``, ``> degraded_age_seconds`` (when set)\nis ``degraded``, otherwise ``ok`` (a future timestamp is ``ok``). ``now``\nis injected by the caller -- the op-result envelope carries no timestamp\nfield of its own."
       },
+      "GatewayCommandDispatch": {
+        "properties": {
+          "product": {
+            "type": "string",
+            "title": "Product"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": ""
+          },
+          "impl_id": {
+            "type": "string",
+            "title": "Impl Id",
+            "default": ""
+          },
+          "handler_ref": {
+            "type": "string",
+            "title": "Handler Ref"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/RunnerPrincipal"
+          },
+          "package_set": {
+            "type": "string",
+            "nullable": true,
+            "title": "Package Set"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product",
+          "handler_ref",
+          "principal"
+        ],
+        "title": "GatewayCommandDispatch",
+        "description": "What the runner needs to run a gateway command, besides the call itself.\n\nStored on the ``gateway_command`` row at mint time. ``handler_ref`` and\n``principal`` are the values the signature binds, so a change of either\nmakes the runner refuse the command."
+      },
       "GatewayCommandEnvelope": {
         "properties": {
           "id": {
@@ -41821,6 +41942,15 @@
             "format": "date-time",
             "nullable": true,
             "title": "Expires At"
+          },
+          "safety_level": {
+            "type": "string",
+            "nullable": true,
+            "title": "Safety Level"
+          },
+          "dispatch": {
+            "$ref": "#/components/schemas/GatewayCommandDispatch",
+            "nullable": true
           }
         },
         "type": "object",
@@ -41831,7 +41961,43 @@
           "target_descriptor"
         ],
         "title": "GatewayCommandEnvelope",
-        "description": "The claimed-command envelope returned by ``GET .../next`` (200)."
+        "description": "The claimed command that ``GET /api/v1/gateway/{runner}/next`` returns."
+      },
+      "GatewayEffectsAck": {
+        "properties": {
+          "last_seq": {
+            "type": "integer",
+            "title": "Last Seq",
+            "description": "The number of the last effect record MEHO has."
+          }
+        },
+        "type": "object",
+        "required": [
+          "last_seq"
+        ],
+        "title": "GatewayEffectsAck",
+        "description": "Response for a successful ``.../effects`` report (200)."
+      },
+      "GatewayEffectsBody": {
+        "properties": {
+          "effect_records": {
+            "items": {
+              "$ref": "#/components/schemas/EffectAuditRecord"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Effect Records",
+            "description": "The oldest effect records MEHO does not have yet, in order."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "effect_records"
+        ],
+        "title": "GatewayEffectsBody",
+        "description": "POST body for ``.../effects``: effect records that no result report carried."
       },
       "GatewayResultAck": {
         "properties": {

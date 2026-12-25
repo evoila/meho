@@ -129,6 +129,7 @@ nav:
       - Audit forensics: guides/audit-forensics.md
       - The settings file: guides/settings-file.md
       - The policy file: guides/policy-file.md
+      - Move an imported connector: guides/move-a-connector.md
       - Flight recorder: guides/flight-recorder.md
       - Runbooks: guides/runbooks.md
       - Hosted agents: guides/hosted-agents.md
@@ -149,6 +150,7 @@ nav:
       # by backend/tests/cross/test_reference_docs_drift.py.
       - Connectors: reference/connectors.md
       - MCP tools: reference/mcp-tools.md
+      - Azure and Entra ID risk levels: reference/azure-risk-levels.md
       # Generated from the cobra command tree by cli/cmd/docgen; freshness
       # is enforced by the cli-api-snapshot-freshness CI job.
       - CLI: reference/cli.md

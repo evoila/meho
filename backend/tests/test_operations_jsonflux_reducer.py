@@ -16,7 +16,7 @@ Three axes, per the Task:
 * **delivery tolerance via the dispatcher** — a reducer that raises after a
   successful handler returns an ``ok`` :class:`OperationResult` with
   ``delivery="unavailable"`` through
-  :func:`~meho_backplane.operations.dispatcher._reduce_or_error`; the audit
+  :func:`~meho_backplane.operations._dispatch.reduce_answer._reduce_or_error`; the audit
   row still commits, so callers do not repeat a completed operation.
 
 The third test wires a deliberately-broken reducer through the real
@@ -2636,7 +2636,7 @@ async def test_reducing_dispatch_honours_result_ordering_tail_hint(
 
     G0.19-T1 (#1479). The descriptor's
     ``llm_instructions["result_ordering"] = {"sample": "tail"}`` is lifted
-    by ``dispatcher._result_ordering_from_descriptor`` into
+    by ``_dispatch.descriptor_hints._result_ordering_from_descriptor`` into
     ``reducer_context["result_ordering"]``; ``JsonFluxReducer`` then samples
     the tail. This proves the whole wire — not just the reducer in
     isolation — surfaces the requested tail to the agent.
@@ -2720,7 +2720,7 @@ async def test_reducing_dispatch_preserves_registered_result_scalars(
     """A scalar-hinted op dispatched end-to-end keeps its poll keys top-level.
 
     #3084. The descriptor's ``llm_instructions["result_scalars"]`` is
-    lifted by ``dispatcher._result_scalars_from_descriptor`` into
+    lifted by ``_dispatch.descriptor_hints._result_scalars_from_descriptor`` into
     ``reducer_context["result_scalars"]``; ``JsonFluxReducer`` then copies
     the listed scalar siblings onto the inline summary. This proves the
     whole wire — the exact live defect was a governed ``spec.validate``

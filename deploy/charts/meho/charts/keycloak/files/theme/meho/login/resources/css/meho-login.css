@@ -1,0 +1,193 @@
+/* The MEHO look on Keycloak's sign-in pages.
+ *
+ * Written by hand. It has no colour of its own: every colour, corner and font
+ * name is a --meho-* variable of meho-brand.css, which is made from the meho-ui
+ * package. Light and dark differ only in the values of those variables.
+ *
+ * Most of the work is done by giving PatternFly's variables (--pf-v5-*), which
+ * Keycloak's keycloak.v2 theme is built on, MEHO's values. Rules only change
+ * how an element looks. No rule hides one.
+ */
+
+:root {
+  /* Lines around the card and between rows, and the edge of a field. */
+  --meho-line: color-mix(in srgb, var(--meho-color-base-content) 25%, var(--meho-color-base-100));
+  --meho-field-line: color-mix(in srgb, var(--meho-color-base-content) 70%, var(--meho-color-base-100));
+  /* The primary colour under the pointer. */
+  --meho-primary-hover: color-mix(in srgb, var(--meho-color-primary) 82%, var(--meho-color-headline));
+
+  --pf-v5-global--FontFamily--text: var(--meho-font-sans);
+  --pf-v5-global--FontFamily--text--vf: var(--meho-font-sans);
+  --pf-v5-global--FontFamily--heading: var(--meho-font-display);
+  --pf-v5-global--FontFamily--heading--vf: var(--meho-font-display);
+  --pf-v5-global--FontFamily--monospace: var(--meho-font-mono);
+  --pf-v5-global--FontFamily--monospace--vf: var(--meho-font-mono);
+  --pf-v5-global--BorderRadius--sm: var(--meho-radius-field);
+
+  --pf-v5-global--BackgroundColor--100: var(--meho-color-base-100);
+  --pf-v5-global--BackgroundColor--150: var(--meho-color-base-200);
+  --pf-v5-global--BackgroundColor--200: var(--meho-color-base-200);
+  --pf-v5-global--BackgroundColor--light-100: var(--meho-color-base-100);
+  --pf-v5-global--BackgroundColor--light-200: var(--meho-color-base-200);
+  --pf-v5-global--BackgroundColor--light-300: var(--meho-color-base-200);
+
+  --pf-v5-global--Color--100: var(--meho-color-base-content);
+  --pf-v5-global--Color--200: var(--meho-color-base-content);
+  --pf-v5-global--Color--dark-100: var(--meho-color-base-content);
+  --pf-v5-global--Color--dark-200: var(--meho-color-base-content);
+  /* PatternFly uses this one for the text on a primary button. */
+  --pf-v5-global--Color--light-100: var(--meho-color-primary-content);
+  --pf-v5-global--icon--Color--light: var(--meho-color-base-content);
+  --pf-v5-global--icon--Color--dark: var(--meho-color-base-content);
+
+  --pf-v5-global--BorderColor--100: var(--meho-line);
+  --pf-v5-global--BorderColor--200: var(--meho-field-line);
+  --pf-v5-global--BorderColor--300: var(--meho-field-line);
+
+  --pf-v5-global--primary-color--100: var(--meho-color-primary);
+  --pf-v5-global--primary-color--200: var(--meho-primary-hover);
+  --pf-v5-global--active-color--100: var(--meho-color-primary);
+  --pf-v5-global--active-color--400: var(--meho-color-primary);
+  --pf-v5-global--link--Color: var(--meho-color-primary);
+  --pf-v5-global--link--Color--hover: var(--meho-primary-hover);
+  --pf-v5-global--link--Color--visited: var(--meho-color-primary);
+
+  --pf-v5-global--disabled-color--100: var(--meho-color-base-content);
+  --pf-v5-global--disabled-color--200: var(--meho-color-base-300);
+  --pf-v5-global--disabled-color--300: var(--meho-color-base-200);
+
+  --pf-v5-global--danger-color--100: var(--meho-color-error);
+  --pf-v5-global--warning-color--100: var(--meho-color-warning);
+  --pf-v5-global--success-color--100: var(--meho-color-success);
+  --pf-v5-global--info-color--100: var(--meho-color-info);
+  /* PatternFly uses the 200 shades for text. Amber and green are too light for
+   * text on a light page, so those texts take the headline colour. */
+  --pf-v5-global--danger-color--200: var(--meho-color-error);
+  --pf-v5-global--warning-color--200: var(--meho-color-headline);
+  --pf-v5-global--success-color--200: var(--meho-color-headline);
+  --pf-v5-global--info-color--200: var(--meho-color-headline);
+}
+
+/* The page: one plain colour in place of Keycloak's picture. */
+.login-pf body {
+  background: var(--meho-color-base-200);
+  color: var(--meho-color-base-content);
+}
+
+/* The realm's display name, as it is written, with the caret of the
+ * console's top bar after it. */
+#kc-header-wrapper {
+  color: var(--meho-color-headline) !important;
+  font-family: var(--meho-font-display);
+  text-transform: none;
+}
+
+#kc-header-wrapper::after {
+  content: "";
+  display: inline-block;
+  width: 0.09em;
+  height: 0.84em;
+  margin-inline-start: 0.18ch;
+  border-radius: 1px;
+  vertical-align: -0.04em;
+  background: var(--meho-color-primary);
+  transform: skewX(-12deg);
+}
+
+/* The card. */
+.pf-v5-c-login__main {
+  border: 1px solid var(--meho-line);
+  border-radius: var(--meho-radius-box);
+  box-shadow: none;
+}
+
+.pf-v5-c-login__main-header {
+  border-top: 0;
+}
+
+.pf-v5-c-title,
+#kc-recovery-codes-list,
+.select-auth-box-headline {
+  color: var(--meho-color-headline);
+}
+
+.pf-v5-c-title {
+  font-weight: 500;
+}
+
+/* Fields: an even line on all four sides, with round corners. */
+.pf-v5-c-form-control {
+  --pf-v5-c-form-control--before--BorderBottomWidth: 1px;
+  --pf-v5-c-form-control--before--BorderBottomColor: var(--meho-field-line);
+  --pf-v5-c-form-control--after--BorderBottomWidth: 0;
+  --pf-v5-c-form-control--focus--after--BorderBottomWidth: 0;
+  border-radius: var(--meho-radius-field);
+}
+
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after,
+.pf-v5-c-form-control > :is(input, select, textarea) {
+  border-radius: inherit;
+}
+
+/* A field with a button beside it (show the password, start again). */
+.pf-v5-c-input-group__item:not(:last-child) > .pf-v5-c-form-control {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.pf-v5-c-input-group__item:not(:first-child) > .pf-v5-c-button.pf-m-control {
+  --pf-v5-c-button--m-control--after--BorderBottomColor: var(--meho-field-line);
+}
+
+.pf-v5-c-input-group__item:not(:first-child) > .pf-v5-c-button.pf-m-control,
+.pf-v5-c-input-group__item:not(:first-child) > .pf-v5-c-button.pf-m-control::after {
+  border-radius: 0;
+  border-start-end-radius: var(--meho-radius-field);
+  border-end-end-radius: var(--meho-radius-field);
+}
+
+input:is([type="checkbox"], [type="radio"]) {
+  accent-color: var(--meho-color-primary);
+}
+
+.pf-v5-c-button {
+  --pf-v5-c-button--FontWeight: 700;
+}
+
+/* One focus ring for everything a keyboard reaches, as in the console. */
+:is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: var(--meho-focus-ring-width) solid var(--meho-focus-ring-color);
+  outline-offset: var(--meho-focus-ring-offset);
+}
+
+/* Messages: the colour of the kind is on the line and the icon. */
+.pf-v5-c-alert.pf-m-inline {
+  --pf-v5-c-alert--BackgroundColor: var(--meho-color-base-200);
+  --pf-v5-c-alert__title--Color: var(--meho-color-headline);
+  border-radius: var(--meho-radius-field);
+}
+
+/* The small text shown when the pointer is on "start again". */
+.kc-login-tooltip .kc-tooltip-text {
+  background-color: var(--meho-color-neutral);
+  color: var(--meho-color-neutral-content);
+  border-radius: var(--meho-radius-field);
+  box-shadow: none;
+}
+
+.kc-login-tooltip:hover .kc-tooltip-text {
+  opacity: 1;
+}
+
+.kc-login-tooltip .kc-tooltip-text::after {
+  border-color: transparent var(--meho-color-neutral) transparent transparent;
+}
+
+/* Keycloak's one-colour login icons are black. Its own dark mode swaps the
+ * file with a script; here the same file is drawn light. */
+@media (prefers-color-scheme: dark) {
+  #kc-social-providers img:is([src$="/default.svg"], [src$="/github.svg"], [src$="/instagram.svg"], [src$="/twitter.svg"]) {
+    filter: brightness(0) invert(1);
+  }
+}

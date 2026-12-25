@@ -30,8 +30,9 @@ are three outcomes:
   that can be in a recurring assignment.
 - `caution` operations (low-risk writes) are screened by the write gate in
   the code: a person's approval, a signature from the central instance, and
-  an allowlist entry at the center and on the runner. Nothing sends a
-  `caution` item to a runner yet (not built yet), so none runs there.
+  an allowlist entry at the center and on the runner. The runner takes and
+  runs such items (see "Gateway commands on the runner"). The run after an
+  approval does not make one for a runner yet, so none is in the queue.
 - `dangerous` and `destructive` operations never run on a runner.
 
 See "Satellite-mint tier ladder" below for the details.
@@ -106,6 +107,8 @@ client polls are `GET /api/v1/checks/assignment` and
   batch is skipped, and its log line names only the error class, never the
   file content. The set-aside folder still gives the notices of every result
   of such an older file.
+- **`CommandWorker`** (`runner.commands`) — takes signed gateway commands
+  between two ticks. See "Gateway commands on the runner".
 - **`execute_work_item`** (`runner.executor`) — resolves and invokes one
   work item's handler locally.
 
@@ -337,9 +340,8 @@ work item, plus approval-bound minting.
   `safe` item runs: that is the recurring assignment, which the materialiser
   builds from `safe` operations only and the runner fetches over its own
   logged-in connection; it is not signed. The long-poll envelope
-  (`GatewayCommandEnvelope`) does not carry `handler_ref`, the principal's
-  role and kind, or the signature yet, because no runner loop reads `/next`
-  yet; the loop that does must ship them.
+  (`GatewayCommandEnvelope`) carries the signature and every signed value the
+  runner cannot know by itself.
 
 ### Mechanism 2 — per-runner capability allowlist (#3190)
 
@@ -377,7 +379,7 @@ allowlist — and fail-closed when either is absent.
   `MintRefusalCode.REMOTE_WRITE_NOT_ALLOWLISTED`, before the single-use latch
   (a refusal writes one audit row, no command row, and uses up no approval).
 - **At the edge** — `_screen_item` re-runs the same matcher against the
-  runner's **own** provisioning-config mirror (`satellite_write_allowlist`,
+  runner's **own** provisioning-config mirror (`SATELLITE_WRITE_ALLOWLIST`,
   parsed by `parse_runner_allowlist`), never the mint's and never a field on
   the work item. So an item allowlisted centrally is still refused if the edge
   config disagrees — defence in depth, fail-closed when unprovisioned.
@@ -389,7 +391,10 @@ never reaches that layer.
 
 The central MEHO reads its signing key from `SATELLITE_WRITE_SIGNING_KEY`.
 The runner reads the verification key from `SATELLITE_WRITE_VERIFY_KEY`
-and its own allowlist from `SATELLITE_WRITE_ALLOWLIST` (`settings.py`).
+and its own allowlist from `SATELLITE_WRITE_ALLOWLIST`
+(`runner/settings.py::write_verify_key`, `write_allowlist`). It reads both
+straight from the environment, because the central `Settings` need a database
+and a Keycloak address that a runner does not have.
 When either is unset, every remote-write item is refused.
 
 Credential brokering (#3191) and revocation hardening (#3192) are the remaining
@@ -612,6 +617,94 @@ catches transit tampering and dropped records (chain gaps), **not** a lying edge
 that residual is bounded only by the composition (allowlist × credential TTL) and
 by the un-reported-mint alarm, never by the effect record alone.
 
+## Gateway commands on the runner
+
+`runner/commands.py` takes signed gateway commands and runs each one once. A
+command is an approved low-risk change or a one-off read. The runner takes
+commands only when `SATELLITE_WRITE_VERIFY_KEY` is set; without the key it
+could only refuse them (`open_command_worker`, log line
+`runner_commands_off`).
+
+- **When.** Between two ticks, in the same task as the ticks
+  (`runner/loop.py::_wait_for_next_tick`): in place of the plain sleep, the
+  runner asks `GET /gateway/{runner}/next` with a wait of at most 25 seconds,
+  until the next tick is due. One task on purpose: a second one could keep
+  asking, and so keep `last_seen_at` fresh, while the checks hang. A running
+  command delays the next tick, and a long tick delays a command.
+- **What MEHO sends.** `wire.GatewayCommandEnvelope`: the call, the signature,
+  `expires_at`, `safety_level`, and `dispatch`
+  (`wire.GatewayCommandDispatch`: the connector, `handler_ref`, the principal
+  and the package set). The mint stores `dispatch` on the command row
+  (`gateway_command.dispatch`, migration `0220`). `work_item_of` builds the
+  `RunnerWorkItem` from it, and the signature check runs on that item, so a
+  changed row is refused. A command without `dispatch`, or with a target the
+  runner cannot read, is reported as failed with `command_incomplete`.
+- **Once.** `execute_command_once` writes the command id to
+  `<spool folder>/commands` before it runs the command. The same id never
+  runs again, also after a restart. The runner removes the files of a command
+  one day after MEHO got its result; a command expires minutes after it is
+  made, so by then its signature check refuses it. When MEHO sends a command
+  again after its report, for example from a restored database, the runner does
+  not run it and reports it as failed with `duplicate_delivery: ...`, so the
+  row in MEHO gets a final state.
+- **Report.** The result is on disk before it is sent to
+  `POST /gateway/{runner}/result`, with the waiting effect records of
+  `<spool folder>/effect-chain`. A result that could not be sent goes out
+  after the next tick or after a restart. The runner counts a result as sent
+  only on HTTP 200 with an answer that names the same command id
+  (`wire.GatewayResultAck`), or on HTTP 409 `gateway_command_already_consumed`.
+  Every other answer keeps the result and its effect records, also HTTP 404
+  `gateway_command_not_found`.
+- **Which records a report carries.** At most 1,000, the oldest first. The
+  runner writes the number of the last one to
+  `<spool folder>/commands/<command id>.records` before the first try, so
+  every try sends the same records. MEHO takes a result and its records in one
+  transaction. So when it answers that it already has the result, it has
+  exactly these records, and the runner deletes only these.
+- **The other records.** Effect records that no report carried go to
+  `POST /gateway/{runner}/effects`, right after the report, at most 1,000 at a
+  time. MEHO answers with the number of the last record it has, and the runner
+  deletes a part only when that number fits. When the answer was lost, the
+  runner sends the same records again. MEHO skips the ones it has
+  (`gateway/effect_ingest.py::ingest_other_effect_records`). Records that do
+  not fit its chain get HTTP 409 `effect_chain_tamper`.
+- **Unreadable effect records.** When the runner cannot read the folder, the
+  head or any record of its effect chain, it sends no result and takes no
+  command (log line `runner_effect_chain_unreadable`), and tries again after
+  the next tick. The same holds for the folder of the commands and for a
+  stored result (log line `runner_command_store_unreadable`, with the command
+  id when one file is the cause).
+- **A stored result that cannot be read.** The runner sends nothing for the
+  command and deletes nothing, because the command may have run. A person
+  restores `<spool folder>/commands/<id>.json` from a copy. Without a copy,
+  they save the broken file elsewhere and empty the original. The runner then
+  reports the command as `interrupted`. Do not delete the original: it stops a
+  second run.
+- **Runner name.** The name is part of the address of both calls. The runner
+  sends nothing when the name holds anything but letters, digits, `-`, `_` and
+  `.`, or is `.` or `..`.
+- **No new command while a result or an effect record waits.** So no change
+  runs while the record of the last one is missing. When MEHO answers
+  `effect_chain_tamper`, the runner takes no more commands until it is
+  restarted.
+- **A command MEHO does not know.** The runner keeps the result and takes no
+  more commands. The log line `runner_command_report_failed` names the command
+  id. A person first saves the result in `<spool folder>/commands/<id>.json`,
+  then adds an empty file `<id>.reported` next to it. The runner then sends the
+  effect records and takes commands again. Do not delete `<id>.json`: it stops
+  a second run.
+- **A runner that stopped during a command** reports it as failed with the
+  text `interrupted: ...`. It cannot know whether the change took effect, and
+  it does not run it again.
+- **Size.** An answer over 256 KB (`COMMAND_ANSWER_MAX_BYTES`) is left out of
+  the report; the outcome stays and the error says `answer too large`.
+- **Keep the spool folder.** `/var/lib/meho/runner-spool` must be on a kept
+  volume. Without it a restarted runner forgets the ids, the waiting results
+  and the head of its effect chain.
+
+`tests/test_runner_commands_end_to_end.py` runs an approved change through the
+real mint, routes, runner files and audit rows.
+
 ## Wire version check (#5020)
 
 The runner is updated on its own schedule, so it can run another MEHO
@@ -756,8 +849,8 @@ gateway queue package. What 90 s must clear is the runner's real idle
 cadence: the satellite runner is a sweep-then-sleep interval-tick loop
 (`runner/loop.py`) that fetches its assignment every `tick_interval_seconds`
 (#2499, default 60 s) — an authenticated request that re-stamps
-`last_seen_at` — even when idle. There is no long-poll client on the runner,
-so the 30 s unit is a convenient multiplicand, not the runner cadence.
+`last_seen_at` — even when idle. A runner without a verification key does not
+long-poll, so the 30 s unit is a convenient multiplicand, not the runner cadence.
 **Invariant:** keep `multiplier × GATEWAY_LONGPOLL_MAX_WAIT_SECONDS ≥ runner
 tick_interval_seconds` (90 s ≥ 60 s) or a healthy idle runner false-trips.
 
@@ -1323,7 +1416,7 @@ request.
   interval-tick sweeper moulds; `backend/src/meho_backplane/scheduler/loop.py`
   — the DB-bound trigger loop the runner deliberately does **not** use.
 - `backend/src/meho_backplane/operations/_handler_resolve.py`,
-  `operations/dispatcher.py` (`_maybe_bind_method`) — DB-free handler
+  `operations/_dispatch/run_handler.py` (`_maybe_bind_method`) — DB-free handler
   resolution + the rebinding the executor mirrors.
 - `backend/src/meho_backplane/connectors/net/ops.py`,
   `connectors/net/allowlist.py` — the `safe` targetless probe handlers

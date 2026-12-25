@@ -612,3 +612,174 @@ async def test_cr_list_of_helm_charts_returns_no_values_text_in_envelope() -> No
     for row in result["rows"]:
         _assert_chart_row_has_no_values(row)
     assert _CHART_VALUES_TEXT not in json.dumps(result)
+
+
+# ---------------------------------------------------------------------------
+# VKS clusters and cluster classes
+# ---------------------------------------------------------------------------
+
+_PROXY_PASSWORD = "made-up-proxy-password-6620"
+_CAPI_VERSION = "cluster.x-k8s.io/v1beta2"
+
+
+def _vks_cluster() -> dict[str, Any]:
+    secret = {"name": "proxy", "value": {"password": _PROXY_PASSWORD}, "definitionFrom": "inline"}
+    text_secret = {"name": "proxyPassword", "value": _PROXY_PASSWORD}
+    pool = {"name": "pool-1", "replicas": 2, "variables": {"overrides": [text_secret]}}
+    return {
+        "apiVersion": _CAPI_VERSION,
+        "kind": "Cluster",
+        "metadata": {
+            "name": "demo-a",
+            "annotations": {LAST_APPLIED_ANNOTATION: f'{{"value":"{_PROXY_PASSWORD}"}}'},
+        },
+        "spec": {
+            "topology": {
+                "version": "v1.34.1",
+                "variables": [
+                    {"name": "vmClass", "value": "medium"},
+                    {"name": "storageClass", "value": "gold"},
+                    secret,
+                ],
+                "controlPlane": {"replicas": 3, "variables": {"overrides": [secret]}},
+                "workers": {"machineDeployments": [pool], "machinePools": [pool]},
+            }
+        },
+        "status": {"phase": "Provisioned"},
+    }
+
+
+def test_vks_cluster_variables_are_redacted_and_the_rest_kept() -> None:
+    cluster = _vks_cluster()
+    out = redact_kubernetes_payload(cluster)
+    topology = out["spec"]["topology"]
+    assert topology["variables"][:2] == [
+        {"name": "vmClass", "value": "medium"},
+        {"name": "storageClass", "value": "gold"},
+    ]
+    masked = {
+        "name": "proxy",
+        "value": {"password": redact_secret_value(_PROXY_PASSWORD)},
+        "definitionFrom": "inline",
+    }
+    assert topology["variables"][2] == masked
+    assert topology["controlPlane"] == {"replicas": 3, "variables": {"overrides": [masked]}}
+    assert (topology["version"], out["status"]) == ("v1.34.1", {"phase": "Provisioned"})
+    assert topology["workers"]["machineDeployments"][0]["replicas"] == 2
+    assert out["metadata"]["annotations"][LAST_APPLIED_ANNOTATION].startswith(REDACTED_PREFIX)
+    assert _PROXY_PASSWORD not in json.dumps(out)
+    assert cluster == _vks_cluster(), "the input must not change"
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named-items", "kind-less-items"])
+def test_vks_cluster_list_items_are_redacted(named: bool) -> None:
+    item = _vks_cluster()
+    if not named:
+        del item["kind"], item["apiVersion"]
+    envelope = {"apiVersion": _CAPI_VERSION, "kind": "ClusterList", "items": [item]}
+    out = redact_kubernetes_payload(envelope)
+    assert out["items"][0]["metadata"]["name"] == "demo-a"
+    assert _PROXY_PASSWORD not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        _PROXY_PASSWORD,
+        {"proxy": _PROXY_PASSWORD},
+        {"overrides": _PROXY_PASSWORD},
+        {"overrides": {"proxy": {"password": _PROXY_PASSWORD}}},
+        [_PROXY_PASSWORD],
+        [[_PROXY_PASSWORD]],
+        [{"value": _PROXY_PASSWORD}],
+        [{"name": ["vmClass"], "value": _PROXY_PASSWORD}],
+        [{"name": {"x": _PROXY_PASSWORD}}],
+        [{"name": "vmClass", "value": {"x": _PROXY_PASSWORD}}],
+        [{"name": "proxy", "other": _PROXY_PASSWORD}],
+    ],
+)
+def test_vks_variables_of_an_unexpected_shape_are_redacted(variables: Any) -> None:
+    cluster = {
+        "apiVersion": _CAPI_VERSION,
+        "kind": "Cluster",
+        "spec": {"topology": {"variables": variables}},
+    }
+    assert _PROXY_PASSWORD not in json.dumps(redact_kubernetes_payload(cluster))
+
+
+def test_vks_cluster_without_variables_is_unchanged() -> None:
+    for spec in (None, "text", {}, {"topology": None}, {"topology": {"variables": None}}):
+        cluster = {"apiVersion": _CAPI_VERSION, "kind": "Cluster", "spec": spec}
+        assert redact_kubernetes_payload(cluster) == cluster
+
+
+def test_a_cluster_of_another_vendor_is_untouched() -> None:
+    other = {
+        "apiVersion": "postgresql.example/v1",
+        "kind": "Cluster",
+        "metadata": {"name": "db", "annotations": {"owner": "platform-group"}},
+        "spec": {"variables": [{"name": "size", "value": "small"}]},
+    }
+    assert redact_kubernetes_payload(other) == other
+
+
+def test_older_vks_cluster_proxy_settings_are_redacted() -> None:
+    cluster = {
+        "apiVersion": "run.tanzu.vmware.com/v1alpha3",
+        "kind": "TanzuKubernetesCluster",
+        "metadata": {"annotations": {LAST_APPLIED_ANNOTATION: _PROXY_PASSWORD}},
+        "spec": {
+            "topology": {"controlPlane": {"vmClass": "small"}},
+            "settings": {"network": {"proxy": {"httpProxy": _PROXY_PASSWORD, "noProxy": None}}},
+        },
+    }
+    out = redact_kubernetes_payload(cluster)
+    assert out["spec"]["topology"] == cluster["spec"]["topology"]  # type: ignore[index]
+    assert out["spec"]["settings"]["network"]["proxy"]["httpProxy"].startswith(REDACTED_PREFIX)
+    assert _PROXY_PASSWORD not in json.dumps(out)
+
+
+def test_cluster_class_values_are_redacted_and_names_and_types_kept() -> None:
+    schema = {
+        "openAPIV3Schema": {
+            "type": "object",
+            "default": {"password": _PROXY_PASSWORD},
+            "properties": {
+                # A setting may itself be called "default".
+                "default": {"type": "string", "example": _PROXY_PASSWORD},
+                "users": {"type": "array", "items": {"type": "string", "default": _PROXY_PASSWORD}},
+            },
+        }
+    }
+    cluster_class = {
+        "apiVersion": _CAPI_VERSION,
+        "kind": "ClusterClass",
+        "metadata": {"name": "own", "annotations": {LAST_APPLIED_ANNOTATION: _PROXY_PASSWORD}},
+        "spec": {
+            "variables": [{"name": "proxy", "required": True, "schema": schema}],
+            "patches": [
+                {
+                    "name": "p",
+                    "definitions": [
+                        {
+                            "jsonPatches": [
+                                {"op": "add", "path": "/a", "value": _PROXY_PASSWORD},
+                                {"op": "add", "valueFrom": {"template": _PROXY_PASSWORD}},
+                            ]
+                        }
+                    ],
+                }
+            ],
+        },
+        "status": {
+            "variables": [{"name": "proxy", "definitions": [{"from": "inline", "schema": schema}]}]
+        },
+    }
+    for value in (cluster_class, {"kind": "ClusterClassList", "items": [cluster_class]}):
+        assert _PROXY_PASSWORD not in json.dumps(redact_kubernetes_payload(value))
+    out = redact_kubernetes_payload(cluster_class)
+    variable = out["spec"]["variables"][0]
+    assert (variable["name"], variable["required"]) == ("proxy", True)
+    properties = variable["schema"]["openAPIV3Schema"]["properties"]
+    assert (properties["default"]["type"], properties["users"]["type"]) == ("string", "array")
+    assert out["spec"]["patches"][0]["definitions"][0]["jsonPatches"][0]["path"] == "/a"

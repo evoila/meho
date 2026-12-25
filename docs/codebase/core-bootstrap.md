@@ -178,7 +178,7 @@ not a role group: it carries only `platform_admin: true` and no tenant or
 role, so it does not change which group gives the tenant. The realm file
 puts the `platform-admin` User Attribute mapper on the clients people
 log in with (`meho-cli`, `meho-mcp`, `meho-mcp-code`, `meho-mcp-desktop`,
-`meho-web`), the same way as the `approver` mapper. `meho-mcp-code` and
+`meho-web`), the same way as the `tenant-role` mapper. `meho-mcp-code` and
 `meho-mcp-desktop` (#6210) are copies of `meho-mcp` for the Claude Code
 plugin and the Claude Desktop extension; the realm stage adds them to a
 running realm like every other client of the realm file. The backplane reads the boolean claim `platform_admin`.
@@ -359,6 +359,8 @@ and groups with `manage-users`.
   another form.
   - `KubernetesSecretStore.read_data` (in `core/secrets.py`) — reads the
     values of a `<release>-core-*` Secret.
+- `backend/src/meho_backplane/core/keycloak_theme.py` — the login theme of
+  a running realm (see "The sign-in look").
 - `backend/src/meho_backplane/core/company_login.py` — the company login:
   `CompanyLoginPlan` (the `company_login` part of the plan, only rendered
   when on) and `ensure_company_login`.
@@ -461,6 +463,8 @@ Steps of the realm stage, in order:
    `keycloak.authflow.ensure_approval_touch`. A flow with a step whose
    settings the realm file lacks is not made either (`not checked here
    (the realm file lacks the settings of its steps)`).
+   Last, the **login theme**: `meho` when the realm has none (see "The
+   sign-in look").
 4. **CI login**, when on.
    Then the **company login**, when on (see "The company login").
 5. **First login.** Read `<release>-core-first-login`; make it when missing
@@ -544,6 +548,50 @@ is a PostSync hook under Argo CD and runs on every sync; it changes nothing
 when nothing is missing. The Secrets it makes carry only the label
 `meho.evoila.com/managed-by: core-bootstrap`.
 
+## The sign-in look
+
+Keycloak's sign-in pages have the look of the web console, in light and
+dark. The login theme `meho` does this. It changes only the look: it has no
+page template (`.ftl`), no text (`messages/`) and no script, and it hides
+nothing.
+
+- **Where it is.** `deploy/charts/meho/charts/keycloak/files/theme/meho/`.
+  The ConfigMap `<release>-keycloak-theme` carries it, and the StatefulSet
+  mounts it read-only at `/opt/keycloak/themes/meho`. The pod has a checksum
+  of the theme, so a changed theme restarts Keycloak: it keeps themes in
+  memory.
+- **Who gets it.** A new realm gets `loginTheme` from the realm file. On a
+  running realm, `core/keycloak_theme.py` in the realm stage sets it only
+  when it is empty. A theme an admin picked stays. A missing right gives one
+  line and does not stop the stage.
+- **Its files.** `theme.properties` names `keycloak.v2` as the parent.
+  `meho-login.css` is written by hand and has no colour of its own.
+  `meho-brand.css` is made from the installed `meho-ui` package by
+  `backend/scripts/generate_keycloak_theme.py`.
+- **Fonts.** The theme names the console's fonts, Rubik and Lato, but ships
+  no font file. A computer that does not have them shows its own system
+  font.
+- **When `meho-ui` changes a value,** `backend/tests/test_keycloak_login_theme.py`
+  fails. Run
+  `cd backend && uv run python scripts/generate_keycloak_theme.py` in the
+  same pull request.
+- **Light and dark** come from a `prefers-color-scheme` rule in the CSS.
+  Keycloak's own dark mode is a script, so `darkMode=false` turns it off.
+- **Browsers keep the CSS.** Keycloak lets a browser keep theme files for
+  30 days, under an address that changes only with the Keycloak version. So
+  a person may see an older look for some days after a change of the theme
+  alone.
+
+**At every Keycloak upgrade,** check that:
+
+1. the parent theme `keycloak.v2` still exists;
+2. the classes and the `--pf-v5-*` variables that `meho-login.css` sets
+   still exist;
+3. the pages look right in light and dark: sign-in form, wrong password,
+   one-time code, "try another way", recovery code, set up a code, recovery
+   codes, new password, passkey, device code, logout, error and expired
+   page.
+
 ## Dependencies
 
 - `httpx` for the Keycloak Admin REST API, `kubernetes_asyncio` for the two
@@ -566,8 +614,8 @@ when nothing is missing. The Secrets it makes carry only the label
   at 30 days) and the passkey policy
   (`webAuthnPolicyPasswordlessPasskeysEnabled`, user verification
   `required`, discoverable credential `required` through
-  `webAuthnPolicyPasswordlessResidentKey`). The stage cannot set them:
-  it changes no realm setting, also with `manage-realm`.
+  `webAuthnPolicyPasswordlessResidentKey`). The stage does not set them:
+  the login theme is the only one of these settings it sets.
   A running realm gets them once with `keycloak.realm.update` or by hand;
   see `docs-site/install/keycloak-realm.md`, "Remember the browser, and
   passkeys".

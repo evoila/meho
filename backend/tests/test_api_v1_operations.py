@@ -50,6 +50,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations._dispatch import call_checks
 from meho_backplane.operations._errors import result_connector_not_found
 from meho_backplane.operations.result_query import MAX_LIMIT
 from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES, get_settings
@@ -925,11 +926,10 @@ async def test_post_call_rate_limited_rides_200_envelope(
     429 on ``/call``. The agent's back-off signal is the envelope itself,
     ``status="rate_limited"`` with ``extras.retry_after_seconds``.
     """
-    import meho_backplane.operations.dispatcher as dispatcher
 
     await _seed_descriptor(op_id="vault.kv.read")
-    monkeypatch.setattr(dispatcher, "resolve_dispatch_rate_limit", lambda s, t: 5)
-    monkeypatch.setattr(dispatcher, "check_dispatch_rate_limit", AsyncMock(return_value=30))
+    monkeypatch.setattr(call_checks, "resolve_dispatch_rate_limit", lambda s, t: 5)
+    monkeypatch.setattr(call_checks, "check_dispatch_rate_limit", AsyncMock(return_value=30))
     key = make_rsa_keypair("kid-A")
     with respx.mock as mock_router:
         mock_discovery_and_jwks(mock_router, public_jwks(key))

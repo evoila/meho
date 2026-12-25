@@ -211,11 +211,18 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # an approval row records as a one-time code step.
   PER_ACTION_SIGN_IN_MAX_AGE_SECONDS: {{ .Values.config.perActionSignInMaxAgeSeconds | quote }}
   # Per-person request limits on the operation path, and the per-tenant
-  # cap on new MCP sessions. On by default; "0" turns a limit off. See
+  # cap on new MCP sessions. Defaults live in code (600, 16, 60); rendered
+  # here only when set explicitly. "0" turns a limit off. See
   # `docs/codebase/rate-limiting.md`.
-  DISPATCH_RATE_LIMIT_PER_MINUTE: {{ .Values.config.dispatchRateLimitPerMinute | quote }}
-  DISPATCH_MAX_CONCURRENT_OPS: {{ .Values.config.dispatchMaxConcurrentOps | quote }}
-  MCP_SESSION_START_LIMIT_PER_MINUTE: {{ .Values.config.mcpSessionStartLimitPerMinute | quote }}
+  {{- with .Values.config.dispatchRateLimitPerMinute }}
+  DISPATCH_RATE_LIMIT_PER_MINUTE: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.dispatchMaxConcurrentOps }}
+  DISPATCH_MAX_CONCURRENT_OPS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.mcpSessionStartLimitPerMinute }}
+  MCP_SESSION_START_LIMIT_PER_MINUTE: {{ . | quote }}
+  {{- end }}
   APPROVAL_ONE_TIME_CODE_ACR_VALUES: {{ .Values.config.approvalOneTimeCodeAcrValues | quote }}
   # Limits on approval steps for each person, counted on every install.
   # "0" turns a limit off.

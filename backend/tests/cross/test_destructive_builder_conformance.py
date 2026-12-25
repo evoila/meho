@@ -4,7 +4,7 @@
 """Registry-driven conformance sweep: every destructive op has a builder (#3312).
 
 The runtime enforcement is fail-closed but runtime-only: the dispatcher's
-``_destructive_binding_refusal`` (dispatcher.py) plus the mandatory
+``_destructive_binding_refusal`` (_dispatch/approval_card.py) plus the mandatory
 blast-radius gate (``blast_radius_missing_reason``, ``operations/_preview.py``)
 refuse to *park* a ``safety_level="destructive"`` op unless its
 ``proposed_effect`` carries a well-formed blast-radius block — which requires a

@@ -30,6 +30,7 @@ import structlog
 from meho_backplane.auth.jwt import (
     bad_entries_of_listed_tenants,
     parse_tenant_entry,
+    retired_role_groups,
     role_groups_of,
 )
 from meho_backplane.auth.keycloak_admin import (
@@ -183,6 +184,9 @@ async def _role_of(
         if not mine:
             return _Answer()
         return _Answer(role=approver_role_of(group_grant(mine[0].group).role, platform_admin=False))
+    if retired_role_groups(values.group_names, values.tenant_entries):
+        # Sign-in refuses a login whose role can come from a retired group.
+        return _Answer()
     if not values.tenant_ids:
         # No tenant value of the person or of a group: MEHO cannot see the tenant.
         return _Answer()

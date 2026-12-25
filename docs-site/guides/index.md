@@ -41,6 +41,7 @@ backplane — reach for whichever the task in front of you needs:
 | [Audit forensics](audit-forensics.md) | Reconstructing "who did X to Y and when" from the append-only ledger, and tracing an agent session end to end. |
 | [The policy file](policy-file.md) | Keep the categories and classifications of operations in one file: validate it, see a diff, and import it after an admin approves. Off by default. |
 | [The settings file](settings-file.md) | Export a tenant's policies, conventions and targets as one file, import a file after a preview of every change, and read who changed what and when. REST only for now. |
+| [Move an imported connector](move-a-connector.md) | Take the setup of an imported connector to another MEHO with a setup file, confirm it there, and compare both sides. |
 | [Flight recorder](flight-recorder.md) | The redacted per-dispatch record of the vendor traffic behind an audit row — what it captures, and who can read it back. |
 | [Runbooks](runbooks.md) | Authoring versioned, multi-step procedures and running them one gated step at a time. |
 | [Hosted agents](hosted-agents.md) | Setting up an AI agent that MEHO runs on the server: its identity, its prompts, its tools, its permissions, and how to run it and check what it did. |

@@ -343,6 +343,8 @@ def test_lifespan_calls_eager_import_connectors() -> None:
                 return_value=MagicMock(
                     # The start checks the install's Vault login mount.
                     vault_oidc_mount_path="jwt",
+                    # Empty: no export to an OpenTelemetry collector.
+                    otel_exporter_otlp_endpoint="",
                     memory_expiry_enabled=False,
                     # Weekly knowledge upkeep (lessons/upkeep.py), default on:
                     # a bare MagicMock attribute is truthy, so pin it off.
@@ -558,6 +560,8 @@ def test_lifespan_runs_broadcast_dispose_even_when_engine_dispose_fails() -> Non
                 return_value=MagicMock(
                     # The start checks the install's Vault login mount.
                     vault_oidc_mount_path="jwt",
+                    # Empty: no export to an OpenTelemetry collector.
+                    otel_exporter_otlp_endpoint="",
                     memory_expiry_enabled=False,
                     # Weekly knowledge upkeep (lessons/upkeep.py), default on:
                     # a bare MagicMock attribute is truthy, so pin it off.

@@ -166,6 +166,7 @@ POST /api/v1/doc_collections/{collection_key}/disable
 POST /api/v1/doc_collections/{collection_key}/enable
 POST /api/v1/doc_collections/{collection_key}/probe
 POST /api/v1/event-sources
+POST /api/v1/gateway/{runner}/effects
 POST /api/v1/gateway/{runner}/result
 POST /api/v1/kb
 POST /api/v1/kb/export

@@ -9,8 +9,8 @@ from typing import Any
 
 import httpx
 
+from meho_backplane.operations._dispatch.http_errors import _classify_http_status_error
 from meho_backplane.operations._errors import result_connector_http_410
-from meho_backplane.operations.dispatcher import _classify_http_status_error
 
 
 def _status_error(

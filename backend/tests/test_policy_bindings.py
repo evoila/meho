@@ -30,7 +30,6 @@ from meho_backplane.policy.bindings import (
     bind,
     bindings_from_document,
     shipped_binding_documents,
-    shipped_bindings,
     token_groups,
 )
 from meho_backplane.policy.document import canonical_sha256, document_of, parse_policy_file
@@ -98,7 +97,7 @@ def test_a_file_with_bindings_parses_and_stores_them() -> None:
         b"policy: v1\n"
         b"bindings:\n"
         b"  - match: {group: /MEHO-Operators/Network}\n"
-        b"    kind: SA-Operators\n"
+        b"    kind: Operators\n"
         b"    categories: [network]\n"
         b"  - match: {attribute: tenant-a-storage}\n"
         b"    kind: Readers\n"
@@ -213,7 +212,7 @@ def _binding(kind: str, **extra: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("principal", ["agent", "service"])
-@pytest.mark.parametrize("kind", ["Operators", "SA-Operators", "Admins"])
+@pytest.mark.parametrize("kind", ["Operators", "Admins"])
 def test_an_agent_or_service_with_a_kind_that_may_approve_is_refused(
     principal: str, kind: str
 ) -> None:
@@ -224,10 +223,8 @@ def test_an_agent_or_service_with_a_kind_that_may_approve_is_refused(
 
 
 @pytest.mark.parametrize("principal", ["agent", "service"])
-@pytest.mark.parametrize("kind", ["Readers", "Approvers"])
-def test_an_agent_or_service_may_be_a_reader(principal: str, kind: str) -> None:
-    """The old kind ``Approvers`` is read as ``Readers``."""
-    assert _check([_binding(kind, principal=principal)]) == []
+def test_an_agent_or_service_may_be_a_reader(principal: str) -> None:
+    assert _check([_binding("Readers", principal=principal)]) == []
 
 
 @pytest.mark.parametrize("kind", ["Readers", "Operators", "Admins"])
@@ -383,13 +380,8 @@ def test_a_kind_of_another_base_level_is_left_out() -> None:
     assert after.tenant_role is TenantRole.OPERATOR
 
 
-def test_an_approvers_binding_is_read_as_readers_and_a_reader_binding_takes_the_flag() -> None:
+def test_a_readers_binding_takes_the_approver_flag() -> None:
     claims = {"groups": ["/Audit"]}
-    reader = _operator(tenant_role=TenantRole.READ_ONLY)
-    approvers = _entry(RoleGroup.APPROVERS, {"network"}, group="/Audit")
-    bound = bind(reader, claims, [approvers])
-    assert bound.bound_kind is RoleGroup.READERS
-    assert bound.approver is False
     flagged = _operator(tenant_role=TenantRole.READ_ONLY, approver=True)
     readers = _entry(RoleGroup.READERS, {"network"}, group="/Audit")
     assert bind(flagged, claims, [readers]).approver is False
@@ -436,67 +428,42 @@ def test_a_status_answer_without_a_tenant_is_not_bound() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_shipped_bindings_come_from_the_role_groups_and_the_old_group() -> None:
+def test_the_shipped_bindings_come_from_the_role_groups() -> None:
     assert shipped_binding_documents(get_settings()) == [
         {"match": {"group": f"/MEHO-{name}"}, "kind": kind, "categories": ["*"]}
         for name, kind in (
             ("Readers", "Readers"),
             ("Operators", "Operators"),
-            ("SA-Operators", "Operators"),
             ("Admins", "Admins"),
-            ("Approvers", "Readers"),
         )
     ]
 
 
 def test_the_shipped_bindings_follow_renamed_groups(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JWT_ROLE_GROUPS", "Corp-Readers,/Corp-Admins,Corp-Other")
+    monkeypatch.setenv(
+        "JWT_ROLE_GROUPS", "Corp-Readers,/Corp-Admins,Corp-Other,Corp-SA-Operators,Corp-Approvers"
+    )
     monkeypatch.setenv("JWT_SELF_APPROVER_GROUP", "Corp-Self")  # MEHO does not read it.
     get_settings.cache_clear()
     assert shipped_binding_documents(get_settings()) == [
         {"match": {"group": "/Corp-Readers"}, "kind": "Readers", "categories": ["*"]},
         {"match": {"group": "/Corp-Admins"}, "kind": "Admins", "categories": ["*"]},
-        {"match": {"group": "/MEHO-SA-Operators"}, "kind": "Operators", "categories": ["*"]},
     ]
-
-
-def test_a_shipped_operator_group_and_the_old_self_approval_group_give_operators() -> None:
-    """Both groups are read as Operators: the person approves no own change."""
-    claims = {"groups": ["/MEHO-Operators", "/MEHO-SA-Operators"]}
-    after = bind(_operator(), claims, shipped_bindings(get_settings()))
-    assert after.bound_kind is RoleGroup.OPERATORS
-    assert after.self_approver is False
 
 
 @pytest.mark.parametrize(
     ("group", "kind"),
     [("/MEHO-Admins", RoleGroup.ADMINS), ("/MEHO-Readers", RoleGroup.READERS)],
 )
-def test_stored_bindings_of_another_kind_and_sa_operators_refuse_the_login(
-    group: str, kind: RoleGroup
-) -> None:
-    """The exception is only for shipped bindings: stored ones give two kinds."""
-    claims = {"groups": [group, "/Ops-Self-Approve"]}
+def test_bindings_of_two_kinds_refuse_the_login(group: str, kind: RoleGroup) -> None:
+    claims = {"groups": [group, "/Ops-Network"]}
     stored = [
         _entry(kind, {"*"}, group=group),
-        _entry(RoleGroup.SA_OPERATORS, {"*"}, group="/Ops-Self-Approve"),
+        _entry(RoleGroup.OPERATORS, {"*"}, group="/Ops-Network"),
     ]
     with pytest.raises(BoundKindConflictError) as caught:
         bind(_operator(), claims, stored)
     assert str(caught.value).startswith("multiple_bound_kinds:")
-
-
-@pytest.mark.parametrize("group", ["/MEHO-Readers", "/MEHO-Admins"])
-def test_a_shipped_group_of_another_base_level_next_to_the_self_approval_group_changes_nothing(
-    group: str,
-) -> None:
-    """The shipped group of the other base level is left out, so the login stays as it came."""
-    claims = {"groups": [group, "/MEHO-SA-Operators"]}
-    before = _operator(self_approver=True)
-    after = bind(before, claims, shipped_bindings(get_settings()))
-    assert after == before
-    assert after.bound_kind is None
-    assert after.self_approver is True
 
 
 def test_a_bad_stored_binding_is_a_value_error() -> None:
@@ -504,6 +471,7 @@ def test_a_bad_stored_binding_is_a_value_error() -> None:
         {"bindings": "x"},
         {"bindings": [{"match": {"group": "Short"}, "kind": "Operators", "categories": []}]},
         {"bindings": [{"match": {"group": "/A"}, "kind": "Boss", "categories": []}]},
+        {"bindings": [{"match": {"group": "/A"}, "kind": "SA-Operators", "categories": []}]},
         {"bindings": [{"match": {"group": "/A"}, "kind": "Operators"}]},
         ["not", "a", "map"],
     ):

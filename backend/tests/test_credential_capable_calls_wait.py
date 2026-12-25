@@ -34,8 +34,8 @@ from meho_backplane.connectors.kubernetes.op_classes import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
 from meho_backplane.mcp.tools.approvals import _row_to_dict
-from meho_backplane.operations import dispatcher
 from meho_backplane.operations._audit import work_ref_var
+from meho_backplane.operations._dispatch import approval_card
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._preview import without_internal_effect_keys
 from meho_backplane.operations._validate import (
@@ -552,7 +552,7 @@ async def test_the_approval_card_says_why_the_call_waits(
         parameter_schema={},
     )
     raise_descriptor_for_params(descriptor, params)
-    effect = await dispatcher._build_proposed_effect(
+    effect = await approval_card._build_proposed_effect(
         op_id=op_id,
         connector_id="example-1.x",
         descriptor=descriptor,
@@ -589,7 +589,7 @@ async def _stored_request(op_id: str, params: dict[str, Any]) -> ApprovalRequest
         parameter_schema={},
     )
     raise_descriptor_for_params(descriptor, params)
-    effect = await dispatcher._build_proposed_effect(
+    effect = await approval_card._build_proposed_effect(
         op_id=op_id,
         connector_id="example-1.x",
         descriptor=descriptor,

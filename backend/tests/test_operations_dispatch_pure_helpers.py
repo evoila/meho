@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from meho_backplane.operations import dispatcher
-from meho_backplane.operations._dispatch import descriptor_hints, terminal_error
+from meho_backplane.operations._dispatch import approval_card, descriptor_hints, terminal_error
 from meho_backplane.operations._dispatch.terminal_error import (
     _TERMINAL_ERROR_INLINE_ISSUES,
     _TERMINAL_ERROR_ISSUE_TEXT_CAP,
@@ -72,6 +72,11 @@ def test_old_dispatcher_import_path_gives_the_same_helper(name: str) -> None:
     attr = f"_{name}_from_descriptor" if name in _HINT_READERS else f"_{name}"
     module = descriptor_hints if name in _HINT_READERS else terminal_error
     assert getattr(dispatcher, attr) is getattr(module, attr)
+
+
+def test_the_card_builder_keeps_its_old_import_path() -> None:
+    """The connector packages in the other repo import it from the dispatcher."""
+    assert dispatcher._build_proposed_effect is approval_card._build_proposed_effect
 
 
 # --- result hints ---------------------------------------------------------

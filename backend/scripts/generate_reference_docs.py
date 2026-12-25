@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Render the docs-site connector-inventory and MCP-tool reference pages.
+"""Render the docs-site connector-inventory, MCP-tool and cloud risk-level reference pages.
 
-Two committed reference pages are generated from the in-process backend
+Three committed reference pages are generated from the in-process backend
 registries — no database, no live backplane:
 
 * ``docs-site/reference/connectors.md`` — the per-connector inventory,
@@ -17,8 +17,10 @@ registries — no database, no live backplane:
   by :func:`~meho_backplane.mcp.registry.eager_import_mcp_modules`) plus
   the human-only decision verbs
   (:data:`meho_backplane.mcp.human_only.HUMAN_ONLY_MCP_TOOLS`).
+* ``docs-site/reference/azure-risk-levels.md`` — the risk level of every
+  Azure and Entra ID operation (:mod:`scripts.cloud_risk_levels`).
 
-Both pages are **committed**, not built on the fly: the docs-site CI job
+All pages are **committed**, not built on the fly: the docs-site CI job
 installs only the ``docs`` dependency group (``uv sync --locked
 --only-group docs``, see ``.github/workflows/docs-site.yml``), so an
 mkdocs hook importing ``meho_backplane`` would drag the whole backend
@@ -64,6 +66,7 @@ if __package__ in (None, ""):
     # Run as a file (``python scripts/...py``): make ``scripts`` importable.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.cloud_risk_levels import CLOUD_RISK_RELPATH, render_cloud_risk_levels
 from scripts.live_test_cells import LiveTestRecord
 
 #: Where the rendered pages land, relative to the repo root.
@@ -662,11 +665,17 @@ def render_mcp_tool_index() -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def render_cloud_risk_page() -> str:
+    """Render the page with the risk level of every Azure and Entra ID operation."""
+    return render_cloud_risk_levels(_REPO_ROOT)
+
+
 def main() -> None:
-    """Write both rendered reference pages."""
+    """Write the rendered reference pages."""
     for relpath, render in (
         (CONNECTORS_RELPATH, render_connector_index),
         (MCP_TOOLS_RELPATH, render_mcp_tool_index),
+        (CLOUD_RISK_RELPATH, render_cloud_risk_page),
     ):
         target = _REPO_ROOT / relpath
         target.write_text(render(), encoding="utf-8")

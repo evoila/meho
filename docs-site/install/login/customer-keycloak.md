@@ -21,6 +21,9 @@ front of it. To use your Keycloak in place of the built-in one
 In this setup, MEHO accepts only tokens from its built-in Keycloak. A
 token from your Keycloak does not work at MEHO directly.
 
+Your own sign-in page keeps its own look. MEHO's look is only on the pages
+of MEHO's built-in Keycloak.
+
 On MEHO's side you set this up with Helm values
 (`coreKeycloak.companyLogin`), not by hand in the Keycloak admin
 console. The install sets it up again at every `helm upgrade`. The

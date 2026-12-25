@@ -113,7 +113,7 @@ class WebSession(Base):
 
     * ``session_kind`` -- ``installed_app`` when the sign-in started from
       the start page of the installed MEHO app, else ``browser`` (migration
-      ``0220``). ``NULL`` on older rows, read as ``browser``. It says how
+      ``0221``). ``NULL`` on older rows, read as ``browser``. It says how
       the sign-in started; it does not prove a device
       (:mod:`meho_backplane.ui.auth.session_kind`).
 

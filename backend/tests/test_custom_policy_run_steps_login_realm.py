@@ -95,11 +95,11 @@ def _steps_on_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
 def _keycloak_target(fake: _FakeKeycloak, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The step's target resolves to the fake Keycloak, as a Keycloak target does."""
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.resolve_connector_or_label",
+        "meho_backplane.operations._dispatch.connector_step.resolve_connector_or_label",
         lambda _target: (KeycloakConnector, None, None),
     )
     monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.get_or_create_connector_instance",
+        "meho_backplane.operations._dispatch.connector_step.get_or_create_connector_instance",
         lambda _cls: fake.connector(),
     )
     yield

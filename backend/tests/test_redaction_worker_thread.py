@@ -26,12 +26,12 @@ import meho_backplane.connectors.linux  # noqa: F401 -- registers the script pre
 import meho_backplane.connectors.linux.ops_write as linux_write
 import meho_backplane.connectors.linux.script_preview as script_preview
 import meho_backplane.operations._request_preview as request_preview
-import meho_backplane.operations.dispatcher as dispatcher
 import meho_backplane.operations.meta_tools as meta_tools
 from meho_backplane.connectors.kubernetes.op_classes import hide_command_secrets
 from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.main import app
 from meho_backplane.middleware import verify_jwt_and_bind
+from meho_backplane.operations._dispatch import policy_step
 from meho_backplane.redaction.command_line import HIDDEN
 from tests._time_limits import wallclock_limit
 from tests.mcp_test_fixtures import build_operator
@@ -220,7 +220,7 @@ async def test_call_of_a_refused_caller_never_runs_the_pass(
     async def resolved(*_: Any, **__: Any) -> tuple[Any, None]:
         return _FakeTarget(product="demo", version="1.x", name="demo-prod"), None
 
-    monkeypatch.setattr(dispatcher, "policy_gate", gate)
+    monkeypatch.setattr(policy_step, "policy_gate", gate)
     monkeypatch.setattr(meta_tools, "_resolve_target_or_error", resolved)
 
     answer = await meta_tools.call_operation(

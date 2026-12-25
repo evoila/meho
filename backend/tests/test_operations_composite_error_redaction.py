@@ -39,7 +39,7 @@ from meho_backplane.operations import (
     reset_dispatcher_caches,
     set_default_reducer,
 )
-from meho_backplane.operations import dispatcher as dispatcher_module
+from meho_backplane.operations._dispatch import redact_answer
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.redaction import clear_overrides, parse_policy, register_policy
 from meho_backplane.settings import get_settings
@@ -262,7 +262,7 @@ async def test_failed_cleanup_withholds_the_envelope_and_stores_nothing(
     def _boom(node: Any, policy: Any = None) -> Any:
         raise RuntimeError("redaction unavailable")
 
-    monkeypatch.setattr(dispatcher_module, "redact_error_payload", _boom)
+    monkeypatch.setattr(redact_answer, "redact_error_payload", _boom)
     result, store, _ = await _dispatch_with_real_reducer()
 
     assert result.status == "error"

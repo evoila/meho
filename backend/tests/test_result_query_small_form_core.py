@@ -11,7 +11,6 @@ for the small form. The MCP side is in
 
 from __future__ import annotations
 
-import types
 import uuid
 from typing import Any
 
@@ -59,14 +58,7 @@ def _operator() -> Operator:
 def _install(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
     store = MemoryResultStore()
     store.seed_any_handle(operator_sub="op-a", rows=rows)
-    settings = types.SimpleNamespace(
-        result_query_max_output_rows=500,
-        result_query_max_output_bytes=262144,
-        result_query_timeout_seconds=5,
-        result_query_response_wire_max_bytes=2097152,
-    )
     monkeypatch.setattr(rq, "get_result_handle_store", lambda: store)
-    monkeypatch.setattr(rq, "get_settings", lambda: settings)
 
 
 def _compile(spec: ResultQuerySpec) -> Any:

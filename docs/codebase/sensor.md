@@ -328,14 +328,14 @@ deployment without a reachable result store evaluates the same way.
   summary on purpose working. When neither view can answer, the evidence
   reason is the full payload's (the vendor data), not the summary's.
 - The reducer refused the payload under its admission work limit
-  (`RESULT_REDUCTION_MAX_*`; the handle's drill-in reason is
+  (`AdmissionGuard`; the handle's drill-in reason is
   `admission_limit_exceeded`): the answer is too big to check and the
   sensor reads `unknown` with `reason: result_too_large` plus the handle
   id and `total_rows`.
 
 The evidence stays small: a breaching aggregate samples at most 5 rows,
 as before (next section). The runner never evaluates the stored rows
-through the handle, so the spill caps (`RESULT_HANDLE_MAX_SPILL_ROWS`,
+through the handle, so the spill caps (`answer_limits.STORED_ROWS`,
 `MAX_RECORD_BYTES`) do not bound the check: the capture is
 the payload as the handler returned it.
 
@@ -511,7 +511,7 @@ Each surface carries the four verbs — `list` / `create` / `delete` plus the
 `meho_sensor_list` and `meho_sensor_results` wrap every string the target
 sent back (`last_value` / `last_evidence`; `value` / `evidence` / `reason`)
 in the untrusted-text envelope and carry `data_notice`. Both stay under
-`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`: a page that does not fit loses
+256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`): a page that does not fit loses
 its last rows, says `delivery: partial`, and gives `next_offset` (list) or
 `next_cursor` (results) to read on. A list page full at `limit` while more
 sensors remain is also `partial` with `next_offset`, and a results page

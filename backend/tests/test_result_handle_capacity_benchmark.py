@@ -155,11 +155,11 @@ def test_recommendations_follow_the_documented_rules() -> None:
     assert nodes.recommended == 4_000_000
     assert nodes.action == "raise"
 
-    complete = recs["RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES"]
+    complete = recs["COMPLETE_ANSWER_WIRE_BYTES"]
     assert complete.recommended == 64 * KIB
     assert complete.action == "lower"
 
-    query = recs["RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES"]
+    query = recs["QUERY_WIRE_BYTES"]
     assert query.needed == 900_000
     assert query.recommended == round_up(900_000 * 1.25, 256 * KIB)
 
@@ -171,7 +171,7 @@ def test_completed_ceiling_never_drops_below_the_receipt_floor() -> None:
         headroom=1.0,
         max_record_bytes=_CAP,
     )
-    complete = next(r for r in recs if r.setting == "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES")
+    complete = next(r for r in recs if r.setting == "COMPLETE_ANSWER_WIRE_BYTES")
     assert complete.recommended >= 2048
 
 
@@ -195,8 +195,8 @@ def test_markdown_table_names_every_limit_and_profile() -> None:
         "resultCache.maxmemory",
         "AdmissionGuard.max_decoded_bytes",
         "AdmissionGuard.max_nodes",
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES",
+        "COMPLETE_ANSWER_WIRE_BYTES",
+        "QUERY_WIRE_BYTES",
     ):
         assert f"`{setting}`" in table
     for profile in PROFILES:

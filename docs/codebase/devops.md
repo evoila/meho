@@ -2170,7 +2170,7 @@ changed by a maintainer, never by a pull request.
 | Job | Surface | Steps |
 | --- | --- | --- |
 | `python-lint` (`Python lint + typecheck (ruff + mypy)`) | `backend/src/` + `backend/tests/` | `uv sync --locked --all-groups` -> `ruff check` -> `ruff format --check` -> `mypy --strict`. Non-required; whole-tree, unshardable-by-file, runs once on a GitHub-hosted runner (#3251, #4626). |
-| `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix (#3251). A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run one leg with the tests the test map picked (`Python unit tests picked by the test map`, see [Test map run](#test-map-run-5642)). |
+| `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix. A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run 1 to 6 legs with the tests the test map picked (`Python unit tests picked by the test map N/M`, see [Test map run](#test-map-run-5642)). |
 | `python-outside-backend` (`Python tests that read files outside backend`) | the backend tests that read files outside `backend/` | Runs only on a PR with no `backend/` change (`backend_python=false`) that is not docs-only. `pytest -n 3` over the files that `backend/tests/_outside_backend_tests.py` finds, on a GitHub-hosted runner. Non-required; the fan-in requires it on that path (#5296). See [No-backend path (#5296)](#no-backend-path-5296). |
 | `python-light-tests` (`Python light tests (CI files, chart, docs)`) | the unit test files that read only CI files, the chart or the docs | Runs whenever the unit shards run (backend change, merge queue, nightly run). `pytest -n 3` over the fixed list in `backend/tests/_light_tests.py`, then the skip check. The six shards leave these files out on a full run. GitHub-hosted runner, `meho-runners-ci` in the merge queue (GitHub-hosted there too when `MEHO_CI_QUEUE_LIGHT_HOSTED` is `on`). Non-required; the fan-in requires it on a backend change. See [Light tests](#light-tests). |
 | `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests, python-integration-pr]`; **required check** — fails iff lint, any shard or the light tests failed, the integration tests of the pull request did not pass when they ran (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched; reports success-by-skip on a docs-only diff; on a no-backend diff it requires `python-outside-backend` to pass. |
@@ -2957,11 +2957,11 @@ set any other value, to switch it off for the next push. Tests:
 ### Test map run (#5642)
 
 A pull request that would run all the `python-unit-shard` legs can run
-**one** unit job instead, with only the tests its change can break. The
-job is named `Python unit tests picked by the test map`. The merge queue
-and the nightly run always run all the shards, so every test still runs
-before a change lands on `main`. A wrong pick costs one failed merge-queue
-run, not a broken `main`.
+only the tests its change can break. They run in one job per 2,000 tests,
+from 1 to 6 jobs, named for example `Python unit tests picked by the test
+map 2/3`. The merge queue and the nightly run always run all the shards, so
+every test still runs before a change lands on `main`. A wrong pick costs
+one failed merge-queue run, not a broken `main`.
 
 - **The map.** It says which tests run each source file. The nightly run
   makes it. `backend/.coveragerc.ci` sets `dynamic_context = test_function`,
@@ -3055,6 +3055,15 @@ run, not a broken `main`.
   (standard library only). The step `upload-selection` stores the picked
   list as the artifact `unit-test-selection`. The output `test_map` is
   `true` only when both worked.
+- **The number of jobs.** The tool divides the count of picked tests by
+  2,000 (`ITEMS_PER_SHARD`), rounds up, and writes the number to
+  `--shards-out`. The outputs `test_map_shards` and `test_map_matrix` carry
+  it to the unit test job. A missing number, or one outside 1 to 6
+  (`MAX_SHARDS`), means all the shards. Each job takes its part of the
+  picked list with `tests/_unit_shard_split.py`: the files are split by
+  their measured time, and all test ids of one file go to the same job. A
+  part with no tests fails its job. The required check passes only when
+  every job passed.
 - **The rules.** A changed source file picks the tests that ran it. A
   changed test file picks its own tests. A changed file that is not
   Python (a template, a data file, a snapshot under `backend/tests/`, the
@@ -3078,9 +3087,18 @@ run, not a broken `main`.
   by import analysis, every test file that imports it directly or through
   other modules, plus the tests that the map links to those modules. The
   analysis does not follow `conftest.py` files; when a unit `conftest.py`
-  imports the changed file itself, all the shards run. Docs pick nothing.
+  imports the changed file itself, all the shards run. It reads code only: a
+  module that a comment or a docstring names is no import, but a name in any
+  other string is, for example the target of `mock.patch`. Docs pick nothing.
+  A changed test helper (a Python file under `backend/tests/` that is no
+  `test_*.py`, no `conftest.py` and no `__init__.py`) picks every test file
+  that imports it, also through other helpers. All the shards run when a unit
+  `conftest.py` uses the helper, also through other helpers or through
+  `tests/integration/conftest.py` (`tests/acceptance/conftest.py` imports
+  that file), or when no unit test file imports it, because it may be loaded
+  by name.
   Every other file means all the shards: a migration, a `conftest.py` or
-  other Python test helper, a Python file outside `backend/src/` (for
+  `__init__.py` under `backend/tests/`, a Python file outside `backend/src/` (for
   example under `backend/scripts/`, `backend/connector-kit/` or
   `scripts/`), a file of the Python setup under `backend/`
   (`pyproject.toml`, `uv.lock`, `.python-version`, `alembic.ini`), a
@@ -3090,7 +3108,7 @@ run, not a broken `main`.
   that no file imports means all the shards, because it may be loaded by
   name at run time (#6590: on 16 Nov 2026 about a third of the pull request
   runs with a backend change ran all six shards only for this reason).
-  No map, a map older than 7 days, 2,000 or more picked tests, or any
+  No map, a map older than 7 days, 12,000 or more picked tests, or any
   error also means all the shards. Every selected run also runs
   `CONTRACT_TESTS` from `backend/tests/_unit_connector_select.py`.
 - **How the tests are counted.** The map says how many test items each
@@ -3110,8 +3128,9 @@ run, not a broken `main`.
   parametrize or params list built by code, a `pytestmark` that is not
   one plain assignment at module level, `pytest_generate_tests`, a
   `conftest.py` that names `pytest_plugins`, a test class with a base
-  from another file, or a bare decorator name from another file), all
-  the shards run. On 2026-11-02 the count was certain for 1,078 of the
+  from another file, or a bare decorator name from another file), the
+  file counts as twice the map's count. When the map does not know the file,
+  all the shards run. On 2026-11-02 the count was certain for 1,078 of the
   1,235 unit test files: right for 1,074, and higher than pytest collects
   for 4 files whose parametrized fixture only some tests use.
 - **Old test ids.** The map can be a few days old. A test file can have

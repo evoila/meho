@@ -25,8 +25,8 @@ The inline sample is serialized **exactly once** (#134). It lives only
 on :attr:`ResultHandle.sample_rows`; the compact inline ``summary`` the
 reducer returns alongside the handle carries the *count* of preview rows
 (``sample_rows_returned``) but not a second full copy of them. It is
-bounded by *serialized bytes* (``jsonflux_sample_byte_budget`` setting,
-default 4 KB), not only by row count -- an object-heavy list op whose
+bounded by *serialized bytes* (``answer_limits.SAMPLE_BYTES``,
+4 KB), not only by row count -- an object-heavy list op whose
 rows are tens of KB each drops preview rows.  A single selected row over the
 budget is explicitly omitted rather than changed. The full set is untouched
 and stays reachable via the spill + ``result_query``.
@@ -67,6 +67,7 @@ import msgspec
 import structlog
 from pydantic import ValidationError
 
+from meho_backplane import answer_limits
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.connectors.result_handle_store import (
     SOURCE_KEY_METADATA,
@@ -111,7 +112,6 @@ from meho_backplane.operations.result_document import (
     json_text_bytes,
 )
 from meho_backplane.operations.untrusted_fields import untrusted_text_fields_of
-from meho_backplane.settings import get_settings
 
 __all__ = ["JsonFluxReducer"]
 
@@ -1006,9 +1006,7 @@ class JsonFluxReducer:
 
         store = self._store if self._store is not None else get_result_handle_store()
         max_rows = (
-            self._max_spill_rows
-            if self._max_spill_rows is not None
-            else get_settings().result_handle_max_spill_rows
+            self._max_spill_rows if self._max_spill_rows is not None else answer_limits.STORED_ROWS
         )
         spilled = await store.spill(
             tenant_id=tenant_id,
@@ -1217,16 +1215,14 @@ class JsonFluxReducer:
         return summary, handle
 
     def _resolve_sample_byte_budget(self) -> int:
-        """Byte budget for the inline sample, resolved lazily from settings.
+        """Byte budget for the inline sample.
 
-        Mirrors the ``_max_spill_rows`` lazy-resolution pattern: an
-        explicit constructor value (tests) wins; otherwise the production
-        singleton reads ``jsonflux_sample_byte_budget`` from settings once
-        per reduce through :func:`get_settings`'s cache.
+        An explicit constructor value (tests) wins; otherwise it is the
+        fixed ``answer_limits.SAMPLE_BYTES``.
         """
         if self._sample_byte_budget is not None:
             return self._sample_byte_budget
-        return get_settings().jsonflux_sample_byte_budget
+        return answer_limits.SAMPLE_BYTES
 
     def _resolve_admission_guard(self) -> AdmissionGuard:
         """The guard given to the constructor, else one with the fixed limits."""

@@ -1421,7 +1421,7 @@ contracts and adds nothing of its own:
    (`admission_limit_exceeded`) and reports `store_unavailable`.
 2. The finished answer, `completeness` and `delivery` included, is
    measured with `measure_delivered_wire_bytes` against
-   `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`. Over the ceiling, smaller
+   256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`). Over the ceiling, smaller
    answers are built and measured in turn until one fits: the inline
    preview is dropped when the handle is readable
    (`delivery="partial"`); then the inline rows and the handle are

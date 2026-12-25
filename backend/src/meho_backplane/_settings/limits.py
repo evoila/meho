@@ -10,22 +10,11 @@ Part of :class:`meho_backplane.settings.Settings`.
 import os
 from typing import Any, Final
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from meho_backplane._settings._env import (
     env_kwargs,
 )
-
-#: Floor for ``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`` (#3641). A completed
-#: operation must always deliver its receipt (``status``, ``op_id``,
-#: ``audit_id``, ``delivery`` and the remediation text), so the ceiling can
-#: never be set below the size that receipt takes on the wire. 2 KiB holds
-#: the receipt for an ASCII ``op_id`` of 256 characters with room to spare;
-#: a test in ``tests/test_operations_delivery_budget.py`` pins that. An
-#: ``op_id`` whose receipt would not fit (longer, or escaped non-ASCII
-#: text) is refused before the operation runs
-#: (``operations/delivery_budget.py``, ``refuse_undeliverable_receipt``).
-RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES: Final[int] = 2048
 
 #: Code defaults for the three per-request limits (#7366). Shared by
 #: :class:`LimitSettings` fields and :func:`limit_env` so they cannot drift.
@@ -57,72 +46,6 @@ class LimitSettings(BaseModel):
         round-trip on the announce hot path). Over-limit announces are
         rejected with a typed JSON-RPC error naming the window — the
         fail-loud announce contract is preserved (no silent drop).
-    result_handle_max_spill_rows:
-        Upper bound on how many rows the reducer spills into the
-        :class:`~meho_backplane.connectors.result_handle_store.ResultHandleStore`
-        when materializing a large set-shaped response (G0.20-T7 #1507).
-        The full set is what the ``result_query`` MCP read-back tool
-        serves, but a pathological op could return millions of rows and
-        blow the per-key Valkey value size — so the spill is capped here
-        and the handle records both the stored count and the true total
-        so a reader can tell the tail was truncated. Bounds the store's
-        footprint on the row axis; the handle's ``ttl_seconds`` bounds it
-        on the time axis (Valkey enforces the TTL server-side, so the
-        store cannot grow without bound). Default 10000 covers every
-        realistic connector list response with headroom; operators with
-        genuinely larger sets raise it via
-        ``RESULT_HANDLE_MAX_SPILL_ROWS``. Read once per reduce through
-        :func:`get_settings`'s cache.
-    result_query_max_output_rows:
-        Output-row ceiling on the ``result_query`` structured query surface
-        (#3366): a compiled ``SELECT`` over a handle returns at most this many
-        rows (grouped results capped identically), and the result flags
-        ``truncated`` when the underlying result had more. Default 500 — the
-        same page ceiling as the paging read-back and the sibling list tools.
-        Env ``RESULT_QUERY_MAX_OUTPUT_ROWS``. Distinct from
-        ``result_handle_max_spill_rows`` (how many rows are *stored*): this
-        bounds how many a single query *returns*.
-    result_query_max_output_bytes:
-        Query-domain shaping budget: a ceiling, in JSON bytes, on the
-        ``rows`` of a ``result_query`` read (query and paging), checked
-        **before** the response is encoded for the wire and **after** the
-        row cap. A wide or deeply-nested projection can be too large even
-        under 500 rows, so an over-budget result fails closed with an
-        actionable error (narrow ``select``, add a ``filter``, or lower
-        ``limit``) rather than returning a giant envelope. Distinct from,
-        and lower than, the terminal ``result_query_response_wire_max_bytes``
-        ceiling, which measures the whole encoded response. Default 262144
-        (256 KB). Env ``RESULT_QUERY_MAX_OUTPUT_BYTES``.
-    result_complete_response_wire_max_bytes:
-        Terminal wire ceiling, in bytes, for a completed ``call_operation``
-        response (#3641). Measured after encoding, on the real MCP
-        ``tools/call`` wire: the text block plus the ``structuredContent``
-        copy, escaping included. An ``ok`` response over the ceiling keeps
-        ``status="ok"`` and is returned with ``delivery="partial"`` (receipt
-        plus result handle) or ``delivery="unavailable"`` (receipt only),
-        never as an error. The default is generous on purpose; a load
-        benchmark may tune it. Must be at least
-        :data:`RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES` (2048) so the
-        receipt always fits; a smaller value fails at startup. A call whose
-        receipt could not fit the ceiling (an unusually long ``op_id``) is
-        refused before it runs with ``error_code="receipt_too_large"``.
-        Default 262144 (256 KiB). Env ``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES``.
-    result_query_response_wire_max_bytes:
-        Terminal wire ceiling, in bytes, for a ``result_query`` response
-        (query, paging and path reads), measured the same way (#3641). A
-        response over it fails with the recoverable ``output_too_large``
-        error. Higher than ``result_query_max_output_bytes`` because it
-        counts the whole encoded response, not just the rows. The default is generous on
-        purpose; a load benchmark may tune it. Default 2097152 (2 MiB). Env
-        ``RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES``.
-    result_query_timeout_seconds:
-        Wall-time budget for a whole ``result_query`` read (#3640): the
-        store fetch plus the catalog, compile, ``SELECT``, and encode steps
-        on the worker thread. DuckDB exposes no native Python query timeout,
-        so the core calls ``conn.interrupt()`` on expiry and returns a
-        recoverable "narrow and retry" error at once; a worker that is still
-        busy keeps its slot until it finishes. Default 10 seconds. Env
-        ``RESULT_QUERY_TIMEOUT_SECONDS``.
     result_query_tenant_concurrency:
         Most result reads one tenant may run at the same time in this
         process (#3640). One copy of MEHO runs at most 4 result reads at
@@ -133,21 +56,6 @@ class LimitSettings(BaseModel):
         by paging and query and checked before the store is read (#3640).
         ``0`` (the default) turns the check off, with no Valkey round-trip.
         Env ``RESULT_QUERY_RATE_PER_MINUTE``.
-    jsonflux_sample_byte_budget:
-        Upper bound, in serialized JSON bytes, on the inline sample the
-        JSONFlux reducer carries on a reduced ``ResultHandle`` (#134).
-        ``sample_size`` alone bounds the sample by *row count*, which lets
-        an object-heavy list op (rows of tens of KB each) overflow the MCP
-        result token ceiling even though the ``result_query`` handle works.
-        The reducer sizes the inline sample to fit this budget: it drops
-        rows (never below one) and, if a single row still exceeds the
-        budget, truncates that row's oversized field values — full fidelity
-        stays reachable via the spill + ``result_query``. Default 4096
-        mirrors ``byte_threshold`` (the bytes above which a payload
-        materializes at all): the inline preview stays roughly the size of
-        the smallest payload that would trigger reduction. Operators tune it
-        via ``JSONFLUX_SAMPLE_BYTE_BUDGET``. Read once per reduce through
-        :func:`get_settings`'s cache.
     """
 
     broadcast_announce_rate_per_minute: int = Field(default=10, ge=0)
@@ -234,41 +142,9 @@ class LimitSettings(BaseModel):
     #: per claimed edge, the pre-#2732 behaviour) and short-circuits
     #: before any Valkey call.
     checks_notify_suppression_window_minutes: int = Field(default=30, ge=0)
-    result_handle_max_spill_rows: int = Field(default=10000, gt=0)
-    # #3366 -- bounds on the ``result_query`` structured query surface. These
-    # are the query interface's own resource ceilings; it inherits neither the
-    # spill row cap above nor the reducer's hardcoded TTL.
-    result_query_max_output_rows: int = Field(default=500, gt=0)
-    # Query-domain shaping budget (rows only, checked before encoding).
-    result_query_max_output_bytes: int = Field(default=262144, gt=0)
-    result_query_timeout_seconds: int = Field(default=10, gt=0)
     # #3640 -- admission for the two result-read paths.
     result_query_tenant_concurrency: int = Field(default=4, gt=0)
     result_query_rate_per_minute: int = Field(default=0, ge=0)
-    # #3641 -- terminal wire ceilings, measured after encoding on the MCP
-    # wire (text block + structuredContent). Generous defaults; a benchmark
-    # may tune them.
-    result_complete_response_wire_max_bytes: int = Field(default=262144, gt=0)
-    result_query_response_wire_max_bytes: int = Field(default=2097152, gt=0)
-    jsonflux_sample_byte_budget: int = Field(default=4096, gt=0)
-
-    @field_validator("result_complete_response_wire_max_bytes")
-    @classmethod
-    def _complete_response_ceiling_must_hold_the_receipt(cls, value: int) -> int:
-        """Reject a ``call_operation`` wire ceiling the receipt cannot fit (#3641).
-
-        A completed operation always delivers its receipt, so a ceiling
-        below :data:`RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES` could never
-        be honoured. Failing at startup keeps the ceiling a real bound
-        instead of one the receipt silently bypasses.
-        """
-        if value < RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES:
-            raise ValueError(
-                "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES must be at least "
-                f"{RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES} bytes so the receipt of a "
-                f"completed operation always fits. Got: {value}"
-            )
-        return value
 
 
 def limit_env() -> dict[str, Any]:
@@ -319,31 +195,10 @@ def limit_env() -> dict[str, Any]:
         checks_notify_suppression_window_minutes=int(
             os.environ.get("CHECKS_NOTIFY_SUPPRESSION_WINDOW_MINUTES", "30"),
         ),
-        result_handle_max_spill_rows=int(
-            os.environ.get("RESULT_HANDLE_MAX_SPILL_ROWS", "10000"),
-        ),
-        result_query_max_output_rows=int(
-            os.environ.get("RESULT_QUERY_MAX_OUTPUT_ROWS", "500"),
-        ),
-        result_query_max_output_bytes=int(
-            os.environ.get("RESULT_QUERY_MAX_OUTPUT_BYTES", "262144"),
-        ),
-        result_complete_response_wire_max_bytes=int(
-            os.environ.get("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", "262144"),
-        ),
-        result_query_response_wire_max_bytes=int(
-            os.environ.get("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "2097152"),
-        ),
-        result_query_timeout_seconds=int(
-            os.environ.get("RESULT_QUERY_TIMEOUT_SECONDS", "10"),
-        ),
         result_query_tenant_concurrency=int(
             os.environ.get("RESULT_QUERY_TENANT_CONCURRENCY", "4"),
         ),
         result_query_rate_per_minute=int(
             os.environ.get("RESULT_QUERY_RATE_PER_MINUTE", "0"),
-        ),
-        jsonflux_sample_byte_budget=int(
-            os.environ.get("JSONFLUX_SAMPLE_BYTE_BUDGET", "4096"),
         ),
     )

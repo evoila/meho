@@ -8,7 +8,7 @@ captured JSON rows, summarized, and replaced with a
 bounded inline `sample` plus a self-documenting `fetch_more` envelope. The
 **full** normalized row set is spilled to a Valkey-backed
 `ResultHandleStore` (keyed by `(tenant_id, handle_id)`, server-enforced
-TTL, row count capped by `RESULT_HANDLE_MAX_SPILL_ROWS`), and the
+TTL, at most 10000 rows), and the
 `result_query` read surface — the MCP meta-tool and the REST route `POST
 /api/v1/operations/result-query`, both wrapping one shared core (#3179) —
 pages it back beyond the inline sample. When
@@ -312,7 +312,7 @@ Read off the shipped adapter
 | `byte_threshold` | `4096` | Materialize when the serialized payload exceeds this many bytes, even if under `row_threshold`. |
 | `sample_size` | `5` | Rows surfaced inline on the `ResultHandle.sample_rows` preview. The Markdown summary lists catalogued fields. `0` returns no sample. |
 | `ttl_seconds` | `3600` | Lifetime stamped onto `ResultHandle.ttl_seconds` for the backing store. |
-| `sample_byte_budget` | settings `jsonflux_sample_byte_budget` (default `4096`) | Upper bound, in serialized JSON bytes, on the inline sample (#134). A head preview drops tail rows; a tail preview drops its oldest selected rows. If the selected single row still exceeds the budget, the preview is omitted without changing any captured value. Resolved lazily from settings when the constructor arg is `None`. |
+| `sample_byte_budget` | `4096` (`answer_limits.SAMPLE_BYTES`) | Upper bound, in serialized JSON bytes, on the inline sample (#134). A head preview drops tail rows; a tail preview drops its oldest selected rows. If the selected single row still exceeds the budget, the preview is omitted without changing any captured value. Resolved lazily from settings when the constructor arg is `None`. |
 
 All are keyword-only. The threshold defaults match v0.1-spec §4 (50 rows /
 4 KB). Empty collections never materialize — a 0-row handle carries no
@@ -482,8 +482,8 @@ that fits, never a gap, and sets `storage_coverage` to `complete` or
 
 The store is bounded on both axes by construction: Valkey enforces the
 TTL server-side (no sweeper, a crashed process leaves no orphaned key),
-and the row count is capped at `RESULT_HANDLE_MAX_SPILL_ROWS` (default
-10000) so one pathological op cannot blow the per-key value size — the
+and the row count is capped at 10000 (`answer_limits.STORED_ROWS`,
+fixed) so one pathological op cannot blow the per-key value size — the
 handle records both `stored_rows` and the true `total_rows` so a reader
 learns when the tail was capped. The dispatcher threads `tenant_id` +
 `operator_sub` into `reducer_context`; a reduce with neither (a
@@ -555,13 +555,13 @@ close holes that compiling from a fixed template avoids by construction
 [`mcp-server-motherduck`](https://github.com/motherduckdb/mcp-server-motherduck):
 read-only alone is not sufficient).
 
-**Bounds.** Output rows are capped at `RESULT_QUERY_MAX_OUTPUT_ROWS`
-(default 500) with an explicit `truncated` flag (grouped results capped
+**Bounds.** Output rows are capped at 500
+(`answer_limits.QUERY_ROWS`) with an explicit `truncated` flag (grouped results capped
 identically); the serialized output is capped at
-`RESULT_QUERY_MAX_OUTPUT_BYTES` (default 256 KB) **after** the row cap
+256 KB (`answer_limits.QUERY_BYTES`) **after** the row cap
 with an actionable over-budget error; and the whole read (store fetch,
 decode, compile, `SELECT`, encode) runs under a
-`RESULT_QUERY_TIMEOUT_SECONDS` (default 10) wall-time budget — the same
+10-second (`answer_limits.QUERY_SECONDS`) wall-time budget — the same
 budget bounds paging and `path` reads. DuckDB exposes no native Python
 query timeout, so the core runs the decode and the query as one job on a
 dedicated worker pool and calls `conn.interrupt()` on
@@ -571,7 +571,7 @@ The engine's `max_memory` / `threads` ceilings (set in the sandbox above)
 bound it further.
 
 **Coverage.** Because the spill is capped at
-`RESULT_HANDLE_MAX_SPILL_ROWS`, a query may run over a subset. Every
+10000 rows, a query may run over a subset. Every
 result carries `coverage`: `complete` when `stored_rows == total_rows`,
 else `partial` plus a `coverage_note` — so a `COUNT` over a capped spill
 is labelled as covering the stored subset only, never presented as a

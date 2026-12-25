@@ -37,6 +37,7 @@ from fastapi import HTTPException
 
 import meho_backplane.operations.result_query as rq
 import meho_backplane.operations.result_read_admission as admission
+from meho_backplane import answer_limits
 from meho_backplane.api.v1 import operations as rest_operations
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.server import McpInvalidParamsError, McpRateLimitedError
@@ -68,15 +69,6 @@ def _settings(**overrides: Any) -> Settings:
         vault_addr="https://vault.test",
         database_url="sqlite+aiosqlite:///:memory:",
         **overrides,
-    )
-
-
-def _core_settings(timeout: int = 10) -> Any:
-    return types.SimpleNamespace(
-        result_query_max_output_rows=500,
-        result_query_max_output_bytes=262144,
-        result_query_response_wire_max_bytes=2097152,
-        result_query_timeout_seconds=timeout,
     )
 
 
@@ -167,7 +159,7 @@ def _freeze_rate_clock(monkeypatch: pytest.MonkeyPatch, now: float) -> list[floa
 
 def _install(monkeypatch: pytest.MonkeyPatch, store: MemoryResultStore, timeout: int = 10) -> None:
     monkeypatch.setattr(rq, "get_result_handle_store", lambda: store)
-    monkeypatch.setattr(rq, "get_settings", lambda: _core_settings(timeout))
+    monkeypatch.setattr(answer_limits, "QUERY_SECONDS", timeout)
 
 
 async def _wait_until(predicate: Any, seconds: float = 5.0) -> None:

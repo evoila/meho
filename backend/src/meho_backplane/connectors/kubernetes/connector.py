@@ -308,8 +308,10 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use for VMware Private AI Services on a vSphere Supervisor: in which "
         "namespaces it is turned on and whether it works (``k8s.pais.status``), "
         "and which AI models run, on which VM class, and why one does not come "
-        "up (``k8s.pais.model_endpoint.list``). Holds two reads and no changes. "
-        "The target must be the Supervisor."
+        "up (``k8s.pais.model_endpoint.list``). Two operations make changes and "
+        "wait for approval: ``k8s.pais.model_endpoint.set`` creates or changes "
+        "a model endpoint, ``k8s.pais.model_endpoint.delete`` deletes one. The "
+        "target must be the Supervisor."
     ),
 }
 
@@ -2145,6 +2147,32 @@ class KubernetesConnector(Connector):
         """Bound-method shim for ``k8s.pais.model_endpoint.list``."""
         from meho_backplane.connectors.kubernetes.ops_pais import (
             k8s_pais_model_endpoint_list as _h,
+        )
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_pais_model_endpoint_set(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.pais.model_endpoint.set``."""
+        from meho_backplane.connectors.kubernetes.ops_pais_write import (
+            k8s_pais_model_endpoint_set as _h,
+        )
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_pais_model_endpoint_delete(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.pais.model_endpoint.delete``."""
+        from meho_backplane.connectors.kubernetes.ops_pais_write import (
+            k8s_pais_model_endpoint_delete as _h,
         )
 
         return await _h(self, target, operator, params)

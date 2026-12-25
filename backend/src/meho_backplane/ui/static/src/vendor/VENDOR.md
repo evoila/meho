@@ -7,9 +7,11 @@ serves verbatim from `/ui/static/src/vendor/*`.
 Per [locked-decisions.md #9 + #10](../../../../../../../docs/decisions/locked-decisions.md):
 the UI ships with **zero `node_modules`**, **no `npm` in CI**, and **no
 runtime CDN fetches**. Every browser-bound asset is committed to this
-repo and its content is pinned by SHA256 below. The Dockerfile and any
-future verification step assert the recorded SHA256 still matches the
-committed file (tamper-evident vendoring).
+repo and its content is pinned by SHA256 below. The image build
+([`backend/Dockerfile`](../../../../../Dockerfile)) and
+`backend/tests/test_vendored_ui_files.py` stop when a file and its row do
+not match, or when a file has no row. `License` is the SPDX name of the
+licence we use the file under.
 
 Tailwind 4 is **not** in this directory because Tailwind 4 itself is a
 build-time-only dependency (the standalone CLI binary, pinned by
@@ -20,18 +22,20 @@ loaded plugin (`@plugin "./vendor/daisyui.js"` in
 
 ## Pinned assets
 
-| File | Library | Version | SHA256 | Source |
-| ---- | ------- | ------- | ------ | ------ |
-| `htmx.min.js` | HTMX | 2.0.9 | `57d9191515339922bd1356d7b2d80b1ee3b29f1b3a2c65a078bb8b2e8fd9ae5f` | https://github.com/bigskysoftware/htmx/releases/download/v2.0.9/htmx.min.js |
-| `sse.min.js` | htmx-ext-sse | 2.2.4 | `98a46496de0c3605fbffdce9167ba427bdd9553184f83f149c261891a92c0136` | https://cdn.jsdelivr.net/npm/htmx-ext-sse@2.2.4/dist/sse.min.js |
-| `alpine.min.js` | Alpine.js | 3.15.12 | `57b37d7cae9a27d965fdae4adcc844245dfdc407e655aee85dcfff3a08036a3f` | https://cdn.jsdelivr.net/npm/alpinejs@3.15.12/dist/cdn.min.js |
-| `cytoscape.min.js` | Cytoscape.js | 3.33.4 | `bcd83f0e31eb175026a811db6dc1f24b4326000edffa402a10d0748c5be557b4` | https://cdn.jsdelivr.net/npm/cytoscape@3.33.4/dist/cytoscape.min.js |
-| `layout-base.js` | layout-base | 2.0.1 | `f5c66be21c9cca16c4f25a576bffbd16ed1a48181c1c2dcbb8d905ec822e76b5` | https://cdn.jsdelivr.net/npm/layout-base@2.0.1/layout-base.js |
-| `cose-base.js` | cose-base | 2.2.0 | `7cae9509bd36235a63a85e71c8d9fa2cd0bc1d0c1ecc5b5a737976f39d040ddf` | https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.js |
-| `cytoscape-cose-bilkent.js` | cytoscape-cose-bilkent | 4.1.0 | `9297c5b4245efd314941c622cb045fb96ffbfde3268985463745311699cae0b2` | https://cdn.jsdelivr.net/npm/cytoscape-cose-bilkent@4.1.0/cytoscape-cose-bilkent.js |
-| `cytoscape-dagre.js` | cytoscape-dagre | 3.0.0 | `1b060e1ffec6355e208d5ec4d49aa573000e8069eafbe01b1719a3bd630da290` | https://cdn.jsdelivr.net/npm/cytoscape-dagre@3.0.0/cytoscape-dagre.js |
-| `daisyui.js` | DaisyUI | 5.5.20 | `a92e663a1f150d6db47920967b0485ee34f87bfe74d0a80045c3a3a73afbc657` | https://github.com/saadeghi/daisyui/releases/download/v5.5.20/daisyui.js |
-| `codemirror-bundle.min.js` | CodeMirror 6 (IIFE bundle) | codemirror@6.0.1 + @codemirror/lang-markdown@6.3.2 | `a411a47cb814ef5b4c22156820a13fce6e6025f8c9afbd235cc334c55679866a` | built locally with esbuild from npm packages (see below) |
+| File | Library | Version | License | SHA256 | Source |
+| ---- | ------- | ------- | ------- | ------ | ------ |
+| `htmx.min.js` | HTMX | 2.0.9 | 0BSD | `57d9191515339922bd1356d7b2d80b1ee3b29f1b3a2c65a078bb8b2e8fd9ae5f` | https://github.com/bigskysoftware/htmx/releases/download/v2.0.9/htmx.min.js |
+| `sse.min.js` | htmx-ext-sse | 2.2.4 | 0BSD | `98a46496de0c3605fbffdce9167ba427bdd9553184f83f149c261891a92c0136` | https://cdn.jsdelivr.net/npm/htmx-ext-sse@2.2.4/dist/sse.min.js |
+| `alpine.min.js` | Alpine.js | 3.15.12 | MIT | `57b37d7cae9a27d965fdae4adcc844245dfdc407e655aee85dcfff3a08036a3f` | https://cdn.jsdelivr.net/npm/alpinejs@3.15.12/dist/cdn.min.js |
+| `cytoscape.min.js` | Cytoscape.js | 3.33.4 | MIT | `bcd83f0e31eb175026a811db6dc1f24b4326000edffa402a10d0748c5be557b4` | https://cdn.jsdelivr.net/npm/cytoscape@3.33.4/dist/cytoscape.min.js |
+| `layout-base.js` | layout-base | 2.0.1 | MIT | `f5c66be21c9cca16c4f25a576bffbd16ed1a48181c1c2dcbb8d905ec822e76b5` | https://cdn.jsdelivr.net/npm/layout-base@2.0.1/layout-base.js |
+| `cose-base.js` | cose-base | 2.2.0 | MIT | `7cae9509bd36235a63a85e71c8d9fa2cd0bc1d0c1ecc5b5a737976f39d040ddf` | https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.js |
+| `cytoscape-cose-bilkent.js` | cytoscape-cose-bilkent | 4.1.0 | MIT | `9297c5b4245efd314941c622cb045fb96ffbfde3268985463745311699cae0b2` | https://cdn.jsdelivr.net/npm/cytoscape-cose-bilkent@4.1.0/cytoscape-cose-bilkent.js |
+| `cytoscape-dagre.js` | cytoscape-dagre | 3.0.0 | MIT | `1b060e1ffec6355e208d5ec4d49aa573000e8069eafbe01b1719a3bd630da290` | https://cdn.jsdelivr.net/npm/cytoscape-dagre@3.0.0/cytoscape-dagre.js |
+| `daisyui.js` | DaisyUI | 5.5.20 | MIT | `a92e663a1f150d6db47920967b0485ee34f87bfe74d0a80045c3a3a73afbc657` | https://github.com/saadeghi/daisyui/releases/download/v5.5.20/daisyui.js |
+| `codemirror-bundle.min.js` | CodeMirror 6 (IIFE bundle) | codemirror@6.0.1 + @codemirror/lang-markdown@6.3.2 | MIT | `a411a47cb814ef5b4c22156820a13fce6e6025f8c9afbd235cc334c55679866a` | built locally with esbuild from npm packages (see below) |
+| `elk-worker.min.js` | elkjs (layout worker) | 0.12.2 | EPL-2.0 | `55f968a18b36e2cd07cccc76f8b25b255a895c481265e4d4d16d96383852d95e` | built locally with esbuild 0.28.2 from the npm package (see below) |
+| `elk-worker.LICENSE.txt` | elkjs (licence text) | 0.12.2 | EPL-2.0 | `637e81f4a1b6b4079535c499fca05e238cf7605c1ff5b76d60d7da7ce96700c9` | `LICENSE.md` of the npm package, unchanged: https://registry.npmjs.org/elkjs/-/elkjs-0.12.2.tgz |
 
 ## Why these sources
 
@@ -88,6 +92,49 @@ The resulting IIFE exposes the `CM` global with: `CM.EditorView`,
 The SHA256 above (`a411a47c…`) was computed against the committed
 LF-ending blob (same convention as the other entries in this table).
 
+## elkjs layout worker (EPL-2.0)
+
+`elk-worker.min.js` works out where the nodes and links of the topology map
+go. It runs in a Web Worker, so the page does not freeze. No page uses it
+yet: the new map comes later
+([decision](../../../../../../../docs/decisions/2026-12-22-topology-canvas-island.md)).
+Only the worker is here. We do not ship `elk-api.js`, React or React Flow.
+
+**Build it again.** On a developer machine with `node` and `npm`, not in CI:
+
+```bash
+cd backend
+uv run python -m scripts.build_elk_worker --check   # is the committed file the same?
+uv run python -m scripts.build_elk_worker           # write the file
+```
+
+[`build_elk_worker.py`](../../../../../../scripts/build_elk_worker.py) pins
+elkjs by version and by the SHA256 of its npm package. `package-lock.json` in
+`backend/scripts/elk_worker/` pins esbuild. The script takes the package's
+`lib/elk-worker.min.js`, makes it smaller with esbuild and puts the licence
+notice on top. It changes nothing else.
+
+**Licence notice.** elkjs is Copyright (c) Kiel University and others. Its
+package says `EPL-2.0 OR GPL-3.0-or-later`; we use it under
+[EPL-2.0](https://www.eclipse.org/legal/epl-2.0/) and not under the GPL. The
+full text is in [`elk-worker.LICENSE.txt`](elk-worker.LICENSE.txt). MEHO's own
+licence (Apache-2.0) does not cover this file and adds no terms to it. As
+EPL-2.0 says, it comes without any warranty, and its authors are not liable
+for damages.
+
+**Source code**, available under EPL-2.0:
+
+- elkjs: https://github.com/kieler/elkjs/tree/0.12.2
+  (commit `4ef2a1def157aab8a5ba6ae0807f888c982f8f7d`)
+- ELK, the Java code the worker is compiled from:
+  https://github.com/eclipse-elk/elk/tree/v0.12.2
+  (commit `cd287dc28adc79628ebaaee93d4e47b9e54f4622`)
+
+**A new version** needs a matching tag in both repositories. Change the
+version and the package hash in the script, run it, then update the two rows
+above, the links here, `NOTICE` and
+`deploy/linux-server/packaging/image-sources.txt`.
+
 ## Cytoscape layout plugins (Task #881)
 
 The graph view (`/ui/topology?view=graph`) needs two non-built-in
@@ -120,8 +167,8 @@ To re-verify any pinned file against this manifest:
 
 ```bash
 cd backend/src/meho_backplane/ui/static/src/vendor/
-sha256sum -c <(awk -F'`' '/^\|/ && NF >= 8 {print $4 "  " $2}' VENDOR.md \
-              | grep -v '^SHA256')
+sed -nE 's/^\| `([^`]+)` \|.*\| `([0-9a-f]{64})` \|.*/\2  \1/p' VENDOR.md \
+  | sha256sum -c --strict
 ```
 
 **Line endings.** SHA256 values above are computed against the **committed
@@ -149,7 +196,7 @@ the UI now depends on), file a dedicated PR titled
 `chore(ui): bump <library> to <version>` containing:
 
 1. The new minified file replacing the current one in this directory.
-2. The updated row in the table above (version, SHA256, source URL).
+2. The updated row in the table above (version, license, SHA256, source URL).
 3. The smoke-test note in the PR body confirming
    `python -m pytest backend/tests/test_ui_templates.py` still passes.
 

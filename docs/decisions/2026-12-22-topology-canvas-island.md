@@ -1,10 +1,32 @@
-# The topology map may use XYFlow and elkjs, inside one page only (decision)
+# The topology map uses plain HTML, SVG and elkjs, inside one page only (decision)
 
-**Status:** Proposed. It waits for the project owner's word. It becomes the decision when the owner approves and merges its pull request. No code for it may merge before that.
-**Date:** 2026-12-22
+**Status:** Accepted, with the change of 2026-12-24 below.
+**Date:** 2026-12-22, changed 2026-12-24
 **Changes:** decisions [#9 and #10](locked-decisions.md#9-frontend-stack--htmx-2--jinja2--tailwind-4--daisyui-5--alpinejs--cytoscapejs-island-for-topology) in the locked register. Decision #11 (sign-in) does not change.
 
-Nothing in this record is built yet. Where it says "MEHO will" or "must", the code does not do it today.
+## Change of 2026-12-24: no React
+
+After the [benchmark](../codebase/topology-canvas-benchmark.md#go-or-no-go) the project owner decided:
+
+- **Go:** plain HTML and SVG draw the map. elkjs works out the layout in a Web Worker that MEHO serves.
+- **No-Go:** React Flow (XYFlow) and React. None of their files comes into this repository.
+- **EPL-2.0 is accepted for elkjs**, with its licence text and source links in the vendor folder.
+
+Why: plain is faster and smaller, and it needs no second user interface library. The price: moving, zooming and touch are our own code.
+
+**This section wins over the text below it.** The rest is the record as first written, with React Flow. Read it like this:
+
+| Below | Now |
+| ----- | --- |
+| React, React DOM, XYFlow, their style sheet and licence texts | Gone. Our own script draws the map, with no library. |
+| "How the map bundle is built" | Only the elkjs worker is built, with `backend/scripts/build_elk_worker.py`. Our own script needs no build step. |
+| elkjs ships as two unchanged files | One file, `elk-worker.min.js`. The page talks to the worker itself, so it does not need `elk-api.js`. esbuild makes the file smaller and puts the licence notice on top, because the original has none. Versions, file hash and steps are pinned, so anyone can build the same bytes. |
+| A folder `vendor/elkjs/` with `LICENSE.md` and `SOURCE.md` | `elk-worker.LICENSE.txt` next to the worker. The notice and the source links are in `VENDOR.md`, in `NOTICE` and at the top of the worker. |
+| The unit test looks for `LICENSE.md` or `SOURCE.md` | It looks for the licence text file and the notice at the top of the worker. The image build checks the SHA256 values too. |
+| Page size of about 2.1 MB | About 1.6 MB. |
+| Data, failures, tests, order of work | Unchanged. |
+
+Still open: our own copy of the elkjs and ELK source code (question 3). Someone with release rights has to put the two archives on a GitHub release. Until then we link to the two projects.
 
 ## The decision in short
 
@@ -18,7 +40,7 @@ Nothing in this record is built yet. Where it says "MEHO will" or "must", the co
 
 ## What the owner decides
 
-Merging this record says yes to all five. To change one, comment on the pull request.
+Questions 1 and 2 are answered by the change of 2026-12-24. The table shows them as first asked.
 
 | # | Question | Proposed answer |
 | - | -------- | --------------- |

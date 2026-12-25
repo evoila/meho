@@ -85,6 +85,7 @@ from meho_backplane.connectors.kubernetes._apply_manifest import (
     _parse_manifest,
 )
 from meho_backplane.connectors.kubernetes.ops_write_apply_summary import (
+    NOT_READ_TEXT,
     apply_summaries_var,
     summarize_applied_object,
 )
@@ -101,6 +102,7 @@ __all__ = [
     "ApplyManifestError",
     "ApplyNotPersistedError",
     "ApplyRejectedError",
+    "ApplyTakeoverNotAllowedError",
     "KubernetesSecretRefError",
     "UndeletableKindError",
     "k8s_apply",
@@ -164,6 +166,10 @@ class ApplyRejectedError(ConnectorUpstreamError):
     ``extras.upstream_message``, and the approval preview shows the
     rejection instead of a clean-looking dry-run (#3876).
     """
+
+
+class ApplyTakeoverNotAllowedError(ValueError):
+    """The login that asked for the preview may not run an apply, so nothing was read."""
 
 
 class UndeletableKindError(ValueError):
@@ -314,10 +320,24 @@ async def _send_apply(
     return response, await response.text()
 
 
-def _reject(response: Any, body: str, subject: str, *, force_conflicts: bool) -> ApplyRejectedError:
-    """The error for a non-2xx apply answer; a conflict names the owners and the fix."""
+def _reject(
+    response: Any,
+    body: str,
+    subject: str,
+    *,
+    force_conflicts: bool,
+    action: str = "server-side apply",
+    conflicts: list[dict[str, str]] | None = None,
+    note: str = "",
+) -> ApplyRejectedError:
+    """The error for a non-2xx apply answer; a conflict names the owners and the fix.
+
+    *action* names a refused step other than the apply, *conflicts* limits
+    the conflicts that are named, and *note* is added at the end.
+    """
     message = _status_message(body)
-    conflicts = _field_conflicts(body) if response.status == 409 else []
+    if conflicts is None:
+        conflicts = _field_conflicts(body) if response.status == 409 else []
     if conflicts:
         hint = (
             ""
@@ -328,7 +348,7 @@ def _reject(response: Any, body: str, subject: str, *, force_conflicts: bool) ->
     status_line = " ".join(str(part) for part in (response.status, response.reason) if part)
     detail = f": {message}" if message else ""
     return ApplyRejectedError(
-        f"the API server rejected the server-side apply of {subject} (HTTP {status_line}){detail}",
+        f"the API server rejected the {action} of {subject} (HTTP {status_line}){detail}{note}",
         http_status=response.status,
         upstream_message=message,
     )
@@ -353,6 +373,7 @@ async def _apply_one(
     *,
     dry_run: bool,
     force_conflicts: bool = False,
+    take_over_kubectl_apply: bool = False,
 ) -> dict[str, Any]:
     """Server-side-apply one manifest document, returning a flat summary.
 
@@ -368,6 +389,10 @@ async def _apply_one(
     outcomes the reviewer can read. ``warnings`` holds the texts of the
     API server's ``Warning`` headers (for example a deprecated
     ``apiVersion``), so the caller and the reviewer see them.
+
+    With *take_over_kubectl_apply* the fields of ``kubectl apply`` move to
+    MEHO first (:mod:`ops_write_apply_takeover`). The summary then also
+    holds ``ownership_moved_from`` and ``removes``.
     """
     api_version = doc["apiVersion"]
     kind = doc["kind"]
@@ -377,14 +402,27 @@ async def _apply_one(
 
     resource = await dyn.resources.get(api_version=api_version, kind=kind)
     subject = error_subject(doc)
-    takes_over: list[dict[str, str]] = []
-    if dry_run and force_conflicts:
-        takes_over = await _preview_takeover(dyn, resource, doc, subject)
-    response, body = await _send_apply(
-        dyn, resource, doc, dry_run=dry_run, force_conflicts=force_conflicts
-    )
-    if not 200 <= response.status <= 299:
-        raise _reject(response, body, subject, force_conflicts=force_conflicts)
+    facts: dict[str, Any] = {}
+    taken_over = None
+    if take_over_kubectl_apply:
+        from meho_backplane.connectors.kubernetes.ops_write_apply_takeover import (
+            apply_with_takeover,
+        )
+
+        facts = {"ownership_moved_from": [], "removes": []}
+        taken_over = await apply_with_takeover(
+            dyn, resource, doc, dry_run=dry_run, force_conflicts=force_conflicts
+        )
+    if taken_over is not None:
+        response, body, facts = taken_over
+    else:
+        if dry_run and force_conflicts:
+            facts["takes_over"] = await _preview_takeover(dyn, resource, doc, subject)
+        response, body = await _send_apply(
+            dyn, resource, doc, dry_run=dry_run, force_conflicts=force_conflicts
+        )
+        if not 200 <= response.status <= 299:
+            raise _reject(response, body, subject, force_conflicts=force_conflicts)
     applied = json.loads(body) if body.strip() else {}
     applied_meta = (applied.get("metadata") if isinstance(applied, dict) else None) or {}
     resource_version = applied_meta.get("resourceVersion")
@@ -426,7 +464,7 @@ async def _apply_one(
         "resource_version": resource_version,
         "uid": uid,
         "warnings": _response_warnings(response),
-        **({"takes_over": takes_over} if force_conflicts and dry_run else {}),
+        **facts,
     }
 
 
@@ -453,22 +491,38 @@ async def k8s_apply(
     ``force_conflicts: true`` takes over fields that another tool
     (``kubectl apply``, Helm) owns. Without it such a conflict is an
     error that names the owner and the fields.
+
+    ``take_over_kubectl_apply: true`` first moves the fields that
+    client-side ``kubectl apply`` set to MEHO, so the apply can also remove
+    them. The live object is read for this, so the preview of a login that
+    may not run an apply is refused.
     """
     manifest: str = params["manifest"]
     dry_run_mode: str = params.get("dry_run", "none")
     is_dry_run = dry_run_mode == "server"
     force_conflicts = params.get("force_conflicts") is True
+    take_over = params.get("take_over_kubectl_apply") is True
     docs = _parse_manifest(manifest, shared=False)
+    summaries = apply_summaries_var.get()
+    if take_over and summaries is not None and not summaries.read_live:
+        raise ApplyTakeoverNotAllowedError(NOT_READ_TEXT)
 
     api_client = await connector._get_api_client(target, operator)
     dyn = await DynamicClient(api_client)
     results = [
-        await _apply_one(dyn, doc, dry_run=is_dry_run, force_conflicts=force_conflicts)
+        await _apply_one(
+            dyn,
+            doc,
+            dry_run=is_dry_run,
+            force_conflicts=force_conflicts,
+            take_over_kubectl_apply=take_over,
+        )
         for doc in docs
     ]
     return {
         "dry_run": is_dry_run,
         "force_conflicts": force_conflicts,
+        **({"take_over_kubectl_apply": True} if take_over else {}),
         "field_manager": FIELD_MANAGER,
         "applied": results,
         "total": len(results),

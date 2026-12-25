@@ -425,6 +425,15 @@ _APPLY_SCHEMA: dict[str, Any] = {
                 "error that names the owner and the fields."
             ),
         },
+        "take_over_kubectl_apply": {
+            "type": "boolean",
+            "default": False,
+            "description": (
+                "When true, the manifest replaces everything that client-side 'kubectl "
+                "apply' set on the object: a field it set that the manifest leaves out is "
+                "removed. When false, such a field stays."
+            ),
+        },
     },
     "required": ["manifest"],
     "additionalProperties": False,
@@ -574,6 +583,13 @@ _JOB_CREATE_SCHEMA: dict[str, Any] = {
 }
 
 
+#: When an agent should set ``take_over_kubectl_apply`` on ``k8s.apply``.
+TAKE_OVER_HINT = (
+    "Default false. Set true when 'kubectl apply' made the object and the new manifest "
+    "drops or swaps a field, for example a volume from emptyDir to a claim (else HTTP 422 "
+    "'may not specify more than 1 volume type'). The manifest must be complete. The "
+    "approval request lists the fields that are removed."
+)
 _APPLY_LLM: dict[str, Any] = {
     "when_to_use": (
         "Apply a manifest (replaces 'kubectl apply -f'). Run with "
@@ -588,11 +604,14 @@ _APPLY_LLM: dict[str, Any] = {
             "Helm applied before: it takes the conflicting fields over. The approval "
             "request lists each field and its current owner."
         ),
+        "take_over_kubectl_apply": TAKE_OVER_HINT,
     },
     "output_shape": (
         "{dry_run, force_conflicts, field_manager, applied: [{api_version, kind, name, "
-        "namespace, resource_version, uid, warnings, takes_over?}], total}. takes_over "
-        "(dry run with force_conflicts) lists {owner, field} pairs the apply takes over. "
+        "namespace, resource_version, uid, warnings, takes_over?, ownership_moved_from?, "
+        "removes?}], total}. takes_over (dry run with force_conflicts) lists {owner, field} "
+        "pairs the apply takes over. ownership_moved_from and removes (with "
+        "take_over_kubectl_apply) list the old owners and the fields that lose their value. "
         "A conflict without force_conflicts is an error naming the owner and fields. "
         "warnings lists the API server's warnings for that document, such as a "
         "deprecated apiVersion; read them before the real apply."

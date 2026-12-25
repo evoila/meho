@@ -26,7 +26,9 @@ For each document the preview shows:
 * ``error`` for a refused document and ``reason`` for one that was not
   checked;
 * ``note`` when the namespace of a refused object is made by a document of
-  the same manifest: a dry run cannot see that namespace yet.
+  the same manifest: a dry run cannot see that namespace yet;
+* ``ownership_moved_from`` and ``removes`` when the call takes the object
+  over from ``kubectl apply`` (``ops_write_apply_takeover``).
 
 Each text of the cluster is shown with secret-shaped text hidden. A
 document holds hidden values when the preview hides a value of it in its
@@ -56,9 +58,13 @@ from kubernetes_asyncio import client
 from kubernetes_asyncio.client.exceptions import ApiException
 from kubernetes_asyncio.dynamic import DynamicClient
 
+from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors._shared.k8s_api_error import kubernetes_api_error_text
 from meho_backplane.connectors.kubernetes._apply_manifest import parse_numbered_manifest
+from meho_backplane.connectors.kubernetes.ops_write_apply_summary import NOT_READ_TEXT
+from meho_backplane.connectors.kubernetes.ops_write_apply_takeover import apply_with_takeover
 from meho_backplane.connectors.kubernetes.ops_write_dangerous import (
+    ApplyRejectedError,
     _reject,
     _response_warnings,
     _send_apply,
@@ -148,12 +154,15 @@ async def _dry_run_one(
     doc: dict[str, Any],
     *,
     force_conflicts: bool,
+    take_over: bool,
     made_namespaces: set[str],
     holds_hidden: bool,
 ) -> dict[str, Any]:
     """Ask the cluster what the apply of *doc* would do; never raises for a cluster fault.
 
     With *holds_hidden*, each text of the cluster is :data:`HIDDEN_VALUES_TEXT`.
+    With *take_over*, a document whose object ``kubectl apply`` made also
+    has ``ownership_moved_from`` and ``removes``.
     """
 
     def text_of(exc: Exception) -> str:
@@ -161,16 +170,29 @@ async def _dry_run_one(
 
     try:
         resource = await dyn.resources.get(api_version=doc["apiVersion"], kind=doc["kind"])
-        response, body = await _send_apply(
-            dyn, resource, doc, dry_run=True, force_conflicts=force_conflicts
+        taken_over = (
+            await apply_with_takeover(
+                dyn, resource, doc, dry_run=True, force_conflicts=force_conflicts
+            )
+            if take_over
+            else None
         )
+        response, body, facts = taken_over or (
+            *await _send_apply(dyn, resource, doc, dry_run=True, force_conflicts=force_conflicts),
+            {},
+        )
+    except ApplyRejectedError as exc:
+        if exc.http_status is None or not _decided(exc.http_status):
+            return {"change": "not_checked", "reason": text_of(exc)}
+        return {"change": "refused", "warnings": [], "error": text_of(exc)}
     except Exception as exc:
         return {"change": "not_checked", "reason": text_of(exc)}
     warnings = _response_warnings(response)
     if holds_hidden and warnings:
         warnings = [HIDDEN_VALUES_TEXT]
     if 200 <= response.status <= 299:
-        return {"change": "create" if response.status == 201 else "change", "warnings": warnings}
+        change = "create" if response.status == 201 else "change"
+        return {"change": change, "warnings": warnings, **facts}
     if not _decided(response.status):
         status_line = " ".join(str(part) for part in (response.status, response.reason) if part)
         message = _status_message(body)
@@ -304,6 +326,12 @@ async def k8s_apply_agent_dry_run(ctx: PreviewContext) -> dict[str, Any]:
     identities = _identities(ctx, plain_docs)
     holds_hidden = _holds_hidden(ctx, plain_docs)
     force_conflicts = ctx.params.get("force_conflicts") is True
+    take_over = ctx.params.get("take_over_kubectl_apply") is True
+    if take_over and ctx.operator.effective_tenant_role not in (
+        TenantRole.OPERATOR,
+        TenantRole.TENANT_ADMIN,
+    ):
+        raise DryRunSetupError(NOT_READ_TEXT)
     dyn = await _cluster_client(ctx)
     made_namespaces = _made_namespaces([doc for _, doc in numbered])
     documents: list[dict[str, Any]] = []
@@ -318,6 +346,7 @@ async def k8s_apply_agent_dry_run(ctx: PreviewContext) -> dict[str, Any]:
             dyn,
             doc,
             force_conflicts=force_conflicts,
+            take_over=take_over,
             made_namespaces=made_namespaces,
             holds_hidden=hidden,
         )

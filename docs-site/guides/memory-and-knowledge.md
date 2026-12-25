@@ -139,6 +139,22 @@ Search knowledge the same way:
 meho kb search "vcenter session authentication"
 ```
 
+To look for an address, a host name, a ticket key or an error text **as it is
+written**, use the exact mode. It has no ranking, and `192.0.2.14` does not
+find `192.0.2.140`:
+
+```bash
+meho kb search "192.0.2.14" --mode exact
+```
+
+```json
+// search_knowledge {"query": "192.0.2.14", "mode": "exact"}
+```
+
+When `complete` is `false`, more entries match than the answer shows. Use a
+longer text or a higher `limit`. The exact mode does not search the tenant's
+own wiki.
+
 Both searches return a short **snippet**, not the full body. To get the
 full Memory entry, read the hit's `locator`
 (`meho://memory/id/{document_uuid}`) with a resource read, or run
@@ -172,6 +188,26 @@ the current revision, who changed it and when, and what changed. Read the
 entry again, merge your change, and retry. A change to the header
 (metadata) counts as a change. A write that changes neither body nor
 metadata costs only an `updated_at` bump (no re-embed).
+
+### See and restore an older revision
+
+MEHO keeps every revision of an entry until the entry is deleted. In the
+console, open the entry and choose **Show history**. There you can read a
+revision, see what changed since then, and restore it. **Edit** changes the
+text of an entry. If someone else changed the entry while you were editing,
+nothing is saved, your text stays in the field, and the page shows what changed.
+
+```bash
+meho kb history vcenter-session-auth
+meho kb show vcenter-session-auth --revision <id>
+meho kb diff vcenter-session-auth --revision <id>
+meho kb restore vcenter-session-auth --revision <id>
+```
+
+A restore writes the old text and header as a new revision, so nothing is
+lost. It needs `tenant_admin`. Only the tenant that owns an entry sees its
+history. An agent reads the history with `search_knowledge` (`slug` and
+`revision: "list"`, then `slug` and a revision id).
 
 ## Lessons in your own wiki
 

@@ -13,6 +13,8 @@ could not style:
    directive, produces the "console lost its CSS after a deploy" symptom
    (evoila/meho#3647 and its recurrence). This module walks *every*
    ``/ui/static/...`` reference authored across the Jinja2 templates and
+   the console's own scripts, and every vendored file (a Web Worker is
+   loaded by a script, so no template names it). It
    asserts each committed asset is (a) present in the package tree, and
    (b) served by the real :class:`RevalidateStaticFiles` mount with a
    non-HTML content-type and ``Cache-Control: no-cache`` -- the header
@@ -47,6 +49,7 @@ from meho_backplane.ui.paths import (
     static_asset_path,
     static_dist_dir,
     static_mounts,
+    static_src_dir,
     templates_dir,
 )
 from meho_backplane.ui.static_files import RevalidateStaticFiles
@@ -70,11 +73,16 @@ _CSS_MIN_BYTES = 61440
 
 
 def _referenced_static_urls() -> list[str]:
-    """Every distinct ``/ui/static/...`` URL authored across the templates."""
+    """Every ``/ui/static/...`` URL in the templates and scripts, and every vendored file."""
     pattern = re.compile(r"/ui/static/[A-Za-z0-9_./-]+")
-    urls: set[str] = set()
-    for html in templates_dir().rglob("*.html"):
-        urls.update(pattern.findall(html.read_text(encoding="utf-8")))
+    src = static_src_dir()
+    urls = {
+        f"{_STATIC_URL_PREFIX}src/{file.relative_to(src).as_posix()}"
+        for file in (src / "vendor").rglob("*")
+        if file.is_file()
+    }
+    for source in (*templates_dir().rglob("*.html"), *(src / "app").rglob("*.js")):
+        urls.update(pattern.findall(source.read_text(encoding="utf-8")))
     return sorted(urls)
 
 
@@ -133,13 +141,14 @@ def test_referenced_asset_is_present_and_served_revalidatable(
     if not disk.exists():
         if "/dist/" in url:
             pytest.skip(f"{url} is a build artifact not present in this checkout")
-        pytest.fail(f"template references {url} but {disk} is not shipped in the package tree")
+        pytest.fail(f"the console references {url} but {disk} is not shipped in the package tree")
 
     resp = static_client.get(url)
     assert resp.status_code == 200, f"{url} -> {resp.status_code}"
     assert resp.content, f"{url} served an empty body"
     content_type = resp.headers.get("content-type", "")
-    assert not content_type.startswith("text/html"), (
+    # The offline page of the installable app is the one real HTML file.
+    assert url.endswith(".html") or not content_type.startswith("text/html"), (
         f"{url} served as {content_type!r} -- a SPA/HTML fallback for a "
         "static asset URL is the classic 'missing CSS' symptom"
     )
@@ -149,6 +158,24 @@ def test_referenced_asset_is_present_and_served_revalidatable(
         f"{cache_control!r}); a stable-URL asset must be no-cache so a "
         "deploy can never leave a browser on a stale copy"
     )
+
+
+def test_layout_worker_is_served_as_a_script(static_client: TestClient) -> None:
+    """A browser starts a Web Worker only from a JavaScript content type.
+
+    No template names the worker, so this also proves that the scan above
+    reaches files that only a script loads.
+    """
+    url = "/ui/static/src/vendor/elk-worker.min.js"
+    assert url in _REFERENCED_URLS
+    resp = static_client.get(url)
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].split(";")[0] in {
+        "text/javascript",
+        "application/javascript",
+    }
+    assert resp.content == _disk_path(url).read_bytes()
+    assert static_client.get(url.replace("elk-worker", "elk-api")).status_code == 404
 
 
 def test_revalidation_request_still_carries_cache_control(

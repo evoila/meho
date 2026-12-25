@@ -50,7 +50,9 @@ disk / iSCSI-initiator storage, and the server's NTP time source. The
 reboot, shutdown, feature-removal, local-user-delete, time-source and
 iSCSI-connect (`winsrv.storage.iscsi.connect`) operations wait for a
 person to approve them; everything else is a read or
-a write.
+a write. `winsrv.forest.create` makes a server the first domain controller of
+a new forest. It cannot be undone, so a person sees a preview and approves it.
+Then `winsrv.forest.status` says when the directory works.
 
 **Active Directory (`msad`).** Domain, forest, and DC topology reads, AD
 replication metadata, plus guarded day-2 writes over users, groups,
@@ -199,8 +201,8 @@ the discipline is what makes it safe to hand to an agent:
   is visible to a privileged observer on the remote host, so the transport
   forbids any secret in the script body. The SSH login stays in the
   transport. A value an operation reads from the secret store
-  (`msad.user.set-password`) goes to PowerShell on standard input, never
-  into the script.
+  (`msad.user.set-password`, `winsrv.forest.create`) goes to PowerShell on
+  standard input, never into the script.
 
 That last rule has one honest consequence: `winsrv` creates a local user
 without a password (set it out of band afterwards). `msad` creates a

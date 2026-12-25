@@ -1,0 +1,43 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  One old revision of a kb entry: what changed from it to the current text
+  (``diff``: KbRevisionDiff), its full text, and the restore form. Loaded
+  into ``#kb-revision-panel``. The text is shown escaped, not as Markdown.
+  The CSRF header comes from ``#kb-history`` around it (hx-headers inherits).
+-#}
+<h3 class="font-semibold">Revision {{ revision.revision_number }} compared with the current revision {{ diff.to_revision_number }}</h3>
+{% if diff.body_diff %}
+  <pre class="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-2 text-xs" data-revision-diff>{{ diff.body_diff }}</pre>
+  {% if diff.body_diff_truncated %}<p class="text-sm">The list of changes was cut: the texts differ in more lines.</p>{% endif %}
+{% elif diff.body_changed %}
+  <p class="text-sm">Only the line ends of the text differ.</p>
+{% else %}
+  <p class="text-sm">The text is the same.</p>
+{% endif %}
+{% if diff.metadata_changes is none %}
+  <p class="text-sm">The header of this revision was not kept. A restore keeps the current header.</p>
+{% elif diff.metadata_changes %}
+  <ul class="list-disc pl-5 text-sm" aria-label="Header changes">
+    {% for item in diff.metadata_changes %}
+      <li><span class="font-mono">{{ item.key }}</span> {{ item.change }}{% if item.change != "added" %}, was <span class="font-mono break-words">{{ item.before | tojson }}</span>{% endif %}{% if item.change != "removed" %}, is now <span class="font-mono break-words">{{ item.after | tojson }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+{% endif %}
+<details>
+  <summary class="cursor-pointer text-sm">Full text of revision {{ revision.revision_number }}</summary>
+  <pre class="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-box bg-base-200 p-2 text-xs" data-revision-body>{{ revision.body }}</pre>
+</details>
+<form
+  hx-post="/ui/kb/{{ revision.slug }}/restore"
+  hx-target="#kb-change-notice"
+  hx-swap="outerHTML"
+  hx-confirm="Restore revision {{ revision.revision_number }}? It becomes a new revision. The current text stays in the history."
+  class="space-y-2"
+>
+  <div id="kb-change-notice"></div>
+  <input type="hidden" name="revision_id" value="{{ revision.revision_id }}" />
+  <input type="hidden" name="expected_revision" value="{{ diff.to_revision_id }}" />
+  <button type="submit" class="btn btn-outline btn-sm">Restore revision {{ revision.revision_number }}</button>
+</form>

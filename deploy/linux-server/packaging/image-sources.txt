@@ -13,10 +13,11 @@
 #   PostgreSQL.txt           https://github.com/postgres/postgres/blob/REL_17_STABLE/COPYRIGHT
 #                            (pgvector's LICENSE at v0.8.7 is the same licence text)
 #   BSD-3-Clause-Valkey.txt  https://github.com/valkey-io/valkey/blob/9.0.0/COPYING
+#   EPL-2.0-elkjs.txt        LICENSE.md of the npm package elkjs 0.12.2 (read 2026-12-25)
 #   GPL-2.0-BusyBox.txt      the LICENSE file of BusyBox (GitHub mirror mirror/busybox)
 #
 # Format: <image repository> <licence files, comma-separated> <where the source code is>
-ghcr.io/evoila/meho                      Apache-2.0.txt,MEHO-NOTICE.txt https://github.com/evoila/meho
+ghcr.io/evoila/meho                      Apache-2.0.txt,MEHO-NOTICE.txt,EPL-2.0-elkjs.txt https://github.com/evoila/meho and, for elkjs, https://github.com/kieler/elkjs/tree/0.12.2 and https://github.com/eclipse-elk/elk/tree/v0.12.2
 docker.io/pgvector/pgvector              PostgreSQL.txt                 https://github.com/pgvector/pgvector and https://www.postgresql.org/ftp/source/
 quay.io/keycloak/keycloak                Apache-2.0.txt                 https://github.com/keycloak/keycloak
 quay.io/openbao/openbao                  MPL-2.0.txt                    https://github.com/openbao/openbao

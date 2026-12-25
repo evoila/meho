@@ -239,6 +239,8 @@ NOT_REACHED: Final[Mapping[ReadKey, str]] = {
                 "k8s.node.disk",
                 "k8s.node.images",
                 "k8s.node.list",
+                "k8s.pais.model_endpoint.list",
+                "k8s.pais.status",
                 "k8s.persistentvolume.list",
                 "k8s.persistentvolumeclaim.list",
                 "k8s.pod.info",

@@ -232,6 +232,9 @@ _VERSION_MODULES = (
 
 
 def _collected_ids(env: dict[str, str]) -> list[str]:
+    # With one of these set, a developer machine runs one image by hand.
+    by_hand = {"MEHO_TEST_MONGODB_IMAGE", "MEHO_TEST_POSTGRES_IMAGE"}
+    clean = {name: value for name, value in os.environ.items() if name not in by_hand}
     result = subprocess.run(
         [
             sys.executable,
@@ -244,7 +247,7 @@ def _collected_ids(env: dict[str, str]) -> list[str]:
             *_VERSION_MODULES,
         ],
         cwd=BACKEND,
-        env={**os.environ, **env},
+        env={**clean, **env},
         capture_output=True,
         text=True,
         check=False,
@@ -253,8 +256,9 @@ def _collected_ids(env: dict[str, str]) -> list[str]:
     return [line for line in result.stdout.splitlines() if "::" in line]
 
 
-def test_the_version_runs_have_public_test_ids() -> None:
+def test_the_version_runs_have_public_test_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     """The test ids go into the test report that CI uploads, so they hold no proxy name."""
+    monkeypatch.setenv("MEHO_TEST_MONGODB_IMAGE", "mongo:7")
     images = {
         "MEHO_TEST_MONGODB_7_IMAGE": "library/mongo:7",
         "MEHO_TEST_MONGODB_8_IMAGE": "library/mongo:8",
@@ -324,6 +328,23 @@ _TC = "from testcontainers.core.container import DockerContainer\n"
         pytest.param(
             "from testcontainers.compose import DockerCompose\nc = DockerCompose('.')", id="compose"
         ),
+        pytest.param(
+            "import testcontainers.core.container as tc\nc = tc.DockerContainer('alpine')",
+            id="class-through-a-module-name",
+        ),
+        pytest.param(
+            "import testcontainers.core.container\n"
+            "c = testcontainers.core.container.DockerContainer('alpine')",
+            id="class-through-the-full-module-path",
+        ),
+        pytest.param(
+            "from testcontainers.core import container\nc = container.DockerContainer('alpine')",
+            id="class-through-an-imported-module",
+        ),
+        pytest.param(
+            "import testcontainers.redis as r\nclass R(r.RedisContainer): ...\nc = R()",
+            id="subclass-through-a-module-name",
+        ),
         pytest.param('pod = {"spec": {"containers": [{"image": "hello-world"}]}}', id="pod-spec"),
         pytest.param('c = V1Container(name="x", image="busybox")', id="client-model"),
     ],
@@ -354,14 +375,46 @@ def test_a_dockerfile_from_line_with_a_name_is_found() -> None:
     assert literal_images('D = """\nFROM debian:trixie-slim\nRUN true\n"""') == [
         "debian:trixie-slim"
     ]
-    assert literal_images('D = """\nFROM ${BASE}\nRUN true\n"""') == []
+
+
+_ARG_FROM = 'import os\nD = """\nARG BASE=debian:trixie-slim\nFROM ${BASE}\nRUN true\n"""\n'
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        "",
+        "build(D, 't', {})",
+        "build(D, 't', {'BASE': 'x'})",
+        "build(D, 't', {'OTHER': os.environ['MEHO_TEST_X_IMAGE']})",
+        "build(D, 't', {'BASE': os.environ['SOMETHING_ELSE']})",
+    ],
+    ids=["no-build", "no-argument", "fixed-value", "other-argument", "other-variable"],
+)
+def test_a_build_that_takes_the_default_base_image_is_found(build: str) -> None:
+    assert literal_images(_ARG_FROM + build) == [
+        "FROM ${BASE} without a build argument from an image variable"
+    ]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        "build(D, 't', {'BASE': os.environ['MEHO_TEST_X_IMAGE']})",
+        "build(D, 't', dict(BASE=os.environ.get('MEHO_TEST_X_IMAGE', 'mongo:8')))",
+        "image = os.environ['MEHO_TEST_X_IMAGE']\nbuild(D, 't', {'BASE': image})",
+    ],
+    ids=["dict", "dict-call", "through-a-name"],
+)
+def test_a_build_with_its_base_image_from_a_variable_is_allowed(build: str) -> None:
+    assert literal_images(_ARG_FROM + build) == []
 
 
 def test_a_name_from_a_variable_default_is_allowed() -> None:
     source = (
         'import os\nI = os.environ.get("MEHO_TEST_X_IMAGE", "mongo:8")\n'
         '_DEFAULT_IMAGES = ("rancher/k3s:v1", "postgres:17")\n'
-        'D = """\nARG B=debian:bookworm-slim\nFROM ${B}\n"""\n'
+        'D = """\nARG B=debian:bookworm-slim\nFROM ${B}\n"""\nbuild(D, {"B": I})\n'
     )
     assert literal_images(source) == []
 
@@ -411,17 +464,37 @@ def test_a_job_that_sets_a_variable_without_the_proxy_is_found() -> None:
             id="two-pulls-on-one-line",
         ),
         pytest.param({"run": 'docker pull "${MEHO_TEST_Y_IMAGE}"'}, id="variable-not-in-the-block"),
+        pytest.param(
+            {"run": "docker pull mongo:8 # ${MEHO_TEST_X_IMAGE}"}, id="variable-in-a-comment"
+        ),
+        pytest.param(
+            {"run": 'docker run --rm -e I="${MEHO_TEST_X_IMAGE}" mongo:8'},
+            id="variable-in-an-option",
+        ),
+        pytest.param(
+            {"run": 'docker run mongo:8 echo "${MEHO_TEST_X_IMAGE}"'}, id="variable-after-the-image"
+        ),
+        pytest.param({"run": "docker pull --quiet"}, id="no-image"),
     ],
 )
 def test_a_step_that_pulls_from_outside_is_found(step: dict[str, str]) -> None:
     assert outside_pulls(_job("MEHO_TEST_X_IMAGE: PROXY/library/mongo:8", step))
 
 
-def test_a_step_that_pulls_through_the_proxy_is_not_found() -> None:
-    job = _job(
-        "MEHO_TEST_X_IMAGE: PROXY/library/mongo:8", {"run": 'docker pull "${MEHO_TEST_X_IMAGE}"'}
-    )
-    assert outside_pulls(job) == []
+@pytest.mark.parametrize(
+    "command",
+    [
+        'docker pull "${MEHO_TEST_X_IMAGE}"',
+        'docker pull --quiet --platform linux/amd64 "${MEHO_TEST_X_IMAGE}" # the base',
+        "docker run --rm -it -e A=1 --name=x -v /a:/b $MEHO_TEST_X_IMAGE sh -c 'echo hi'",
+        'docker build --build-arg "BASE=${MEHO_TEST_X_IMAGE}" .',
+    ],
+)
+def test_a_step_that_pulls_through_the_proxy_is_not_found(command: str) -> None:
+    assert outside_pulls(_job("MEHO_TEST_X_IMAGE: PROXY/library/mongo:8", {"run": command})) == []
+
+
+def test_a_job_level_container_is_found() -> None:
     assert outside_pulls({"container": {"image": "x"}, "steps": []})
 
 
@@ -472,6 +545,21 @@ def test_an_obsolete_variables_not_set_entry_is_found() -> None:
     assert len(stale_variable_exceptions(made_up, jobs("ci.yml"), files)) == 3
 
 
+@pytest.mark.parametrize("place", ["job-env", "step-env", "image-block"])
+def test_an_entry_for_a_variable_that_the_job_sets_itself_is_found(place: str) -> None:
+    files = jobs_running_tests()
+    name, job_id = "MEHO_TEST_POSTGRES_IMAGE", "python-integration-shard"
+    job = copy.deepcopy(jobs("ci.yml")[job_id])
+    if place == "job-env":
+        job.setdefault("env", {})[name] = "postgres:17"
+    elif place == "step-env":
+        job["steps"][-1].setdefault("env", {})[name] = "postgres:17"
+    else:
+        job["steps"].append({"name": SECRETS_STEP, "run": f"{name}: postgres:17"})
+    entry = {"variable": name, "jobs": [job_id], "reason": "x"}
+    assert stale_variable_exceptions([entry], {job_id: job}, files) == [f"{name} in {job_id}"]
+
+
 def test_the_test_files_of_a_step_are_read() -> None:
     by_find = "mapfile -t F < <(find tests/migrations -name 'test_*.py' | sort)"
     by_grep = "mapfile -t F < <(grep -rl --include='test_*.py' 'mark.slow_runner_tolerant' tests)"
@@ -488,5 +576,25 @@ def test_the_test_files_of_a_step_are_read() -> None:
     assert "integration/test_topology_path_pruning.py" in found
     assert "test_time_limits.py" in found
     assert files_of_job({"steps": [{"run": "echo no tests here"}]}) is None
+    assert files_of_job({"steps": [{"run": "uv pip install pytest\necho pytest"}]}) is None
     with pytest.raises(ValueError, match="cannot tell"):
         files_of_job({"steps": [{"name": "x", "run": 'uv run pytest "${FILES[@]}"'}]})
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run pytest",
+        "uv run python -m pytest",
+        "python -m pytest",
+        "python3 -m pytest",
+        "pytest",
+        "  A=1 B=2 pytest",
+    ],
+)
+def test_each_form_of_a_pytest_step_is_read(command: str) -> None:
+    job = {
+        "defaults": {"run": {"working-directory": "backend"}},
+        "steps": [{"run": f"echo start\n{command} -q tests/test_time_limits.py"}],
+    }
+    assert files_of_job(job) == {TESTS / "test_time_limits.py"}

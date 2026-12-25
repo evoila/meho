@@ -63,6 +63,7 @@ from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.linux.connector import LinuxSshConnector
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
+from meho_backplane.connectors.winsrv import WinsrvConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, Target
 from meho_backplane.operations import _preview
@@ -358,6 +359,14 @@ def _windns(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connecto
     answer = f'{{"ok": true, "rows": [{row}], "total": 1}}'
     _fake_run_command(monkeypatch, WindowsDnsConnector, lambda _cmd: answer)
     return WindowsDnsConnector()
+
+
+def _winsrv(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The PowerShell read says: a new server with the role installed, in no domain."""
+    del params
+    answer = '{"domain_role": 2, "part_of_domain": false, "role_installed": true}'
+    _fake_run_command(monkeypatch, WinsrvConnector, lambda _cmd: answer)
+    return WinsrvConnector()
 
 
 def _azure(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
@@ -695,6 +704,9 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     ),
     "vault.kv.metadata.delete": BuilderCase(_no_connector, _target("vault"), {}),
     "windns.record.remove": BuilderCase(_windns, _target("windns"), {"type": "A"}),
+    "winsrv.forest.create": BuilderCase(
+        _winsrv, _target("winsrv"), {"recovery_password_ref": "example/forest#recovery"}
+    ),
 }
 
 

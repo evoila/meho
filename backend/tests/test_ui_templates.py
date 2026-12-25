@@ -896,6 +896,7 @@ def test_kb_detail_code_block_is_theme_scoped(ui_env: Environment) -> None:
         source_path=None,
         body_hash=None,
         header_rows=[],
+        own_entry=False,
     )
 
     match = re.search(r"<style>.*?</style>", html, re.S)

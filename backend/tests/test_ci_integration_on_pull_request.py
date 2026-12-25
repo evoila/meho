@@ -210,7 +210,9 @@ def test_changes_step_skips_forks_and_the_merge_queue() -> None:
     )
     outputs = _jobs()["changes"]["outputs"]
     assert outputs["integration_pr_legs"] == (
-        "${{ steps.integration-pr.outputs.integration_pr_legs }}"
+        # Empty when this run reuses an earlier full green run (#7104).
+        "${{ steps.carry-over.outputs.carried_over != 'true'"
+        " && steps.integration-pr.outputs.integration_pr_legs || '' }}"
     )
 
 

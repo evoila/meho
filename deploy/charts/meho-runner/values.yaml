@@ -1,0 +1,82 @@
+# Values of the MEHO satellite runner.
+# Guide: https://evoila.github.io/meho/latest/guides/satellite-gateway/
+
+# -- The https address of your central MEHO. Required.
+centralUrl: ""
+
+# -- The name you gave `meho runner-principal register`. Required.
+runnerId: ""
+
+# The Secret with the one-time enrollment code. Make it before the install.
+# The runner reads the code only on its first start. Delete the Secret after
+# that: the pod also starts without it.
+enrollment:
+  # -- Name of the Secret.
+  secretName: meho-runner-enrollment
+  # -- Key in the Secret that holds the code.
+  secretKey: code
+
+image:
+  # -- The same image as the central MEHO. When the central MEHO runs an image
+  # with added connector packages, use that image here too.
+  repository: ghcr.io/evoila/meho
+  # -- The release of the central MEHO. Required. A tag with a digest works
+  # too: `v1.2.3@sha256:...`.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# -- Pull secrets, written as `[{name: <secret>}]`.
+imagePullSecrets: []
+
+# The kept volume. It holds the runner's private key, the results that wait to
+# be sent and the ids of the commands it already ran. `helm uninstall` leaves
+# it in place.
+persistence:
+  size: 1Gi
+  # -- Empty: the default storage class of the cluster.
+  storageClass: ""
+
+# A ConfigMap with the CA certificates the runner trusts (PEM), for a central
+# MEHO or a login server with a private CA. This file replaces the public CAs,
+# so put in every CA the runner needs.
+caBundle:
+  # -- Name of the ConfigMap. Empty: the public CAs.
+  configMapName: ""
+  # -- Key in the ConfigMap that holds the certificates.
+  key: ca.crt
+
+# -- More environment variables, for example `HTTPS_PROXY`.
+extraEnv: []
+# -- More volumes, for example the mount of the site's secret store.
+extraVolumes: []
+# -- Where the runner sees `extraVolumes`.
+extraVolumeMounts: []
+
+# `fsGroup` gives the runner write access to a new, empty volume. Keep
+# `OnRootMismatch`: with `Always`, Kubernetes adds group rights to the private
+# key at each start, and the runner then refuses the key.
+# On OpenShift set `runAsUser` and `fsGroup` to null.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  fsGroup: 1001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+nodeSelector: {}
+tolerations: []

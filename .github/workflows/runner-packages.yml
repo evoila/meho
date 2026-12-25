@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+# Starts a satellite runner from each of its two packages: the Helm chart
+# (deploy/charts/meho-runner, in kind) and the compose example
+# (deploy/linux-server/runner). Both talk to the small stand-in for a central
+# MEHO in scripts/ci/runner_test_centre.py, over https with a private CA.
+#
+# For each package the job checks that the runner enrolls, fetches its list
+# and sends a result. Then it takes the enrollment code away, replaces the
+# runner, and checks that the new one signs in with the kept key.
+#
+# Not a required check, and only for changes that can break a package.
+
+name: runner-packages
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - 'deploy/charts/meho-runner/**'
+      - 'deploy/linux-server/runner/**'
+      - 'scripts/ci/runner_test_centre.py'
+      - 'backend/src/meho_backplane/runner/**'
+      - 'backend/Dockerfile'
+      - '.github/workflows/runner-packages.yml'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  start:
+    name: Start a runner from the chart and from compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: ghcr.io/evoila/meho:test
+      RUNNER_NAME_IN_MEHO: edge-1
+      CENTRE_URL: https://centre:8443
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
+        with:
+          version: v3.16.4
+
+      - name: Create kind cluster
+        uses: ./.github/actions/setup-kind
+        with:
+          cluster-name: runner-packages
+
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source scripts/ci/tool-versions.env
+          VERSION_ARG=-v scripts/ci/install_tool.sh kubeconform "${KUBECONFORM_VER}" \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VER}/kubeconform-linux-amd64.tar.gz" \
+            "${KUBECONFORM_SHA}" kubeconform
+
+      - name: Helm lint, template and kubeconform
+        run: |
+          set -euo pipefail
+          values=(--set "centralUrl=${CENTRE_URL}" --set "runnerId=${RUNNER_NAME_IN_MEHO}"
+                  --set image.tag=test --set caBundle.configMapName=ca)
+          helm lint --strict deploy/charts/meho-runner "${values[@]}"
+          helm template edge deploy/charts/meho-runner "${values[@]}" \
+            | kubeconform -strict -kubernetes-version 1.28.0 -summary
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Restore fastembed model cache
+        # The same restore-only cache entry as in chart.yml.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.fastembed-cache
+          key: fastembed-model-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+          restore-keys: |
+            fastembed-model-${{ runner.os }}-
+
+      - name: Put the model into the build context
+        run: |
+          if [ -d .fastembed-cache ]; then
+            cp -a .fastembed-cache/. backend/.model-preseed/
+          fi
+
+      - name: Stage the Tailwind CLI for the image build
+        uses: ./.github/actions/stage-tailwind
+
+      - name: Build the MEHO image
+        # Only reads the shared build cache; chart.yml writes it.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: backend
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+
+      - name: Load the image into kind
+        run: |
+          set -euo pipefail
+          docker save "$IMAGE" | docker exec --privileged -i runner-packages-control-plane \
+            ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs -
+
+      - name: Make the CA, the certificate and the code of the test
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/t" && cd "$RUNNER_TEMP/t"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+            -subj /CN=centre -addext subjectAltName=DNS:centre -keyout tls.key -out tls.crt
+          chmod 0644 tls.key
+          openssl rand -hex 16 > code
+          cp "$GITHUB_WORKSPACE/scripts/ci/runner_test_centre.py" .
+          # Waits until the log of a command has a line at least N times.
+          cat > wait-for.sh <<'SH'
+          #!/usr/bin/env bash
+          # wait-for.sh <line> <times> <command that prints the log...>
+          line=$1 times=$2; shift 2
+          for _ in $(seq 60); do
+            if [ "$("$@" 2>&1 | grep -c "^${line}")" -ge "$times" ]; then exit 0; fi
+            sleep 2
+          done
+          echo "::error::the test centre did not log '${line}' ${times} time(s)"
+          "$@"
+          exit 1
+          SH
+          chmod +x wait-for.sh
+
+      - name: "Chart: start the test centre"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/t"
+          kubectl create namespace edge
+          # The strictest Pod Security level: the runner pod must fit it.
+          kubectl label namespace edge pod-security.kubernetes.io/enforce=restricted
+          kubectl config set-context --current --namespace edge
+          kubectl create secret generic centre --from-file=tls.crt --from-file=tls.key --from-file=code
+          kubectl create configmap centre --from-file=runner_test_centre.py
+          kubectl create configmap ca --from-file=ca.crt=tls.crt
+          kubectl create secret generic meho-runner-enrollment --from-file=code
+          kubectl apply -f - <<YAML
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: centre, labels: {app: centre}}
+          spec:
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 1001
+              seccompProfile: {type: RuntimeDefault}
+            containers:
+              - name: centre
+                image: ${IMAGE}
+                command: [sh, -c]
+                args:
+                  - exec python /app-test/runner_test_centre.py --cert /tls/tls.crt --key /tls/tls.key
+                    --url ${CENTRE_URL} --runner ${RUNNER_NAME_IN_MEHO} --code "\$(cat /tls/code)"
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities: {drop: [ALL]}
+                volumeMounts:
+                  - {name: script, mountPath: /app-test}
+                  - {name: tls, mountPath: /tls}
+            volumes:
+              - {name: script, configMap: {name: centre}}
+              - {name: tls, secret: {secretName: centre}}
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata: {name: centre}
+          spec:
+            selector: {app: centre}
+            ports: [{port: 8443}]
+          ---
+          # Volumes of the type "local": Kubernetes applies fsGroup to them,
+          # as to the disks of a real cluster. It does not for kind's default.
+          apiVersion: storage.k8s.io/v1
+          kind: StorageClass
+          metadata: {name: with-fsgroup, annotations: {defaultVolumeType: local}}
+          provisioner: rancher.io/local-path
+          volumeBindingMode: WaitForFirstConsumer
+          YAML
+          ./wait-for.sh ready 1 kubectl logs centre
+
+      - name: "Chart: the runner enrolls, fetches its list and sends a result"
+        run: |
+          set -euo pipefail
+          helm install meho-runner deploy/charts/meho-runner \
+            --set "centralUrl=${CENTRE_URL}" --set "runnerId=${RUNNER_NAME_IN_MEHO}" \
+            --set image.tag=test --set caBundle.configMapName=ca \
+            --set persistence.storageClass=with-fsgroup \
+            --set 'extraEnv[0].name=MEHO_NETDIAG_PROBE_ALLOWLIST' \
+            --set 'extraEnv[0].value=centre\,10.0.0.0/8'
+          "$RUNNER_TEMP/t/wait-for.sh" "result ci-check ok" 1 kubectl logs centre
+          kubectl logs centre | grep -q '^list-fetched'
+
+      - name: "Chart: a new pod signs in with the kept key, without the code"
+        run: |
+          set -euo pipefail
+          # Without an fsGroup volume the next check proves nothing.
+          kubectl get pv -o json | jq -e '.items[0].spec.local' > /dev/null
+          group=$(kubectl exec deploy/meho-runner -- stat -c %g /var/lib/meho)
+          test "$group" = 1001
+          kubectl delete secret meho-runner-enrollment
+          kubectl delete pod -l app.kubernetes.io/name=meho-runner --wait
+          "$RUNNER_TEMP/t/wait-for.sh" logged-in 2 kubectl logs centre
+          "$RUNNER_TEMP/t/wait-for.sh" "result ci-check ok" 2 kubectl logs centre
+          mode=$(kubectl exec deploy/meho-runner -- stat -c %a /var/lib/meho/runner-key/runner-key.pem)
+          test "$mode" = 600
+          kubectl logs centre > centre.log
+          test "$(grep -c '^enrolled' centre.log)" = 1
+          if grep '^refused' centre.log; then exit 1; fi
+
+      - name: "Compose: start the test centre and the runner"
+        run: |
+          set -euo pipefail
+          docker network create runner-test
+          docker run -d --name centre --network runner-test -v "$RUNNER_TEMP/t:/t:ro" "$IMAGE" \
+            python /t/runner_test_centre.py --cert /t/tls.crt --key /t/tls.key \
+            --url "$CENTRE_URL" --runner "$RUNNER_NAME_IN_MEHO" --code "$(cat "$RUNNER_TEMP/t/code")"
+          "$RUNNER_TEMP/t/wait-for.sh" ready 1 docker logs centre
+          # The steps of the guide.
+          sudo install -d -o 1001 -g 0 -m 0700 /var/lib/meho-runner
+          sudo install -m 0644 "$RUNNER_TEMP/t/tls.crt" /var/lib/meho-runner/ca.crt
+          cd deploy/linux-server/runner
+          install -m 0600 runner.env.example runner.env
+          sed -i -e "s|^MEHO_IMAGE=.*|MEHO_IMAGE=${IMAGE}|" \
+            -e "s|^MEHO_RUNNER_CENTRAL_URL=.*|MEHO_RUNNER_CENTRAL_URL=${CENTRE_URL}|" \
+            -e "s|^MEHO_RUNNER_ID=.*|MEHO_RUNNER_ID=${RUNNER_NAME_IN_MEHO}|" \
+            -e "s|^MEHO_RUNNER_ENROLLMENT_CODE=.*|&$(cat "$RUNNER_TEMP/t/code")|" \
+            -e 's|^#SSL_CERT_FILE|SSL_CERT_FILE|' runner.env
+          echo 'MEHO_NETDIAG_PROBE_ALLOWLIST=centre,172.16.0.0/12' >> runner.env
+          # Only for the test: the network of the test centre.
+          printf 'networks: {default: {name: runner-test, external: true}}\n' > "$RUNNER_TEMP/net.yaml"
+          docker compose -f compose.yaml -f "$RUNNER_TEMP/net.yaml" --env-file runner.env up -d
+          "$RUNNER_TEMP/t/wait-for.sh" "result ci-check ok" 1 docker logs centre
+
+      - name: "Compose: a new container signs in with the kept key, without the code"
+        run: |
+          set -euo pipefail
+          cd deploy/linux-server/runner
+          compose=(docker compose -f compose.yaml -f "$RUNNER_TEMP/net.yaml" --env-file runner.env)
+          "${compose[@]}" down
+          sed -i '/^MEHO_RUNNER_ENROLLMENT_CODE=/d' runner.env
+          "${compose[@]}" up -d
+          "$RUNNER_TEMP/t/wait-for.sh" logged-in 2 docker logs centre
+          "$RUNNER_TEMP/t/wait-for.sh" "result ci-check ok" 2 docker logs centre
+          test "$(docker logs centre 2>&1 | grep -c '^enrolled')" = 1
+
+      - name: Show the state after a failure
+        if: failure()
+        run: |
+          kubectl get all,pvc,pv -A || true
+          kubectl describe pod -n edge || true
+          kubectl logs -n edge centre || true
+          kubectl logs -n edge deploy/meho-runner || true
+          docker logs centre || true
+          docker logs runner-runner-1 || true

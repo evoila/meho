@@ -86,7 +86,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Document
-from meho_backplane.retrieval.embedding import PassageTokenizer, get_embedding_service
+from meho_backplane.retrieval.embedding import (
+    PassageTokenizer,
+    get_embedding_service,
+    passage_text,
+)
 
 __all__ = [
     "IndexItem",
@@ -289,7 +293,7 @@ async def _index_in_session(
         return existing
 
     # Either no existing row OR body changed -- both paths embed.
-    embedding = await get_embedding_service().encode_one(body)
+    embedding = await get_embedding_service().encode_one(passage_text(body))
 
     # Re-index path: the row exists but the body changed; ``id`` and
     # ``created_at`` stay the original first-index values. First-index
@@ -463,7 +467,9 @@ async def prepare_index_batch(
     Call it before opening the transaction that applies the batch. When
     the model call fails, the error propagates and no row was touched.
     """
-    texts = [item.body if item.embed_text is None else item.embed_text for item in items]
+    texts = [
+        passage_text(item.body if item.embed_text is None else item.embed_text) for item in items
+    ]
     vectors = await get_embedding_service().encode(texts) if texts else []
     if len(vectors) != len(items):
         raise RuntimeError(

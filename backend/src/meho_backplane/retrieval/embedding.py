@@ -67,7 +67,7 @@ import threading
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, NamedTuple
 
 import structlog
 
@@ -77,9 +77,12 @@ __all__ = [
     "BAKED_MODEL_CACHE_DIR",
     "DEFAULT_EMBEDDING_MODEL",
     "EMBEDDING_DIMENSION",
+    "MULTILINGUAL_E5_SMALL",
     "EmbeddingService",
     "PassageTokenizer",
     "get_embedding_service",
+    "passage_text",
+    "query_text",
     "reset_embedding_service_for_testing",
 ]
 
@@ -117,6 +120,79 @@ BAKED_MODEL_CACHE_DIR: str = "/opt/meho/model-cache"
 #: assert against.
 EMBEDDING_DIMENSION: int = 384
 
+#: The supported model for knowledge in more than one language (384 numbers
+#: per vector, 512-token window, MIT). An install sets it as
+#: ``RETRIEVAL_EMBEDDING_MODEL`` and runs the re-embed command. fastembed does
+#: not list it, so :func:`_register_custom_model` names its files.
+MULTILINGUAL_E5_SMALL: Final[str] = "intfloat/multilingual-e5-small"
+
+
+class _TextPrefixes(NamedTuple):
+    """What a model wants in front of a search question and of a stored text."""
+
+    query: str = ""
+    passage: str = ""
+
+
+#: Models trained with a fixed text in front of each input. Without it their
+#: search gets worse and nothing reports an error, so it follows from the model
+#: name and is no setting. Keys are lower case: fastembed finds a model in any case.
+_TEXT_PREFIXES: Final[dict[str, _TextPrefixes]] = {
+    MULTILINGUAL_E5_SMALL: _TextPrefixes(query="query: ", passage="passage: "),
+}
+
+#: Guards fastembed's process-wide model list in :func:`_register_custom_model`.
+_REGISTER_LOCK = threading.Lock()
+
+
+def _prefixes_of(model_name: str) -> _TextPrefixes:
+    return _TEXT_PREFIXES.get(model_name.lower(), _TextPrefixes())
+
+
+def _configured_model() -> str:
+    # Local import, for the same reason as in get_embedding_service.
+    from meho_backplane.settings import get_settings
+
+    return get_settings().retrieval_embedding_model
+
+
+def query_text(text: str) -> str:
+    """Return the search question *text* as the set model wants it for encoding."""
+    return _prefixes_of(_configured_model()).query + text
+
+
+def passage_text(text: str) -> str:
+    """Return the stored text *text* as the set model wants it for encoding.
+
+    Only the text that is encoded gets the prefix, never the stored body.
+    """
+    return _prefixes_of(_configured_model()).passage + text
+
+
+def _register_custom_model(model_name: str) -> None:
+    """Tell fastembed about :data:`MULTILINGUAL_E5_SMALL`; do nothing for another model.
+
+    Safe to call again: fastembed refuses a second entry of the same name, so
+    this looks at its list first.
+    """
+    if model_name.lower() != MULTILINGUAL_E5_SMALL:
+        return
+    from fastembed import TextEmbedding
+    from fastembed.common.model_description import ModelSource, PoolingType
+
+    with _REGISTER_LOCK:
+        known = {str(model["model"]).lower() for model in TextEmbedding.list_supported_models()}
+        if MULTILINGUAL_E5_SMALL in known:
+            return
+        TextEmbedding.add_custom_model(
+            model=MULTILINGUAL_E5_SMALL,
+            pooling=PoolingType.MEAN,
+            normalization=True,
+            sources=ModelSource(hf=MULTILINGUAL_E5_SMALL),
+            dim=EMBEDDING_DIMENSION,
+            model_file="onnx/model.onnx",
+        )
+
 
 class PassageTokenizer:
     """Count tokens the way the embedding model counts them, with no length cut.
@@ -129,15 +205,18 @@ class PassageTokenizer:
     from it, then turns off cutting and padding on that second copy
     only. The model's tokenizer is never changed. The post-processor
     stays on, so :meth:`count` includes the special tokens the model
-    adds (``[CLS]`` and ``[SEP]`` for BERT-style models).
+    adds (``[CLS]`` and ``[SEP]`` for BERT-style models), and *prefix*, the
+    text the model wants in front of a stored text (:func:`passage_text`).
+    So a passage that fits the window by this count fits with its prefix.
     """
 
-    def __init__(self, tokenizer: Any, window: int) -> None:
+    def __init__(self, tokenizer: Any, window: int, prefix: str = "") -> None:
         self._tokenizer = tokenizer
         self.window = window
+        self._prefix = prefix
 
     @classmethod
-    def from_model_dir(cls, model_dir: Path) -> PassageTokenizer:
+    def from_model_dir(cls, model_dir: Path, prefix: str = "") -> PassageTokenizer:
         """Load a separate tokenizer from the model files in *model_dir*."""
         from fastembed.common.preprocessor_utils import load_tokenizer
 
@@ -148,11 +227,11 @@ class PassageTokenizer:
         window = int(truncation["max_length"])
         tokenizer.no_truncation()
         tokenizer.no_padding()
-        return cls(tokenizer, window)
+        return cls(tokenizer, window, prefix)
 
     def count(self, text: str) -> int:
-        """Return the number of tokens the model would get for *text*, special tokens included."""
-        return len(self._tokenizer.encode(text, add_special_tokens=True).ids)
+        """Return the tokens the model gets for *text*, prefix and special tokens included."""
+        return len(self._tokenizer.encode(self._prefix + text, add_special_tokens=True).ids)
 
 
 class EmbeddingService:
@@ -284,6 +363,7 @@ class EmbeddingService:
                 threads=threads,
             )
             try:
+                _register_custom_model(self._model_name)
                 self._model = TextEmbedding(
                     model_name=self._model_name,
                     cache_dir=self._cache_dir,
@@ -345,7 +425,9 @@ class EmbeddingService:
                 f"cannot find the files of embedding model {self._model_name!r} "
                 "to build its token counter"
             )
-        return PassageTokenizer.from_model_dir(Path(model_dir))
+        return PassageTokenizer.from_model_dir(
+            Path(model_dir), _prefixes_of(self._model_name).passage
+        )
 
     async def encode(self, texts: Iterable[str]) -> list[list[float]]:
         """Encode a batch of texts into 384-dim dense vectors.

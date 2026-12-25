@@ -58,7 +58,6 @@ from meho_backplane.auth.corpus import (
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, Tenant
-from meho_backplane.docs_search import DOCS_SOURCE_NOT_FOUND
 from meho_backplane.instance_settings.schema import parse_settings_file
 from meho_backplane.kb.page_import import KbImportPage, KbImportRequest, import_pages
 from meho_backplane.kb.provenance import stamp_provenance
@@ -74,9 +73,10 @@ from meho_backplane.mcp.tools.knowledge import (
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.settings import Settings, get_settings
+from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import BLOCK_START, wrap_untrusted_text
 from tests._kb_embedding_stub import fake_embedding_service
+from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
@@ -117,24 +117,8 @@ def stub_embedding() -> Iterator[AsyncMock]:
 
 
 @pytest.fixture(autouse=True)
-def _search_switches_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Every test of this file starts with the four knowledge search switches off.
-
-    They are on by default. A test turns on the switch it checks. The store
-    search is faked at the retriever, and the test database (SQLite) cannot
-    run the word search of ``KB_SEARCH_PLAIN_SENTENCES``, so that one stays
-    off in the whole file.
-    """
-    for name in (
-        "KB_WIKI_FILTERED_SEARCH",
-        "KB_WIKI_INTERLEAVE",
-        "KB_SEARCH_WORD_HINT",
-        "KB_SEARCH_PLAIN_SENTENCES",
-    ):
-        monkeypatch.setenv(name, "false")
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
+def _every_word_found(kb_every_word_found: None) -> None:  # noqa: F811
+    """The store search is faked, and SQLite cannot run the every-word check."""
 
 
 async def _seed_tenant(tenant_id: uuid.UUID, wiki: str | None) -> None:
@@ -653,7 +637,7 @@ async def test_the_size_limit_counts_the_wiki_status() -> None:
     assert [hit["slug"] for hit in response["hits"]] == ["vcenter-snapshot-notes"]
 
 
-# --- the order of the hits (KB_WIKI_INTERLEAVE) --------------------------------
+# --- the order of the hits -----------------------------------------------------
 
 _RECORD_SEAM = "meho_backplane.mcp.tools.knowledge.record_kb_retrievals"
 
@@ -664,17 +648,12 @@ def _three_store_two_wiki() -> tuple[list[RetrievalHit], AsyncMock]:
     return store, _corpus(*chunks)
 
 
-async def _ordered_search(
-    *, interleave: bool, limit: int | None = None
-) -> tuple[dict[str, Any], list[str]]:
-    """Run the search with the switch set; return the answer and the recorded slugs."""
+async def _ordered_search(*, limit: int | None = None) -> tuple[dict[str, Any], list[str]]:
+    """Run the search; return the answer and the recorded slugs."""
     store, corpus = _three_store_two_wiki()
     settings = get_settings()
     record = AsyncMock()
-    with (
-        patch.object(settings, "kb_wiki_interleave", interleave),
-        patch(_RECORD_SEAM, new=record),
-    ):
+    with patch(_RECORD_SEAM, new=record):
         if limit is None:
             response, _ = await _search(_operator(), store=store, corpus=corpus)
         else:
@@ -693,12 +672,12 @@ async def _seed_wiki_tenant() -> None:
     await seed_doc_collection(collection_key=_WIKI)
 
 
-async def _limit_for(interleave: bool, places: int) -> int:
+async def _limit_for(places: int) -> int:
     """Find a size limit that keeps exactly *places* hits of the answer."""
-    whole, _ = await _ordered_search(interleave=interleave)
+    whole, _ = await _ordered_search()
     limit = measure_delivered_wire_bytes(whole, structured=False)
     while limit > 0:
-        response, _ = await _ordered_search(interleave=interleave, limit=limit)
+        response, _ = await _ordered_search(limit=limit)
         if len(response["hits"]) <= places:
             assert len(response["hits"]) == places
             return limit
@@ -706,54 +685,20 @@ async def _limit_for(interleave: bool, places: int) -> int:
     raise AssertionError("no limit found")
 
 
-def test_the_switch_is_on_by_default() -> None:
-    assert Settings.model_fields["kb_wiki_interleave"].default is True
-
-
 @pytest.mark.asyncio
-async def test_with_the_switch_off_the_wiki_hits_come_last() -> None:
+async def test_the_two_lists_take_turns() -> None:
     await _seed_wiki_tenant()
-    response, recorded = await _ordered_search(interleave=False)
-    assert _names(response) == ["store-1", "store-2", "store-3", "wiki-1", "wiki-2"]
-    assert response["delivery"] == "complete"
-    assert "omitted_hits" not in response
-    assert recorded == ["store-1", "store-2", "store-3"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("places", "names", "recorded"),
-    [
-        (4, ["store-1", "store-2", "store-3", "wiki-1"], ["store-1", "store-2", "store-3"]),
-        (2, ["store-1", "store-2"], ["store-1", "store-2"]),
-    ],
-)
-async def test_with_the_switch_off_a_cut_answer_is_as_before(
-    places: int, names: list[str], recorded: list[str]
-) -> None:
-    await _seed_wiki_tenant()
-    limit = await _limit_for(False, places)
-    response, got = await _ordered_search(interleave=False, limit=limit)
-    assert _names(response) == names
-    assert response["delivery"] == "partial"
-    assert response["omitted_hits"] == 5 - places
-    assert got == recorded
-
-
-@pytest.mark.asyncio
-async def test_with_the_switch_on_the_two_lists_take_turns() -> None:
-    await _seed_wiki_tenant()
-    response, recorded = await _ordered_search(interleave=True)
+    response, recorded = await _ordered_search()
     assert _names(response) == ["store-1", "wiki-1", "store-2", "wiki-2", "store-3"]
     assert response["delivery"] == "complete"
     assert recorded == ["store-1", "store-2", "store-3"]
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_on_a_cut_answer_loses_the_last_places() -> None:
+async def test_a_cut_answer_loses_the_last_places() -> None:
     await _seed_wiki_tenant()
-    limit = await _limit_for(True, 3)
-    response, recorded = await _ordered_search(interleave=True, limit=limit)
+    limit = await _limit_for(3)
+    response, recorded = await _ordered_search(limit=limit)
     assert _names(response) == ["store-1", "wiki-1", "store-2"]
     assert response["delivery"] == "partial"
     assert response["omitted_hits"] == 2
@@ -762,7 +707,7 @@ async def test_with_the_switch_on_a_cut_answer_loses_the_last_places() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("wiki", [None, _WIKI])
-async def test_with_the_switch_on_and_no_wiki_hits_the_answer_is_as_before(
+async def test_without_wiki_hits_the_answer_has_only_store_hits(
     wiki: str | None,
 ) -> None:
     await _seed_tenant(OPERATOR_TENANT_ID, wiki)
@@ -770,19 +715,16 @@ async def test_with_the_switch_on_and_no_wiki_hits_the_answer_is_as_before(
         await seed_doc_collection(collection_key=wiki)
     store = [_store_hit(slug=f"store-{n}") for n in (1, 2, 3)]
     record = AsyncMock()
-    with (
-        patch.object(get_settings(), "kb_wiki_interleave", True),
-        patch(_RECORD_SEAM, new=record),
-    ):
+    with patch(_RECORD_SEAM, new=record):
         response, _ = await _search(_operator(), store=store, corpus=_corpus())
     assert _names(response) == ["store-1", "store-2", "store-3"]
     assert [slug for slug, _owner in record.await_args.args[1]] == _names(response)
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_on_a_hit_too_big_for_the_limit_keeps_none_and_records_none() -> None:
+async def test_a_hit_too_big_for_the_limit_keeps_none_and_records_none() -> None:
     await _seed_wiki_tenant()
-    response, recorded = await _ordered_search(interleave=True, limit=1)
+    response, recorded = await _ordered_search(limit=1)
     assert response["hits"] == []
     assert response["delivery"] == "partial"
     assert response["omitted_hits"] == 5
@@ -790,28 +732,15 @@ async def test_with_the_switch_on_a_hit_too_big_for_the_limit_keeps_none_and_rec
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("interleave", [False, True])
-@pytest.mark.parametrize("hint", [False, True])
-async def test_both_switches_the_word_hint_reads_store_hits_only(
-    interleave: bool, hint: bool
-) -> None:
-    """The word hint is the one main gives: wiki hits never count as word matches."""
+async def test_the_word_hint_reads_store_hits_only() -> None:
+    """Wiki hits never count as word matches."""
     await _seed_wiki_tenant()
     store = [_store_hit(slug=f"store-{n}").model_copy(update={"bm25_score": None}) for n in (1, 2)]
     chunks = [_WIKI_CHUNK.model_copy(update={"chunk_id": f"wiki-{n}"}) for n in (1, 2)]
-    settings = get_settings()
-    with (
-        patch.object(settings, "kb_wiki_interleave", interleave),
-        patch.object(settings, "kb_search_word_hint", hint),
-        patch(_RECORD_SEAM, new=AsyncMock()),
-    ):
+    with patch(_RECORD_SEAM, new=AsyncMock()):
         response, _ = await _search(_operator(), store=store, corpus=_corpus(*chunks))
-    assert _names(response) == (
-        ["store-1", "wiki-1", "store-2", "wiki-2"]
-        if interleave
-        else ["store-1", "store-2", "wiki-1", "wiki-2"]
-    )
-    assert response.get("word_match") == ("none" if hint else None)
+    assert _names(response) == ["store-1", "wiki-1", "store-2", "wiki-2"]
+    assert response["word_match"] == "none"
     assert response["wiki"]["hit_count"] == 2
 
 
@@ -859,7 +788,7 @@ async def test_index_down_returns_store_hits_and_says_why() -> None:
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"product": "vcenter"},
+        {"product": "vcenter", "status": "confirmed"},
         {"filters": {"kind": "kb-entry"}},
         {"scope": "shared"},
         {"updated_after": "2026-11-01"},
@@ -1099,7 +1028,7 @@ async def test_rest_without_the_setting_has_no_wiki(source: str | None) -> None:
     corpus.assert_not_called()
 
 
-# --- KB_WIKI_FILTERED_SEARCH: filters the wiki's index can apply ----------------
+# --- filters the wiki's index can apply -----------------------------------------
 
 #: A wiki collection whose index applies ``product`` and ``version`` as exact filters.
 _EXACT_ON: dict[str, Any] = {
@@ -1111,11 +1040,6 @@ _SOFT_AND_EXACT: dict[str, Any] = {
     "ref": {"scope": "soft", "scope_filters": True},
 }
 _SKIPPED_AUDIT = {"audit_wiki_status": "filtered"}
-
-
-def _switch(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
-    monkeypatch.setenv("KB_WIKI_FILTERED_SEARCH", "true" if on else "false")
-    get_settings.cache_clear()
 
 
 async def _seed_wiki_with(backend: dict[str, Any]) -> None:
@@ -1131,96 +1055,6 @@ def _audit_fields() -> dict[str, Any]:
     }
 
 
-def test_the_filtered_search_switch_is_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("KB_WIKI_FILTERED_SEARCH")
-    get_settings.cache_clear()
-    assert get_settings().kb_wiki_filtered_search is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("env", ["false", "0"])
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        {"product": "vcenter"},
-        {"product": "vcenter", "version": "9.0"},
-        {"status": "confirmed"},
-        {"updated_after": "2026-11-01"},
-        {"scope": "shared"},
-    ],
-)
-async def test_switch_off_a_filter_skips_the_wiki_as_before_over_mcp(
-    monkeypatch: pytest.MonkeyPatch, env: str, arguments: dict[str, Any]
-) -> None:
-    """Off: the answer and the audit fields are the ones of the old code."""
-    import structlog
-
-    monkeypatch.setenv("KB_WIKI_FILTERED_SEARCH", env)
-    get_settings.cache_clear()
-    await _seed_wiki_with(_EXACT_ON)
-    structlog.contextvars.clear_contextvars()
-    response, corpus = await _search(_operator(), **arguments)
-    corpus.assert_not_called()
-    if arguments.get("scope") != "shared":
-        assert [hit["slug"] for hit in response["hits"]] == ["vcenter-snapshot-notes"]
-    assert response["wiki"] == {
-        "collection": _WIKI,
-        "searched": False,
-        "reason": "filtered",
-        "message": (
-            f"Your wiki (docs collection `{_WIKI}`) was not searched: it cannot apply "
-            "filters, a time window or scope `shared`; search again without them to include it."
-        ),
-        "hit_count": 0,
-        "duplicate_count": 0,
-    }
-    assert _audit_fields() == _SKIPPED_AUDIT
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"metadata_filters": {"product": "vcenter"}},
-        {"metadata_filters": {"product": "vcenter", "version": "9.0"}},
-        {"kind": "kb-entry"},
-    ],
-)
-async def test_switch_off_a_filter_skips_the_wiki_as_before_over_rest(
-    monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
-) -> None:
-    import structlog
-
-    _switch(monkeypatch, on=False)
-    await _seed_wiki_with(_EXACT_ON)
-    corpus = _corpus(_WIKI_CHUNK)
-    bound: dict[str, Any] = {}
-    real_bind = structlog.contextvars.bind_contextvars
-
-    def record(**values: Any) -> Any:
-        bound.update(values)
-        return real_bind(**values)
-
-    with (
-        patch(_REST_STORE_SEAM, new=AsyncMock(return_value=[_store_hit()])),
-        patch(_CORPUS_SEAM, new=corpus),
-        patch("structlog.contextvars.bind_contextvars", new=record),
-    ):
-        response = _retrieve_client(_operator()).post(
-            "/api/v1/retrieve", json={"query": "snapshot", "source": "kb", **body}
-        )
-    corpus.assert_not_called()
-    wiki = response.json()["wiki"]
-    assert (wiki["searched"], wiki["reason"], wiki["hits"]) == (False, "filtered", [])
-    assert wiki["message"] == (
-        f"Your wiki (docs collection `{_WIKI}`) was not searched: it cannot apply "
-        "filters, a time window or scope `shared`; search again without them to include it."
-    )
-    assert bound["audit_wiki_status"] == "filtered"
-    assert "audit_collection" not in bound
-    assert "audit_wiki_hit_count" not in bound
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "arguments",
@@ -1230,12 +1064,11 @@ async def test_switch_off_a_filter_skips_the_wiki_as_before_over_rest(
         {"filters": {"version": "9.0"}},
     ],
 )
-async def test_switch_on_product_and_version_reach_the_index_as_exact_filters(
-    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+async def test_product_and_version_reach_the_index_as_exact_filters(
+    arguments: dict[str, Any],
 ) -> None:
     import structlog
 
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(_EXACT_ON)
     structlog.contextvars.clear_contextvars()
     response, corpus = await _search(_operator(), **arguments)
@@ -1266,12 +1099,9 @@ async def test_switch_on_product_and_version_reach_the_index_as_exact_filters(
         pytest.param({"type": "corpus-http", "ref": {"scope_filters": "true"}}, id="not-true"),
     ],
 )
-async def test_switch_on_an_index_without_exact_filters_is_not_searched(
-    monkeypatch: pytest.MonkeyPatch, backend: dict[str, Any]
-) -> None:
+async def test_an_index_without_exact_filters_is_not_searched(backend: dict[str, Any]) -> None:
     import structlog
 
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(backend)
     structlog.contextvars.clear_contextvars()
     response, corpus = await _search(_operator(), product="vcenter", version="9.0")
@@ -1296,10 +1126,7 @@ async def test_switch_on_an_index_without_exact_filters_is_not_searched(
         {"filters": {"product": 9}},
     ],
 )
-async def test_switch_on_any_other_filter_is_not_searched(
-    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_any_other_filter_is_not_searched(arguments: dict[str, Any]) -> None:
     await _seed_wiki_with(_EXACT_ON)
     response, corpus = await _search(_operator(), **arguments)
     corpus.assert_not_called()
@@ -1308,10 +1135,7 @@ async def test_switch_on_any_other_filter_is_not_searched(
 
 
 @pytest.mark.asyncio
-async def test_switch_on_without_a_filter_searches_without_filters(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_without_a_filter_searches_without_filters() -> None:
     await _seed_wiki_with(_EXACT_ON)
     response, corpus = await _search(_operator())
     assert corpus.await_args.kwargs["metadata_filters"] is None
@@ -1319,10 +1143,7 @@ async def test_switch_on_without_a_filter_searches_without_filters(
 
 
 @pytest.mark.asyncio
-async def test_switch_on_an_imported_copy_is_still_left_out(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_an_imported_copy_is_still_left_out() -> None:
     await _seed_tenant(OPERATOR_TENANT_ID, _WIKI)
     await seed_doc_collection(collection_key=_WIKI, backend=_EXACT_ON)
     slug = await _seed_import()
@@ -1337,10 +1158,7 @@ async def test_switch_on_an_imported_copy_is_still_left_out(
 
 
 @pytest.mark.asyncio
-async def test_switch_on_an_index_that_does_not_answer_says_so(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_an_index_that_does_not_answer_says_so() -> None:
     await _seed_wiki_with(_EXACT_ON)
     down = AsyncMock(side_effect=CorpusUnavailable("corpus unreachable: ConnectError"))
     response, _ = await _search(_operator(), corpus=down, product="vcenter")
@@ -1359,10 +1177,9 @@ async def test_switch_on_an_index_that_does_not_answer_says_so(
         ({"kind": "kb-entry", "metadata_filters": {"product": "vcenter"}}, False),
     ],
 )
-async def test_switch_on_rest_metadata_filters_follow_the_same_rule(
-    monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], searched: bool
+async def test_rest_metadata_filters_follow_the_same_rule(
+    body: dict[str, Any], searched: bool
 ) -> None:
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(_EXACT_ON)
     corpus = _corpus(_WIKI_CHUNK)
     with (
@@ -1383,10 +1200,7 @@ async def test_switch_on_rest_metadata_filters_follow_the_same_rule(
 
 
 @pytest.mark.asyncio
-async def test_switch_on_rest_without_exact_filters_is_not_searched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_rest_without_exact_filters_is_not_searched() -> None:
     await _seed_wiki_with({"type": "corpus-http"})
     corpus = _corpus(_WIKI_CHUNK)
     with (
@@ -1404,11 +1218,8 @@ async def test_switch_on_rest_without_exact_filters_is_not_searched(
 
 
 @pytest.mark.asyncio
-async def test_switch_on_a_copy_is_found_by_a_read_with_the_search_filters(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_copy_is_found_by_a_read_with_the_search_filters() -> None:
     """The index refuses a read with other filters than the search had; the copy is still found."""
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(_EXACT_ON)
     slug = await _seed_import(body=_WIKI_CHUNK.content)
 
@@ -1434,11 +1245,8 @@ async def test_switch_on_a_copy_is_found_by_a_read_with_the_search_filters(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("padded", ["9.0 ", " 9.0", "\t9.0\n"])
-async def test_switch_on_a_padded_value_reaches_the_index_unchanged_over_mcp(
-    monkeypatch: pytest.MonkeyPatch, padded: str
-) -> None:
+async def test_a_padded_value_reaches_the_index_unchanged_over_mcp(padded: str) -> None:
     """A padded value is a plain string: the index gets it as is, in the search and the read."""
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(_EXACT_ON)
     slug = await _seed_import(body=_WIKI_CHUNK.content)
     read = _page(_WIKI_CHUNK.content)
@@ -1456,10 +1264,7 @@ async def test_switch_on_a_padded_value_reaches_the_index_unchanged_over_mcp(
 
 
 @pytest.mark.asyncio
-async def test_switch_on_a_padded_value_reaches_the_index_unchanged_over_rest(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_a_padded_value_reaches_the_index_unchanged_over_rest() -> None:
     await _seed_wiki_with(_EXACT_ON)
     corpus = _corpus(_WIKI_CHUNK)
     read = _page(_WIKI_CHUNK.content)
@@ -1493,11 +1298,8 @@ def _index_bound_to(filters: dict[str, str]) -> AsyncMock:
 
 
 @pytest.mark.asyncio
-async def test_switch_on_read_docs_over_mcp_reads_a_wiki_hit_of_a_padded_search(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_read_docs_over_mcp_reads_a_wiki_hit_of_a_padded_search() -> None:
     """The handle of a padded search reads with the same values sent to ``read_docs``."""
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(_EXACT_ON)
     padded = {"product": "vcenter", "version": "9.0 "}
     read = _index_bound_to(padded)
@@ -1528,10 +1330,7 @@ def _rest_client(operator: Operator) -> TestClient:
 
 
 @pytest.mark.asyncio
-async def test_switch_on_read_docs_over_rest_reads_a_wiki_hit_of_a_padded_search(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_read_docs_over_rest_reads_a_wiki_hit_of_a_padded_search() -> None:
     await _seed_wiki_with(_EXACT_ON)
     read = _index_bound_to({"version": "9.0 "})
     client = _rest_client(_operator())
@@ -1581,42 +1380,6 @@ async def test_read_docs_does_not_read_again_without_padded_values() -> None:
     read.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_switch_off_read_docs_over_mcp_reads_a_padded_value_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Off: no second read with the unchanged values; the not-found answer is as before."""
-    _switch(monkeypatch, on=False)
-    await _seed_wiki_with(_EXACT_ON)
-    read = _index_bound_to({"version": "9.0 "})
-    with (
-        patch(_READ_SEAM, new=read),
-        pytest.raises(McpInvalidParamsError, match=DOCS_SOURCE_NOT_FOUND),
-    ):
-        await _read_docs_handler(
-            _operator(),
-            {"collection": _WIKI, "read_handle": _HANDLE, "mode": "page", "version": "9.0 "},
-        )
-    read.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_switch_off_read_docs_over_rest_reads_a_padded_value_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, on=False)
-    await _seed_wiki_with(_EXACT_ON)
-    read = _index_bound_to({"version": "9.0 "})
-    with patch(_READ_SEAM, new=read):
-        page = _rest_client(_operator()).post(
-            "/api/v1/read_docs",
-            json={"collection": _WIKI, "read_handle": _HANDLE, "mode": "page", "version": "9.0 "},
-        )
-    assert page.status_code == 404, page.text
-    assert DOCS_SOURCE_NOT_FOUND in page.text
-    read.assert_awaited_once()
-
-
 _LONGEST = "p" * 128
 
 
@@ -1628,11 +1391,8 @@ _LONGEST = "p" * 128
         pytest.param({"version": "v" * 129}, id="too-long"),
     ],
 )
-async def test_switch_on_a_value_read_docs_does_not_take_is_not_searched(
-    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
-) -> None:
+async def test_a_value_read_docs_does_not_take_is_not_searched(arguments: dict[str, Any]) -> None:
     """A value longer than ``read_docs`` takes gives no wiki handle that cannot be read."""
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(_EXACT_ON)
     response, corpus = await _search(_operator(), **arguments)
     corpus.assert_not_called()
@@ -1647,10 +1407,7 @@ async def test_switch_on_a_value_read_docs_does_not_take_is_not_searched(
         pytest.param({"version": "v" * 129}, id="too-long"),
     ],
 )
-async def test_switch_on_a_too_long_value_is_not_searched_over_rest(
-    monkeypatch: pytest.MonkeyPatch, metadata_filters: dict[str, Any]
-) -> None:
-    _switch(monkeypatch, on=True)
+async def test_a_too_long_value_is_not_searched_over_rest(metadata_filters: dict[str, Any]) -> None:
     await _seed_wiki_with(_EXACT_ON)
     corpus = _corpus(_WIKI_CHUNK)
     with (
@@ -1679,11 +1436,8 @@ async def test_switch_on_a_too_long_value_is_not_searched_over_rest(
         pytest.param(" " + "p" * 126 + " ", id="padded"),
     ],
 )
-async def test_switch_on_a_wiki_hit_of_the_longest_value_reads_over_mcp_and_rest(
-    monkeypatch: pytest.MonkeyPatch, product: str
-) -> None:
+async def test_a_wiki_hit_of_the_longest_value_reads_over_mcp_and_rest(product: str) -> None:
     """At the cap, the handle reads through both faces with the value of its search."""
-    _switch(monkeypatch, on=True)
     await _seed_wiki_with(_EXACT_ON)
     read = _index_bound_to({"product": product})
     response, corpus = await _search(_operator(), read=read, product=product)
@@ -1728,12 +1482,8 @@ def _mcp_call(operator: Operator, name: str, arguments: dict[str, Any]) -> dict[
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
-async def test_read_docs_publishes_and_checks_its_128_character_limit(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
-    """``read_docs`` is the same as before in both switch states: 128 characters at most."""
-    _switch(monkeypatch, on=on)
+async def test_read_docs_publishes_and_checks_its_128_character_limit() -> None:
+    """``read_docs`` takes 128 characters at most."""
     await _seed_wiki_with(_EXACT_ON)
     listed = _mcp_post(_operator(), {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in listed["result"]["tools"] if t["name"] == "read_docs")
@@ -1755,14 +1505,11 @@ async def test_read_docs_publishes_and_checks_its_128_character_limit(
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_on_wiki_hits_after_the_last_store_hit_stay() -> None:
+async def test_wiki_hits_after_the_last_store_hit_stay() -> None:
     await _seed_wiki_tenant()
     chunks = [_WIKI_CHUNK.model_copy(update={"chunk_id": f"wiki-{n}"}) for n in (1, 2, 3)]
     record = AsyncMock()
-    with (
-        patch.object(get_settings(), "kb_wiki_interleave", True),
-        patch(_RECORD_SEAM, new=record),
-    ):
+    with patch(_RECORD_SEAM, new=record):
         response, _ = await _search(
             _operator(), store=[_store_hit(slug="store-1")], corpus=_corpus(*chunks)
         )

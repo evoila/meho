@@ -648,6 +648,15 @@ operations stays the same. A plain tuning key with a number keeps the
 rules of the op: a standing grant still covers it. The approval card shows
 the key and the value (the generic params echo).
 
+The value of `sysctl.write` is one line of printable ASCII; tabs are fine, and
+it can be empty. So a value that `sysctl.read` shows can be sent back as it is,
+for example `net.ipv4.tcp_rmem` with its tabs or `kernel.core_pattern` with `|`
+and `%`. A line break or another control character is refused before the call
+waits, because it would add a second line to the drop-in file. The value is
+quoted, so the shell never reads it. The drop-in is MEHO's own file for the key:
+a write replaces all of it with one line. The operation cannot set other lines
+back and cannot remove the file.
+
 `script.run` is the **intentional arbitrary-code surface** — a typed verb
 governed by approval, not an interactive shell. It exists so the aborted
 first-boot script can be re-run (or a multi-step fix applied) *through* the

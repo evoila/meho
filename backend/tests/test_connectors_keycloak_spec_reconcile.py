@@ -158,6 +158,7 @@ _METHODS_BY_CONSTANT: dict[str, tuple[str, ...]] = {
     "_IDENTITY_PROVIDERS_PATH": ("GET",),
     # Safe reads of the login setup: required actions and the event settings.
     "_REQUIRED_ACTIONS_PATH": ("GET",),
+    "_UNREGISTERED_REQUIRED_ACTIONS_PATH": ("GET",),
     "_EVENTS_CONFIG_PATH": ("GET",),
     "_EVENTS_PATH": ("GET",),
     "_ADMIN_EVENTS_PATH": ("GET",),
@@ -237,6 +238,7 @@ def test_hand_coded_op_id_manifest_is_pinned() -> None:
         "GET:/admin/realms/{realm}/authentication/flows",
         "GET:/admin/realms/{realm}/authentication/flows/{flowAlias}/executions",
         "GET:/admin/realms/{realm}/authentication/required-actions",
+        "GET:/admin/realms/{realm}/authentication/unregistered-required-actions",
         "GET:/admin/realms/{realm}/client-scopes",
         "GET:/admin/realms/{realm}/client-scopes/{client-scope-id}",
         "GET:/admin/realms/{realm}/client-scopes/{client-scope-id}/protocol-mappers/models",

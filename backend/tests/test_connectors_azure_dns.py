@@ -56,6 +56,7 @@ from meho_backplane.operations._preview import (
     blast_radius_missing_reason,
 )
 from meho_backplane.operations._request_preview import preview_dispatch
+from meho_backplane.operations._validate import validate_params
 from meho_backplane.operations.approval_queue import composite_resume_binding
 from meho_backplane.settings import get_settings
 from tests._azure_fixtures import (
@@ -811,6 +812,36 @@ async def test_upsert_without_an_etag_only_creates(azure: AzureConnector) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [{"owner": "web team", "note": ""}, {}])
+async def test_upsert_sets_the_metadata_back(
+    azure: AzureConnector, metadata: dict[str, str]
+) -> None:
+    records = {"ARecords": [{"ipv4Address": "203.0.113.10"}], "TTL": 3600}
+    params = {**UPSERT, "etag": ETAG, "metadata": metadata}
+    with respx.mock() as mock:
+        _login(mock)
+        mock.get(_set_url("A", "www")).respond(200, json=_a_set("www"))
+        put = mock.put(_set_url("A", "www")).respond(
+            200, json=_record_set("A", "www", {**records, "metadata": metadata})
+        )
+        card = await upsert_card(_context(azure, params))
+        result = await _call("azure.network.dns.recordset.upsert", params)
+
+    assert card is not None and card["proposed"]["metadata"] == metadata
+    assert result.status == "ok", result.error
+    assert json.loads(put.calls.last.request.content)["properties"]["metadata"] == metadata
+    assert result.result["record_set"]["metadata"] == metadata
+
+
+@pytest.mark.parametrize("metadata", [None, "x", ["x"], {"a": 1}, {"a": None}, {"": "x"}])
+def test_upsert_refuses_metadata_that_is_not_names_with_texts(metadata: Any) -> None:
+    params = {**UPSERT, "metadata": metadata}
+    assert validate_params(dns_schemas.RECORD_SET_UPSERT_PARAMS, params) != []
+    with pytest.raises(ValueError, match="metadata"):
+        record_set_body(params, "A")
+
+
+@pytest.mark.asyncio
 async def test_upsert_with_an_etag_changes_that_version(azure: AzureConnector) -> None:
     updated = _record_set("A", "www", {"ARecords": [{"ipv4Address": "203.0.113.11"}]}, NEW_ETAG)
     with respx.mock() as mock:
@@ -1062,7 +1093,7 @@ async def test_the_upsert_card_shows_the_current_and_the_new_values(azure: Azure
 
     assert card is not None
     assert card["current"]["values"] == ["198.51.100.77"]
-    assert card["proposed"] == {"ttl": 3600, "values": ["203.0.113.10"]}
+    assert card["proposed"] == {"ttl": 3600, "values": ["203.0.113.10"], "metadata": None}
     assert card["etag_matches_current"] is True
     assert card["mode"].startswith("change")
 

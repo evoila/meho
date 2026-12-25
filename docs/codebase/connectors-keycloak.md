@@ -1691,11 +1691,18 @@ login.
     count). If not, the request is refused before it waits for approval
     (a park check), and again when the approved request runs. Nothing is
     written.
-  - Each name in `add` must be an enabled required action of the realm
-    (`GET .../authentication/required-actions`). An unknown or disabled
-    name is refused before approval (a park check, with no name in the
-    reason) and again before any write, and the error lists the allowed
-    names. A name in both lists is refused too.
+  - Each name in `add` must be a required action this Keycloak has: one of
+    the realm (`GET .../authentication/required-actions`), also one that is
+    turned off there, or one the realm does not list
+    (`GET .../authentication/unregistered-required-actions`, read only when
+    needed). So an old list can be set back. Keycloak ignores every other
+    name without an error, so MEHO refuses it before approval (a park check,
+    with no name in the reason) and again before any write, and the error
+    lists the allowed names. A name in both lists is refused too.
+  - Keycloak keeps an action that is not enabled in the realm on the user,
+    but does not ask for it. The card and the answer name such an action
+    (`not_enabled_in_realm`). On the card it is `null` when MEHO could not
+    read the actions of the realm.
   - The user this target signs in with is refused for every change (add
     or remove). A required action on it, such as `UPDATE_PASSWORD`, can make
     Keycloak refuse the next password sign-in of MEHO, and then nobody can

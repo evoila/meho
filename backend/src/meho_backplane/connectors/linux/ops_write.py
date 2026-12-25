@@ -274,13 +274,14 @@ _BACKUP_SUFFIX: str = ".meho.bak"
 _SYSCTL_DROPIN_DIR: str = "/etc/sysctl.d"
 _SYSCTL_DROPIN_PREFIX: str = "60-meho-"
 
-#: sysctl value charset: digits / letters / dot / dash / slash / comma / colon
-#: / space (space-separated scalar lists like ``4096 87380 6291456`` are
-#: legitimate kernel values). Admits no shell metacharacter; the value is
-#: ``shlex.quote``d regardless.
-_SYSCTL_VALUE_CHARSET: frozenset[str] = frozenset(
-    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-/:, "
-)
+#: A sysctl value: printable ASCII and the tab, also empty. The kernel itself
+#: shows such values: ``net.ipv4.tcp_rmem`` has tabs between its numbers,
+#: ``kernel.core_pattern`` can hold ``|`` and ``%``, ``kernel.hotplug`` can be
+#: empty. No line break and no other control character: the value is one line of
+#: the drop-in file, so a line break would add a second setting. The shell never
+#: reads the value: it is ``shlex.quote``d. It ends with ``(?![\s\S])``, not
+#: ``$``, for the reason given at :data:`_ENV_NAME_PATTERN`.
+_SYSCTL_VALUE_PATTERN: str = r"^[\t\x20-\x7e]*(?![\s\S])"
 
 #: env-var NAME charset for ``linux.script.run`` (POSIX name rules). Values are
 #: unconstrained (base64-carried); only the names are validated.
@@ -1619,10 +1620,10 @@ async def _run_script(
 
 
 def _validate_sysctl_value(raw: Any) -> str:
-    """Return a charset-validated sysctl value, or raise."""
-    if not isinstance(raw, str) or not raw:
-        raise LinuxWriteSafetyError("value must be a non-empty string")
-    if not set(raw) <= _SYSCTL_VALUE_CHARSET:
+    """Return *raw* when it is one line of printable ASCII (or empty), else raise."""
+    if not isinstance(raw, str):
+        raise LinuxWriteSafetyError("value must be a string")
+    if not re.match(_SYSCTL_VALUE_PATTERN, raw):
         raise LinuxWriteSafetyError("value contains a disallowed character")
     return raw
 
@@ -2635,7 +2636,9 @@ _SYSCTL_WRITE_OP = LinuxOp(
     description=(
         "Sets a single kernel parameter at runtime (sysctl -w) and writes a "
         "persistent drop-in under /etc/sysctl.d so it survives a reboot. The key "
-        "and value are charset-validated + quoted before any SSH. "
+        "and value are charset-validated + quoted before any SSH. The drop-in is "
+        "MEHO's own file for this key: a write replaces all of it with one line, and "
+        "this operation cannot set other lines back or remove the file. "
         "safety_level=dangerous, requires_approval=true: it parks for a human. "
         "Non-secret, so a human can preview it via preview_operation before "
         "approving. Returns {key, value, applied, dropin_path}."
@@ -2651,8 +2654,12 @@ _SYSCTL_WRITE_OP = LinuxOp(
             },
             "value": {
                 "type": "string",
-                "minLength": 1,
-                "description": "The value to set, e.g. 1.",
+                "pattern": _SYSCTL_VALUE_PATTERN,
+                "description": (
+                    "The value to set, e.g. 1. One line of printable ASCII; tabs are fine, "
+                    "so a value from linux.sysctl.read can be sent back as it is. An empty "
+                    "text clears a parameter that holds a text."
+                ),
             },
         },
         "required": ["key", "value"],
@@ -2683,7 +2690,7 @@ _SYSCTL_WRITE_OP = LinuxOp(
         ),
         "parameter_hints": {
             "key": "A single sysctl key, dotted or slashed.",
-            "value": "The scalar value to set.",
+            "value": "The value to set, as linux.sysctl.read shows it. No line break.",
         },
         "output_shape": (
             "{key, value, applied, dropin_path}; dropin_path is the persistent "

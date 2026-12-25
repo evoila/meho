@@ -31,17 +31,12 @@ import re
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
-import httpx
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.adapters.http import json_payload_or_empty
-from meho_backplane.connectors.azure._errors import AzureUrlRefusedError
-from meho_backplane.connectors.azure._http import MAX_AZURE_URL_LENGTH, send
-
-# The pager of ``list_all_pages``, reused for the one list whose next page
-# ``list_all_pages`` refuses (the subscription list), so both share the limits.
-from meho_backplane.connectors.azure._paging import PagedRows, PageLimits, _Pager, list_all_pages
+from meho_backplane.connectors.azure._http import send
+from meho_backplane.connectors.azure._paging import PagedRows, PageLimits, list_all_pages
 from meho_backplane.connectors.azure._paths import (
     LOCKS_API_VERSION,
     LOCKS_PATH,
@@ -231,57 +226,19 @@ async def list_visible_subscriptions(
 ) -> PagedRows:
     """``GET /subscriptions`` with the login of *target*, every page, with limits.
 
-    The next page of this list is ``/subscriptions`` again, with a page token,
-    so the URL check of every other list (which wants the target's own
-    subscription in the path) would refuse it. :func:`_next_page_query` checks
-    it instead and returns only its query values; the request goes to the
-    hand-written path, so the token never goes anywhere else.
+    The next page of this list is ``/subscriptions`` again, with a page token.
+    That is outside the target's own subscription, so the list allows exactly
+    this path. A link to one subscription is still refused.
     """
-    pager = _Pager(limits or PageLimits())
-    query: dict[str, str] = {"api-version": SUBSCRIPTIONS_API_VERSION}
-    while True:
-        response = await send(
-            connector, target, "GET", SUBSCRIPTIONS_PATH, operator=operator, params=query
-        )
-        answer = json_payload_or_empty(response)
-        link = answer.get("nextLink")
-        if not pager.add(answer.get("value")) or not isinstance(link, str) or not link:
-            return pager.result
-        query = _next_page_query(target, link)
-        if not pager.may_read_more():
-            return pager.result
-
-
-def _next_page_query(target: AzureTargetLike, link: str) -> dict[str, str]:
-    """Check the ``nextLink`` of the subscription list and return its query values.
-
-    The link must be an https URL on port 443 of the target's Resource Manager
-    host, with no user name or password, at most 4 KB long, and its path must be
-    ``/subscriptions``. Raises :class:`AzureUrlRefusedError` otherwise; the
-    message never repeats the link.
-    """
-    config = resolve_target_config(target)
-    refused = AzureUrlRefusedError(
-        f"Azure target {target.name!r}: the next page of the subscription list does "
-        "not point to the subscription list on the target's host. MEHO sent no token to it."
+    return await list_all_pages(
+        connector,
+        target,
+        SUBSCRIPTIONS_PATH,
+        operator=operator,
+        api_version=SUBSCRIPTIONS_API_VERSION,
+        limits=limits,
+        link_paths=(SUBSCRIPTIONS_PATH,),
     )
-    if len(link) > MAX_AZURE_URL_LENGTH:
-        raise refused
-    try:
-        url = httpx.URL(link)
-    except (httpx.InvalidURL, ValueError, TypeError) as exc:
-        raise refused from exc
-    if (
-        url.scheme != "https"
-        or url.userinfo
-        or url.port not in (None, 443)
-        or url.host.lower() != config.cloud.management_host
-        or url.path.lower() != SUBSCRIPTIONS_PATH
-    ):
-        raise refused
-    query = dict(url.params.items())
-    query.setdefault("api-version", SUBSCRIPTIONS_API_VERSION)
-    return query
 
 
 # ----------------------------------------------------------------------

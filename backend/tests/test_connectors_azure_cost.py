@@ -32,6 +32,7 @@ from meho_backplane.connectors.azure import (
     AZURE_TYPED_WHEN_TO_USE_BY_GROUP,
     AZURE_VERSION,
     AzureConnector,
+    _paging,
     cost_reads,
     register_azure_typed_operations,
 )
@@ -302,7 +303,7 @@ async def test_cost_query_follows_the_next_link_with_the_same_body() -> None:
 
 @pytest.mark.asyncio
 async def test_cost_query_says_what_a_page_limit_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cost_reads, "PageLimits", lambda: PageLimits(max_pages=1))
+    monkeypatch.setattr(_paging, "PageLimits", lambda: PageLimits(max_pages=1))
     next_link = f"{QUERY_URL}?api-version=2026-06-01&$skiptoken=page2"
     with respx.mock() as mock:
         _login(mock)

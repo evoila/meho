@@ -211,7 +211,8 @@ two places:
   target, also with `--dry-run`. `--force` imports it anyway.
 
 The warning goes away with the first good answer of the target: a probe
-that works, or a call to it that works. After a re-probe that works, the
+that works, a call to it that works, or a `k8s.apply` preview that the
+cluster answered. After a re-probe that works, the
 warning on the target's page goes away without a reload. A result that a
 remote runner sent does not count. A target that only a remote runner can
 reach keeps the warning. Create its sensors with `--force`.

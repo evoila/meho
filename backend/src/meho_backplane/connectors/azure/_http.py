@@ -187,16 +187,22 @@ def _limiter_for(login: Login) -> _LoginLimiter:
 
 
 def check_azure_url(
-    target: AzureTargetLike, url: str, *, extra_hosts: Iterable[str] = ()
+    target: AzureTargetLike,
+    url: str,
+    *,
+    extra_hosts: Iterable[str] = (),
+    extra_paths: Iterable[str] = (),
 ) -> httpx.URL:
     """Check a URL that came from Azure before MEHO sends a token to it.
 
     The URL must use https on port 443, have no user name or password, and
     be at most :data:`MAX_AZURE_URL_LENGTH` long. Its host must be the
     target's Resource Manager host, and then the path must start with the
-    target's own subscription (``/subscriptions/<id>``); or the host must be
-    one of *extra_hosts* (a later read adds its own, for example a storage
-    data host). Raises :class:`AzureUrlRefusedError` otherwise. The error
+    target's own subscription (``/subscriptions/<id>``) or be exactly one of
+    *extra_paths*; or the host must be one of *extra_hosts* (a later read
+    adds its own, for example a storage data host). An extra path is never a
+    prefix: ``/subscriptions`` as a prefix would allow every subscription.
+    Raises :class:`AzureUrlRefusedError` otherwise. The error
     never repeats the URL.
     """
     config = resolve_target_config(target)
@@ -226,7 +232,7 @@ def check_azure_url(
             and segments[2].lower() == config.subscription_id
             and not any(part in (".", "..") for part in segments)
         )
-        if not inside:
+        if not inside and parsed.path.lower() not in {extra.lower() for extra in extra_paths}:
             raise AzureUrlRefusedError(
                 f"Azure target {name!r}: a URL from Azure points outside the target's "
                 "subscription. MEHO sent no token to it."
@@ -312,6 +318,7 @@ async def send(
     repeatable: bool | None = None,
     resource_graph: bool = False,
     extra_hosts: Iterable[str] = (),
+    extra_paths: Iterable[str] = (),
     content: bytes | None = None,
 ) -> httpx.Response:
     """Send one Azure call inside one retry budget and return the answer.
@@ -337,7 +344,7 @@ async def send(
     method = method.upper()
     may_repeat = method in _REPEATABLE_METHODS if repeatable is None else repeatable
     if not url.startswith("/"):
-        check_azure_url(target, url, extra_hosts=extra_hosts)
+        check_azure_url(target, url, extra_hosts=extra_hosts, extra_paths=extra_paths)
     budget = _Budget()
     logged_in_again = False
     while True:

@@ -292,11 +292,11 @@ def test_the_switch_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("op_id", ["keycloak.client.update", "keycloak.protocol_mapper.create"])
-async def test_switch_off_the_agent_preview_of_client_update_and_mapper_create_echoes_the_params(
-    op_id: str, monkeypatch: pytest.MonkeyPatch
+async def test_switch_off_the_agent_preview_of_mapper_create_echoes_the_params(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switch_off(monkeypatch)
+    op_id = "keycloak.protocol_mapper.create"
     connector = _connector(_CLIENT_NOW)
     params = {"client_id": "example-app", "representation": {"name": "example"}}
 
@@ -307,6 +307,45 @@ async def test_switch_off_the_agent_preview_of_client_update_and_mapper_create_e
     assert "preview" not in effect
     assert effect["params_echo"]["representation"] == {"name": "example"}
     connector._get_admin_json.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op_id", ["keycloak.client.update", "keycloak.client.create"])
+async def test_switch_off_the_agent_preview_of_a_client_write_reads_nothing(
+    op_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client write can send a secret, so the caller gets the card and no params echo."""
+    _switch_off(monkeypatch)
+    connector = _connector(_CLIENT_NOW)
+    params = {
+        "client_id": "example-app",
+        "representation": {"name": "example", "secret": _CLIENT_SECRET},
+        "client_secret_mount": "secret",
+    }
+
+    effect = await build_proposed_effect(_ctx(op_id, params, connector, for_agent=True))
+
+    assert effect is not None
+    assert "params_echo" not in effect
+    card = effect["preview"]
+    assert card["new_values"]["name"] == "example"
+    assert card["client_secret_mount"] == "secret"
+    assert _CLIENT_SECRET not in json.dumps(effect)
+    assert {"current_values", "current_values_available", "grant"}.isdisjoint(card)
+    if op_id == "keycloak.client.update":
+        assert (card["id"], card["client_id"]) == (None, "example-app")
+    connector._get_admin_json.assert_not_awaited()  # type: ignore[attr-defined]
+    connector._find_client_uuid.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_client_scope_card_shows_no_client_secret_fields() -> None:
+    params = {"representation": {"name": "tenant"}, "client_secret_ref": "vault:example#field"}
+
+    card = await _card("keycloak.client_scope.create", params, _connector())
+
+    assert card["new_values"] == {"name": "tenant"}
+    assert "client_secret_ref" not in card
 
 
 @pytest.mark.asyncio

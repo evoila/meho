@@ -43,6 +43,7 @@ GET /api/v1/agents/{name}
 GET /api/v1/approvals
 GET /api/v1/approvals/chatops-channels
 GET /api/v1/approvals/chatops-channels/{channel_id}
+GET /api/v1/approvals/lists/{list_id}
 GET /api/v1/approvals/{request_id}
 GET /api/v1/approvals/{request_id}/script
 GET /api/v1/audit/by-work-ref/{ref:path}
@@ -80,6 +81,9 @@ GET /api/v1/first-start
 GET /api/v1/gateway/{runner}/next
 GET /api/v1/kb
 GET /api/v1/kb/{slug}
+GET /api/v1/kb/{slug}/revisions
+GET /api/v1/kb/{slug}/revisions/{revision_id}
+GET /api/v1/kb/{slug}/revisions/{revision_id}/diff
 GET /api/v1/memory
 GET /api/v1/memory/{scope}/{slug}
 GET /api/v1/operations/runs
@@ -140,6 +144,7 @@ POST /api/v1/agents/{name}/run
 POST /api/v1/agents/{name}/run/events
 POST /api/v1/approvals/chatops-channels
 POST /api/v1/approvals/chatops-channels/{channel_id}/test
+POST /api/v1/approvals/lists
 POST /api/v1/approvals/{request_id}/approve
 POST /api/v1/approvals/{request_id}/decide
 POST /api/v1/approvals/{request_id}/outcome-check
@@ -170,6 +175,7 @@ POST /api/v1/kb
 POST /api/v1/kb/export
 POST /api/v1/kb/import
 POST /api/v1/kb/ingest
+POST /api/v1/kb/{slug}/restore
 POST /api/v1/memory
 POST /api/v1/memory/search
 POST /api/v1/memory/{scope}/{slug}/promote

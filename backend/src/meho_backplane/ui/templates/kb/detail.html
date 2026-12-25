@@ -61,7 +61,12 @@
       aria-label="Knowledge entry {{ entry.slug }}"
     >
       <div class="card-body">
-        <h1 class="text-xl font-mono font-semibold mb-4">{{ entry.slug }}</h1>
+        <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
+          <h1 class="text-xl font-mono font-semibold break-all">{{ entry.slug }}</h1>
+          {% if own_entry %}
+            <a href="/ui/kb/{{ entry.slug }}/edit" class="btn btn-outline btn-sm">Edit</a>
+          {% endif %}
+        </div>
         {#-
           ``rendered_body`` is ``markupsafe.Markup`` — autoescape passes it
           through unchanged. The route handler renders server-side via
@@ -133,6 +138,31 @@
       </div>
     </aside>
   </div>
+
+  {#- History: only for an entry of the person's own tenant. hx-headers is
+      inherited by the restore form that is loaded into the panel. -#}
+  {% if own_entry %}
+    <section
+      id="kb-history"
+      class="card bg-base-100 border-base-300 border shadow-sm"
+      aria-label="History"
+      hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+    >
+      <div class="card-body space-y-3">
+        <h2 class="text-lg font-semibold">History</h2>
+        <div id="kb-history-panel">
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            hx-get="/ui/kb/{{ entry.slug }}/history"
+            hx-target="#kb-history-panel"
+            hx-swap="innerHTML"
+          >Show history</button>
+        </div>
+        <div id="kb-revision-panel" class="space-y-3" aria-live="polite"></div>
+      </div>
+    </section>
+  {% endif %}
 </div>
 {% endblock %}
 

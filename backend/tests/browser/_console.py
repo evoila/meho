@@ -23,6 +23,7 @@ from typing import Any, Literal
 import uvicorn
 from fastapi import FastAPI
 from playwright.sync_api import Browser, Page, Route
+from starlette.types import ASGIApp
 
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.paths import static_root_dir
@@ -43,7 +44,7 @@ _WAIT_MS = 30_000
 
 
 @contextmanager
-def serve_console(app: FastAPI) -> Iterator[str]:
+def serve_console(app: FastAPI | ASGIApp) -> Iterator[str]:
     """Run *app* in a thread; yield its address."""
     css = static_root_dir() / "dist" / "tailwind.css"
     if not css.is_file():

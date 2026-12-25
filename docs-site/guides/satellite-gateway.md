@@ -159,40 +159,39 @@ connector needs, the same field names as in Vault.
   change.
 
 **On a Linux host**, make a folder that only the runner user can read. The
-MEHO image runs as user `1001`. Mount the folder read-only into the container:
+MEHO image runs as user `1001`:
 
 ```bash
 sudo install -d -m 0700 -o 1001 /etc/meho-runner/secrets
 sudo install -m 0600 -o 1001 /dev/null /etc/meho-runner/secrets/site-harbor
 sudoedit /etc/meho-runner/secrets/site-harbor
-# container: -v /etc/meho-runner/secrets:/run/meho-secrets:ro
-#            -e MEHO_RUNNER_LOCAL_SECRETS_DIR=/run/meho-secrets
 ```
 
-**On Kubernetes**, make one Secret with one key for each file, and mount it
-read-only with mode `0440`:
+In the [Compose example](#enroll-and-deploy-a-satellite), take the `#` away
+from the line with this folder in `compose.yaml` and from
+`MEHO_RUNNER_LOCAL_SECRETS_DIR` in `runner.env`.
+
+**On Kubernetes**, make one Secret with one key for each file. Give the
+[Helm chart](#enroll-and-deploy-a-satellite) these values, so the pod gets the
+files read-only:
 
 ```yaml
-spec:
-  containers:
-    - name: runner
-      env:
-        - name: MEHO_RUNNER_LOCAL_SECRETS_DIR
-          value: /run/meho-secrets
-      volumeMounts:
-        - name: site-secrets
-          mountPath: /run/meho-secrets
-          readOnly: true
-  volumes:
-    - name: site-secrets
-      secret:
-        secretName: meho-runner-site-secrets
-        defaultMode: 0440
+extraEnv:
+  - name: MEHO_RUNNER_LOCAL_SECRETS_DIR
+    value: /run/meho-secrets
+extraVolumes:
+  - name: site-secrets
+    secret:
+      secretName: meho-runner-site-secrets
+      defaultMode: 0440
+extraVolumeMounts:
+  - name: site-secrets
+    mountPath: /run/meho-secrets
+    readOnly: true
 ```
 
-The MEHO image runs with group `0`, which owns the mounted files, so the pod
-needs no `fsGroup`. Set none: it can change the mode of the runner's key file
-(see step 2 below).
+Keep `defaultMode: 0440`. Without it, other users can read the files, and the
+runner refuses them.
 
 **Use read-only accounts.** A person who takes over the runner can read every
 password in this folder. They reach the systems of that one site, and no
@@ -321,8 +320,58 @@ timeout is 10 seconds. Put both folders on a kept volume. The spool folder
 also holds the ids of the commands the runner already ran, so it never runs
 one twice after a restart.
 
-There is no chart, package or installer for the runner yet; you write your
-own container setup.
+Two ready-made setups are in the repository. Both open no inbound port and keep
+the key and the spool. Take the files of the release that your central MEHO
+runs, and use the same image as the central MEHO.
+
+*On Kubernetes, with the Helm chart* (`deploy/charts/meho-runner`). Paste the
+enrollment code after the first command, press Enter and then Ctrl-D, so the
+code is not in your shell history:
+
+```bash
+git clone --depth 1 --branch <release> https://github.com/evoila/meho.git
+kubectl create namespace meho-runner
+kubectl create secret generic meho-runner-enrollment -n meho-runner \
+  --from-file=code=/dev/stdin
+helm install meho-runner meho/deploy/charts/meho-runner -n meho-runner \
+  --set centralUrl=https://meho.example.com \
+  --set runnerId=edge-dc-a \
+  --set image.tag=<release>
+```
+
+When the log shows `runner_key_enrolled`, delete the used code:
+`kubectl delete secret meho-runner-enrollment -n meho-runner`. The pod starts
+without it from then on.
+
+- *Private CA:* put the CA certificates in a ConfigMap and set
+  `caBundle.configMapName`. This file replaces the public CAs, so put in every
+  CA the runner needs.
+- *Volume:* the chart mounts one volume at `/var/lib/meho` and sets
+  `fsGroupChangePolicy: OnRootMismatch`, so the key keeps mode `0600`.
+  `helm uninstall` leaves the volume in place. Delete it yourself when you
+  revoke the runner.
+- *Proxy or a mounted secret store:* use `extraEnv`, `extraVolumes` and
+  `extraVolumeMounts`.
+
+*On a Linux host with Docker* (`deploy/linux-server/runner`). Copy the folder
+to the host and run in it:
+
+```bash
+sudo install -d -o 1001 -g 0 -m 0700 /var/lib/meho-runner
+install -m 0600 runner.env.example runner.env
+# fill in runner.env, then:
+docker compose --env-file runner.env up -d
+```
+
+After the first good start, take `MEHO_RUNNER_ENROLLMENT_CODE` out of
+`runner.env` and run the last command again.
+
+**Updates:** update the central MEHO first, then the runners. A runner
+whose wire version differs from the central MEHO runs no work until you update
+it. A runner with other connector packages refuses the operations of those
+packages. For the chart, run `helm upgrade`
+with the new `image.tag`; on a Linux host, set the new `MEHO_IMAGE` and run
+`docker compose --env-file runner.env up -d`.
 
 **3. Confirm central sees it:**
 
@@ -416,7 +465,6 @@ tenant_admin writes for each runner (step 4 above) also still works.
   runner has no login of its own there). Keep the password
   [at the site](#passwords-kept-at-the-site).
 - Generic operations (made from an API spec) on a satellite.
-- A chart or installer.
 - The per-check interval.
 - A CLI command or page that shows runner results.
 

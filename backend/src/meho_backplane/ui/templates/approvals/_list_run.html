@@ -1,0 +1,51 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  How the steps of an approved list go. Part of ``approvals/_list.html``,
+  and the answer of ``GET /ui/approvals/lists/{id}/run``. While the list
+  runs, it asks again every ``poll_seconds`` seconds.
+
+  Context:
+    run          -- ListRun: ``running``, ``done`` or ``stopped``
+    steps        -- list of {position, id, op_id, risk_level, label}
+    list_id, match_code, poll_seconds
+-#}
+<div
+  data-testid="approval-list-run"
+  data-list-state="{{ run.state }}"
+  {% if run.state == "running" %}
+  data-meho-error-bar="off"
+  hx-get="/ui/approvals/lists/{{ list_id }}/run"
+  hx-trigger="every {{ poll_seconds }}s"
+  hx-target="this"
+  hx-swap="outerHTML"
+  {% endif %}
+>
+  <h3 class="text-lg font-semibold">
+    {% if run.state == "done" %}Done. Every step of the list ran OK.
+    {% elif run.state == "stopped" %}Stopped at step {{ run.stopped_at }} of {{ steps | length }}.
+    {% else %}MEHO runs the steps of the list.{% endif %}
+  </h3>
+  <p class="mt-1 text-xs text-muted">Match code <span class="font-mono">{{ match_code }}</span></p>
+  {% if run.state == "stopped" %}
+    <div role="alert" class="alert alert-error mt-3 text-sm" data-testid="approval-list-stopped">
+      <span class="[overflow-wrap:anywhere]">{{ run.detail }}
+      The steps marked "not approved" still wait for a decision.</span>
+    </div>
+  {% elif run.state == "running" %}
+    <p class="mt-2 text-sm text-muted" role="status">You can close this window. The steps go on.</p>
+  {% endif %}
+  <ol class="divide-base-content/8 mt-4 divide-y rounded-box border border-base-300" aria-label="Steps, oldest first">
+    {% for step in steps %}
+      <li class="flex items-start justify-between gap-3 px-3 py-2 text-sm" data-approval-list-step="{{ step.position }}" data-step-state="{{ step.label }}">
+        <div class="min-w-0">
+          <span class="text-xs font-semibold">Step {{ step.position }}</span>
+          <a class="link font-mono [overflow-wrap:anywhere]" href="/ui/approvals/{{ step.id }}">{{ step.op_id }}</a>
+        </div>
+        {% set label, badge = result_state_pill.get(step.label, (step.label | replace("_", " "), "badge-ghost")) %}
+        <span class="badge badge-sm shrink-0 {{ badge }}">{{ label }}</span>
+      </li>
+    {% endfor %}
+  </ol>
+</div>

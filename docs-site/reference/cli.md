@@ -510,6 +510,7 @@ meho approvals approve <id> [<id>...] | --filter-work-ref REF --in-order [flags]
 ```
 
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--exclude` — with --in-order: the id of a waiting request to leave out (can be given more than once)
 - `--filter-work-ref` — with --in-order: the change ticket whose pending requests to approve, oldest first
 - `--in-order` — approve every pending request of --filter-work-ref oldest first; stop at the first failure
 - `--json` — emit raw JSON response instead of summary
@@ -3224,7 +3225,7 @@ meho k8s service list [flags]
 
 ## `meho kb`
 
-Operate the MEHO knowledge base (ingest / search / list / show / add / delete / export)
+Operate the MEHO knowledge base (ingest / search / list / show / history / diff / add / restore / delete / export)
 
 ```
 meho kb
@@ -3259,6 +3260,19 @@ meho kb delete <slug> [flags]
 - `--confirm` — skip the stdin confirmation prompt
 - `--json` — emit a machine-readable success envelope instead of the human line
 
+### `meho kb diff`
+
+Show what changed between two revisions of a kb entry
+
+```
+meho kb diff <slug> [flags]
+```
+
+- `--against` — revision id to compare with (default: the current revision)
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — print the raw JSON answer
+- `--revision` — revision id to compare from (required)
+
 ### `meho kb export`
 
 Write the generic kb entries as Markdown pages into a local folder (operator)
@@ -3270,6 +3284,19 @@ meho kb export <directory> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--dry-run` — list what would be added, changed and removed, and write nothing
 - `--json` — emit the plan as JSON instead of the human summary
+
+### `meho kb history`
+
+List the revisions of a kb entry, newest first
+
+```
+meho kb history <slug> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--before` — list only revisions older than this number
+- `--json` — print the raw JSON answer
+- `--limit` — revisions to list (1..100)
 
 ### `meho kb ingest`
 
@@ -3298,6 +3325,19 @@ meho kb list [flags]
 - `--offset` — offset into the result set, in the chosen order (default 0)
 - `--order` — sort order: slug (A to Z) or newest (most recently updated first) (default: slug)
 
+### `meho kb restore`
+
+Restore an old revision of a kb entry as a new revision
+
+```
+meho kb restore <slug> [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--expected-revision` — current revision id as you read it (default: read it now)
+- `--json` — print the raw JSON answer
+- `--revision` — revision id to restore (required)
+
 ### `meho kb search`
 
 Search kb entries via hybrid BM25 + cosine retrieval
@@ -3309,6 +3349,7 @@ meho kb search <query> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw RetrieveResponse JSON (full RetrievalHit shape)
 - `--limit` — max hits to return (1..50, server default 10 when omitted)
+- `--mode` — ranked (full text plus meaning) or exact (the query as written)
 
 ### `meho kb show`
 
@@ -3320,6 +3361,7 @@ meho kb show <slug> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw KbEntry JSON instead of the Markdown body
+- `--revision` — show this old revision (an id from `meho kb history <slug>`)
 
 ## `meho keycloak`
 
@@ -3346,6 +3388,8 @@ meho keycloak client create [flags]
 ```
 
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
+- `--client-secret-mount` — Vault KV-v2 mount point of the client secret (default 'secret')
+- `--client-secret-ref` — where the client secret is stored, for example vault:<path>#<field>; MEHO reads it (the secret is never passed inline)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--representation-file`, `-f` — path to a JSON file with the ClientRepresentation body (required)
 - `--target` — target slug to dispatch against (required)
@@ -3402,6 +3446,8 @@ meho keycloak client update [flags]
 
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
 - `--client-id` — the human clientId (resolved to UUID when --id is absent)
+- `--client-secret-mount` — Vault KV-v2 mount point of the client secret (default 'secret')
+- `--client-secret-ref` — where the client secret is stored, for example vault:<path>#<field>; MEHO reads it (the secret is never passed inline)
 - `--id` — the client's internal UUID (skips name→UUID resolution)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--representation-file`, `-f` — path to a JSON file with the partial ClientRepresentation body (required)

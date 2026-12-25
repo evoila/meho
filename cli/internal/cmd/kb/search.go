@@ -20,7 +20,7 @@ import (
 //
 // CLI shape (per issue #418):
 //
-//	meho kb search <query> [--limit N] [--json] [--backplane <url>]
+//	meho kb search <query> [--mode ranked|exact] [--limit N] [--json] [--backplane <url>]
 //
 // Role: operator. Pins `source="kb"` server-side so the retrieve
 // substrate scopes hits to kb rows (the passages of each entry's
@@ -36,6 +36,7 @@ import (
 //   - 5   insufficient_role
 func newSearchCmd() *cobra.Command {
 	var (
+		mode              string
 		limit             int
 		jsonOut           bool
 		backplaneOverride string
@@ -53,13 +54,17 @@ func newSearchCmd() *cobra.Command {
 			"hash but not the raw query (decision #3 in " +
 			"docs/decisions/locked-decisions.md). When your tenant keeps " +
 			"its lessons in a tenant wiki, the wiki's hits follow the table, " +
-			"or a line says why the wiki was not searched.",
+			"or a line says why the wiki was not searched. --mode exact " +
+			"finds the entries that hold the query exactly as written " +
+			"(an address, a host name, a key, an error text), with no " +
+			"letter or digit directly before or after it.",
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSearch(cmd, searchOptions{
 				Query:             args[0],
+				Mode:              mode,
 				Limit:             limit,
 				Changed:           cmd.Flags().Changed("limit"),
 				JSONOut:           jsonOut,
@@ -67,6 +72,8 @@ func newSearchCmd() *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().StringVar(&mode, "mode", "ranked",
+		"ranked (full text plus meaning) or exact (the query as written)")
 	cmd.Flags().IntVar(&limit, "limit", 0,
 		"max hits to return (1..50, server default 10 when omitted)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false,
@@ -78,6 +85,8 @@ func newSearchCmd() *cobra.Command {
 
 type searchOptions struct {
 	Query string
+	// Mode is "ranked", "exact" or empty (the server default, ranked).
+	Mode  string
 	Limit int
 	// Changed mirrors `cobra.Command.Flags().Changed("limit")` for
 	// runSearch's "operator-supplied 0 is an error; default-0 means
@@ -112,6 +121,13 @@ func runSearch(cmd *cobra.Command, opts searchOptions) error {
 			opts.JSONOut,
 		)
 	}
+	if opts.Mode != "" && opts.Mode != "ranked" && opts.Mode != "exact" {
+		return output.RenderError(
+			cmd.ErrOrStderr(),
+			output.Unexpected(fmt.Sprintf("--mode must be ranked or exact; got %q", opts.Mode)),
+			opts.JSONOut,
+		)
+	}
 	backplaneURL, err := backplane.Resolve(opts.BackplaneOverride)
 	if err != nil {
 		return output.RenderError(cmd.ErrOrStderr(), backplane.ClassifyError(err), opts.JSONOut)
@@ -142,6 +158,7 @@ func runSearch(cmd *cobra.Command, opts searchOptions) error {
 		return output.PrintJSON(cmd.OutOrStdout(), resp.JSON200)
 	}
 	printSearchTable(cmd.OutOrStdout(), resp.JSON200)
+	printSearchMode(cmd.OutOrStdout(), resp.JSON200)
 	printWikiHits(cmd.OutOrStdout(), resp.JSON200.Wiki)
 	return nil
 }
@@ -159,6 +176,12 @@ func buildSearchBody(opts searchOptions) api.RetrieveRequest {
 	body := api.RetrieveRequest{
 		Query:  opts.Query,
 		Source: &src,
+	}
+	// Only sent when asked for: an older backplane refuses a field it
+	// does not know, and a ranked search must keep working there.
+	if opts.Mode == "exact" {
+		mode := api.RetrieveRequestModeExact
+		body.Mode = &mode
 	}
 	if opts.Limit > 0 {
 		limit := opts.Limit
@@ -187,6 +210,19 @@ func searchKb(
 		},
 		func(r *api.RetrieveEndpointApiV1RetrievePostResponse) int { return r.StatusCode() },
 	)
+}
+
+// printSearchMode says which mode ran, and when an exact search did not
+// list every match.
+func printSearchMode(w io.Writer, r *api.RetrieveResponse) {
+	mode := api.RetrieveResponseModeRanked
+	if r.Mode != nil {
+		mode = *r.Mode
+	}
+	fmt.Fprintf(w, "mode: %s\n", output.SafeText(string(mode)))
+	if mode == api.RetrieveResponseModeExact && (r.Complete == nil || !*r.Complete) {
+		fmt.Fprintln(w, "not every matching entry is listed: raise --limit or use a longer query")
+	}
 }
 
 // printSearchTable renders the ranked hits as a compact table.

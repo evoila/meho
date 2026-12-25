@@ -36,6 +36,7 @@ from meho_backplane.connectors.azure import (
 )
 from meho_backplane.connectors.azure._errors import AzureNotFoundError
 from meho_backplane.connectors.azure.migrate import OPS, WHEN_TO_USE, MigrateOps
+from meho_backplane.connectors.azure.migrate_assessment_ops import ASSESSMENT_OPS
 from meho_backplane.connectors.azure.migrate_reads import MAX_GROUPS
 from meho_backplane.connectors.azure.migrate_rows import (
     machine_origin,
@@ -971,8 +972,9 @@ async def test_every_migrate_read_is_registered_safe_with_its_group(_dispatch_en
     assert set(rows) == {op.op_id for op in OPS}
     assert group.when_to_use == WHEN_TO_USE["migrate"]
     assert group.review_status == "enabled"
-    # The writes and the job list are registered too; their own tests check them.
-    for op in (op for op in OPS if op not in WRITE_OPS):
+    # The writes, the job list and the other kinds of assessment are registered too;
+    # their own tests check them.
+    for op in (op for op in OPS if op not in (*WRITE_OPS, *ASSESSMENT_OPS)):
         row = rows[op.op_id]
         assert row.safety_level == "safe" and row.requires_approval is False
         assert row.handler_ref is not None

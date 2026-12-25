@@ -9,8 +9,8 @@ surfaced one at a time.
 
 Companion documents:
 
-- [connector-release-readiness.md](connector-release-readiness.md) — how
-  to honestly describe a connector's ship state.
+- [operation-contracts.md](operation-contracts.md) — the rules that every
+  hand-written operation meets.
 - [error-message-shape.md](error-message-shape.md) — how to shape error
   envelopes (sibling discipline, codified from consumer feedback).
 
@@ -328,8 +328,7 @@ boundary").
     versions of a connector ship in one release).
   - The resolver's wildcard fan-out (G0.14-T2) already handles
     "no version specified, pick the best match" cleanly.
-  - The release-readiness doc cites connectors by versioned
-    impl_id throughout.
+  - The release notes name connectors by versioned impl_id.
 
   Code reference: `_registered_impl_ids` in
   [`backend/src/meho_backplane/api/v1/targets.py`](../../backend/src/meho_backplane/api/v1/targets.py)

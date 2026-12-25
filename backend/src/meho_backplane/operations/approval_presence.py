@@ -299,8 +299,8 @@ async def open_touch(
     """The operator's own challenge row for *request_id*, when it can still be used.
 
     ``None`` when there is no such row, it belongs to another person or
-    tenant, it names another request, it was used, or it has ended. This
-    only reads: :func:`use_touch` checks again and marks the row used.
+    tenant, it names another request, it is the touch of a list, it was used,
+    or it has ended. This only reads: :func:`use_touch` checks again and marks the row used.
     """
     challenge = await session.get(ApprovalPresenceChallenge, challenge_id)
     if (
@@ -308,6 +308,7 @@ async def open_touch(
         or challenge.tenant_id != operator.tenant_id
         or challenge.approver_sub != operator.sub
         or list(challenge.request_ids) != [str(request_id)]
+        or challenge.list_progress is not None
         or challenge.used_at is not None
         or (now or datetime.now(UTC)) >= _as_utc(challenge.expires_at)
     ):

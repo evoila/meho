@@ -506,6 +506,10 @@ class ConnectorAuthError(SessionLoginError):
     ``credential_refused`` (the default) when the system refused the
     credential, or :data:`AUTH_REASON_MISSING_RIGHT` when it accepted the
     credential but the account lacks a right it needs.
+
+    ``upstream_message`` is the system's own error text, when the connector
+    read it. The dispatcher filters secrets out of it and returns it in
+    ``extras.upstream_message``.
     """
 
     def __init__(
@@ -521,6 +525,7 @@ class ConnectorAuthError(SessionLoginError):
         stage: Literal["establish", "call", "after_relogin"] = "establish",
         over_http: bool = True,
         reason: AuthFailureReason = "credential_refused",
+        upstream_message: str | None = None,
     ) -> None:
         if reason not in _AUTH_FAILURE_REASONS:
             raise ValueError(
@@ -555,6 +560,7 @@ class ConnectorAuthError(SessionLoginError):
         # credential. ``missing_right``: the system accepted the credential,
         # but the account lacks a right it needs.
         self.reason = reason
+        self.upstream_message = upstream_message
 
 
 def session_establish_auth_error(

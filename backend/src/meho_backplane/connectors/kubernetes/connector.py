@@ -304,6 +304,13 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "For the pods inside a VKS cluster, use the 'workload' group with a "
         "target for that cluster."
     ),
+    "pais": (
+        "Use for VMware Private AI Services on a vSphere Supervisor: in which "
+        "namespaces it is turned on and whether it works (``k8s.pais.status``), "
+        "and which AI models run, on which VM class, and why one does not come "
+        "up (``k8s.pais.model_endpoint.list``). Holds two reads and no changes. "
+        "The target must be the Supervisor."
+    ),
 }
 
 
@@ -2115,6 +2122,30 @@ class KubernetesConnector(Connector):
     ) -> dict[str, Any]:
         """Bound-method shim for ``k8s.vks.cluster_class.list``."""
         from meho_backplane.connectors.kubernetes.ops_vks import k8s_vks_cluster_class_list as _h
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_pais_status(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.pais.status``."""
+        from meho_backplane.connectors.kubernetes.ops_pais import k8s_pais_status as _h
+
+        return await _h(self, target, operator, params)
+
+    async def k8s_pais_model_endpoint_list(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``k8s.pais.model_endpoint.list``."""
+        from meho_backplane.connectors.kubernetes.ops_pais import (
+            k8s_pais_model_endpoint_list as _h,
+        )
 
         return await _h(self, target, operator, params)
 

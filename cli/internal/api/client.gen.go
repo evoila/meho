@@ -51,6 +51,15 @@ const (
 	ApprovalExpiredReasonReleaseChanged ApprovalExpiredReason = "release_changed"
 )
 
+// Defines values for ApprovalListRunViewState.
+const (
+	ApprovalListRunViewStateDone    ApprovalListRunViewState = "done"
+	ApprovalListRunViewStateEnded   ApprovalListRunViewState = "ended"
+	ApprovalListRunViewStateRunning ApprovalListRunViewState = "running"
+	ApprovalListRunViewStateStopped ApprovalListRunViewState = "stopped"
+	ApprovalListRunViewStateWaiting ApprovalListRunViewState = "waiting"
+)
+
 // Defines values for ApprovalRequestStatus.
 const (
 	ApprovalRequestStatusApproved  ApprovalRequestStatus = "approved"
@@ -662,6 +671,12 @@ const (
 	IngestionResultModelLoginSetupUnchanged                 IngestionResultModelLoginSetup = "unchanged"
 )
 
+// Defines values for KbEntryRevisionOrigin.
+const (
+	KbEntryRevisionOriginBackfillCurrent KbEntryRevisionOrigin = "backfill-current"
+	KbEntryRevisionOriginWrite           KbEntryRevisionOrigin = "write"
+)
+
 // Defines values for KbExportRemovalStatus.
 const (
 	KbExportRemovalStatusReplaced KbExportRemovalStatus = "replaced"
@@ -676,6 +691,13 @@ const (
 	KbImportPageResultActionUpdate    KbImportPageResultAction = "update"
 )
 
+// Defines values for KbMetadataChangeChange.
+const (
+	KbMetadataChangeChangeAdded   KbMetadataChangeChange = "added"
+	KbMetadataChangeChangeChanged KbMetadataChangeChange = "changed"
+	KbMetadataChangeChangeRemoved KbMetadataChangeChange = "removed"
+)
+
 // Defines values for KbProvenanceSourceKind.
 const (
 	KbProvenanceSourceKindDirect    KbProvenanceSourceKind = "direct"
@@ -687,6 +709,12 @@ const (
 const (
 	KbProvenanceStateLegacy   KbProvenanceState = "legacy"
 	KbProvenanceStateRecorded KbProvenanceState = "recorded"
+)
+
+// Defines values for KbRevisionSummaryOrigin.
+const (
+	KbRevisionSummaryOriginBackfillCurrent KbRevisionSummaryOrigin = "backfill-current"
+	KbRevisionSummaryOriginWrite           KbRevisionSummaryOrigin = "write"
 )
 
 // Defines values for KbSimilarCheckReason.
@@ -890,6 +918,18 @@ const (
 	ReadDocsRequestModeAround  ReadDocsRequestMode = "around"
 	ReadDocsRequestModePage    ReadDocsRequestMode = "page"
 	ReadDocsRequestModeSection ReadDocsRequestMode = "section"
+)
+
+// Defines values for RetrieveRequestMode.
+const (
+	RetrieveRequestModeExact  RetrieveRequestMode = "exact"
+	RetrieveRequestModeRanked RetrieveRequestMode = "ranked"
+)
+
+// Defines values for RetrieveResponseMode.
+const (
+	RetrieveResponseModeExact  RetrieveResponseMode = "exact"
+	RetrieveResponseModeRanked RetrieveResponseMode = "ranked"
 )
 
 // Defines values for RunApprovalReadStatus.
@@ -2252,6 +2292,88 @@ type AggregateFunc string
 //     “expired“ row with “decided_at < expires_at“ is this case.
 type ApprovalExpiredReason string
 
+// ApprovalListBody POST body: the steps of the list, as a change ticket or as request ids.
+type ApprovalListBody struct {
+	// Exclude Waiting requests of the change to leave out. Only with work_ref.
+	Exclude *[]openapi_types.UUID `json:"exclude,omitempty"`
+
+	// Ids The requests of the list. All must belong to one change ticket.
+	Ids *[]openapi_types.UUID `json:"ids"`
+
+	// WorkRef The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused.
+	WorkRef *string `json:"work_ref"`
+}
+
+// ApprovalListGroupView The steps with the same operation, target, risk level and kind of removed object.
+type ApprovalListGroupView struct {
+	ConnectorId string `json:"connector_id"`
+	Count       int    `json:"count"`
+	OpId        string `json:"op_id"`
+
+	// Removes What the previews say is removed, for example vm.
+	Removes   *string `json:"removes"`
+	RiskLevel string  `json:"risk_level"`
+	Target    *string `json:"target"`
+}
+
+// ApprovalListLineView One step of the list.
+type ApprovalListLineView struct {
+	ApprovalRequestId openapi_types.UUID `json:"approval_request_id"`
+	ConnectorId       string             `json:"connector_id"`
+	OpId              string             `json:"op_id"`
+	Position          int                `json:"position"`
+	RiskLevel         string             `json:"risk_level"`
+	Target            *string            `json:"target"`
+}
+
+// ApprovalListLinkView Response for “POST /api/v1/approvals/lists“.
+type ApprovalListLinkView struct {
+	// Destructive How many steps delete something. With any, only a phone can approve the list.
+	Destructive int `json:"destructive"`
+
+	// ExpiresInSeconds How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS).
+	ExpiresInSeconds int                    `json:"expires_in_seconds"`
+	Lines            []ApprovalListLineView `json:"lines"`
+
+	// ListHash SHA-256 over the steps and the summary.
+	ListHash string             `json:"list_hash"`
+	ListId   openapi_types.UUID `json:"list_id"`
+
+	// MatchCode The 6 characters the console page shows for this list.
+	MatchCode string `json:"match_code"`
+
+	// MoreWaiting Waiting steps of the change that did not fit into this list.
+	MoreWaiting int                     `json:"more_waiting"`
+	Summary     []ApprovalListGroupView `json:"summary"`
+
+	// TouchUrl The path of the console page of the list, on the same server.
+	TouchUrl string `json:"touch_url"`
+	WorkRef  string `json:"work_ref"`
+}
+
+// ApprovalListRunView Response for “GET /api/v1/approvals/lists/{list_id}“.
+type ApprovalListRunView struct {
+	Detail *string                `json:"detail"`
+	Lines  []ApprovalListStepView `json:"lines"`
+	ListId openapi_types.UUID     `json:"list_id"`
+
+	// State waiting: no touch yet. ended: the link was not used in time. running, done: the steps run, or all ran OK. stopped: see stopped_at and detail; the steps after it were not approved.
+	State     ApprovalListRunViewState `json:"state"`
+	StoppedAt *int                     `json:"stopped_at"`
+}
+
+// ApprovalListRunViewState waiting: no touch yet. ended: the link was not used in time. running, done: the steps run, or all ran OK. stopped: see stopped_at and detail; the steps after it were not approved.
+type ApprovalListRunViewState string
+
+// ApprovalListStepView How one step of the list stands now.
+type ApprovalListStepView struct {
+	ApprovalRequestId openapi_types.UUID `json:"approval_request_id"`
+	OpId              string             `json:"op_id"`
+	Position          int                `json:"position"`
+	ResultState       *string            `json:"result_state"`
+	Status            string             `json:"status"`
+}
+
 // ApprovalRequestStatus Closed lifecycle status of an :class:`ApprovalRequest`.
 //
 // Initiative #803 (G11.2 Agent permission model), Task #817 (T4). The
@@ -3261,6 +3383,19 @@ type BodyEditUiEventSourcesSlugEditPost struct {
 	Kind         string  `json:"kind"`
 	Secret       *string `json:"secret,omitempty"`
 	Status       string  `json:"status"`
+}
+
+// BodyRestoreUiKbSlugRestorePost defines model for Body__restore_ui_kb__slug__restore_post.
+type BodyRestoreUiKbSlugRestorePost struct {
+	ExpectedRevision openapi_types.UUID `json:"expected_revision"`
+	RevisionId       openapi_types.UUID `json:"revision_id"`
+}
+
+// BodySaveEditUiKbSlugEditPost defines model for Body__save_edit_ui_kb__slug__edit_post.
+type BodySaveEditUiKbSlugEditPost struct {
+	Body             *string             `json:"body,omitempty"`
+	ExpectedRevision openapi_types.UUID  `json:"expected_revision"`
+	MergedRevision   *openapi_types.UUID `json:"merged_revision"`
 }
 
 // BodyAnnotateUiTopologyEdgesPost defines model for Body_annotate_ui_topology_edges_post.
@@ -8664,6 +8799,8 @@ type KbEntry struct {
 	// entry was written before provenance was stored, or the stored value
 	// is not in the expected shape; every other field is ``None``. Legacy
 	// rows are not rewritten -- the next write records real provenance.
+	// ``restored_from`` is the revision a restore took the text from; it is
+	// ``None`` for every other write.
 	Provenance KbProvenance        `json:"provenance"`
 	RevisionId *openapi_types.UUID `json:"revision_id"`
 	Slug       string              `json:"slug"`
@@ -8714,6 +8851,51 @@ type KbEntryPreview struct {
 	Slug      string                 `json:"slug"`
 	UpdatedAt string                 `json:"updated_at"`
 }
+
+// KbEntryRevision One retained, immutable body of a kb entry.
+//
+// Returned by :meth:`KbService.get_revision`. “entry_id“ is the
+// entry UUID (“KbEntry.id“) and “revision_id“ the revision UUID.
+// “revision_number“ counts up from 1 per entry. “body“ and
+// “body_hash“ never change after the revision is stored.
+//
+// “origin="backfill-current"“ means the revision was copied from
+// the entry's body when retained revisions were first added. It is
+// the body the entry had at that time, not a historical version, and
+// “embedding_model“ / “chunker_version“ are “None“ because they
+// were not recorded. “origin="write"“ revisions record both.
+//
+// “metadata“ is the header the entry had with this body. It is “None“
+// for a revision stored before revisions kept the header.
+type KbEntryRevision struct {
+	Body           string                  `json:"body"`
+	BodyHash       string                  `json:"body_hash"`
+	ChunkerVersion *string                 `json:"chunker_version"`
+	CreatedAt      time.Time               `json:"created_at"`
+	EmbeddingModel *string                 `json:"embedding_model"`
+	EntryId        openapi_types.UUID      `json:"entry_id"`
+	Metadata       *map[string]interface{} `json:"metadata"`
+	Origin         KbEntryRevisionOrigin   `json:"origin"`
+
+	// Provenance Where a kb entry came from, as read back from its metadata.
+	//
+	// ``state="recorded"`` means the service stored provenance when it
+	// wrote the entry; the other fields are then set (``relative_path``
+	// stays ``None`` for direct writes). ``state="legacy"`` means the
+	// entry was written before provenance was stored, or the stored value
+	// is not in the expected shape; every other field is ``None``. Legacy
+	// rows are not rewritten -- the next write records real provenance.
+	// ``restored_from`` is the revision a restore took the text from; it is
+	// ``None`` for every other write.
+	Provenance     KbProvenance       `json:"provenance"`
+	RevisionId     openapi_types.UUID `json:"revision_id"`
+	RevisionNumber int                `json:"revision_number"`
+	Slug           string             `json:"slug"`
+	TenantId       openapi_types.UUID `json:"tenant_id"`
+}
+
+// KbEntryRevisionOrigin defines model for KbEntryRevision.Origin.
+type KbEntryRevisionOrigin string
 
 // KbExportPage One page to write into the wiki.
 type KbExportPage struct {
@@ -8865,6 +9047,17 @@ type KbListResponse struct {
 	Entries []KbEntryPreview `json:"entries"`
 }
 
+// KbMetadataChange One header field that differs between two revisions.
+type KbMetadataChange struct {
+	After  interface{}            `json:"after,omitempty"`
+	Before interface{}            `json:"before,omitempty"`
+	Change KbMetadataChangeChange `json:"change"`
+	Key    string                 `json:"key"`
+}
+
+// KbMetadataChangeChange defines model for KbMetadataChange.Change.
+type KbMetadataChangeChange string
+
 // KbProvenance Where a kb entry came from, as read back from its metadata.
 //
 // “state="recorded"“ means the service stored provenance when it
@@ -8873,9 +9066,12 @@ type KbListResponse struct {
 // entry was written before provenance was stored, or the stored value
 // is not in the expected shape; every other field is “None“. Legacy
 // rows are not rewritten -- the next write records real provenance.
+// “restored_from“ is the revision a restore took the text from; it is
+// “None“ for every other write.
 type KbProvenance struct {
 	IngestedAt   *time.Time              `json:"ingested_at"`
 	RelativePath *string                 `json:"relative_path"`
+	RestoredFrom *openapi_types.UUID     `json:"restored_from"`
 	SourceKind   *KbProvenanceSourceKind `json:"source_kind"`
 	State        KbProvenanceState       `json:"state"`
 }
@@ -8885,6 +9081,65 @@ type KbProvenanceSourceKind string
 
 // KbProvenanceState defines model for KbProvenance.State.
 type KbProvenanceState string
+
+// KbRestoreRequest POST body for “/api/v1/kb/{slug}/restore“.
+type KbRestoreRequest struct {
+	// ExpectedRevision The current `revision_id` as you read it. When the entry changed since, nothing is written and the answer is 409 stale_revision.
+	ExpectedRevision openapi_types.UUID `json:"expected_revision"`
+
+	// RevisionId The old revision to restore.
+	RevisionId openapi_types.UUID `json:"revision_id"`
+}
+
+// KbRevisionDiff What changed from one revision to another.
+//
+// “body_diff“ is a line-by-line difference in the unified format. It can
+// be empty while “body_changed“ is true: then only line ends differ.
+// “metadata_changes“ is “None“ when one of the two revisions was stored
+// before revisions kept the header.
+type KbRevisionDiff struct {
+	BodyChanged        bool                `json:"body_changed"`
+	BodyDiff           string              `json:"body_diff"`
+	BodyDiffTruncated  bool                `json:"body_diff_truncated"`
+	FromRevisionId     openapi_types.UUID  `json:"from_revision_id"`
+	FromRevisionNumber int                 `json:"from_revision_number"`
+	MetadataChanges    *[]KbMetadataChange `json:"metadata_changes"`
+	Slug               string              `json:"slug"`
+	ToRevisionId       openapi_types.UUID  `json:"to_revision_id"`
+	ToRevisionNumber   int                 `json:"to_revision_number"`
+}
+
+// KbRevisionPage One page of an entry's history, newest first.
+//
+// “next_before“ is the “before“ value of the next (older) page, or
+// “None“ when this page holds the first revision.
+type KbRevisionPage struct {
+	CurrentRevisionId *openapi_types.UUID `json:"current_revision_id"`
+	EntryId           openapi_types.UUID  `json:"entry_id"`
+	NextBefore        *int                `json:"next_before"`
+	Revisions         []KbRevisionSummary `json:"revisions"`
+	Slug              string              `json:"slug"`
+}
+
+// KbRevisionSummary One line of an entry's history, without the text.
+//
+// “body_changed“ and “metadata_changed“ compare with the revision
+// before; both are true for the first one. “metadata_changed“ and
+// “written_by“ are “None“ when they are not known, because the
+// revision was stored before revisions kept the header.
+type KbRevisionSummary struct {
+	BodyChanged     bool                    `json:"body_changed"`
+	CreatedAt       time.Time               `json:"created_at"`
+	MetadataChanged *bool                   `json:"metadata_changed"`
+	Origin          KbRevisionSummaryOrigin `json:"origin"`
+	RestoredFrom    *openapi_types.UUID     `json:"restored_from"`
+	RevisionId      openapi_types.UUID      `json:"revision_id"`
+	RevisionNumber  int                     `json:"revision_number"`
+	WrittenBy       *string                 `json:"written_by"`
+}
+
+// KbRevisionSummaryOrigin defines model for KbRevisionSummary.Origin.
+type KbRevisionSummaryOrigin string
 
 // KbSimilarCheck The answer of a create that wrote nothing.
 //
@@ -11207,9 +11462,15 @@ type RetrieveRequest struct {
 
 	// MetadataFilters Optional flat {key: scalar} dict. Translated to Postgres `documents.metadata @> :jsonb` containment in both candidate SQL statements alongside `source` / `kind`. Missing keys exclude rows (PG `@>` semantics); multi-key dicts behave as an intersection. Values must be JSON scalars (str / int / float / bool / None) -- nested objects or arrays raise 422. Keys are surfaced in the audit payload (sorted, no values) so an analyst can attribute scoping without storing tenant-shaped filter values. At most 20 keys.
 	MetadataFilters *map[string]interface{} `json:"metadata_filters"`
-	Query           string                  `json:"query"`
-	Source          *string                 `json:"source"`
+
+	// Mode `ranked` (default): full text plus meaning, best first. `exact`: only with source='kb'; finds the entries whose current text holds the query exactly as written (case and punctuation count), with no letter or digit directly before or after it, so `192.0.2.14` does not find `192.0.2.140`. A to Z by slug; each hit's `body` is the text around the match.
+	Mode   *RetrieveRequestMode `json:"mode,omitempty"`
+	Query  string               `json:"query"`
+	Source *string              `json:"source"`
 }
+
+// RetrieveRequestMode `ranked` (default): full text plus meaning, best first. `exact`: only with source='kb'; finds the entries whose current text holds the query exactly as written (case and punctuation count), with no letter or digit directly before or after it, so `192.0.2.14` does not find `192.0.2.140`. A to Z by slug; each hit's `body` is the text around the match.
+type RetrieveRequestMode string
 
 // RetrieveResponse Successful response shape for “/api/v1/retrieve“.
 //
@@ -11220,8 +11481,13 @@ type RetrieveRequest struct {
 // handler accidentally mutating it post-construction surfaces as a
 // pydantic error rather than a silently-modified response.
 type RetrieveResponse struct {
-	Hits            []RetrievalHit `json:"hits"`
-	QueryDurationMs float32        `json:"query_duration_ms"`
+	// Complete Only with mode='exact': false when more entries match than are listed, or when the search stopped at its scan limit. Null for a ranked search.
+	Complete *bool          `json:"complete"`
+	Hits     []RetrievalHit `json:"hits"`
+
+	// Mode The search mode that ran.
+	Mode            *RetrieveResponseMode `json:"mode,omitempty"`
+	QueryDurationMs float32               `json:"query_duration_ms"`
 
 	// Wiki What the wiki part of one knowledge search did.
 	//
@@ -11232,6 +11498,9 @@ type RetrieveResponse struct {
 	// hits left out because the store's hits already hold their imported copy.
 	Wiki *KbWikiSearch `json:"wiki,omitempty"`
 }
+
+// RetrieveResponseMode The search mode that ran.
+type RetrieveResponseMode string
 
 // ReviewerContextView Redacted, human-legible context for judging a parked request (#3353).
 //
@@ -14592,6 +14861,7 @@ type UISessionContext struct {
 	DisplayName     *string                 `json:"display_name"`
 	OperatorSub     string                  `json:"operator_sub"`
 	SessionId       openapi_types.UUID      `json:"session_id"`
+	SessionKind     *string                 `json:"session_kind,omitempty"`
 	TenantChosen    *bool                   `json:"tenant_chosen,omitempty"`
 	TenantId        openapi_types.UUID      `json:"tenant_id"`
 	TenantName      *string                 `json:"tenant_name"`
@@ -15270,6 +15540,16 @@ type SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams 
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// MakeApprovalListLinkApiV1ApprovalsListsPostParams defines parameters for MakeApprovalListLinkApiV1ApprovalsListsPost.
+type MakeApprovalListLinkApiV1ApprovalsListsPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ShowApprovalListApiV1ApprovalsListsListIdGetParams defines parameters for ShowApprovalListApiV1ApprovalsListsListIdGet.
+type ShowApprovalListApiV1ApprovalsListsListIdGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // GetApprovalRequestApiV1ApprovalsRequestIdGetParams defines parameters for GetApprovalRequestApiV1ApprovalsRequestIdGet.
 type GetApprovalRequestApiV1ApprovalsRequestIdGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -15857,6 +16137,32 @@ type DeleteKbApiV1KbSlugDeleteParams struct {
 // ShowKbApiV1KbSlugGetParams defines parameters for ShowKbApiV1KbSlugGet.
 type ShowKbApiV1KbSlugGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
+}
+
+// RestoreKbRevisionApiV1KbSlugRestorePostParams defines parameters for RestoreKbRevisionApiV1KbSlugRestorePost.
+type RestoreKbRevisionApiV1KbSlugRestorePostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListKbRevisionsApiV1KbSlugRevisionsGetParams defines parameters for ListKbRevisionsApiV1KbSlugRevisionsGet.
+type ListKbRevisionsApiV1KbSlugRevisionsGetParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Before List only revisions older than this number: `next_before` of the last page.
+	Before        *int    `form:"before,omitempty" json:"before,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetParams defines parameters for ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGet.
+type ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetParams defines parameters for CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGet.
+type CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetParams struct {
+	// Against The revision to compare with. Default: the current one.
+	Against       *openapi_types.UUID `form:"against,omitempty" json:"against,omitempty"`
+	Authorization *string             `json:"authorization,omitempty"`
 }
 
 // ListMemoriesApiV1MemoryGetParams defines parameters for ListMemoriesApiV1MemoryGet.
@@ -16971,6 +17277,11 @@ type KbIndexUiKbGetParams struct {
 	Offset *int    `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
+// HistoryUiKbSlugHistoryGetParams defines parameters for HistoryUiKbSlugHistoryGet.
+type HistoryUiKbSlugHistoryGetParams struct {
+	Before *int `form:"before,omitempty" json:"before,omitempty"`
+}
+
 // KbEntryPreviewUiKbSlugPreviewGetParams defines parameters for KbEntryPreviewUiKbSlugPreviewGet.
 type KbEntryPreviewUiKbSlugPreviewGetParams struct {
 	Q *string `form:"q,omitempty" json:"q,omitempty"`
@@ -17256,6 +17567,14 @@ type TimelineUiTopologyTimelineGetParams struct {
 	Cursor *string    `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// VaultIndexUiVaultGetParams defines parameters for VaultIndexUiVaultGet.
+type VaultIndexUiVaultGetParams struct {
+	Target   *string `form:"target,omitempty" json:"target,omitempty"`
+	Mount    *string `form:"mount,omitempty" json:"mount,omitempty"`
+	Path     *string `form:"path,omitempty" json:"path,omitempty"`
+	SignedIn *string `form:"signed_in,omitempty" json:"signed_in,omitempty"`
+}
+
 // VaultDeleteConfirmUiVaultDeleteConfirmGetParams defines parameters for VaultDeleteConfirmUiVaultDeleteConfirmGet.
 type VaultDeleteConfirmUiVaultDeleteConfirmGetParams struct {
 	Target *string `form:"target,omitempty" json:"target,omitempty"`
@@ -17329,6 +17648,9 @@ type CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody = Chat
 
 // UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody defines body for UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch for application/json ContentType.
 type UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody = ChatopsChannelUpdate
+
+// MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody defines body for MakeApprovalListLinkApiV1ApprovalsListsPost for application/json ContentType.
+type MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody = ApprovalListBody
 
 // ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePostJSONRequestBody defines body for ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePost for application/json ContentType.
 type ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePostJSONRequestBody = ApproveRequestBody
@@ -17431,6 +17753,9 @@ type ImportKbPagesApiV1KbImportPostJSONRequestBody = KbImportRequest
 
 // IngestKbApiV1KbIngestPostJSONRequestBody defines body for IngestKbApiV1KbIngestPost for application/json ContentType.
 type IngestKbApiV1KbIngestPostJSONRequestBody = IngestKbRequest
+
+// RestoreKbRevisionApiV1KbSlugRestorePostJSONRequestBody defines body for RestoreKbRevisionApiV1KbSlugRestorePost for application/json ContentType.
+type RestoreKbRevisionApiV1KbSlugRestorePostJSONRequestBody = KbRestoreRequest
 
 // RememberApiV1MemoryPostJSONRequestBody defines body for RememberApiV1MemoryPost for application/json ContentType.
 type RememberApiV1MemoryPostJSONRequestBody = RememberBody
@@ -17842,6 +18167,12 @@ type KbUploadSingleUiKbUploadPostMultipartRequestBody = BodyKbUploadSingleUiKbUp
 
 // KbUploadBulkUiKbUploadBulkPostMultipartRequestBody defines body for KbUploadBulkUiKbUploadBulkPost for multipart/form-data ContentType.
 type KbUploadBulkUiKbUploadBulkPostMultipartRequestBody = BodyKbUploadBulkUiKbUploadBulkPost
+
+// SaveEditUiKbSlugEditPostFormdataRequestBody defines body for SaveEditUiKbSlugEditPost for application/x-www-form-urlencoded ContentType.
+type SaveEditUiKbSlugEditPostFormdataRequestBody = BodySaveEditUiKbSlugEditPost
+
+// RestoreUiKbSlugRestorePostFormdataRequestBody defines body for RestoreUiKbSlugRestorePost for application/x-www-form-urlencoded ContentType.
+type RestoreUiKbSlugRestorePostFormdataRequestBody = BodyRestoreUiKbSlugRestorePost
 
 // KeycloakIndexUiKeycloakGetJSONRequestBody defines body for KeycloakIndexUiKeycloakGet for application/json ContentType.
 type KeycloakIndexUiKeycloakGetJSONRequestBody = UISessionContext
@@ -20903,6 +21234,14 @@ type ClientInterface interface {
 	// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost request
 	SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// MakeApprovalListLinkApiV1ApprovalsListsPostWithBody request with any body
+	MakeApprovalListLinkApiV1ApprovalsListsPostWithBody(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	MakeApprovalListLinkApiV1ApprovalsListsPost(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ShowApprovalListApiV1ApprovalsListsListIdGet request
+	ShowApprovalListApiV1ApprovalsListsListIdGet(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetApprovalRequestApiV1ApprovalsRequestIdGet request
 	GetApprovalRequestApiV1ApprovalsRequestIdGet(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -21252,6 +21591,20 @@ type ClientInterface interface {
 
 	// ShowKbApiV1KbSlugGet request
 	ShowKbApiV1KbSlugGet(ctx context.Context, slug string, params *ShowKbApiV1KbSlugGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RestoreKbRevisionApiV1KbSlugRestorePostWithBody request with any body
+	RestoreKbRevisionApiV1KbSlugRestorePostWithBody(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	RestoreKbRevisionApiV1KbSlugRestorePost(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, body RestoreKbRevisionApiV1KbSlugRestorePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListKbRevisionsApiV1KbSlugRevisionsGet request
+	ListKbRevisionsApiV1KbSlugRevisionsGet(ctx context.Context, slug string, params *ListKbRevisionsApiV1KbSlugRevisionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGet request
+	ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGet(ctx context.Context, slug string, revisionId openapi_types.UUID, params *ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGet request
+	CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGet(ctx context.Context, slug string, revisionId openapi_types.UUID, params *CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListMemoriesApiV1MemoryGet request
 	ListMemoriesApiV1MemoryGet(ctx context.Context, params *ListMemoriesApiV1MemoryGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22366,8 +22719,27 @@ type ClientInterface interface {
 	// KbEntryDetailUiKbSlugGet request
 	KbEntryDetailUiKbSlugGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// EditPageUiKbSlugEditGet request
+	EditPageUiKbSlugEditGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SaveEditUiKbSlugEditPostWithBody request with any body
+	SaveEditUiKbSlugEditPostWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SaveEditUiKbSlugEditPostWithFormdataBody(ctx context.Context, slug string, body SaveEditUiKbSlugEditPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// HistoryUiKbSlugHistoryGet request
+	HistoryUiKbSlugHistoryGet(ctx context.Context, slug string, params *HistoryUiKbSlugHistoryGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevisionUiKbSlugHistoryRevisionIdGet request
+	RevisionUiKbSlugHistoryRevisionIdGet(ctx context.Context, slug string, revisionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// KbEntryPreviewUiKbSlugPreviewGet request
 	KbEntryPreviewUiKbSlugPreviewGet(ctx context.Context, slug string, params *KbEntryPreviewUiKbSlugPreviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RestoreUiKbSlugRestorePostWithBody request with any body
+	RestoreUiKbSlugRestorePostWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	RestoreUiKbSlugRestorePostWithFormdataBody(ctx context.Context, slug string, body RestoreUiKbSlugRestorePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// KeycloakIndexUiKeycloakGetWithBody request with any body
 	KeycloakIndexUiKeycloakGetWithBody(ctx context.Context, params *KeycloakIndexUiKeycloakGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22736,7 +23108,7 @@ type ClientInterface interface {
 	TimelineUiTopologyTimelineGet(ctx context.Context, params *TimelineUiTopologyTimelineGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// VaultIndexUiVaultGet request
-	VaultIndexUiVaultGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	VaultIndexUiVaultGet(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// VaultAuthUiVaultAuthGet request
 	VaultAuthUiVaultAuthGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -23407,6 +23779,42 @@ func (c *Client) UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch
 
 func (c *Client) SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRequest(c.Server, channelId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MakeApprovalListLinkApiV1ApprovalsListsPostWithBody(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MakeApprovalListLinkApiV1ApprovalsListsPost(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMakeApprovalListLinkApiV1ApprovalsListsPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ShowApprovalListApiV1ApprovalsListsListIdGet(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewShowApprovalListApiV1ApprovalsListsListIdGetRequest(c.Server, listId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -24943,6 +25351,66 @@ func (c *Client) DeleteKbApiV1KbSlugDelete(ctx context.Context, slug string, par
 
 func (c *Client) ShowKbApiV1KbSlugGet(ctx context.Context, slug string, params *ShowKbApiV1KbSlugGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewShowKbApiV1KbSlugGetRequest(c.Server, slug, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RestoreKbRevisionApiV1KbSlugRestorePostWithBody(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRestoreKbRevisionApiV1KbSlugRestorePostRequestWithBody(c.Server, slug, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RestoreKbRevisionApiV1KbSlugRestorePost(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, body RestoreKbRevisionApiV1KbSlugRestorePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRestoreKbRevisionApiV1KbSlugRestorePostRequest(c.Server, slug, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListKbRevisionsApiV1KbSlugRevisionsGet(ctx context.Context, slug string, params *ListKbRevisionsApiV1KbSlugRevisionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListKbRevisionsApiV1KbSlugRevisionsGetRequest(c.Server, slug, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGet(ctx context.Context, slug string, revisionId openapi_types.UUID, params *ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetRequest(c.Server, slug, revisionId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGet(ctx context.Context, slug string, revisionId openapi_types.UUID, params *CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetRequest(c.Server, slug, revisionId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -29933,8 +30401,92 @@ func (c *Client) KbEntryDetailUiKbSlugGet(ctx context.Context, slug string, reqE
 	return c.Client.Do(req)
 }
 
+func (c *Client) EditPageUiKbSlugEditGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewEditPageUiKbSlugEditGetRequest(c.Server, slug)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SaveEditUiKbSlugEditPostWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSaveEditUiKbSlugEditPostRequestWithBody(c.Server, slug, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SaveEditUiKbSlugEditPostWithFormdataBody(ctx context.Context, slug string, body SaveEditUiKbSlugEditPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSaveEditUiKbSlugEditPostRequestWithFormdataBody(c.Server, slug, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) HistoryUiKbSlugHistoryGet(ctx context.Context, slug string, params *HistoryUiKbSlugHistoryGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewHistoryUiKbSlugHistoryGetRequest(c.Server, slug, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RevisionUiKbSlugHistoryRevisionIdGet(ctx context.Context, slug string, revisionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevisionUiKbSlugHistoryRevisionIdGetRequest(c.Server, slug, revisionId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) KbEntryPreviewUiKbSlugPreviewGet(ctx context.Context, slug string, params *KbEntryPreviewUiKbSlugPreviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewKbEntryPreviewUiKbSlugPreviewGetRequest(c.Server, slug, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RestoreUiKbSlugRestorePostWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRestoreUiKbSlugRestorePostRequestWithBody(c.Server, slug, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RestoreUiKbSlugRestorePostWithFormdataBody(ctx context.Context, slug string, body RestoreUiKbSlugRestorePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRestoreUiKbSlugRestorePostRequestWithFormdataBody(c.Server, slug, body)
 	if err != nil {
 		return nil, err
 	}
@@ -31589,8 +32141,8 @@ func (c *Client) TimelineUiTopologyTimelineGet(ctx context.Context, params *Time
 	return c.Client.Do(req)
 }
 
-func (c *Client) VaultIndexUiVaultGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewVaultIndexUiVaultGetRequest(c.Server)
+func (c *Client) VaultIndexUiVaultGet(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewVaultIndexUiVaultGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -34244,6 +34796,110 @@ func NewSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRequ
 	}
 
 	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewMakeApprovalListLinkApiV1ApprovalsListsPostRequest calls the generic MakeApprovalListLinkApiV1ApprovalsListsPost builder with application/json body
+func NewMakeApprovalListLinkApiV1ApprovalsListsPostRequest(server string, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody generates requests for MakeApprovalListLinkApiV1ApprovalsListsPost with any type of body
+func NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody(server string, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/lists")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewShowApprovalListApiV1ApprovalsListsListIdGetRequest generates requests for ShowApprovalListApiV1ApprovalsListsListIdGet
+func NewShowApprovalListApiV1ApprovalsListsListIdGetRequest(server string, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "list_id", runtime.ParamLocationPath, listId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/lists/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -40426,6 +41082,289 @@ func NewShowKbApiV1KbSlugGetRequest(server string, slug string, params *ShowKbAp
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewRestoreKbRevisionApiV1KbSlugRestorePostRequest calls the generic RestoreKbRevisionApiV1KbSlugRestorePost builder with application/json body
+func NewRestoreKbRevisionApiV1KbSlugRestorePostRequest(server string, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, body RestoreKbRevisionApiV1KbSlugRestorePostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRestoreKbRevisionApiV1KbSlugRestorePostRequestWithBody(server, slug, params, "application/json", bodyReader)
+}
+
+// NewRestoreKbRevisionApiV1KbSlugRestorePostRequestWithBody generates requests for RestoreKbRevisionApiV1KbSlugRestorePost with any type of body
+func NewRestoreKbRevisionApiV1KbSlugRestorePostRequestWithBody(server string, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/kb/%s/restore", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListKbRevisionsApiV1KbSlugRevisionsGetRequest generates requests for ListKbRevisionsApiV1KbSlugRevisionsGet
+func NewListKbRevisionsApiV1KbSlugRevisionsGetRequest(server string, slug string, params *ListKbRevisionsApiV1KbSlugRevisionsGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/kb/%s/revisions", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Before != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "before", runtime.ParamLocationQuery, *params.Before); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetRequest generates requests for ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGet
+func NewShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetRequest(server string, slug string, revisionId openapi_types.UUID, params *ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "revision_id", runtime.ParamLocationPath, revisionId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/kb/%s/revisions/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetRequest generates requests for CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGet
+func NewCompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetRequest(server string, slug string, revisionId openapi_types.UUID, params *CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "revision_id", runtime.ParamLocationPath, revisionId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/kb/%s/revisions/%s/diff", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Against != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "against", runtime.ParamLocationQuery, *params.Against); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -56843,6 +57782,184 @@ func NewKbEntryDetailUiKbSlugGetRequest(server string, slug string) (*http.Reque
 	return req, nil
 }
 
+// NewEditPageUiKbSlugEditGetRequest generates requests for EditPageUiKbSlugEditGet
+func NewEditPageUiKbSlugEditGetRequest(server string, slug string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/kb/%s/edit", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSaveEditUiKbSlugEditPostRequestWithFormdataBody calls the generic SaveEditUiKbSlugEditPost builder with application/x-www-form-urlencoded body
+func NewSaveEditUiKbSlugEditPostRequestWithFormdataBody(server string, slug string, body SaveEditUiKbSlugEditPostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewSaveEditUiKbSlugEditPostRequestWithBody(server, slug, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewSaveEditUiKbSlugEditPostRequestWithBody generates requests for SaveEditUiKbSlugEditPost with any type of body
+func NewSaveEditUiKbSlugEditPostRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/kb/%s/edit", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewHistoryUiKbSlugHistoryGetRequest generates requests for HistoryUiKbSlugHistoryGet
+func NewHistoryUiKbSlugHistoryGetRequest(server string, slug string, params *HistoryUiKbSlugHistoryGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/kb/%s/history", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Before != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "before", runtime.ParamLocationQuery, *params.Before); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRevisionUiKbSlugHistoryRevisionIdGetRequest generates requests for RevisionUiKbSlugHistoryRevisionIdGet
+func NewRevisionUiKbSlugHistoryRevisionIdGetRequest(server string, slug string, revisionId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "revision_id", runtime.ParamLocationPath, revisionId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/kb/%s/history/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewKbEntryPreviewUiKbSlugPreviewGetRequest generates requests for KbEntryPreviewUiKbSlugPreviewGet
 func NewKbEntryPreviewUiKbSlugPreviewGetRequest(server string, slug string, params *KbEntryPreviewUiKbSlugPreviewGetParams) (*http.Request, error) {
 	var err error
@@ -56895,6 +58012,53 @@ func NewKbEntryPreviewUiKbSlugPreviewGetRequest(server string, slug string, para
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewRestoreUiKbSlugRestorePostRequestWithFormdataBody calls the generic RestoreUiKbSlugRestorePost builder with application/x-www-form-urlencoded body
+func NewRestoreUiKbSlugRestorePostRequestWithFormdataBody(server string, slug string, body RestoreUiKbSlugRestorePostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewRestoreUiKbSlugRestorePostRequestWithBody(server, slug, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewRestoreUiKbSlugRestorePostRequestWithBody generates requests for RestoreUiKbSlugRestorePost with any type of body
+func NewRestoreUiKbSlugRestorePostRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "slug", runtime.ParamLocationPath, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/kb/%s/restore", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -61644,7 +62808,7 @@ func NewTimelineUiTopologyTimelineGetRequest(server string, params *TimelineUiTo
 }
 
 // NewVaultIndexUiVaultGetRequest generates requests for VaultIndexUiVaultGet
-func NewVaultIndexUiVaultGetRequest(server string) (*http.Request, error) {
+func NewVaultIndexUiVaultGetRequest(server string, params *VaultIndexUiVaultGetParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -61660,6 +62824,76 @@ func NewVaultIndexUiVaultGetRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Target != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target", runtime.ParamLocationQuery, *params.Target); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Mount != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "mount", runtime.ParamLocationQuery, *params.Mount); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Path != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "path", runtime.ParamLocationQuery, *params.Path); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.SignedIn != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "signed_in", runtime.ParamLocationQuery, *params.SignedIn); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -62492,6 +63726,14 @@ type ClientWithResponsesInterface interface {
 	// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse request
 	SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse, error)
 
+	// MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse request with any body
+	MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error)
+
+	MakeApprovalListLinkApiV1ApprovalsListsPostWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error)
+
+	// ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse request
+	ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*ShowApprovalListApiV1ApprovalsListsListIdGetResponse, error)
+
 	// GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse request
 	GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*GetApprovalRequestApiV1ApprovalsRequestIdGetResponse, error)
 
@@ -62841,6 +64083,20 @@ type ClientWithResponsesInterface interface {
 
 	// ShowKbApiV1KbSlugGetWithResponse request
 	ShowKbApiV1KbSlugGetWithResponse(ctx context.Context, slug string, params *ShowKbApiV1KbSlugGetParams, reqEditors ...RequestEditorFn) (*ShowKbApiV1KbSlugGetResponse, error)
+
+	// RestoreKbRevisionApiV1KbSlugRestorePostWithBodyWithResponse request with any body
+	RestoreKbRevisionApiV1KbSlugRestorePostWithBodyWithResponse(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RestoreKbRevisionApiV1KbSlugRestorePostResponse, error)
+
+	RestoreKbRevisionApiV1KbSlugRestorePostWithResponse(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, body RestoreKbRevisionApiV1KbSlugRestorePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RestoreKbRevisionApiV1KbSlugRestorePostResponse, error)
+
+	// ListKbRevisionsApiV1KbSlugRevisionsGetWithResponse request
+	ListKbRevisionsApiV1KbSlugRevisionsGetWithResponse(ctx context.Context, slug string, params *ListKbRevisionsApiV1KbSlugRevisionsGetParams, reqEditors ...RequestEditorFn) (*ListKbRevisionsApiV1KbSlugRevisionsGetResponse, error)
+
+	// ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetWithResponse request
+	ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetWithResponse(ctx context.Context, slug string, revisionId openapi_types.UUID, params *ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetParams, reqEditors ...RequestEditorFn) (*ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse, error)
+
+	// CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetWithResponse request
+	CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetWithResponse(ctx context.Context, slug string, revisionId openapi_types.UUID, params *CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetParams, reqEditors ...RequestEditorFn) (*CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse, error)
 
 	// ListMemoriesApiV1MemoryGetWithResponse request
 	ListMemoriesApiV1MemoryGetWithResponse(ctx context.Context, params *ListMemoriesApiV1MemoryGetParams, reqEditors ...RequestEditorFn) (*ListMemoriesApiV1MemoryGetResponse, error)
@@ -63955,8 +65211,27 @@ type ClientWithResponsesInterface interface {
 	// KbEntryDetailUiKbSlugGetWithResponse request
 	KbEntryDetailUiKbSlugGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*KbEntryDetailUiKbSlugGetResponse, error)
 
+	// EditPageUiKbSlugEditGetWithResponse request
+	EditPageUiKbSlugEditGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*EditPageUiKbSlugEditGetResponse, error)
+
+	// SaveEditUiKbSlugEditPostWithBodyWithResponse request with any body
+	SaveEditUiKbSlugEditPostWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveEditUiKbSlugEditPostResponse, error)
+
+	SaveEditUiKbSlugEditPostWithFormdataBodyWithResponse(ctx context.Context, slug string, body SaveEditUiKbSlugEditPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*SaveEditUiKbSlugEditPostResponse, error)
+
+	// HistoryUiKbSlugHistoryGetWithResponse request
+	HistoryUiKbSlugHistoryGetWithResponse(ctx context.Context, slug string, params *HistoryUiKbSlugHistoryGetParams, reqEditors ...RequestEditorFn) (*HistoryUiKbSlugHistoryGetResponse, error)
+
+	// RevisionUiKbSlugHistoryRevisionIdGetWithResponse request
+	RevisionUiKbSlugHistoryRevisionIdGetWithResponse(ctx context.Context, slug string, revisionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RevisionUiKbSlugHistoryRevisionIdGetResponse, error)
+
 	// KbEntryPreviewUiKbSlugPreviewGetWithResponse request
 	KbEntryPreviewUiKbSlugPreviewGetWithResponse(ctx context.Context, slug string, params *KbEntryPreviewUiKbSlugPreviewGetParams, reqEditors ...RequestEditorFn) (*KbEntryPreviewUiKbSlugPreviewGetResponse, error)
+
+	// RestoreUiKbSlugRestorePostWithBodyWithResponse request with any body
+	RestoreUiKbSlugRestorePostWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RestoreUiKbSlugRestorePostResponse, error)
+
+	RestoreUiKbSlugRestorePostWithFormdataBodyWithResponse(ctx context.Context, slug string, body RestoreUiKbSlugRestorePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*RestoreUiKbSlugRestorePostResponse, error)
 
 	// KeycloakIndexUiKeycloakGetWithBodyWithResponse request with any body
 	KeycloakIndexUiKeycloakGetWithBodyWithResponse(ctx context.Context, params *KeycloakIndexUiKeycloakGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*KeycloakIndexUiKeycloakGetResponse, error)
@@ -64325,7 +65600,7 @@ type ClientWithResponsesInterface interface {
 	TimelineUiTopologyTimelineGetWithResponse(ctx context.Context, params *TimelineUiTopologyTimelineGetParams, reqEditors ...RequestEditorFn) (*TimelineUiTopologyTimelineGetResponse, error)
 
 	// VaultIndexUiVaultGetWithResponse request
-	VaultIndexUiVaultGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error)
+	VaultIndexUiVaultGetWithResponse(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error)
 
 	// VaultAuthUiVaultAuthGetWithResponse request
 	VaultAuthUiVaultAuthGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*VaultAuthUiVaultAuthGetResponse, error)
@@ -65278,6 +66553,52 @@ func (r SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResp
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type MakeApprovalListLinkApiV1ApprovalsListsPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ApprovalListLinkView
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r MakeApprovalListLinkApiV1ApprovalsListsPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MakeApprovalListLinkApiV1ApprovalsListsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ShowApprovalListApiV1ApprovalsListsListIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ApprovalListRunView
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ShowApprovalListApiV1ApprovalsListsListIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ShowApprovalListApiV1ApprovalsListsListIdGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -67434,6 +68755,98 @@ func (r ShowKbApiV1KbSlugGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ShowKbApiV1KbSlugGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type RestoreKbRevisionApiV1KbSlugRestorePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KbEntry
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r RestoreKbRevisionApiV1KbSlugRestorePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RestoreKbRevisionApiV1KbSlugRestorePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListKbRevisionsApiV1KbSlugRevisionsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KbRevisionPage
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListKbRevisionsApiV1KbSlugRevisionsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListKbRevisionsApiV1KbSlugRevisionsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KbEntryRevision
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *KbRevisionDiff
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -73894,6 +75307,94 @@ func (r KbEntryDetailUiKbSlugGetResponse) StatusCode() int {
 	return 0
 }
 
+type EditPageUiKbSlugEditGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r EditPageUiKbSlugEditGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r EditPageUiKbSlugEditGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SaveEditUiKbSlugEditPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SaveEditUiKbSlugEditPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SaveEditUiKbSlugEditPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type HistoryUiKbSlugHistoryGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r HistoryUiKbSlugHistoryGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r HistoryUiKbSlugHistoryGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type RevisionUiKbSlugHistoryRevisionIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r RevisionUiKbSlugHistoryRevisionIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevisionUiKbSlugHistoryRevisionIdGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type KbEntryPreviewUiKbSlugPreviewGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -73910,6 +75411,28 @@ func (r KbEntryPreviewUiKbSlugPreviewGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r KbEntryPreviewUiKbSlugPreviewGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type RestoreUiKbSlugRestorePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r RestoreUiKbSlugRestorePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RestoreUiKbSlugRestorePostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -75938,6 +77461,7 @@ func (r TimelineUiTopologyTimelineGetResponse) StatusCode() int {
 type VaultIndexUiVaultGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -76679,6 +78203,32 @@ func (c *ClientWithResponses) SendChatopsChannelTestApiV1ApprovalsChatopsChannel
 		return nil, err
 	}
 	return ParseSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse(rsp)
+}
+
+// MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse request with arbitrary body returning *MakeApprovalListLinkApiV1ApprovalsListsPostResponse
+func (c *ClientWithResponses) MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error) {
+	rsp, err := c.MakeApprovalListLinkApiV1ApprovalsListsPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) MakeApprovalListLinkApiV1ApprovalsListsPostWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error) {
+	rsp, err := c.MakeApprovalListLinkApiV1ApprovalsListsPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse(rsp)
+}
+
+// ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse request returning *ShowApprovalListApiV1ApprovalsListsListIdGetResponse
+func (c *ClientWithResponses) ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*ShowApprovalListApiV1ApprovalsListsListIdGetResponse, error) {
+	rsp, err := c.ShowApprovalListApiV1ApprovalsListsListIdGet(ctx, listId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseShowApprovalListApiV1ApprovalsListsListIdGetResponse(rsp)
 }
 
 // GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse request returning *GetApprovalRequestApiV1ApprovalsRequestIdGetResponse
@@ -77797,6 +79347,50 @@ func (c *ClientWithResponses) ShowKbApiV1KbSlugGetWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseShowKbApiV1KbSlugGetResponse(rsp)
+}
+
+// RestoreKbRevisionApiV1KbSlugRestorePostWithBodyWithResponse request with arbitrary body returning *RestoreKbRevisionApiV1KbSlugRestorePostResponse
+func (c *ClientWithResponses) RestoreKbRevisionApiV1KbSlugRestorePostWithBodyWithResponse(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RestoreKbRevisionApiV1KbSlugRestorePostResponse, error) {
+	rsp, err := c.RestoreKbRevisionApiV1KbSlugRestorePostWithBody(ctx, slug, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRestoreKbRevisionApiV1KbSlugRestorePostResponse(rsp)
+}
+
+func (c *ClientWithResponses) RestoreKbRevisionApiV1KbSlugRestorePostWithResponse(ctx context.Context, slug string, params *RestoreKbRevisionApiV1KbSlugRestorePostParams, body RestoreKbRevisionApiV1KbSlugRestorePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RestoreKbRevisionApiV1KbSlugRestorePostResponse, error) {
+	rsp, err := c.RestoreKbRevisionApiV1KbSlugRestorePost(ctx, slug, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRestoreKbRevisionApiV1KbSlugRestorePostResponse(rsp)
+}
+
+// ListKbRevisionsApiV1KbSlugRevisionsGetWithResponse request returning *ListKbRevisionsApiV1KbSlugRevisionsGetResponse
+func (c *ClientWithResponses) ListKbRevisionsApiV1KbSlugRevisionsGetWithResponse(ctx context.Context, slug string, params *ListKbRevisionsApiV1KbSlugRevisionsGetParams, reqEditors ...RequestEditorFn) (*ListKbRevisionsApiV1KbSlugRevisionsGetResponse, error) {
+	rsp, err := c.ListKbRevisionsApiV1KbSlugRevisionsGet(ctx, slug, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListKbRevisionsApiV1KbSlugRevisionsGetResponse(rsp)
+}
+
+// ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetWithResponse request returning *ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse
+func (c *ClientWithResponses) ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetWithResponse(ctx context.Context, slug string, revisionId openapi_types.UUID, params *ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetParams, reqEditors ...RequestEditorFn) (*ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse, error) {
+	rsp, err := c.ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGet(ctx, slug, revisionId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse(rsp)
+}
+
+// CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetWithResponse request returning *CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse
+func (c *ClientWithResponses) CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetWithResponse(ctx context.Context, slug string, revisionId openapi_types.UUID, params *CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetParams, reqEditors ...RequestEditorFn) (*CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse, error) {
+	rsp, err := c.CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGet(ctx, slug, revisionId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse(rsp)
 }
 
 // ListMemoriesApiV1MemoryGetWithResponse request returning *ListMemoriesApiV1MemoryGetResponse
@@ -81402,6 +82996,50 @@ func (c *ClientWithResponses) KbEntryDetailUiKbSlugGetWithResponse(ctx context.C
 	return ParseKbEntryDetailUiKbSlugGetResponse(rsp)
 }
 
+// EditPageUiKbSlugEditGetWithResponse request returning *EditPageUiKbSlugEditGetResponse
+func (c *ClientWithResponses) EditPageUiKbSlugEditGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*EditPageUiKbSlugEditGetResponse, error) {
+	rsp, err := c.EditPageUiKbSlugEditGet(ctx, slug, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseEditPageUiKbSlugEditGetResponse(rsp)
+}
+
+// SaveEditUiKbSlugEditPostWithBodyWithResponse request with arbitrary body returning *SaveEditUiKbSlugEditPostResponse
+func (c *ClientWithResponses) SaveEditUiKbSlugEditPostWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SaveEditUiKbSlugEditPostResponse, error) {
+	rsp, err := c.SaveEditUiKbSlugEditPostWithBody(ctx, slug, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSaveEditUiKbSlugEditPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) SaveEditUiKbSlugEditPostWithFormdataBodyWithResponse(ctx context.Context, slug string, body SaveEditUiKbSlugEditPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*SaveEditUiKbSlugEditPostResponse, error) {
+	rsp, err := c.SaveEditUiKbSlugEditPostWithFormdataBody(ctx, slug, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSaveEditUiKbSlugEditPostResponse(rsp)
+}
+
+// HistoryUiKbSlugHistoryGetWithResponse request returning *HistoryUiKbSlugHistoryGetResponse
+func (c *ClientWithResponses) HistoryUiKbSlugHistoryGetWithResponse(ctx context.Context, slug string, params *HistoryUiKbSlugHistoryGetParams, reqEditors ...RequestEditorFn) (*HistoryUiKbSlugHistoryGetResponse, error) {
+	rsp, err := c.HistoryUiKbSlugHistoryGet(ctx, slug, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseHistoryUiKbSlugHistoryGetResponse(rsp)
+}
+
+// RevisionUiKbSlugHistoryRevisionIdGetWithResponse request returning *RevisionUiKbSlugHistoryRevisionIdGetResponse
+func (c *ClientWithResponses) RevisionUiKbSlugHistoryRevisionIdGetWithResponse(ctx context.Context, slug string, revisionId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RevisionUiKbSlugHistoryRevisionIdGetResponse, error) {
+	rsp, err := c.RevisionUiKbSlugHistoryRevisionIdGet(ctx, slug, revisionId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevisionUiKbSlugHistoryRevisionIdGetResponse(rsp)
+}
+
 // KbEntryPreviewUiKbSlugPreviewGetWithResponse request returning *KbEntryPreviewUiKbSlugPreviewGetResponse
 func (c *ClientWithResponses) KbEntryPreviewUiKbSlugPreviewGetWithResponse(ctx context.Context, slug string, params *KbEntryPreviewUiKbSlugPreviewGetParams, reqEditors ...RequestEditorFn) (*KbEntryPreviewUiKbSlugPreviewGetResponse, error) {
 	rsp, err := c.KbEntryPreviewUiKbSlugPreviewGet(ctx, slug, params, reqEditors...)
@@ -81409,6 +83047,23 @@ func (c *ClientWithResponses) KbEntryPreviewUiKbSlugPreviewGetWithResponse(ctx c
 		return nil, err
 	}
 	return ParseKbEntryPreviewUiKbSlugPreviewGetResponse(rsp)
+}
+
+// RestoreUiKbSlugRestorePostWithBodyWithResponse request with arbitrary body returning *RestoreUiKbSlugRestorePostResponse
+func (c *ClientWithResponses) RestoreUiKbSlugRestorePostWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RestoreUiKbSlugRestorePostResponse, error) {
+	rsp, err := c.RestoreUiKbSlugRestorePostWithBody(ctx, slug, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRestoreUiKbSlugRestorePostResponse(rsp)
+}
+
+func (c *ClientWithResponses) RestoreUiKbSlugRestorePostWithFormdataBodyWithResponse(ctx context.Context, slug string, body RestoreUiKbSlugRestorePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*RestoreUiKbSlugRestorePostResponse, error) {
+	rsp, err := c.RestoreUiKbSlugRestorePostWithFormdataBody(ctx, slug, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRestoreUiKbSlugRestorePostResponse(rsp)
 }
 
 // KeycloakIndexUiKeycloakGetWithBodyWithResponse request with arbitrary body returning *KeycloakIndexUiKeycloakGetResponse
@@ -82600,8 +84255,8 @@ func (c *ClientWithResponses) TimelineUiTopologyTimelineGetWithResponse(ctx cont
 }
 
 // VaultIndexUiVaultGetWithResponse request returning *VaultIndexUiVaultGetResponse
-func (c *ClientWithResponses) VaultIndexUiVaultGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error) {
-	rsp, err := c.VaultIndexUiVaultGet(ctx, reqEditors...)
+func (c *ClientWithResponses) VaultIndexUiVaultGetWithResponse(ctx context.Context, params *VaultIndexUiVaultGetParams, reqEditors ...RequestEditorFn) (*VaultIndexUiVaultGetResponse, error) {
+	rsp, err := c.VaultIndexUiVaultGet(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -84001,6 +85656,72 @@ func ParseSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRe
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest ChatopsChannelTestResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse parses an HTTP response from a MakeApprovalListLinkApiV1ApprovalsListsPostWithResponse call
+func ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse(rsp *http.Response) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MakeApprovalListLinkApiV1ApprovalsListsPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ApprovalListLinkView
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseShowApprovalListApiV1ApprovalsListsListIdGetResponse parses an HTTP response from a ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse call
+func ParseShowApprovalListApiV1ApprovalsListsListIdGetResponse(rsp *http.Response) (*ShowApprovalListApiV1ApprovalsListsListIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ShowApprovalListApiV1ApprovalsListsListIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ApprovalListRunView
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -87037,6 +88758,138 @@ func ParseShowKbApiV1KbSlugGetResponse(rsp *http.Response) (*ShowKbApiV1KbSlugGe
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest KbEntry
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRestoreKbRevisionApiV1KbSlugRestorePostResponse parses an HTTP response from a RestoreKbRevisionApiV1KbSlugRestorePostWithResponse call
+func ParseRestoreKbRevisionApiV1KbSlugRestorePostResponse(rsp *http.Response) (*RestoreKbRevisionApiV1KbSlugRestorePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RestoreKbRevisionApiV1KbSlugRestorePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KbEntry
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListKbRevisionsApiV1KbSlugRevisionsGetResponse parses an HTTP response from a ListKbRevisionsApiV1KbSlugRevisionsGetWithResponse call
+func ParseListKbRevisionsApiV1KbSlugRevisionsGetResponse(rsp *http.Response) (*ListKbRevisionsApiV1KbSlugRevisionsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListKbRevisionsApiV1KbSlugRevisionsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KbRevisionPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse parses an HTTP response from a ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetWithResponse call
+func ParseShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse(rsp *http.Response) (*ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ShowKbRevisionApiV1KbSlugRevisionsRevisionIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KbEntryRevision
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse parses an HTTP response from a CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetWithResponse call
+func ParseCompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse(rsp *http.Response) (*CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CompareKbRevisionsApiV1KbSlugRevisionsRevisionIdDiffGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KbRevisionDiff
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -95270,6 +97123,110 @@ func ParseKbEntryDetailUiKbSlugGetResponse(rsp *http.Response) (*KbEntryDetailUi
 	return response, nil
 }
 
+// ParseEditPageUiKbSlugEditGetResponse parses an HTTP response from a EditPageUiKbSlugEditGetWithResponse call
+func ParseEditPageUiKbSlugEditGetResponse(rsp *http.Response) (*EditPageUiKbSlugEditGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &EditPageUiKbSlugEditGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSaveEditUiKbSlugEditPostResponse parses an HTTP response from a SaveEditUiKbSlugEditPostWithResponse call
+func ParseSaveEditUiKbSlugEditPostResponse(rsp *http.Response) (*SaveEditUiKbSlugEditPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SaveEditUiKbSlugEditPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseHistoryUiKbSlugHistoryGetResponse parses an HTTP response from a HistoryUiKbSlugHistoryGetWithResponse call
+func ParseHistoryUiKbSlugHistoryGetResponse(rsp *http.Response) (*HistoryUiKbSlugHistoryGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &HistoryUiKbSlugHistoryGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRevisionUiKbSlugHistoryRevisionIdGetResponse parses an HTTP response from a RevisionUiKbSlugHistoryRevisionIdGetWithResponse call
+func ParseRevisionUiKbSlugHistoryRevisionIdGetResponse(rsp *http.Response) (*RevisionUiKbSlugHistoryRevisionIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevisionUiKbSlugHistoryRevisionIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseKbEntryPreviewUiKbSlugPreviewGetResponse parses an HTTP response from a KbEntryPreviewUiKbSlugPreviewGetWithResponse call
 func ParseKbEntryPreviewUiKbSlugPreviewGetResponse(rsp *http.Response) (*KbEntryPreviewUiKbSlugPreviewGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -95279,6 +97236,32 @@ func ParseKbEntryPreviewUiKbSlugPreviewGetResponse(rsp *http.Response) (*KbEntry
 	}
 
 	response := &KbEntryPreviewUiKbSlugPreviewGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRestoreUiKbSlugRestorePostResponse parses an HTTP response from a RestoreUiKbSlugRestorePostWithResponse call
+func ParseRestoreUiKbSlugRestorePostResponse(rsp *http.Response) (*RestoreUiKbSlugRestorePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RestoreUiKbSlugRestorePostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -97613,6 +99596,16 @@ func ParseVaultIndexUiVaultGetResponse(rsp *http.Response) (*VaultIndexUiVaultGe
 	response := &VaultIndexUiVaultGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
 	}
 
 	return response, nil

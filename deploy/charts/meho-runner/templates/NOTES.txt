@@ -1,0 +1,11 @@
+The runner {{ .Values.runnerId }} connects to {{ .Values.centralUrl }}.
+
+Its log shows `runner_key_enrolled` after the first good start:
+
+  kubectl logs -n {{ .Release.Namespace }} deployment/{{ include "meho-runner.fullname" . }}
+
+Then delete the used enrollment code:
+
+  kubectl delete secret -n {{ .Release.Namespace }} {{ .Values.enrollment.secretName }}
+
+`helm uninstall` keeps the volume {{ include "meho-runner.fullname" . }}, because it holds the runner's key.

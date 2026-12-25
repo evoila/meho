@@ -74,6 +74,8 @@ from typing import Any, Final
 
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.docs_search import DocsChunk
+from meho_backplane.kb.exact_search import KbSearchMode, search_exact
+from meho_backplane.kb.history import MAX_REVISION_NUMBER
 from meho_backplane.kb.schemas import (
     InvalidKbSlugError,
     KbEntryNotOwnedError,
@@ -100,7 +102,7 @@ from meho_backplane.mcp.registry import (
     ToolSurface,
     register_mcp_tool,
 )
-from meho_backplane.mcp.resources.kb import read_kb_entry
+from meho_backplane.mcp.resources.kb import list_kb_revisions, read_kb_entry, read_kb_revision
 from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._kb_similar_text import (
@@ -215,9 +217,28 @@ async def _search_knowledge_handler(
 
     With ``slug`` the handler reads that one entry instead, through the
     same code as the ``meho://kb/{slug}`` resource (#4138). This gives a
-    full-text read to clients that offer the model only tools.
+    full-text read to clients that offer the model only tools. With
+    ``slug`` and ``revision`` it reads the entry's history: ``list`` gives
+    one page of revisions, an id gives that revision.
+
+    ``mode=exact`` looks for the query text as written
+    (:mod:`meho_backplane.kb.exact_search`) instead of ranking.
     """
     slug = arguments.get("slug")
+    revision = arguments.get("revision")
+    if revision is not None:
+        if slug is None:
+            raise McpInvalidParamsError("search_knowledge: `revision` needs `slug`")
+        if revision == "list":
+            return with_data_notice(
+                await list_kb_revisions(
+                    operator,
+                    slug=slug,
+                    limit=int(arguments.get("limit", _DEFAULT_SEARCH_LIMIT)),
+                    before=arguments.get("before"),
+                )
+            )
+        return with_data_notice({"revision": await read_kb_revision(operator, slug, revision)})
     if slug is not None:
         entry = await read_kb_entry(operator, slug)
         await record_kb_retrievals(operator.tenant_id, [(slug, None)])
@@ -232,15 +253,33 @@ async def _search_knowledge_handler(
 
     time_window = time_window_from("search_knowledge", arguments)
     scope: KbSearchScope = arguments.get("scope") or "all"
-    service = KbService()
-    hits = await service.search_entries(
-        tenant_id=operator.tenant_id,
-        query=query,
-        filters=filters or None,
-        limit=limit,
-        time_window=time_window,
-        scope=scope,
-    )
+    mode: KbSearchMode = arguments.get("mode") or "ranked"
+    answer: dict[str, Any] = {"mode": mode}
+    if mode == "exact":
+        try:
+            found = await search_exact(
+                operator.tenant_id,
+                query,
+                limit=limit,
+                kind=filters.pop("kind", None),
+                metadata_filters=filters,
+                time_window=time_window,
+                scope=scope,
+            )
+        except ValueError as exc:
+            raise McpInvalidParamsError(f"search_knowledge: {exc}") from exc
+        hits = found.entry_hits()
+        answer["complete"] = found.complete
+    else:
+        hits = await KbService().search_entries(
+            tenant_id=operator.tenant_id,
+            query=query,
+            filters=filters or None,
+            limit=limit,
+            time_window=time_window,
+            scope=scope,
+        )
+        answer.update(word_hint_extra(hits))
     wiki = await search_wiki(
         operator,
         query,
@@ -250,6 +289,7 @@ async def _search_knowledge_handler(
         exact=wiki_exact_filters(
             filters, has_time_window=time_window is not None, shared_scope=scope == "shared"
         ),
+        exact_text=mode == "exact",
     )
     ordered = _ordered_hits(
         hits,
@@ -260,7 +300,7 @@ async def _search_knowledge_handler(
     response = _bounded_search_response(
         [payload for payload, _ in ordered],
         get_settings().result_complete_response_wire_max_bytes,
-        extra=with_data_notice({**extra, **word_hint_extra(hits)}),
+        extra=with_data_notice({**extra, **answer}),
         in_turns=get_settings().kb_wiki_interleave,
     )
     delivered = [hit for _, hit in ordered[: len(response["hits"])] if hit is not None]
@@ -348,6 +388,7 @@ def _bounded_search_response(
     ``complete`` when every hit fits, ``partial`` when some lower-ranked
     hits were left out (``omitted_hits`` says how many). A hit is never
     cut in the middle, so every passage that is returned is whole.
+    An exact search also says ``complete``; it is false when a hit was left out.
     """
     kept = len(hits)
     while True:
@@ -356,6 +397,8 @@ def _bounded_search_response(
             omitted = len(hits) - kept
             response["delivery"] = "partial"
             response["omitted_hits"] = omitted
+            if "complete" in response:
+                response["complete"] = False
             template = PARTIAL_REMEDIATION_IN_TURNS if in_turns else _PARTIAL_SEARCH_REMEDIATION
             response["remediation"] = template.format(omitted=omitted, limit=max_bytes)
         if kept == 0 or measure_delivered_wire_bytes(response, structured=False) <= max_bytes:
@@ -577,10 +620,34 @@ register_mcp_tool(
                     "maxLength": _MAX_QUERY_CHARS,
                     "description": "Free text; ranked by BM25 and meaning.",
                 },
+                "mode": {
+                    "type": ["string", "null"],
+                    "enum": ["ranked", "exact", None],
+                    "default": "ranked",
+                    "description": (
+                        "exact: entries that hold `query` as written (IP, host name, "
+                        "key, error text), A to Z; `complete` false = more match."
+                    ),
+                },
                 "slug": {
                     "type": "string",
                     "minLength": 1,
                     "description": "Read this entry instead of searching.",
+                },
+                "revision": {
+                    "type": ["string", "null"],
+                    "minLength": 1,
+                    "description": (
+                        "With `slug`: `list` = its history, newest first (`limit` a page); "
+                        "a revision id = that old text and header. To restore, send them "
+                        "with `add_to_knowledge`."
+                    ),
+                },
+                "before": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "maximum": MAX_REVISION_NUMBER,
+                    "description": "Next history page: `next_before` of the last one.",
                 },
                 "filters": {
                     "type": ["object", "null"],

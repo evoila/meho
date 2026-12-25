@@ -29,6 +29,7 @@ from meho_backplane.connectors.azure._errors import (
     AzureRequestError,
     AzureServerError,
     AzureThrottledError,
+    AzureUnauthorizedError,
     AzureUrlRefusedError,
     azure_error_body,
     clean_azure_text,
@@ -39,6 +40,7 @@ from meho_backplane.connectors.azure._http import (
     send,
     send_single_try,
 )
+from meho_backplane.operations._errors import result_connector_auth_failed
 from tests._azure_fixtures import (
     ARM_BASE,
     SUBSCRIPTION_A,
@@ -259,6 +261,42 @@ async def test_a_401_logs_in_again_once_and_then_fails_clearly(clock: _Clock) ->
 
 
 @pytest.mark.asyncio
+async def test_a_repeated_401_keeps_azures_code_and_message_as_data(clock: _Clock) -> None:
+    made_up = "made-up-password-for-tests"
+    body = {"error": {"code": "TokenRevoked", "message": f"Revoked. password={made_up}"}}
+    with respx.mock() as mock:
+        mock.post(token_url()).respond(200, json=token_answer(login_token()))
+        mock.get(GROUPS_URL).respond(401, json=body)
+        with pytest.raises(AzureUnauthorizedError) as caught:
+            await _get(_connector())
+
+    error = caught.value
+    assert error.azure_error_code == "TokenRevoked"
+    assert error.azure_message is not None and error.azure_message.startswith("Revoked.")
+    assert "TokenRevoked" in str(error)
+    result = result_connector_auth_failed("azure.example.list", error, AzureTargetStub(), 1.0)
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert "TokenRevoked: Revoked." in result.extras["upstream_message"]
+    assert made_up not in f"{error} {error.azure_message} {result.model_dump_json()}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [b"", b"<html>no</html>", b"[]", b'{"error": "text"}'])
+async def test_a_repeated_401_with_an_unreadable_body_has_no_code(
+    clock: _Clock, content: bytes
+) -> None:
+    with respx.mock() as mock:
+        mock.post(token_url()).respond(200, json=token_answer(login_token()))
+        mock.get(GROUPS_URL).respond(401, content=content)
+        with pytest.raises(AzureUnauthorizedError) as caught:
+            await _get(_connector())
+
+    assert caught.value.azure_error_code is None
+    assert "error code" not in str(caught.value)
+    assert caught.value.status_code == 401
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 404, 429, 503])
 async def test_a_single_try_sends_once_and_returns_any_status(clock: _Clock, status: int) -> None:
     with respx.mock() as mock:
@@ -295,6 +333,64 @@ def test_retry_after_reads_seconds_dates_and_the_resource_graph_header() -> None
     assert retry_after_seconds(answer({"x-ms-user-quota-resets-after": "00:00:03"})) == 3.0
     assert retry_after_seconds(answer({"Retry-After": "soon"})) is None
     assert retry_after_seconds(answer({})) is None
+
+
+#: How Cost Management starts the name of each of its own wait headers.
+_COST = "x-ms-ratelimit-microsoft.costmanagement"
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        # As Azure sent them: no Retry-After, and more than one limit.
+        ([(f"{_COST}-entity-retry-after", "46")], 46.0),
+        ([(f"{_COST}-clienttype-retry-after", "58")], 58.0),
+        (
+            [
+                (f"{_COST}-entity-retry-after", "46"),
+                (f"{_COST}-tenant-retry-after", "9"),
+                (f"{_COST}-client-retry-after", "12"),
+                (f"{_COST}-qpu-retry-after", "3"),
+            ],
+            46.0,
+        ),
+        # The longest wait counts, whichever header has it.
+        ([("Retry-After", "5"), (f"{_COST}-qpu-retry-after", "30")], 30.0),
+        ([("Retry-After", "40"), (f"{_COST}-qpu-retry-after", "30")], 40.0),
+        # Letter case does not matter, and one name can come twice.
+        ([(f"{_COST}-Entity-Retry-After".upper(), "7")], 7.0),
+        ([(f"{_COST}-entity-retry-after", "4"), (f"{_COST}-entity-retry-after", "8")], 8.0),
+        # A value that is no wait is left out; the readable ones still count.
+        ([(f"{_COST}-entity-retry-after", "soon"), (f"{_COST}-qpu-retry-after", "6")], 6.0),
+        ([(f"{_COST}-entity-retry-after", ""), ("Retry-After", "2")], 2.0),
+        ([(f"{_COST}-entity-retry-after", "-5")], None),
+        ([(f"{_COST}-entity-retry-after", "nan"), (f"{_COST}-qpu-retry-after", "inf")], None),
+        # Its other headers say what is left, not how long to wait.
+        ([(f"{_COST}-qpu-remaining", "QueriesPerHour:900")], None),
+    ],
+)
+def test_the_longest_cost_management_wait_counts(
+    headers: list[tuple[str, str]], expected: float | None
+) -> None:
+    assert retry_after_seconds(httpx.Response(429, headers=headers)) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_cost_management_wait_is_slept_or_named_when_too_long(clock: _Clock) -> None:
+    def limited(seconds: str) -> httpx.Response:
+        return httpx.Response(429, headers={f"{_COST}-entity-retry-after": seconds})
+
+    with respx.mock() as mock:
+        mock.post(token_url()).respond(200, json=token_answer(login_token()))
+        arm = mock.get(GROUPS_URL).mock(side_effect=[limited("46"), _ok(), limited("1800")])
+        assert (await _get(_connector())).status_code == 200
+        assert clock.sleeps == [46.0]
+        with pytest.raises(AzureThrottledError) as caught:
+            await _get(_connector())
+
+    assert arm.call_count == 3
+    assert clock.sleeps == [46.0]  # over the budget: no wait and no second try
+    assert "in 1800 seconds" in str(caught.value)
 
 
 # ----------------------------------------------------------------------

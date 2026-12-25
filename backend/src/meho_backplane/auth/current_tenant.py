@@ -45,7 +45,7 @@ of their group there.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Final
 from uuid import UUID
@@ -68,6 +68,7 @@ __all__ = [
     "TENANT_HEADER",
     "bind_role_from_platform_admin",
     "bind_tenant_role_source",
+    "entries_of_doubled_tenants",
     "reject_duplicate_tenants",
     "select_current_tenant",
     "tenant_not_chosen_detail",
@@ -212,6 +213,20 @@ def without_tenant_role_source() -> Iterator[None]:
         bind_role_from_platform_admin(bound)
 
 
+def entries_of_doubled_tenants(
+    tenants: Iterable[TenantMembership],
+) -> list[list[TenantMembership]]:
+    """The entries of each tenant that *tenants* names more than once, also with one role.
+
+    Sign-in refuses such a login (:func:`reject_duplicate_tenants`), and the
+    console page "People and roles" marks it.
+    """
+    by_tenant: dict[UUID, list[TenantMembership]] = {}
+    for entry in tenants:
+        by_tenant.setdefault(entry.tenant_id, []).append(entry)
+    return [entries for entries in by_tenant.values() if len(entries) > 1]
+
+
 def reject_duplicate_tenants(tenants: tuple[TenantMembership, ...]) -> None:
     """Refuse a login with two role groups in the same tenant.
 
@@ -221,10 +236,7 @@ def reject_duplicate_tenants(tenants: tuple[TenantMembership, ...]) -> None:
     are fine. The entries come from the trusted issuer's signed token, so
     they are safe to log and to send back.
     """
-    by_tenant: dict[UUID, list[TenantMembership]] = {}
-    for entry in tenants:
-        by_tenant.setdefault(entry.tenant_id, []).append(entry)
-    doubled = [entries for entries in by_tenant.values() if len(entries) > 1]
+    doubled = entries_of_doubled_tenants(tenants)
     if not doubled:
         return
     groups = [f"{entry.name}:{entry.group.value}" for entries in doubled for entry in entries]

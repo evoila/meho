@@ -450,6 +450,8 @@ _BUILT_IN_MARKS: dict[str, frozenset[str]] = {
     "vault.kv.compare": frozenset({"paths"}),
     "k8s.secret.create": frozenset({"string_data_secret_ref", "data_secret_ref"}),
     "k8s.secret.update": frozenset({"string_data_secret_ref", "data_secret_ref"}),
+    "keycloak.client.create": frozenset({"client_secret_ref"}),
+    "keycloak.client.update": frozenset({"client_secret_ref"}),
     "keycloak.user.check_login": frozenset({"password_secret_ref"}),
     "keycloak.user.create": frozenset({"password_secret_ref"}),
     "keycloak.user.reset_password": frozenset({"password_secret_ref"}),
@@ -457,7 +459,9 @@ _BUILT_IN_MARKS: dict[str, frozenset[str]] = {
     "vault.auth.userpass.write": frozenset({"password_secret_ref"}),
     "linux.script.run": frozenset({"secret_env"}),
     "linux.script.run_as_root": frozenset({"secret_env"}),
+    "msad.ldaps.certificate.set": frozenset({"certificate_ref", "private_key_ref"}),
     "msad.user.set-password": frozenset({"password_ref"}),
+    "winsrv.forest.create": frozenset({"recovery_password_ref"}),
 }
 
 

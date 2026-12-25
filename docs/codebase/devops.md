@@ -2357,7 +2357,9 @@ shape (deterministic file-level matrix + fan-in):
   sorts the files slowest first, and gives each file to the shard with
   the least time so far (a file without a measurement counts as the
   median; every file also carries a small fixed cost for import and
-  collection, so files whose tests all skip still spread out). The same
+  collection, so files whose tests all skip still spread out). A new test
+  file needs no refresh of the times: the splitter prints one warning with
+  the number of files without a measured time. The same
   list always gives the same split, and the six shards partition the
   file set **exactly** (union == full, pairwise disjoint;
   `tests/test_unit_shard_split.py` pins both). The splitter prints the
@@ -2479,10 +2481,11 @@ shape (deterministic file-level matrix + fan-in):
   number per test file and lane. A file that is not in it may skip 0
   tests. The step fails when a file skips more than its number. A pull
   request that adds a skip raises the number in the same pull request.
-  A file that ran whole and skips fewer tests gives only a notice to
-  lower the number, because some k3s skips depend on how fast pods start.
-  A file that a test map run picked by test id gives no such notice: the
-  unit step passes the list of what pytest ran (`--selection`).
+  It also fails when a file that ran whole skips fewer tests: lower the
+  number, or it would hide the next new skip. A file that a test map run
+  picked by test id is not checked for fewer skips: the unit step passes the
+  list of what pytest ran (`--selection`). A test keeps an `if:` and a
+  `continue-on-error` off this step.
   A row is one number, or two numbers (`with_secrets` and
   `without_secrets`). A run without the repository secrets takes the
   second number: in the unit lane when `SPEC_SHELF_READY` is not `true`
@@ -2491,8 +2494,9 @@ shape (deterministic file-level matrix + fan-in):
   Keycloak tests skip). The step runs in both kinds of run. A row names a
   test file in the plain form `tests/<path>.py`. The step also fails
   when the JUnit file or the count file is missing or broken, when a row
-  name is absolute or holds a `.` or `..` part, and when the count file
-  names a test file that is not in the repo. The count is per test file,
+  name is absolute or holds a `.` or `..` part, when the count file
+  names a test file that is not in the repo, and when a row stands under
+  the wrong lane (`integration` is for `tests/integration/`). The count is per test file,
   not per shard, so it holds for any shard split and for the short runs
   (one connector, test map).
 - **`python-unit-lane`** — the **fan-in** carrying the exact
@@ -2884,14 +2888,71 @@ the six shards, so every test still runs before a change lands on `main`.
   run never feeds the shard split.
 - **Tests.** `tests/test_unit_connector_select.py` checks the rules on a
   small fake tree and checks the wiring in `ci.yml`. It also fails when a
-  unit test walks a folder tree (`rglob`, `os.walk`) and is neither in
-  `CONTRACT_TESTS` nor in its short list of tests that walk something else.
-  So a new test that scans every connector cannot be left out of the
-  short run by mistake. These two lists stay by hand: whether a walk
-  reads every connector is a choice the file does not show. The failure
-  names the file, both lists and the exact line to add to each. It also
-  checks the test folders with `folder_problems` (see "Where tests go" in
-  [how-code-is-organised.md](how-code-is-organised.md)).
+  list entry names a file that does not exist, or a file is in both lists.
+- **Tests that walk a folder tree.** A new test file with `rglob(`,
+  `os.walk(` or `glob("**` in its text needs no list entry: it counts as a
+  contract test and always runs in the short run and in a test map run. When
+  it walks something else than the backend package or the docs, add it with
+  the reason to `WALKS_SOMETHING_ELSE` in the same file. Then it is picked
+  like any other test.
+- **Test folders.** The same tests check them with `folder_problems` (see
+  "Where tests go" in [how-code-is-organised.md](how-code-is-organised.md)).
+
+### CI scope and reused results
+
+**The check `CI scope`.** A green CI result does not always mean that every
+test ran. The job `ci-scope` says in one line what the run tested. The line
+is in the step summary and in a notice of the check:
+
+| Line | When |
+| --- | --- |
+| `full` | all six unit shards ran; also every merge-queue and nightly run |
+| `test map from <date> (commit <sha>): N of M tests` | the test map picked the tests |
+| `one connector: <name>` | only the tests of one connector ran |
+| `no backend change: ...` | only the tests that read files outside `backend/` ran |
+| `docs only: no Python tests` | the pull request changes only docs |
+| `pull request from a fork: no Python tests` | our runners do not run fork code |
+| `carried over from run <id> on commit <sha>; own change since then: ...` | the run reused an earlier result |
+
+The job fails when the `changes` job failed or an answer is missing. It names
+the scope only. The required final checks say whether the tests passed.
+
+**Reused result.** With the repository variable `MEHO_CI_CARRY_OVER` set to
+`on`, a push can reuse the result of an earlier full green run of the same
+pull request. `scripts/ci/ci_carry_over.py` decides this in the `changes` job.
+All of these must be true:
+
+- It is the first attempt of a pull request run, from a branch of this
+  repository. The merge queue and the nightly run never reuse a result. A
+  re-run of all jobs runs everything, so that is the way to force a full run.
+- No newer run of the pull request is red, cancelled or still running.
+- The earlier run ran everything: its job list shows the lint job, the light
+  tests, all six unit shards and both required final checks as `success`. So a
+  run that reused a result is never reused itself.
+- Since that run, the pull request itself changed only docs, or nothing. A file
+  that came in only from `main` does not count. A file that both `main` and the
+  pull request changed counts as a change of the pull request, also when the
+  branch did not merge `main`. So does an edit of `main` that a merge dropped.
+
+Docs are the files under `docs/` and the `.md` files outside `backend/`. A test
+can read a `.md` file under `backend/`, so such a file means the full run.
+
+Every doubt means the full run, for example an answer of GitHub that cannot be
+read. The notice "No earlier result reused" then says why.
+
+**What still runs.** `backend_python` becomes `false`, so the lint, unit, light
+and timing jobs skip, and `Python tests that read files outside backend` must
+pass. No integration test file runs. The migration tests, the secret-hiding
+compare, the connector package template, Go, Helm and the scans run as on any
+other push.
+
+**What gets weaker.** The newest `main` is not tested together with the pull
+request on this push. The merge queue runs everything on the real mix before
+the code reaches `main`, so a problem costs one red queue run.
+
+**Switch on and off.** Set `MEHO_CI_CARRY_OVER` to `on`. Delete the variable, or
+set any other value, to switch it off for the next push. Tests:
+`backend/tests/test_ci_carry_over.py`.
 
 ### Test map run (#5642)
 
@@ -3262,14 +3323,21 @@ so a site that was down can show that it is back before a person switches
 it on again. It has no `pull_request` and no `pull_request_target` trigger.
 `scripts/ci/second_site_smoke.sh` fails unless the runner has
 `MEHO_CI_SITE=site2`, reaches the hosts a shard needs, can get php and the
-GBK locale data, and pulls one test image. Each host is checked on a file that
-exists, and only a 2xx answer counts: an error answer from a proxy (for
-example 502) fails the check.
-A public server can be slow for a moment, so each host and the image pull
+GBK locale data, and gets every test image of a unit shard. Each host is
+checked on a file that exists, and only a 2xx answer counts: an error answer
+from a proxy (for example 502) fails the check.
+A public server can be slow for a moment, so each host and each image pull
 get up to three tries, with a pause of 10 seconds between them. Each failed
 try prints one line with its exit code or HTTP status, and a pass after a
-retry says so. Each pull is stopped after 40 seconds (and 5 more seconds
-to end it) and then counts as a failed try.
+retry says so.
+
+The test images: the smoke reads the one list, the step "Use the public test
+images" of `ci.yml` (`--test-images .github/workflows/ci.yml`), and pulls
+with the script of the shards, `pull_test_images.sh`. The limits are those of
+the shard step "Pull the test images": 50 seconds for one try, and 3 minutes
+for all images together. So a site that is too slow for a shard fails here
+too. The error line names the image, and each failed try says how many
+seconds it took. A list that is missing, empty or in another form fails.
 
 Ubuntu packages (`--ubuntu-packages`): a unit shard needs php and the GBK
 locale data. The check passes in one of two ways, and the output says which:
@@ -3293,9 +3361,9 @@ another file than `/etc/os-release`; the tests use it.
 
 In the worst case that still passes, the five hosts and the archive take 11
 minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds
-each) and the pulls take 155 seconds (three tries of 45 seconds and two
-pauses). That is 13 minutes 35 seconds, and the rest of the job's limit of
-15 minutes is for the checkout and the addresses below (10 seconds each).
+each) and the pulls take 3 minutes 5 seconds. That is 14 minutes 5 seconds,
+and the rest of the job's limit of 17 minutes is for the checkout and the
+addresses below (10 seconds each).
 Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
 a line break ends an entry) must end in a timeout with no connection made. A
 refused connection, a certificate error, a success, a name that never
@@ -3317,10 +3385,12 @@ start a job, it is busy, not down: the watchdog keeps waiting, at most 40
 minutes more (the time limit of a shard). The run list of the smoke check
 covers 30 days and is read in parts of 5 days, because GitHub returns at
 most 1,000 runs for a search by creation time. Each of these cancels comes
-right after a fresh read that shows at least one shard with a waiting status
-(queued, waiting, requested or pending). For "the site looks down", that
-read must also show that no shard of this run has started: a started shard
-shows the site is up, so the watchdog keeps waiting. When three fresh reads
+right after a fresh read that shows every shard of the site, at least one of
+them with a waiting status (queued, waiting, requested or pending), and none
+that has started. A started shard shows the site is up, so the watchdog keeps
+waiting. When such a run still waits after 70 minutes, the watchdog ends with
+a warning and does not stop the run. If the site died right after that start,
+the run waits until a person cancels it, at most the 24 hours of GitHub. When three fresh reads
 of the run in a row fail, or do not show the state of every shard (for
 example a shard with no status), the watchdog cannot decide. Then it cancels the run anyway, so that
 the run does not wait on the site until GitHub ends it after 24 hours. Only
@@ -3739,7 +3809,10 @@ on a secret:
   return `None` → the lanes
   `pytest.skip()`. The skip limit check then takes the `without_secrets`
   numbers of `backend/tests/_skip_limits.json`, so such a run passes, and a
-  test file that skips more tests than its number fails. When the secret exists, the lanes run for real, and a fail-loud verify step turns any shelf-layout
+  test file that skips more tests than its number fails. On such a pull request (a
+  Dependabot one, for example) the required unit check stays green and shows the
+  notice "The vendor API file check did not run; the merge queue runs it."
+  When the secret exists, the lanes run for real, and a fail-loud verify step turns any shelf-layout
   drift into a job failure instead of a silent regression to lane-skip.
 - Lane placement (#2980): the seconds-cheap reconcile lanes run armed in
   the unit sweep. Full-ingest tests of a real vendor spec (minutes per
@@ -3883,17 +3956,18 @@ The rule:
 
 `backend/tests/test_ci_test_images.py` pins the rule, with the reader in
 `backend/tests/_ci_image_check.py`. It finds the test jobs in `ci.yml` itself:
-each job with a pytest step (`uv run pytest`, `uv run python -m pytest` or
-`python -m pytest`), and the test files that step runs (its `find` and
+each job with a pytest step (`uv run pytest`, `uv run python -m pytest`,
+`python -m pytest` or a plain `pytest`), and the test files that step runs (its `find` and
 `grep -rl` lists, the files that `tests/_outside_backend_tests.py` finds, and the
 paths on the pytest command line). It fails:
 
 - when a test file names an image in plain text, or has a `FROM` line with a
-  fixed name. It reads every file under `tests/integration` and
+  fixed name. A `FROM ${X}` line needs a build in the same file that passes `X`
+  as a build argument read from an image variable. It reads every file under `tests/integration` and
   `tests/migrations`, and every other file that imports testcontainers or
   the Docker SDK. In the image place of a container start (the first
-  argument of a testcontainers class that the file calls by its imported
-  name, or `image=` of any call), of a pod spec (the
+  argument of a testcontainers class, called by its own name or through its
+  module, or `image=` of any call), of a pod spec (the
   `image` key) or of a client model (`image=`), any fixed text counts: a
   bare name, a name without a tag, an f-string, a joined string, or a
   constant with `DEFAULT` in its name. A testcontainers class with no image
@@ -3903,8 +3977,9 @@ paths on the pytest command line). It fails:
   `conftest.py` files and every helper module under `tests/` that it
   imports (for example `tests/_pgvector_image.py`);
 - when a command of a test job in `ci.yml` or `chart.yml` pulls or builds
-  from an image, and names no image variable that the job sets through the
-  proxy. Each command counts on its own: `docker pull`, `docker run`,
+  from an image, and its image is no variable that the job sets through the
+  proxy. For `docker pull`, `run` and `create` only the image argument counts,
+  so a variable in an option or in a shell comment does not help. Each command counts on its own: `docker pull`, `docker run`,
   `docker create`, `docker build`, `docker buildx build`, `docker compose`,
   `docker-compose`, `kind create cluster`, and the actions `docker://...`,
   `setup-kind` and `docker/build-push-action`. Comment lines do not count.
@@ -4146,8 +4221,8 @@ History: #726 gated `--cov` to push-only on the belief that pytest-cov
 was the unit job's dominant cost; the #771 diagnostic (#793) disproved
 that — the real cost was per-test descriptor re-embedding (fixed in
 #799) — and `--cov` ran on every PR for a while. #1982 then took
-coverage out of the required unit lane for good (the OOM story in
-[`sonarcloud.md`](sonarcloud.md)), #1987 gave it its own non-required,
+coverage out of the required unit lane for good (with coverage, the unit
+run needed more memory than the runner has), #1987 gave it its own non-required,
 push-only job, #3172 sharded that job, and #4910 moved it to the nightly
 run. The `quality-gate.yml` whole-job
 `continue-on-error` means a missing or late artefact never blocks a
@@ -4217,7 +4292,7 @@ in the correct subdir on its own.
 (cd backend && uv run mypy src/)
 (cd backend && uv run pytest -x --cov=meho_backplane --cov-report=term tests/)
 # The CI coverage run is nightly, in 15 shards, with COVERAGE_CORE=ctrace;
-# see "Coverage handoff to SonarCloud" above and sonarcloud.md.
+# see "Coverage handoff to SonarCloud" above.
 
 # Go
 # CGO_ENABLED=1 is required for `go test -race` — same reason ci.yml

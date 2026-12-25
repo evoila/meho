@@ -441,8 +441,8 @@ def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
     person who may approve the calls it covers. The values of the person
     who decides (``deciding_person``) name the relation type of the rule;
     they decide nothing. The policy page of
-    the web console shows the cells of the model (``cells_of``); it decides
-    no call.
+    the web console shows the cells of the model (``cells_of``), and the
+    roles page shows who approves (``may_approve``); they decide no call.
     """
     users = sorted(
         str(path.relative_to(_SRC))
@@ -460,4 +460,5 @@ def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
         "operations/run_approvals.py",
         "operations/service_grants.py",
         "ui/routes/policy/page.py",
+        "ui/routes/roles.py",
     ]

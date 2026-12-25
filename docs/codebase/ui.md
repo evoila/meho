@@ -128,15 +128,16 @@ without an explicit cache flush.
 Two artifacts ship in the backend image:
 
 1. **Vendored JS** — `htmx.min.js`, `sse.min.js`, `alpine.min.js`,
-   `cytoscape.min.js` with its layout plugins, and
-   `codemirror-bundle.min.js`, plus the DaisyUI 5 `daisyui.js` plugin
+   `cytoscape.min.js` with its layout plugins,
+   `codemirror-bundle.min.js` and `elk-worker.min.js`, plus the DaisyUI 5 `daisyui.js` plugin
    loaded by the Tailwind CLI.
    Committed to git under
    `backend/src/meho_backplane/ui/static/src/vendor/` with pinned
    SHA256s recorded in
    [`VENDOR.md`](../../backend/src/meho_backplane/ui/static/src/vendor/VENDOR.md).
    No build step; the files ship verbatim into the image as package
-   data.
+   data. The image build and `tests/test_vendored_ui_files.py` stop when a
+   file does not match its row.
 2. **Compiled CSS** — `static/dist/tailwind.css`, produced at image
    build time by the **Tailwind 4 standalone CLI binary**. The
    Dockerfile downloads the CLI by URL with a SHA256 check (mirroring
@@ -246,6 +247,12 @@ missing browser or a missing CSS file is a failure.
   the background from a picture of the page, so gradients and
   half-transparent layers count as they are drawn. Labels of the graph are
   measured on their own background, not on a node or line they may cross.
+
+- **Security baseline.** `security_baseline.py` signs in to the production app
+  and measures the settings of every cookie, the answer to a form without a
+  CSRF token, and the security headers. The list, one PASS or FAIL line for
+  each check, is in [ui-security-baseline.md](ui-security-baseline.md). The
+  test fails when a line changes.
 
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.
@@ -595,6 +602,7 @@ Current as of Task #863 (refresh procedure documented in
 | htmx-ext-sse | 2.2.4 |
 | Alpine.js | 3.15.12 |
 | Cytoscape.js | 3.33.4 |
+| elkjs (layout worker, no page uses it yet) | 0.12.2 |
 
 `htmx-ext-sse` (`sse.min.js`) is the SSE extension HTMX 2 split out of
 core (HTMX 1 bundled it). It is loaded in `_head_assets.html` after
@@ -1545,7 +1553,17 @@ The web console is the one place where MEHO shows a secret value.
   it nothing runs and the result shows the same notice. Opening the Vault
   read address as a whole page (a browser navigation, not an htmx request)
   is no try: the route answers with a redirect (`303`) to `/ui/vault`
-  before anything runs. No read runs and no row is written. On the Operations
+  before anything runs. No read runs and no row is written. After the
+  sign-in for a Vault read, the browser comes back to
+  `/ui/vault?signed_in=1&target=<name>&mount=<mount>&path=<path>`
+  (`vault_page_after_sign_in`): the form is filled in again, and the note
+  `vault/_signed_in_again.html` says what comes next and has one "Read
+  secret" button. The page does not start the read itself, because a read
+  makes an approval request and anybody can send a link. The note shows only
+  when the session has the fresh sign-in, not because the address says so.
+  The sign-in takes a return address of at most 2,048 characters. For a
+  longer one the fields are left out and the note asks the person to fill in
+  the form. On the Operations
   page the sign-in comes back to
   `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
   (`operations_page_path`): that address opens the run window of the
@@ -1637,6 +1655,8 @@ The web console is the one place where MEHO shows a secret value.
   `backend/tests/test_ui_vault_value_read.py` (a cancelled read, a read
   whose client drops the connection, the `303` in the published API
   file, and the upgrade row of the two reasons),
+  `backend/tests/test_ui_vault_after_sign_in.py` (the way back to the Vault
+  page after the sign-in),
   `backend/tests/test_ui_operations.py`.
 
 ## Passkey touch routes
@@ -1655,6 +1675,8 @@ A person with a MEHO passkey touches it right in the approval window
 (`passkey_touch.py`), with none of the routes below. The full description
 is in [`approvals.md`](approvals.md), "Passkey touch in the console",
 "Passkey touch right on the approvals page" and "Passkey touch required".
+One touch for the steps of a change (`/ui/approvals/lists`,
+`approval_list.py`) is in the same file, "One touch for a list".
 
 The console counts each click on Approve, Deny and "Approve group in
 order" for the person, whatever the setting says, and each touch start
@@ -2262,6 +2284,35 @@ so the operator's draft persists without a hidden-textarea seed.
 `overflow-wrap: break-word`, `word-break: break-word`; code blocks cap at
 `max-width: 100%` and scroll inside their own box; tables use
 `display: block; overflow-x: auto`; images cap at `max-width: 100%`.
+
+## KB history and edit page (#4950)
+
+`ui/routes/kb/history.py` adds five routes. The rules are in
+[`kb.md`](./kb.md#history-compare-and-restore-kbhistorypy-4950).
+
+- `GET /ui/kb/<slug>/history` — the History section of the entry page: the
+  revisions, newest first, with a link to older ones. The section loads when
+  a person opens it.
+- `GET /ui/kb/<slug>/history/<revision_id>` — one revision and what changed
+  from it to the current text, with a Restore button.
+- `POST /ui/kb/<slug>/restore` — writes that revision as a new one.
+- `GET /ui/kb/<slug>/edit` and `POST /ui/kb/<slug>/edit` — the edit page. It
+  changes the text only; the header stays as it is.
+
+Reading needs `operator`. The edit page and both writes need a person with
+`tenant_admin`, and are for the tenant's own entries only: a shared entry of
+another tenant has no Edit button and no History section.
+
+**A refused save loses nothing.** The edit form carries the revision it
+loaded (`expected_revision`). If the entry changed meanwhile, the save is
+refused. The answer is `kb/_change_refused.html` with status 200 (HTMX does
+not swap a 4xx answer). It replaces only `#kb-change-notice` above the text
+field, so the person's text stays on the page. The notice names the newer
+revision, who wrote it and what changed. To save anyway, the person ticks the
+box that says the changes are taken over; the form then sends that newer
+revision as `merged_revision`. If the entry changed once more, the save is
+refused again. The same notice shows a refused secret, a wrong header and a
+restore that changes nothing.
 
 ## KB upload surface (G10.2-T2 #871)
 
@@ -3065,10 +3116,12 @@ switches happen client-side via `cy.layout({name}).run()`, and filter
 changes round-trip to the server as a full-page navigation so the URL
 captures the active mode for copy/paste.
 
-A replacement of Cytoscape.js is planned
-([decision](../decisions/2026-12-22-topology-canvas-island.md)).
-[topology-canvas-benchmark.md](topology-canvas-benchmark.md) compares two ways
-to draw the new map. Nothing of it is in the product.
+A replacement of Cytoscape.js is planned: plain HTML and SVG, with elkjs for
+the layout in a Web Worker
+([decision](../decisions/2026-12-22-topology-canvas-island.md),
+[measurements](topology-canvas-benchmark.md)). The worker,
+`static/src/vendor/elk-worker.min.js`, is already in the image. No page uses
+it yet.
 
 ### Module layout
 
@@ -5108,6 +5161,39 @@ through service history never changes the agent cursor. The agent section
 opens the established human-only elevation modal, including its required
 time-bounded expiry. Service principals have no registry or stored display
 name, so their stored JWT subject intentionally remains the fail-open label.
+
+## Roles (`/ui/roles`) and People and roles (`/ui/roles/people`)
+
+`meho_backplane.ui.routes.roles` ships two pages. Both only read.
+
+- `GET /ui/roles` (menu entry "Roles", an Operator and higher) -- the four
+  default roles and what each may do. The login groups come from
+  `group_grant` (`auth/operator.py`), who approves each risk level from
+  `may_approve` (`policy/approve_rule.py`) with the stored policy of the
+  install and the tenant. So a stricter level in the policy file shows on
+  the page. An approvals part that cannot be read shows an alert, and only
+  the Platform Admin approves.
+- `GET /ui/roles/people` (a person who is an Admin) -- each role group of
+  the current tenant with its direct members, read from MEHO's own sign-in
+  realm at each view (`auth/tenant_people.py`). The role of a group comes
+  from the functions of the sign-in, so a group such as `MEHO-SA-Operators`
+  is in "Groups that give no access". A note marks a login with more than one
+  role entry for the tenant (also with the same role, as sign-in refuses it),
+  a login with a role value of its own, a login that is turned off, and a
+  service login. The entries of the login, its groups and their parent groups
+  are joined as Keycloak joins them for the token: an equal text counts once. Only a Platform Admin sees the names of the
+  platform admins, because they act in every tenant. For another Admin they
+  are left out of every group on the page, also when they are in a role
+  group of the tenant or have the rights from a value of their own. With
+  `JWT_PLATFORM_ADMIN_ROLE_NAME` set, MEHO cannot tell who has the rights
+  from the realm role, so another Admin gets 403 and no list.
+
+  The page never shows a part of the list. When MEHO has no Keycloak admin
+  client, or one read fails, is refused, has an odd shape, is too slow
+  (15 seconds) or is over the limit of the group reader (1,000 groups, 2,000
+  members in one group), it answers 503 with the reason. The log line is `tenant_people_not_read`.
+
+To move a person to another role group, change their groups in Keycloak.
 
 ## Blocked people (`/ui/blocked-people`)
 

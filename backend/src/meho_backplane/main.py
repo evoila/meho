@@ -78,6 +78,7 @@ from meho_backplane.api.v1.agents import router as api_v1_agents_router
 from meho_backplane.api.v1.approval_chatops_channels import (
     router as api_v1_approval_chatops_channels_router,
 )
+from meho_backplane.api.v1.approval_lists import router as api_v1_approval_lists_router
 from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
@@ -127,6 +128,7 @@ from meho_backplane.api.v1.gateway import router as api_v1_gateway_router
 from meho_backplane.api.v1.health import router as api_v1_health_router
 from meho_backplane.api.v1.instance_settings import router as api_v1_instance_settings_router
 from meho_backplane.api.v1.kb import router as api_v1_kb_router
+from meho_backplane.api.v1.kb_history import router as api_v1_kb_history_router
 from meho_backplane.api.v1.memory import router as api_v1_memory_router
 from meho_backplane.api.v1.operation_overrides import (
     router as api_v1_operation_overrides_router,
@@ -1396,6 +1398,7 @@ app.include_router(api_v1_connector_detail_router)
 # ``kb.delete`` / ``kb.ingest`` -- bound via the ``audit_op_id`` /
 # ``audit_op_class`` contextvar overrides the chassis publisher honours.
 app.include_router(api_v1_kb_router)
+app.include_router(api_v1_kb_history_router)
 # G12.2-T3 (#1297) -- runbook template REST surface at
 # /api/v1/runbooks/templates*. Six routes (POST / GET / GET /{slug} /
 # PATCH /{slug} / POST /{slug}/publish / POST /{slug}/deprecate) that
@@ -1605,6 +1608,8 @@ app.include_router(api_v1_approval_chatops_channels_router)
 # the result. Each create / approve / reject publishes a broadcast event
 # (T5) so a ``broadcast_watch`` operator session learns of pending
 # requests without polling. Operator-level; tenant-scoped via the JWT.
+# One passkey touch for a list. Before the router with ``/approvals/{request_id}``.
+app.include_router(api_v1_approval_lists_router)
 app.include_router(api_v1_approvals_router)
 # #3151 -- operator-managed standing scoped auto-approval grants for
 # service principals (the persistent form of an approve decision).

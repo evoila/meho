@@ -239,12 +239,16 @@ _MARKED_TYPES = {
     # secret.move: fixed sentences about a refused merge write; no Vault text.
     "SecretMergeChangedError",
     "SecretMergeRefusedError",
+    # winsrv.forest.create: fixed sentences; no server text and no input.
+    "ForestCreateError",
     "Rke2SnapshotNoSudoError",
     "Rke2WriteOwnMessageError",
     # profiled login: a fixed sentence with the HTTP status only; no address.
     "SessionLoginRedirectError",
     # Keycloak: a fixed sentence about a refused read of the managed realm (HTTP 403).
     "ManagedRealmReadRefusedError",
+    # msad.ldaps.certificate.*: fixed sentences; no server text and no input.
+    "LdapsCertificateError",
     # vault.auth.userpass.write: the login name and the KV place; no value, no Vault text.
     "PasswordStoredNotSetError",
     # bind9.record.add: fixed sentences about a refused zone edit; no zone data, no value.
@@ -269,6 +273,11 @@ _MARKED_TYPES = {
     "LocalSecretKeptAtSiteError",
     "LocalSecretsNotSetUpError",
     "LocalSecretMissingError",
+    # Keycloak client writes: fixed sentences that name the parameter; no value of the call.
+    "KeycloakClientCallError",
+    # Keycloak guard of MEHO's own sign-in: fixed sentences, the op id and the names of the
+    # settings the call changes; no value and no client or user name.
+    "MehoAccessRefusedError",
 }
 
 

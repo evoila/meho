@@ -112,6 +112,13 @@
 # required `Python (ruff + mypy + pytest)` needs that job. See
 # `docs/codebase/devops.md`, "Integration tests of a pull request".
 #
+# Reused result (#7104): with the repository variable MEHO_CI_CARRY_OVER set to
+# `on`, a push to a pull request that changed only docs since an earlier full
+# green run of the same pull request, or that only merged `main`, reuses that
+# result. The heavy Python lanes skip as on the no-backend path. The check
+# `CI scope` says in one line what every run tested. See
+# `docs/codebase/devops.md`, "CI scope and reused results".
+#
 # Test map run (#5642): a PR that would otherwise run all the unit shards
 # runs one unit job with only the tests its change can break. The nightly
 # run makes the test map (which tests run each source file) from its
@@ -376,6 +383,16 @@ jobs:
     #                extra API reads). Every doubt gives empty (today's pool).
     #                The step `pr-hosted` decides.
     #
+    #   carried_over — `true` when this run reuses an earlier full green run of
+    #                the same pull request (#7104), else `false`. The step
+    #                `carry-over` decides; every doubt gives `false`. When it
+    #                is `true`, `backend_python` is `false`, so the lint, unit
+    #                and timing jobs skip and python-outside-backend must
+    #                pass. No integration test file runs. `migrations` stays
+    #                as it is, and `redaction_compare` is `true`: those two
+    #                jobs run as before. `carry_line` names the run and the
+    #                commit that ran the tests.
+    #
     # No fork-PR guard (#4835): this job runs on a GitHub-hosted runner, with
     # a read-only token and no secret, so a fork pull request may run it. The
     # jobs on our own pool re-check head.repo in their own `if:`.
@@ -391,11 +408,14 @@ jobs:
     outputs:
       migrations: ${{ steps.detect.outputs.migrations }}
       docs_only: ${{ steps.detect.outputs.docs_only }}
-      backend_python: ${{ steps.detect.outputs.backend_python }}
-      redaction_compare: ${{ steps.detect.outputs.redaction_compare }}
+      backend_python: ${{ steps.carry-over.outputs.carried_over == 'true' && 'false' || steps.detect.outputs.backend_python }}
+      redaction_compare: ${{ steps.carry-over.outputs.carried_over == 'true' && 'true' || steps.detect.outputs.redaction_compare }}
+      carried_over: ${{ steps.carry-over.outputs.carried_over == 'true' && 'true' || 'false' }}
+      carry_line: ${{ steps.carry-over.outputs.carry_line }}
       single_connector: ${{ steps.detect.outputs.single_connector }}
       # `true` only when the picked tests were also stored.
       test_map: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
+      test_map_line: ${{ steps.map.outputs.line }}
       second_site: ${{ steps.second-site.outputs.second_site }}
       third_site: ${{ steps.second-site.outputs.third_site }}
       # `on` only together with `on` for the site itself. Shard 3 goes to
@@ -404,7 +424,7 @@ jobs:
       second_site_more: ${{ steps.second-site.outputs.second_site == 'on' && steps.second-site.outputs.second_site_more == 'on' && (steps.second-site.outputs.third_site != 'on' || steps.second-site.outputs.third_site_more != 'on') && 'on' || '' }}
       third_site_more: ${{ steps.second-site.outputs.third_site == 'on' && steps.second-site.outputs.third_site_more == 'on' && 'on' || '' }}
       pr_hosted: ${{ steps.pr-hosted.outputs.pr_hosted }}
-      integration_pr_legs: ${{ steps.integration-pr.outputs.integration_pr_legs }}
+      integration_pr_legs: ${{ steps.carry-over.outputs.carried_over != 'true' && steps.integration-pr.outputs.integration_pr_legs || '' }}
       integration_pr_files: ${{ steps.integration-pr.outputs.integration_pr_files }}
     steps:
       - name: Checkout
@@ -615,6 +635,30 @@ jobs:
             echo "redaction_compare=${redaction_compare}"
             echo "single_connector=${single_connector}"
           } >> "$GITHUB_OUTPUT"
+      - name: Look for an earlier full green run to reuse
+        # #7104. Only on a pull request of a branch of this repo that has a
+        # backend change, and only when a person switched it on. The script
+        # says yes or gives no output, which means the full run. A failure or
+        # a timeout here means the full run too, and never fails the job.
+        id: carry-over
+        if: >-
+          vars.MEHO_CI_CARRY_OVER == 'on' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.detect.outputs.docs_only == 'false' &&
+          steps.detect.outputs.backend_python == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MEHO_CI_CARRY_OVER: ${{ vars.MEHO_CI_CARRY_OVER }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 scripts/ci/ci_carry_over.py
       - name: Pick the integration tests of this pull request
         # Only on a pull request from a branch of this repo. The tool
         # backend/tests/_integration_pr_select.py reads the changed files and
@@ -651,7 +695,8 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository &&
           steps.detect.outputs.docs_only == 'false' &&
           steps.detect.outputs.backend_python == 'true' &&
-          steps.detect.outputs.single_connector == ''
+          steps.detect.outputs.single_connector == '' &&
+          steps.carry-over.outputs.carried_over != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
@@ -723,6 +768,7 @@ jobs:
           TEST_MAP: ${{ steps.map.outputs.test_map }}
           MAP_LINE: ${{ steps.map.outputs.line }}
           OLD_MAP: ${{ steps.map.outputs.old_map }}
+          CARRY_LINE: ${{ steps.carry-over.outputs.carry_line }}
           UPLOAD: ${{ steps.upload-selection.outcome }}
         run: |
           level=warning
@@ -734,6 +780,8 @@ jobs:
             line="no unit tests: the pull request comes from a fork, and the unit test jobs run only for branches of this repo"
           elif [ "${BACKEND_PYTHON}" = "false" ]; then
             line="no unit shards: no backend change, so only the job \"Python tests that read files outside backend\" runs"
+          elif [ -n "${CARRY_LINE:-}" ]; then
+            line="no unit shards: ${CARRY_LINE}"
           elif [ -n "${SINGLE_CONNECTOR}" ]; then
             line="no test map needed: the tests of connector ${SINGLE_CONNECTOR} run"
           elif [ "${TEST_MAP}" != "true" ]; then
@@ -774,7 +822,8 @@ jobs:
           COVERAGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-coverage-validate') && 'true' || 'false' }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           DOCS_ONLY: ${{ steps.detect.outputs.docs_only }}
-          BACKEND_PYTHON: ${{ steps.detect.outputs.backend_python }}
+          # The same value as the job output `backend_python` above.
+          BACKEND_PYTHON: ${{ steps.carry-over.outputs.carried_over == 'true' && 'false' || steps.detect.outputs.backend_python }}
           SINGLE_CONNECTOR: ${{ steps.detect.outputs.single_connector }}
           # The same value as the job output `test_map` above.
           TEST_MAP: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
@@ -795,12 +844,69 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           DOCS_ONLY: ${{ steps.detect.outputs.docs_only }}
-          BACKEND_PYTHON: ${{ steps.detect.outputs.backend_python }}
+          # The same value as the job output `backend_python` above.
+          BACKEND_PYTHON: ${{ steps.carry-over.outputs.carried_over == 'true' && 'false' || steps.detect.outputs.backend_python }}
           SINGLE_CONNECTOR: ${{ steps.detect.outputs.single_connector }}
           # The same value as the job output `test_map` above.
           TEST_MAP: ${{ steps.map.outputs.test_map == 'true' && steps.upload-selection.outcome == 'success' && 'true' || 'false' }}
           HOSTED_WAITING_FILE: ${{ runner.temp }}/pr-hosted-waiting.txt
         run: bash scripts/ci/pick_pr_hosted.sh
+
+  # Says in one line what this run tests (#7104), so a green result is never
+  # read as more than it is. It runs on every event, also when `changes`
+  # failed, and fails when the answer is not known. It has no checkout: the
+  # step only reads the outputs of `changes`.
+  ci-scope:
+    name: CI scope
+    needs: changes
+    if: always()
+    # Short job: it stays hosted in the merge queue too. It is on the
+    # allowlist in test_ci_fork_runner_isolation.py, with its reason.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Say what this run tests
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CARRIED_OVER: ${{ needs.changes.outputs.carried_over }}
+          CARRY_LINE: ${{ needs.changes.outputs.carry_line }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          BACKEND_PYTHON: ${{ needs.changes.outputs.backend_python }}
+          SINGLE_CONNECTOR: ${{ needs.changes.outputs.single_connector }}
+          TEST_MAP: ${{ needs.changes.outputs.test_map }}
+          TEST_MAP_LINE: ${{ needs.changes.outputs.test_map_line }}
+        run: |
+          line=
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            :  # Nothing is known about this run.
+          elif [ "${EVENT_NAME}" != "pull_request" ]; then
+            line="full"
+          elif [ "${DOCS_ONLY}" = "true" ]; then
+            line="docs only: no Python tests"
+          elif [ "${IS_FORK_PR}" = "true" ]; then
+            line="pull request from a fork: no Python tests"
+          elif [ "${CARRIED_OVER}" = "true" ]; then
+            line="${CARRY_LINE}"
+          elif [ "${BACKEND_PYTHON}" = "false" ]; then
+            line="no backend change: only the Python tests that read files outside backend"
+          elif [ "${DOCS_ONLY}" != "false" ] || [ "${BACKEND_PYTHON}" != "true" ]; then
+            :  # An output is missing.
+          elif [ -n "${SINGLE_CONNECTOR}" ]; then
+            line="one connector: ${SINGLE_CONNECTOR}"
+          elif [ "${TEST_MAP}" = "true" ]; then
+            line="${TEST_MAP_LINE}"
+          else
+            line="full"
+          fi
+          if [ -z "${line}" ]; then
+            echo "::error title=CI scope::cannot say what this run tests (change detector: ${CHANGES_RESULT:-unknown})"
+            exit 1
+          fi
+          echo "::notice title=CI scope::${line}"
+          echo "CI scope: ${line}" >> "${GITHUB_STEP_SUMMARY}"
 
   # ---------------------------------------------------------------------------
   # Required unit lane, sharded (#3251). The pre-#3251 monolithic
@@ -962,6 +1068,9 @@ jobs:
     # `meho-runners-ci-heavy`.
     # Before the split, merge-queue shards waited behind pull request shards
     # that were queued earlier, because GitHub gives jobs out in queue order.
+    # Every leg gives the same answer, so it does not matter which one is last.
+    outputs:
+      spec_check: ${{ steps.spec-check.outcome }}
     runs-on: ${{ github.event_name == 'merge_group' && 'meho-runners-ci-heavy-queue' || 'meho-runners-ci-heavy' }}
     strategy:
       # 6 shards (#3251 started with 3; #4655 raised it to 4 after the
@@ -1189,6 +1298,8 @@ jobs:
           persist-credentials: false
 
       - name: Verify spec-shelf provisioned the pinned specs
+        # Its result is the job output `spec_check`: python-unit-lane says it
+        # when this check did not run (a Dependabot pull request).
         # Fail-loud layout guard: once the secret exists, a shelf
         # layout move (or a wrong line in ci/spec-shelf/) must fail THIS
         # job — otherwise the resolvers would return None and the spec
@@ -1197,6 +1308,7 @@ jobs:
         # skips, the spec tests skip, and the skip limit check takes the
         # without_secrets numbers of tests/_skip_limits.json.
         # Prints file *presence* only — never spec content.
+        id: spec-check
         if: env.SPEC_SHELF_READY == 'true'
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci/spec_shelf.sh verify ci/spec-shelf spec-shelf
@@ -1923,16 +2035,16 @@ jobs:
       - &unit-skip-check
         name: Check the skipped tests of this shard
         # A skipped test shows as green. This step fails when a test file
-        # skipped more tests than tests/_skip_limits.json allows for it (0
-        # when it is not listed). The count is per test file, so it holds for
+        # skipped more or fewer tests than its number in
+        # tests/_skip_limits.json (0 when it is not listed). The count is per test file, so it holds for
         # any split and for the short runs. See tests/_skip_limit_check.py.
         # A run without the spec shelf takes the without_secrets numbers
         # (the spec tests skip there); this step runs in both kinds of run.
         # The second-site job has no SPEC_SHELF_READY and no shelf, so it
         # takes the without_secrets numbers too.
-        # --selection: a file that ran whole and skipped fewer tests gives a
-        # notice to lower its number; a file picked by test id (test map
-        # run) gives none.
+        # --selection: a file picked by test id (test map run) ran only in
+        # part, so fewer skips are fine there. Never add an `if:` or a
+        # `continue-on-error` to this step.
         shell: bash
         run: |
           set -euo pipefail
@@ -3124,6 +3236,10 @@ jobs:
     #     integration tests (`integration_pr_legs` is set), the job
     #     python-integration-pr must succeed. When it picked none, that job
     #     must be skipped. Any other result fails the check closed.
+    # 12. Reused result (#7104). When `carried_over` is `true`, the detector
+    #     also sets `backend_python` to `false`, so point 4 holds:
+    #     python-outside-backend must pass. The step then names the run that
+    #     really ran the tests.
     needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests, python-integration-pr]
     if: always()
     # Short job: it stays hosted in the merge queue too (#6350). It is on the
@@ -3145,9 +3261,12 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CHANGES_DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           CHANGES_BACKEND_PYTHON: ${{ needs.changes.outputs.backend_python }}
+          CHANGES_CARRY_LINE: ${{ needs.changes.outputs.carry_line }}
           CHANGES_SINGLE_CONNECTOR: ${{ needs.changes.outputs.single_connector }}
           LINT_RESULT: ${{ needs.python-lint.result }}
           SHARDS_RESULT: ${{ needs.python-unit-shard.result }}
+          EVENT_NAME: ${{ github.event_name }}
+          SPEC_CHECK_RESULT: ${{ needs.python-unit-shard.outputs.spec_check }}
           CHANGES_SECOND_SITE: ${{ needs.changes.outputs.second_site }}
           SECOND_SITE_RESULT: ${{ needs.python-unit-shard-second-site.result }}
           CHANGES_THIRD_SITE: ${{ needs.changes.outputs.third_site }}
@@ -3371,10 +3490,15 @@ jobs:
             :  # the fork branch above already reported
           elif [ "${docs_only}" = "true" ]; then
             echo "Unit lane GREEN (docs-only fast path #3252) — lint + all 6 pytest shards skipped-by-detect; nothing to test for a pure docs/*.md diff."
+          elif [ -n "${CHANGES_CARRY_LINE:-}" ]; then
+            echo "Unit lane GREEN (reused result, #7104) — ${CHANGES_CARRY_LINE}. The tests that read files outside backend/ passed on this commit."
           elif [ "${backend_python}" = "false" ]; then
             echo "Unit lane GREEN (no backend change, #5296) — lint + all 6 pytest shards skipped; the tests that read files outside backend/ passed."
           else
             echo "Unit lane GREEN — ruff + ruff format + mypy + all 6 pytest shards + the light tests passed."
+            if [ "${EVENT_NAME}" = "pull_request" ] && [ "${SPEC_CHECK_RESULT:-}" != "success" ]; then
+              echo "::notice title=Vendor API files::The vendor API file check did not run; the merge queue runs it."
+            fi
           fi
 
   python-coverage:
@@ -3507,7 +3631,7 @@ jobs:
     # larger-memory pool + a runs-on move): the recurring ~47-min OOM /
     # runner-loss on this pool — which silently killed coverage on every main
     # push from 2026-06-20, collapsing SonarCloud coverage 65.8% -> ~24% (see
-    # the memory table above and docs/codebase/sonarcloud.md) — was the pool's
+    # the memory table above) — was the pool's
     # 8Gi runner limit vs this job's 12.48-GiB serial sweep. Fixed IN PLACE by
     # a later change (heavy pool resized to 14Gi request==limit); this
     # `runs-on:` label is correct and stays. An OOM would still only skip one
@@ -4539,8 +4663,7 @@ jobs:
       - &integration-skip-check
         name: Check the skipped tests of this shard
         # Same check as in python-unit-shard, with the integration numbers
-        # of tests/_skip_limits.json. Some k3s skips depend on how fast pods
-        # start, so a file that skipped fewer tests gives only a notice.
+        # of tests/_skip_limits.json.
         # Without the Keycloak test image (empty without the image proxy)
         # the live Keycloak tests skip, so the check takes the
         # without_secrets numbers; this step runs in both kinds of run.
@@ -5411,10 +5534,10 @@ jobs:
   # stops the run when a shard waited 30 minutes and the site started no job
   # in that time (#7200), right after a fresh read of the jobs, so the check
   # goes red instead. A site that started a job is busy, not down: the job
-  # then waits up to 40 minutes more (the time limit of a shard), and so does
-  # a shard of this run that started on the site. When the job cannot read
-  # this run's jobs, or cannot decide, it stops the run too, so the run never
-  # waits on the site.
+  # then waits up to 40 minutes more (the time limit of a shard). A run with a
+  # shard that started on the site is never stopped: after that wait the job
+  # ends with a warning. When the job cannot read the state of every shard
+  # of the site, it stops the run.
   #
   # Not a required check. It runs only when `changes` picked the second or
   # the third site, once per picked site (shards 5-6 on site2, shard 4 on

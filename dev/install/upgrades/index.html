@@ -5880,6 +5880,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td><code>COMPOSITE_MAX_DEPTH</code>, <code>DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS</code>, <code>HTTP_MAX_REQUEST_BODY_BYTES</code>, <code>MEHO_CONNECTOR_MAX_RESPONSE_BYTES</code>, <code>RESULT_HANDLE_MAX_RECORD_BYTES</code>, <code>RESULT_QUERY_EXECUTOR_WORKERS</code>, <code>RESULT_REDUCTION_MAX_DECODED_BYTES</code>, <code>RESULT_REDUCTION_MAX_DEPTH</code>, and <code>RESULT_REDUCTION_MAX_NODES</code> are now fixed at their defaults (8 levels, 3600 s, 32 MiB, 100 MiB, 16 MiB, 4 threads, 64 MiB, 64 levels, and 2000000 values).</td>
+<td>Remove the nine variables from <code>extraEnv</code>. If you had set one above its default, work that needed the higher value is refused after the update.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Spaces (<code>SPACES_ENABLED</code>, off by default), the record of who owns which system in a tenant, is gone with its seven operations. MEHO deletes the seven operation rows at the first start. The tables <code>space</code>, <code>space_member</code> and <code>resource_assignment</code> stay in the database with their rows, and MEHO does not read them any more.</td>
 <td>Remove <code>SPACES_ENABLED</code> from <code>extraEnv</code> if you set it, and delete each check that runs <code>spaces.drift</code>: it can only answer <code>unknown</code> now. To keep the records, export the three tables, for example with <code>pg_dump -t space -t space_member -t resource_assignment</code>.</td>
 </tr>

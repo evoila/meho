@@ -4441,6 +4441,10 @@ person" always means a second login. If one person has two logins, MEHO
 treats them as two people. The approval card in the web console says the
 same in one line.</p>
 <h2 id="who-may-approve">Who may approve<a class="headerlink" href="#who-may-approve" title="Permanent link">&para;</a></h2>
+<p>The web console shows this for your tenant: open <strong>Roles</strong> in the menu. The
+page lists the four roles, their login groups and the risk levels each may
+approve, with the stricter levels of your policy file. An Admin can open
+<strong>People and roles</strong> from there, to see who is in which role group.</p>
 <p>One approve rule decides. It reads your role from your signed login
 token, never from a request field or a command-line flag, and the level
 of the change as it is in force for that call (a high-risk target can

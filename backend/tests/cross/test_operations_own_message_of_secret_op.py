@@ -264,6 +264,11 @@ _MARKED_TYPES = {
     "PathOutsideFoldersError",
     # DNS zone-name check: fixed sentence naming zone boundary; no secret value.
     "NameOutsideZoneError",
+    # a password kept at a site: fixed sentences, at most the checked file name and its mode.
+    "LocalSecretError",
+    "LocalSecretKeptAtSiteError",
+    "LocalSecretsNotSetUpError",
+    "LocalSecretMissingError",
 }
 
 

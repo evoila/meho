@@ -1545,7 +1545,17 @@ The web console is the one place where MEHO shows a secret value.
   it nothing runs and the result shows the same notice. Opening the Vault
   read address as a whole page (a browser navigation, not an htmx request)
   is no try: the route answers with a redirect (`303`) to `/ui/vault`
-  before anything runs. No read runs and no row is written. On the Operations
+  before anything runs. No read runs and no row is written. After the
+  sign-in for a Vault read, the browser comes back to
+  `/ui/vault?signed_in=1&target=<name>&mount=<mount>&path=<path>`
+  (`vault_page_after_sign_in`): the form is filled in again, and the note
+  `vault/_signed_in_again.html` says what comes next and has one "Read
+  secret" button. The page does not start the read itself, because a read
+  makes an approval request and anybody can send a link. The note shows only
+  when the session has the fresh sign-in, not because the address says so.
+  The sign-in takes a return address of at most 2,048 characters. For a
+  longer one the fields are left out and the note asks the person to fill in
+  the form. On the Operations
   page the sign-in comes back to
   `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
   (`operations_page_path`): that address opens the run window of the
@@ -1637,6 +1647,8 @@ The web console is the one place where MEHO shows a secret value.
   `backend/tests/test_ui_vault_value_read.py` (a cancelled read, a read
   whose client drops the connection, the `303` in the published API
   file, and the upgrade row of the two reasons),
+  `backend/tests/test_ui_vault_after_sign_in.py` (the way back to the Vault
+  page after the sign-in),
   `backend/tests/test_ui_operations.py`.
 
 ## Passkey touch routes
@@ -3064,6 +3076,11 @@ The graph view does not have an HTMX-fragment variant — layout
 switches happen client-side via `cy.layout({name}).run()`, and filter
 changes round-trip to the server as a full-page navigation so the URL
 captures the active mode for copy/paste.
+
+A replacement of Cytoscape.js is planned
+([decision](../decisions/2026-12-22-topology-canvas-island.md)).
+[topology-canvas-benchmark.md](topology-canvas-benchmark.md) compares two ways
+to draw the new map. Nothing of it is in the product.
 
 ### Module layout
 
@@ -4769,7 +4786,9 @@ on this page.
   `source` / `kind` text inputs, a `limit` selector over `(5, 10, 20, 50)`) and
   an empty `#retrieval-diagnostics-results` region. Mints a CSRF token + sets
   the `meho_csrf` cookie, passes `active_surface="retrieval"` for the sidebar
-  highlight.
+  highlight. The `source` / `kind` inputs suggest the values the operator can
+  see. See "Source / Kind suggestions" below for what happens when they cannot
+  be read.
 * `POST /ui/retrieval/diagnostics` — the HTMX fragment. Reconstructs the
   session operator, binds the privacy `audit_*` contextvars, runs the in-process
   `retrieve` service, and swaps `retrieval/_diagnostics_results.html` (one card
@@ -4778,6 +4797,21 @@ on this page.
 * `POST /ui/retrieval/usage` — runs `retrieval.usage.compute_usage` for the
   own tenant over a `since` window and swaps `retrieval/_usage_results.html`.
   A bad `since` renders an inline 400 card.
+
+### Source / Kind suggestions
+
+The page uses the soft operator lift (`ui.roles.resolve_ui_operator`) on
+purpose: the lift only feeds the suggestions, and the form works without them.
+
+| Case | Answer |
+|---|---|
+| The tenant has no visible documents | 200, empty lists, no note |
+| The token check cannot finish (key server down), or the query fails | 200, empty lists, and a note that the suggestions could not be loaded |
+| Session dead or gone, or the token is of another person or tenant | 401, no page |
+
+So empty lists without the note always mean "no visible documents". The two
+`POST` forms return tenant data, so they use the strict lift
+(`ui.roles.lift_ui_operator`) and never answer with a partial result.
 
 ### Mirroring the docs-corpus console
 
@@ -4855,7 +4889,8 @@ surface is read-only, so no confirm gates.
   reuse without rotation, 401 propagation on a dead session), and the route
   ordering (retrieval include before stubs; literal diagnostics before any param
   route) + dashboard tile, plus the Usage tab and a check that only the
-  Diagnostics and Usage tabs render.
+  Diagnostics and Usage tabs render. The suggestion cases in the table above
+  are tested too, with a second tenant's token through the real lift.
   `tests/test_ui_operator_read_floor.py` checks the `read_only` 403.
 
 ### Honesty-gap badge contrast (#2460)

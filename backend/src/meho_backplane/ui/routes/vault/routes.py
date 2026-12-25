@@ -34,7 +34,10 @@ Route inventory (read-only, all GET)
 * ``GET /ui/vault`` -- the full-page browser (``extends base.html``,
   ``active_surface="vault"``): a connector/target picker, a mount/path
   picker defaulted to the operator's tenant prefix, and an empty key
-  list. Content-negotiated on ``HX-Request`` is unnecessary here (the
+  list. After "Sign in again" on a secret read, the address holds the
+  fields of that read (:func:`vault_page_after_sign_in`): the form is
+  filled in again and a note offers one button to read. The page itself
+  reads nothing. Content-negotiated on ``HX-Request`` is unnecessary here (the
   list/read/versions partials have their own routes), so the index is
   always the full page.
 * ``GET /ui/vault/list`` -- the HTMX list partial. Dispatches
@@ -113,6 +116,7 @@ form carries no tenant field for a caller to spoof.
 from __future__ import annotations
 
 from typing import Any, Final
+from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Depends, Query, Request
@@ -127,9 +131,11 @@ from meho_backplane.operations.ingest.list_connectors import list_ingested_conne
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.auth.routes import _safe_return_to
+from meho_backplane.ui.routes.secret_values.sign_in import has_fresh_secret_sign_in
 from meho_backplane.ui.templating import get_templates
 
-__all__ = ["build_vault_router"]
+__all__ = ["build_vault_router", "vault_page_after_sign_in"]
 
 log = structlog.get_logger(__name__)
 
@@ -165,6 +171,10 @@ _MAX_PATH_LENGTH: Final[int] = 1024
 #: Maximum target-name length accepted on the query string. A target name
 #: is a short slug (``example-vault``); the bound protects the form parse.
 _MAX_TARGET_LENGTH: Final[int] = 256
+
+#: The Vault page, and its address after "Sign in again" on a secret read.
+_PAGE: Final[str] = "/ui/vault"
+_PAGE_AFTER_SIGN_IN: Final[str] = f"{_PAGE}?signed_in=1"
 
 #: Module-level ``Depends`` closure -- built once (rather than inline) to
 #: satisfy ruff B008, matching the operations / approvals routers. Every
@@ -215,6 +225,19 @@ def _default_path(operator: Operator) -> str:
     if head == _DEFAULT_MOUNT and tail:
         return tail
     return rendered
+
+
+def vault_page_after_sign_in(target: str, mount: str, path: str) -> str:
+    """The Vault page address the sign-in for a secret read comes back to.
+
+    It holds the three fields of the read, so the page can fill in the form
+    again. It never holds a secret value. The sign-in takes no address above
+    its length limit; then the fields are left out, and the page asks the
+    person to fill in the form.
+    """
+    fields = urlencode({"target": target, "mount": mount, "path": path})
+    address = f"{_PAGE_AFTER_SIGN_IN}&{fields}"
+    return address if _safe_return_to(address) == address else _PAGE_AFTER_SIGN_IN
 
 
 # code-quality-allow: function-size -- a FastAPI route-registration factory.
@@ -276,9 +299,18 @@ def build_vault_router() -> APIRouter:
     async def vault_index(
         request: Request,
         session: UISessionContext = _require_operator,
+        target: str = Query(default="", max_length=_MAX_TARGET_LENGTH),
+        mount: str | None = Query(default=None, max_length=_MAX_MOUNT_LENGTH),
+        path: str | None = Query(default=None, max_length=_MAX_PATH_LENGTH),
+        signed_in: str = Query(default="", max_length=8),
     ) -> HTMLResponse:
-        """Render the full-page KV browser: pickers + an empty key list."""
-        return await _render_index(request, session)
+        """Render the full-page KV browser: pickers + an empty key list.
+
+        The address can fill in the form. It never starts a read.
+        """
+        return await _render_index(
+            request, session, target, mount, path, after_sign_in=signed_in == "1"
+        )
 
     return router
 
@@ -286,16 +318,31 @@ def build_vault_router() -> APIRouter:
 async def _render_index(
     request: Request,
     session: UISessionContext,
+    target: str,
+    mount: str | None,
+    path: str | None,
+    *,
+    after_sign_in: bool,
 ) -> HTMLResponse:
-    """Render the full-page browser: connector/target picker + mount/path picker."""
+    """Render the full-page browser: connector/target picker + mount/path picker.
+
+    *after_sign_in* asks for the note that says what to do next. The page
+    shows it only when this session really has a fresh second sign-in: an
+    old or a made-up address must not say so.
+    """
     operator = await ui_roles.lift_ui_operator(session)
     connector_id = await _vault_connector_id(operator)
+    signed_in_again = after_sign_in and await has_fresh_secret_sign_in(operator, session.session_id)
     context: dict[str, Any] = {
         "active_surface": "vault",
         "page_title": "Vault",
         "connector_id": connector_id,
-        "default_mount": _DEFAULT_MOUNT,
-        "default_path": _default_path(operator),
+        "target": target,
+        "mount": _DEFAULT_MOUNT if mount is None else mount,
+        "path": _default_path(operator) if path is None else path,
+        "signed_in_again": signed_in_again,
+        # The address holds the read of before the sign-in.
+        "form_filled_again": path is not None,
     }
     return get_templates().TemplateResponse(request, "vault/index.html", context)
 

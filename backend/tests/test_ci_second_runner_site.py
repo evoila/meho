@@ -2137,7 +2137,7 @@ def test_watchdog_reads_only_this_attempt(tmp_path: Path) -> None:
 # --- The watchdog tells a busy site from a down one ---
 
 # The site is busy for this many polls after the limit, then the run stops.
-_BUSY_POLLS = 35
+_BUSY_POLLS = 40
 # The smoke runs of 30 days are read in parts of 5 days.
 _SMOKE_PARTS = 6
 _ONE_STARTED = _shards(s5="in_progress", s6="queued")
@@ -2189,7 +2189,7 @@ def test_watchdog_stops_a_busy_wait_at_the_time_limit_of_the_shard(tmp_path: Pat
     assert len(_cancels(calls)) == 1
     _assert_read_right_before_each_cancel(calls)
     assert len(_shard_reads(calls)) == _POLLS + _BUSY_POLLS + 2
-    assert "waited 65 minutes for a runner of the second site. The site is busy" in result.stdout
+    assert "waited 70 minutes for a runner of the second site. The site is busy" in result.stdout
 
 
 def test_watchdog_keeps_waiting_when_the_last_read_shows_a_started_shard(
@@ -2211,7 +2211,7 @@ def test_watchdog_stops_the_run_with_a_started_shard_at_the_time_limit_of_the_sh
     assert result.returncode == 0
     assert len(_cancels(calls)) == 1
     _assert_read_right_before_each_cancel(calls)
-    assert "1 unit shard(s) waited 65 minutes" in result.stdout
+    assert "1 unit shard(s) waited 70 minutes" in result.stdout
     assert "looks down" not in result.stdout
 
 

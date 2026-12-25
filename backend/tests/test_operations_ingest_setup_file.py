@@ -21,6 +21,7 @@ import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from scripts.compare_setup_files import compare
 from sqlalchemy import func, select
 
 from meho_backplane.api.v1.connectors_ingest import router as connectors_router
@@ -40,6 +41,7 @@ from meho_backplane.db.models import (
 from meho_backplane.mcp.tools.connector_ingest import _build_ingest_request
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.payload import ConnectorReviewOp, ConnectorReviewPayload
 from meho_backplane.operations.ingest.pipeline import (
     IngestionPipelineResult,
@@ -336,6 +338,53 @@ async def test_the_answers_arrive_as_proposals_and_every_operation_is_off() -> N
     assert group.attributes_confirmed_by is None
     assert group.attributes_confirmed_at is None
     assert {row.group_id for row in rows.values()} == {group.id}
+
+
+@pytest.mark.asyncio
+async def test_a_person_sets_up_the_second_install_until_both_exports_are_the_same() -> None:
+    """The way of ``docs-site/guides/move-a-connector.md``, from one tenant to the other."""
+    source = json.dumps(await _exported())
+    await _import(_HERE, setup_file=source)
+    review = ReviewService(_person(_HERE))
+
+    async def _differences() -> list[str]:
+        here = await review.get_setup_file(_CONNECTOR_ID, _HERE, with_agent_instructions=True)
+        return compare(parse_setup_file(source), parse_setup_file(here.decode()))
+
+    before = await _differences()
+    assert 'group items, confirmed by: first "person", second null' in before
+    assert "operation GET /items, is_enabled: first true, second false" in before
+    assert 'operation GET /items, effect: first "read", second null' in before
+
+    shown = _by_op_id(await _review(_HERE))
+    proposals = {op_id: op.proposal for op_id, op in shown.items() if op.proposal is not None}
+    assert set(proposals) == {_LIST, _ADD, _DROP}
+    await review.confirm_group_attributes(
+        _CONNECTOR_ID,
+        "items",
+        tenant_id=_HERE,
+        answers={
+            op_id: DeclaredAttributes.model_validate(proposal.attributes)
+            for op_id, proposal in proposals.items()
+        },
+    )
+    assert not any(row.is_enabled for row in (await _rows(_HERE)).values())
+    await review.edit_op(
+        _CONNECTOR_ID,
+        _LIST,
+        tenant_id=_HERE,
+        custom_description=proposals[_LIST].custom_description,
+        is_enabled=proposals[_LIST].enabled_at_source,
+    )
+
+    # A person cannot store the text for agents yet, and approval that was
+    # turned off at the source is never taken over.
+    assert await _differences() == [
+        "operation DELETE /items/{id}, approval_turned_off_at_source: "
+        "first true, second not in the file",
+        "operation GET /items, llm_instructions: "
+        'first {"when_to_call": "To find an item."}, second null',
+    ]
 
 
 @pytest.mark.asyncio

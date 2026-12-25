@@ -643,8 +643,8 @@ this stage it exposes:
   and rejects destructive patterns inside the `upgrade()` function:
   `op.drop_column` / `op.drop_table` / `op.rename_table`,
   `op.alter_column(..., new_column_name=...)`,
-  `op.alter_column(..., nullable=False)`, and any
-  `op.execute(...)` whose payload matches `DROP COLUMN` /
+  `op.alter_column(..., nullable=False)`, a new NOT NULL column with no
+  server default, and any `op.execute(...)` whose payload matches `DROP COLUMN` /
   `DROP TABLE` / `RENAME TABLE` / `RENAME COLUMN` /
   `ALTER ... SET NOT NULL`. Detection is a dual AST-plus-regex pass
   so f-string and variable-arg payloads can't smuggle destructive

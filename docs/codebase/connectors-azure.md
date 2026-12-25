@@ -42,9 +42,12 @@ Azure has no product version, so the version is a date, like
 `hetzner-rest-2026.04`. The wildcard row lets every `azure` target find the
 connector, also a new target without a fingerprint.
 
-Why typed only: Azure publishes its API descriptions as Swagger 2.0, which
-MEHO's spec ingestion does not read. Hand-written operations also give clear
-groups, risk levels and guidance for the AI.
+Why typed only: see the decision
+[Public cloud connectors have typed and multi-step operations only](../decisions/2026-12-24-public-cloud-connectors-typed-only.md).
+
+The risk level of every operation, and whether it needs approval, is on
+[Azure and Entra ID risk levels](../../docs-site/reference/azure-risk-levels.md).
+That page is generated from the code.
 
 ## Key types
 
@@ -359,6 +362,9 @@ poll URL), `check_azure_url` checks it:
 - host equal to the target's Resource Manager host, and then the path must
   start with `/subscriptions/<the target's subscription>`, with no `.` or `..`
   part (also not percent-encoded);
+- or a path on that host that a read adds with `extra_paths`. It must match
+  exactly and is never a prefix, because the prefix `/subscriptions` would
+  allow every subscription;
 - or a host a later read adds with `extra_hosts` (for example a storage data
   host).
 
@@ -380,11 +386,29 @@ fails with `AzureUrlRefusedError`, and nothing is sent to the new address.
 
 `list_all_pages` (`_paging.py`) GETs a hand-written path and follows
 `nextLink` (a full URL that already holds the `api-version` and the page
-token). Every `nextLink` goes through the URL check above before it is
-followed. `query_resource_graph` posts a Resource Graph query to
+token), as Azure sends it. Every `nextLink` goes through the URL check above
+before it is followed. Per call a list can set:
+
+- `body`: every page is a POST of this body (the cost query and forecast).
+  Only for a read, because the call is sent again after a 5xx;
+- `read_page`: how to read the rows and the next link of one answer, when
+  they are not in `value` and `nextLink`;
+- `link_paths` and `link_hosts`: the other exact paths and hosts a next link
+  may point to. The target's token goes there too. Only the subscription
+  list uses `link_paths`; nothing uses `link_hosts` yet. A list with
+  `link_paths` adds its `api-version` to a link that has none.
+
+A read that cannot use this helper (the public price list, which gets no
+token, and the file list of a storage account, which is XML) uses `Pager`
+directly, so it has the same limits.
+
+`query_resource_graph` posts a Resource Graph query to
 `POST /providers/Microsoft.ResourceGraph/resources?api-version=2024-04-01`
 and sends the next page as the same query with `options.$skipToken`. Resource
-Graph returns at most 1,000 rows per page.
+Graph returns at most 1,000 rows per page. When a later page fails, the rows
+read before it stay and the omission is `page_failed`. When no row was read
+before, the error is raised. `read_graph_pages` is the loop behind it; a read
+of several queries calls it once per query with one shared `Pager`.
 
 Limits per list (`PageLimits`):
 
@@ -413,15 +437,19 @@ complete list has `truncated: false` and `null` for both omission fields.
 
 | Kind | Meaning |
 |---|---|
-| `page_limit`, `time_limit`, `row_limit` | MEHO stopped at its own limit; the message says how to narrow the request |
+| `page_limit`, `time_limit`, `row_limit` | MEHO stopped at its own limit; the message says how to narrow the request, and that a list with no parameter for it cannot be read further |
+| `page_failed` | A later page of a Resource Graph query failed; the rows read before it are kept |
+| `subscription_limit` | Azure answered a Resource Graph query with `x-ms-tenant-subscription-limit-hit: true`: it searched only the first 10,000 subscriptions |
 | `result_truncated` | Resource Graph cut the result itself and gave no `$skipToken` (`resultTruncated` is `"true"`); the message says why and what to change |
 
 Resource Graph gives no token when the query uses `limit`, `sample` or
 `take`, or when every output column is `dynamic` or `null`. When the answer
 also says how many rows match (`totalRecords`) and MEHO read all of them,
 nothing is missing and the result is not called cut. Inside `PagedRows`, the
-`omission` field holds the details (`kind`, `pages_read`, `rows_returned`,
-`message`, plus `limit` or `total_records`). Nothing is cut silently.
+`omissions` list holds the details of each one (`kind`, `pages_read`,
+`rows_returned`, `message`, plus for example `limit` or `total_records`).
+Only a Resource Graph query can have more than one: then `omission` holds all
+messages and `omission_kind` the first kind. Nothing is cut silently.
 
 ## Long-running operations
 
@@ -1763,11 +1791,8 @@ The lists read every page with `list_all_pages` and return the shape of
   see: the records only, not what is inside them. Reading inside a
   subscription still needs a registered target. The next page of this list
   is `/subscriptions` again, which is outside the target's subscription, so
-  the URL check of the other lists refuses it. `list_visible_subscriptions`
-  checks this link itself: https on port 443, no user name or password, the
-  target's Resource Manager host, the path exactly `/subscriptions`, at most
-  4,096 characters. It sends only the link's query values (the page token) to
-  the hand-written path, so the token cannot go anywhere else.
+  `list_visible_subscriptions` allows exactly this path (`link_paths`). A
+  link to one subscription is still refused.
 
 ### azure.tag.update
 
@@ -1829,7 +1854,7 @@ The result carries `subscriptions: {requested, completed, denied, failed}`;
    subscriptions per query (Microsoft advises fewer than 300). It never sends
    `managementGroups` or `authorizationScopeFilter`. Options:
    `resultFormat: objectArray`, and `$top` when `page_size` is given.
-3. Follows `$skipToken`. One limit of pages, rows and seconds holds for the
+3. Follows `$skipToken` with the shared `read_graph_pages`. One limit of pages, rows and seconds holds for the
    whole read (the `PageLimits` defaults: 50 pages, 10,000 rows, 120 seconds).
 4. Drops a row whose `subscriptionId` is not in its batch.
 5. A batch that Azure answers with an error is listed under `failed`, and the
@@ -1934,8 +1959,10 @@ standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
 sign-in. A person in the web console then runs the `caution` one at once; a
 `dangerous` one waits by its level. Calls by token, by a
-service login without a grant and by an agent still wait. They are described in "Writes: CSV import, groups and
-assessments" below.
+service login without a grant and by an agent still wait. The import is the
+exception: it cannot be undone, so a person approves each call, and no standing
+grant and no run approval covers it. The four are described in "Writes: CSV
+import, groups and assessments" below.
 
 Azure Migrate keeps its data with two providers, each with its own pinned
 API version:
@@ -2080,7 +2107,8 @@ standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
 sign-in. A person in the web console then runs the `caution` one at once; a
 `dangerous` one waits by its level. Calls by token, by a
-service login without a grant and by an agent still wait. The fifth,
+service login without a grant and by an agent still wait. The import is the
+exception: a person approves each call of it. The fifth,
 `azure.migrate.job.list`, is a `safe` read. The login needs the
 "Azure Migrate Decide and Plan Expert" role on the project's resource
 group. Whether that role also covers the import site is not proven yet; the

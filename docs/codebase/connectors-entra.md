@@ -41,7 +41,8 @@ host, token scope and permissions.
 
 Why typed only: Graph's OpenAPI description holds thousands of paths in one
 file of about 44 MB. A few hand-written reads give clear names, risk levels
-and guidance for the AI.
+and guidance for the AI. The rule for every public cloud connector is in
+[Public cloud connectors have typed and multi-step operations only](../decisions/2026-12-24-public-cloud-connectors-typed-only.md).
 
 ## Key types
 

@@ -143,6 +143,7 @@ __all__ = [
     "has_preview_builder",
     "preview_failure_reason",
     "preview_reads_target",
+    "preview_target_answered",
     "preview_target_read_audit_fields",
     "proposed_effect_for_agent",
     "register_agent_preview_filter",
@@ -597,6 +598,10 @@ _PREVIEW_TARGET_READ_SWITCHES: dict[str, Callable[[], bool]] = {}
 #: ``op_id`` -> what the audit row of such a read adds, from the params.
 _PREVIEW_TARGET_READ_AUDIT: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
+#: ``op_id`` -> whether a built preview shows that the target answered, from
+#: the params and the preview (:func:`register_preview_target_read`).
+_PREVIEW_TARGET_ANSWERED: dict[str, Callable[[dict[str, Any], dict[str, Any]], bool]] = {}
+
 #: ``op_id`` -> the switch, and the keys its builder adds to the preview for
 #: the person only. Off, a caller reads the stored preview without them.
 _PERSON_ONLY_PREVIEW_KEYS: dict[str, tuple[Callable[[], bool], frozenset[str]]] = {}
@@ -715,16 +720,21 @@ def register_preview_target_read(
     enabled: Callable[[], bool],
     *,
     audit_fields: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    answered: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
 ) -> None:
     """Let the builder of *op_id* read the target for the caller's preview while ``enabled()``.
 
     Off, ``preview_operation`` builds the plan with no connector, so it never
     contacts the target. On, it gives the builder the target's connector
     (``operations._composite_preview``), and records the read in one audit
-    row. *audit_fields* adds fields from the params to that row. The builder
-    must send no change.
+    row. *audit_fields* adds fields from the params to that row. *answered*
+    gets the params and the built preview, and says whether the target
+    answered; without it the row never says so. The builder must send no
+    change.
     """
     _PREVIEW_TARGET_READ_SWITCHES[op_id] = enabled
+    if answered is not None:
+        _PREVIEW_TARGET_ANSWERED[op_id] = answered
     if audit_fields is not None:
         _PREVIEW_TARGET_READ_AUDIT[op_id] = audit_fields
 
@@ -733,6 +743,19 @@ def preview_target_read_audit_fields(op_id: str, params: dict[str, Any]) -> dict
     """What the audit row of the preview's read of the target adds for *op_id*."""
     fields = _PREVIEW_TARGET_READ_AUDIT.get(op_id)
     return {} if fields is None else fields(params)
+
+
+def preview_target_answered(
+    op_id: str, params: dict[str, Any], effect: dict[str, Any] | None
+) -> bool:
+    """True when the built *effect* of *op_id* shows that the target answered.
+
+    ``False`` when the op does not say how to tell, or when no builder ran
+    (the effect then has no ``preview``).
+    """
+    answered = _PREVIEW_TARGET_ANSWERED.get(op_id)
+    preview = effect.get("preview") if isinstance(effect, dict) else None
+    return answered is not None and isinstance(preview, dict) and answered(params, preview)
 
 
 def preview_reads_target(op_id: str) -> bool:

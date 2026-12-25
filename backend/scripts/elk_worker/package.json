@@ -1,0 +1,8 @@
+{
+  "name": "elk-worker-build",
+  "private": true,
+  "description": "Pins esbuild for build_elk_worker.py. Not part of MEHO. elkjs is not listed: the script fetches it and checks its SHA256.",
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

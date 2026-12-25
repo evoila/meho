@@ -5359,6 +5359,14 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "before": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "confirmed_after": {
             "minLength": 1,
             "type": [
@@ -5392,6 +5400,17 @@
             "minimum": 1,
             "type": "integer"
           },
+          "mode": {
+            "default": "ranked",
+            "enum": [
+              "ranked",
+              "exact"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "product": {
             "minLength": 1,
             "type": [
@@ -5403,6 +5422,13 @@
             "maxLength": 256,
             "minLength": 1,
             "type": "string"
+          },
+          "revision": {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "scope": {
             "default": "all",

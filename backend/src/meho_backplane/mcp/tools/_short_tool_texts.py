@@ -363,6 +363,9 @@ SEARCH_KNOWLEDGE_SHORT: Final = ShortText(
     ),
     inputs={
         "query": QUERY_HINT,
+        "mode": "exact: entries that hold `query` as written; `complete` false = more match.",
+        "revision": "With `slug`: `list` (its history) or a revision id.",
+        "before": "Next history page: `next_before`.",
         "filters": (
             'Metadata that must match, e.g. {"source_kind": "evoila-distilled"} for '
             "curated only. Decimals are text ('3.10')."

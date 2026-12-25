@@ -217,6 +217,7 @@ async def search_wiki(
     stored: Iterable[tuple[uuid.UUID | None, str, Mapping[str, object]]],
     filtered: bool,
     exact: WikiExactFilters | None = None,
+    exact_text: bool = False,
 ) -> KbWikiSearch | None:
     """Search the caller's wiki collection; ``None`` when the tenant has none.
 
@@ -229,12 +230,16 @@ async def search_wiki(
     apply. Then a filtered search still runs, but only when the collection
     sends them to its index as exact filters (``scope_filters``); else the
     wiki is not searched and the answer says the index cannot apply them.
+    *exact_text* is ``mode=exact``: the wiki's index ranks by words and meaning
+    and cannot look for exact text, so the wiki is not searched.
     """
     key = await wiki_collection_of(operator.tenant_id)
     if key is None:
         return None
     if DOCS_ADDON_CAPABILITY not in operator.capabilities:
         return _not_searched(key, "docs_addon_off")
+    if exact_text:
+        return _not_searched(key, "filtered", _INDEX_CANNOT_MATCH_EXACT_TEXT)
     if filtered and exact is None:
         return _not_searched(key, "filtered")
     structlog.contextvars.bind_contextvars(audit_collection=key)
@@ -307,6 +312,11 @@ async def wiki_note_for(entry: KbEntry) -> dict[str, str] | None:
 _INDEX_CANNOT_FILTER: Final[str] = (
     "its index does not apply product and version as exact filters; "
     "search again without them to include it"
+)
+
+#: Why the wiki is not searched with ``mode=exact``.
+_INDEX_CANNOT_MATCH_EXACT_TEXT: Final[str] = (
+    "its index cannot look for exact text; search again with mode `ranked` to include it"
 )
 
 

@@ -23,6 +23,7 @@ front-matter key, for example), read back as ``state="legacy"``.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Literal
@@ -44,6 +45,7 @@ class _StoredProvenance(BaseModel):
     source_kind: _SourceKind
     relative_path: str | None
     ingested_at: datetime
+    restored_from: uuid.UUID | None = None
 
     @field_validator("relative_path")
     @classmethod
@@ -63,21 +65,26 @@ def stamp_provenance(
     source_kind: _SourceKind,
     relative_path: str | None,
     ingested_at: datetime,
+    restored_from: uuid.UUID | None = None,
 ) -> dict[str, object]:
     """Return a copy of *metadata* with a fresh provenance block.
 
     Any ``provenance`` value already in *metadata* (from a caller or a
     front-matter block) is replaced: the service is the only writer of
     this key. Raises :class:`ValueError` when *relative_path* is
-    absolute or escapes the ingest directory.
+    absolute or escapes the ingest directory. *restored_from* is the
+    revision a restore took the text from; it is stored only when set.
     """
     stored = _StoredProvenance(
         source_kind=source_kind,
         relative_path=relative_path,
         ingested_at=ingested_at,
+        restored_from=restored_from,
     )
     stamped = dict(metadata)
-    stamped[META_PROVENANCE] = stored.model_dump(mode="json")
+    stamped[META_PROVENANCE] = stored.model_dump(
+        mode="json", exclude={"restored_from"} if restored_from is None else None
+    )
     return stamped
 
 
@@ -95,4 +102,5 @@ def read_provenance(metadata: dict[str, object]) -> KbProvenance:
         source_kind=stored.source_kind,
         relative_path=stored.relative_path,
         ingested_at=stored.ingested_at,
+        restored_from=stored.restored_from,
     )

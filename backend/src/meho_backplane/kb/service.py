@@ -353,6 +353,7 @@ class KbService:
         may_set_curation_keys: bool | None = None,
         may_confirm: bool = True,
         expected_revision: uuid.UUID | None = None,
+        restored_from: uuid.UUID | None = None,
     ) -> tuple[KbEntry, bool]:
         """Create one kb entry, or update it from the revision the writer read.
 
@@ -412,6 +413,8 @@ class KbService:
         read it (HTTP ``201`` vs ``200``). *actor_sub* is the writer's OIDC
         ``sub``; ``None`` leaves the row unattributed. *metadata* ``None``
         keeps the existing caller-metadata, ``{}`` clears it.
+        *restored_from* names the revision a restore took the text from
+        (:mod:`meho_backplane.kb.history`); it goes into the provenance.
         """
         validate_slug(slug)
         if may_set_curation_keys is None:
@@ -437,6 +440,7 @@ class KbService:
                 own_entries_only=own_entries_only,
                 may_set_curation_keys=may_set_curation_keys,
                 may_confirm=may_confirm,
+                restored_from=restored_from,
             ),
         )
         return _doc_to_entry(doc, revision_id), created
@@ -754,6 +758,7 @@ def _direct_write_metadata(
     own_entries_only: bool,
     may_set_curation_keys: bool = True,
     may_confirm: bool = True,
+    restored_from: uuid.UUID | None = None,
 ) -> dict[str, object]:
     """Build the metadata a direct create stores, from the entry's current metadata.
 
@@ -790,6 +795,7 @@ def _direct_write_metadata(
         source_kind="direct",
         relative_path=None,
         ingested_at=now,
+        restored_from=restored_from,
     )
 
 

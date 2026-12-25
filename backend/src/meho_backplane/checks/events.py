@@ -123,12 +123,15 @@ async def publish_dashboard_changed(
     A cause group (*group_key* set) gives ``worsening: true`` and the group's
     Sensors in ``cause_group.members``. Every other claimed edge gives
     ``worsening: false`` and ``cause_group: null``. *investigator_prompt* is
-    the Dashboard's text for the agent (#2721); a blank one becomes ``null``.
+    the Dashboard's text for the agent (#2721); it is ``null`` when blank, and
+    always without a cause group, because there is no cause to look into.
     """
     cause_group: dict[str, object] | None = None
+    prompt: str | None = None
     coalesce_key = f"dashboard:{dashboard_id}"
     if group_key is not None:
         cause_group = {"key": group_key, "members": [dict(member) for member in members]}
+        prompt = (investigator_prompt or "").strip() or None
         coalesce_key = f"dashboard:{dashboard_id}:{group_key}"
     payload: dict[str, object] = {
         "event": CHECK_DASHBOARD_CHANGED,
@@ -139,7 +142,7 @@ async def publish_dashboard_changed(
         "worsening": worsening,
         "cause_group": cause_group,
         "known_noise": known_noise,
-        "investigator_prompt": (investigator_prompt or "").strip() or None,
+        "investigator_prompt": prompt,
         "coalesce_key": coalesce_key,
     }
     async with get_sessionmaker()() as session:

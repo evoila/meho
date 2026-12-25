@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import asyncssh
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import (
     BestAvailableEncryption,
@@ -77,15 +78,18 @@ _INSTALL_TIMEOUT_SECONDS: Final[float] = 120.0
 
 #: Fills ``$state``, ``$raw`` and ``$thumb`` with what port 636 serves. The TLS
 #: check is off on purpose: this only reads the certificate and sends nothing.
+#: The call names TLS 1.2, because Windows PowerShell 5.1 can choose TLS 1.0 by
+#: itself, and a hardened server refuses that.
 _READ_PORT: Final[str] = (
     "$state = 'not_listening'; $raw = $null; $thumb = $null; "
     "$tcp = New-Object System.Net.Sockets.TcpClient; "
-    "try { try { $tcp.Connect('localhost', 636); $state = 'no_certificate' } catch { }; "
-    "if ($state -eq 'no_certificate') { "
+    "try { try { $tcp.Connect('localhost', 636); $state = 'tls_failed' } catch { }; "
+    "if ($state -eq 'tls_failed') { "
     "$tcp.ReceiveTimeout = 10000; $tcp.SendTimeout = 10000; "
     "$tls = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false, "
     "[System.Net.Security.RemoteCertificateValidationCallback]{ $true }); "
-    "try { $tls.AuthenticateAsClient('localhost'); "
+    "try { $tls.AuthenticateAsClient('localhost', $null, "
+    "[System.Security.Authentication.SslProtocols]::Tls12, $false); "
     "$c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("
     "$tls.RemoteCertificate); "
     "$raw = [System.Convert]::ToBase64String($c.RawData); $thumb = $c.Thumbprint; "
@@ -156,7 +160,7 @@ async def _read_port(
     answer = await pwsh_run(connector, target, GET_SCRIPT, operator=operator, timeout=60.0)
     if (
         not isinstance(answer, dict)
-        or answer.get("state") not in ("serving", "no_certificate", "not_listening")
+        or answer.get("state") not in ("serving", "tls_failed", "not_listening")
         or not isinstance(answer.get("host"), str)
         or not isinstance(answer.get("domain_role"), int)
     ):
@@ -270,7 +274,7 @@ def _load(pem: bytes, key_pem: bytes) -> tuple[list[x509.Certificate], RSAPrivat
         )
     try:
         key = load_pem_private_key(key_pem, password=None)
-    except (TypeError, ValueError, ArithmeticError, NotImplementedError):
+    except (TypeError, ValueError, ArithmeticError, NotImplementedError, UnsupportedAlgorithm):
         key = None
     if not isinstance(key, RSAPrivateKey) or key.key_size < _MIN_KEY_BITS:
         raise ConnectorInvalidParamsError(
@@ -287,7 +291,11 @@ def _check(leaf: x509.Certificate, key: RSAPrivateKey, host: str) -> None:
     def refuse(rule: str, param: str = _CERTIFICATE) -> None:
         raise ConnectorInvalidParamsError(f"{rule}. Nothing was changed", param=param)
 
-    if leaf.public_key() != key.public_key():
+    try:
+        fits = leaf.public_key() == key.public_key()
+    except (ValueError, UnsupportedAlgorithm):
+        fits = False
+    if not fits:
         refuse("the private key does not fit the first certificate", _KEY)
     if leaf.issuer == leaf.subject:
         refuse("the certificate is self-signed, so no client trusts it by itself")
@@ -429,10 +437,11 @@ LDAPS_OPS: tuple[MsadOp, ...] = (
             {
                 "state": {
                     "type": "string",
-                    "enum": ["serving", "no_certificate", "not_listening"],
+                    "enum": ["serving", "tls_failed", "not_listening"],
                     "description": (
-                        "serving: LDAPS works. no_certificate: the port is open, but the server "
-                        "has no certificate it can use. not_listening: the port is closed."
+                        "serving: LDAPS works. tls_failed: the port is open, but no TLS 1.2 "
+                        "connection came up. Most often the server has no certificate it can "
+                        "use. not_listening: MEHO could not connect to the port."
                     ),
                 },
                 "host": _HOST,
@@ -472,7 +481,10 @@ LDAPS_OPS: tuple[MsadOp, ...] = (
                 "{state, host, thumbprint, subject, issuer, dns_names, valid_from, valid_to, "
                 "days_left}. Only state and host are set when state is not serving."
             ),
-            "next_step": "No certificate, or it ends soon: call msad.ldaps.certificate.set.",
+            "next_step": (
+                "tls_failed, not_listening, or the certificate ends soon: call "
+                "msad.ldaps.certificate.set."
+            ),
         },
     ),
     MsadOp(

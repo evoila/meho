@@ -223,6 +223,8 @@ Code: `ops_domain_config.py`, `ops_groups.py`, `ops_ou_access.py`. Tests:
 
 `msad.ldaps.certificate.get` (safe) opens port 636 on the domain controller
 itself and returns the certificate it shows, with `days_left` for a sensor.
+`tls_failed` means that the port is open but no TLS 1.2 connection came up;
+most often the server has no certificate it can use.
 
 `msad.ldaps.certificate.set` (dangerous, a person approves) installs a
 certificate from the secret store.

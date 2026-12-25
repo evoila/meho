@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, patch
 import asyncssh
 import pytest
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization.pkcs12 import load_pkcs12
@@ -131,7 +132,7 @@ def _port(certificate: x509.Certificate | None = None, **more: Any) -> dict[str,
     return {
         "host": _HOST,
         "domain_role": 5,
-        "state": "serving" if certificate else "no_certificate",
+        "state": "serving" if certificate else "tls_failed",
         "certificate": raw,
         "thumbprint": "OLD" if certificate else None,
         **more,
@@ -233,7 +234,7 @@ async def test_each_install_has_its_own_password() -> None:
     "answer",
     [
         {**_DONE, "thumbprint": "OLD"},
-        {**_DONE, "thumbprint": None, "state": "no_certificate"},
+        {**_DONE, "thumbprint": None, "state": "tls_failed"},
         {**_DONE, "state": "not_listening"},
         {"installed": "NEW"},
     ],
@@ -304,6 +305,18 @@ async def test_a_broken_secret_stops_before_the_install(cert: Any, key: Any, par
     for value in (cert, key):
         if isinstance(value, str) and value:
             assert value not in str(error.value)
+
+
+async def test_a_key_type_the_parser_does_not_know_stops_before_the_install() -> None:
+    server = _Server()
+    unknown = UnsupportedAlgorithm("made-up parser text")
+    with (
+        patch("meho_backplane.connectors.msad.ops_ldaps.load_pem_private_key", side_effect=unknown),
+        pytest.raises(ConnectorInvalidParamsError, match="private_key_ref") as error,
+    ):
+        await _set(server)
+    assert server.steps == ["port"]
+    assert "made-up parser text" not in str(error.value)
 
 
 async def test_a_secret_of_another_tenant_stops_before_the_install() -> None:
@@ -407,7 +420,7 @@ async def test_an_expired_certificate_has_a_number_below_zero() -> None:
     assert (await _get(_Server(port=_port(old))))["days_left"] < 0
 
 
-@pytest.mark.parametrize("state", ["no_certificate", "not_listening"])
+@pytest.mark.parametrize("state", ["tls_failed", "not_listening"])
 async def test_get_without_a_certificate(state: str) -> None:
     answer = await _get(_Server(port=_port(state=state)))
     assert answer["state"] == state

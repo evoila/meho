@@ -26,6 +26,9 @@ declare_op_classes(
 # membership change. No standing grant and no run approval covers it.
 declare_per_call_approval(("msad.group.add-member", "msad.group.remove-member"))
 
+# The LDAPS certificate set installs a private key, so the same holds for it.
+declare_per_call_approval(("msad.ldaps.certificate.set",))
+
 # A call that sets the ref input waits for a person (x-meho-secret-ref). The
 # card hooks of these ops show the ref or read the target, never the named
 # secret, so the card keeps them (meho_backplane.operations.secret_ref).

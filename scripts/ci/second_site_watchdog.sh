@@ -14,7 +14,10 @@
 # cancelled run must run again in full, which costs more than the wait. When
 # the jobs of the other runs cannot be read, the run is stopped after the
 # limit, as before. A shard of this run that started on the site also shows
-# that the site is up, so it never leads to a "site is down" stop.
+# that the site is up, so the watchdog never stops a run with such a shard. When
+# others still wait after the longest wait, it ends with a warning. Then only
+# GitHub's own limit of 24 hours is left, if the site died right after that
+# start.
 #
 # A watchdog that cannot read this run's jobs, or cannot decide, stops the
 # run too: then the run does not wait on the site, and its re-run uses
@@ -279,13 +282,14 @@ cancel_run() {
 # since. The reads of the site take time too. So once the site looks down (or
 # its jobs cannot be read, or the busy wait is over), this run is read once
 # more, and the cancel comes right after that read, only when it shows at
-# least one shard that still waits. When the site looks down, that read must
-# also show that no shard has started: a started shard shows the site is up,
-# and the watchdog waits more. A read of this run that fails, or that shows
-# no waiting shard but not every shard started, is read again. When it still
-# cannot decide after the last try, it cancels the run anyway (see the end).
-# A read that shows a waiting shard sets the count of failed reads back to
-# zero, and a cancel request does not change it.
+# least one shard that still waits and none that has started. A started shard
+# shows the site is up: the watchdog waits more, and after the busy wait it
+# ends with a warning. A read that fails, or that does not show the state of
+# every shard of the site, decides nothing: a missing shard may be running. It
+# is read again. When it still cannot decide after the last try, it cancels
+# the run anyway (see the end). A read that shows every shard, one of them
+# waiting, sets the count of failed reads back to zero, and a cancel request
+# does not change it.
 failed_reads=0
 stop_reason=""
 while (( failed_reads < last_tries )); do
@@ -294,9 +298,14 @@ while (( failed_reads < last_tries )); do
     failed_reads=$(( failed_reads + 1 ))
   else
     read -r found waiting_now started <<<"${result}"
-    if [[ "${waiting_now}" -gt 0 ]]; then
+    if [[ "${waiting_now}" -gt 0 && "${found}" -eq "${expected}" \
+          && $(( waiting_now + started )) -eq "${expected}" ]]; then
       failed_reads=0
-      if [[ -n "${stop_reason}" && "${site_down}" -eq 1 && "${started}" -gt 0 ]]; then
+      if [[ -n "${stop_reason}" && "${started}" -gt 0 ]]; then
+        if [[ "${site_down}" -eq 0 ]]; then
+          echo "::warning title=${site_title}::${waiting_now} unit shard(s) waited $(( limit_minutes + busy_minutes )) minutes for a runner of the ${site_name} site. ${started} shard(s) of this run started there, so the site was up and this run is not stopped. If the others never start, cancel this run by hand and re-run it: a re-run uses today's runners."
+          exit 0
+        fi
         echo "::notice title=${site_title}::${started} unit shard(s) of this run started on the ${site_name} site, so the site is up, not down. The watchdog keeps waiting for the other ${waiting_now} shard(s)."
         stop_reason=""
         busy_until=$(( $(date +%s) + limit_minutes * 60 ))
@@ -316,7 +325,7 @@ while (( failed_reads < last_tries )); do
       echo "Every unit shard on the ${site_name} site has a runner now. Nothing to stop."
       exit 0
     else
-      echo "shards found: ${found}/${expected}, started: ${started}, none known to wait; reading again"
+      echo "shards found: ${found}/${expected}, started: ${started}, waiting: ${waiting_now}; the state of every shard is not known, reading again"
       failed_reads=$(( failed_reads + 1 ))
     fi
   fi

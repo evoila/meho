@@ -1012,7 +1012,7 @@ def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
     missing = [name for name in connector_select.CONTRACT_TESTS if not (backend / name).is_file()]
     if missing:
         raise FullSuiteError(f"contract test files not found: {', '.join(missing)}")
-    files.update(connector_select.CONTRACT_TESTS)
+    files.update(connector_select.contract_tests(backend))
 
     selected = _resolve(test_map, numbers, files, backend)
     count = _count(test_map, selected, changed_tests, backend)

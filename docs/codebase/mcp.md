@@ -2525,9 +2525,9 @@ Tests:
   its registered text and takes the same inputs, and no other tool
   changes.
 - `tests/test_mcp_tool_text_budget.py`: the whole default list is at most
-  47,000 characters and at least 30% smaller than the registered texts;
-  each tool profile is at most 6,000 tokens of the test model and at most
-  24,000 bytes; `query_topology` is at most 6,000 bytes.
+  47,000 characters; each tool profile is at most 6,000 tokens of the
+  test model and at most 24,000 bytes; `query_topology` is at most 6,000
+  bytes.
 - `tests/test_mcp_structured_content.py`: `tools/list` has no output
   schema and `tools/call` returns no `structuredContent`.
 

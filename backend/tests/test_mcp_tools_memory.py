@@ -317,8 +317,7 @@ async def test_tools_call_search_memory_returns_ranked_hits(
     assert payload["omitted_hits"] == 0
     assert payload["snippet_max_chars"] == SNIPPET_MAX_CHARS
     assert payload["data_notice"] == DATA_NOTICE
-    # Text block and structuredContent carry the same object.
-    assert json.loads(body["result"]["content"][0]["text"]) == payload
+    assert "structuredContent" not in body["result"]
     hit = payload["hits"][0]
     assert hit["rank"] == 1
     assert hit["id"] == str(fake_hit.document_id)
@@ -380,7 +379,7 @@ def _search(client: TestClient, hits: list[RetrievalHit], query: str) -> dict[st
     result = response.json()["result"]
     assert result["isError"] is False
     payload: dict[str, Any] = json.loads(result["content"][0]["text"])
-    assert json.loads(result["content"][0]["text"]) == payload
+    assert "structuredContent" not in result
     return payload
 
 

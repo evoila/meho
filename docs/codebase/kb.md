@@ -1224,7 +1224,7 @@ and the console search do not take the named filters yet.
 
 `search_knowledge` (MCP) wraps every snippet, passage text and
 heading title (`locator.heading_path`) as untrusted text and keeps its response inside
-`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` using the shared wire
+256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`) using the shared wire
 measurement; when it has to leave lower-ranked hits out it says
 `delivery: "partial"` and `omitted_hits`.
 

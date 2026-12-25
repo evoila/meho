@@ -154,7 +154,7 @@ Examples in current use:
   version changed.` A target with no known version is not refused, and the
   probe does not run this check — `operations/_target_version_range.py`)
 - `receipt_too_large` (`call_operation`: the receipt of a completed run
-  could not fit `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`, so the call is
+  could not fit the fixed limit of 256 KiB, so the call is
   refused before dispatch and nothing runs — #3641)
 - `audit_row_invalid` (dispatcher: the audit row of the call can never be
   stored, so MEHO refused the call before it sent anything. `extras.field`

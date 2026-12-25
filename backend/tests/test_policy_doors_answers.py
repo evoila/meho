@@ -23,8 +23,8 @@ A cell passes only on the planned answer: a refusal must have the planned
 reason code, and the audit row of a call is the row the door names, with
 the caller, the kind of caller and the rule that decided.
 
-The operations are the built-in ones (``vault.kv.read``, ``targets.probe``,
-``spaces.assign``) and one made-up change of rights.
+The operations are two built-in ones (``vault.kv.read``, ``targets.probe``) and
+two made-up ones: a change of rights, and a change that needs the Admin role.
 """
 
 from __future__ import annotations
@@ -52,7 +52,14 @@ from tests._policy_doors_helpers import (
 )
 from tests.approval_table import register_all_descriptors
 from tests.test_policy_doors_grid import READER_CHANGE
-from tests.test_policy_switch_cells import _CONNECTOR, _NONE, _PRODUCT, _register
+from tests.test_policy_switch_cells import (
+    _CONNECTOR,
+    _NONE,
+    _PRODUCT,
+    ADMIN_CHANGE,
+    _register,
+    register_admin_change,
+)
 
 _VAULT = "cell-vault-01"
 _BOX = "cell-box-01"
@@ -61,20 +68,23 @@ _RIGHTS = "cellbox.member.add"
 
 @pytest.fixture
 def built_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
-    """Every built-in operation, a Vault target and a made-up box target.
+    """Every built-in operation, the made-up change, a Vault target and a made-up box target.
 
     Gives the connector id of each operation the cells use.
     """
     with doors_env(monkeypatch):
         seed_tenant()
         rows = asyncio.run(register_all_descriptors())
-        wanted = {"vault.kv.read", "targets.probe", "spaces.assign"}
+        wanted = {"vault.kv.read", "targets.probe"}
         ids: dict[str, str] = {}
         for row in rows:
             if row.op_id in wanted and row.tenant_id is None:
                 ids[row.op_id] = connector_id_of(row)
                 add_connector(row.product, row.version, row.impl_id)
         assert set(ids) == wanted, ids
+        add_connector(_PRODUCT["product"], _PRODUCT["version"], _PRODUCT["impl_id"])
+        asyncio.run(register_admin_change(monkeypatch))
+        ids[ADMIN_CHANGE] = _CONNECTOR
 
         async def _targets() -> None:
             await seed_target(_VAULT, product="vault", version="1.x")
@@ -94,13 +104,12 @@ def _call(ids: dict[str, str], op_id: str) -> dict[str, Any]:
         }
     if op_id == "targets.probe":
         return {"connector_id": ids[op_id], "op_id": op_id, "params": {"name": _BOX}}
-    params = {
-        "space_id": "00000000-0000-0000-0000-00000000c311",
-        "kind": "fact",
-        "name": "cell fact",
-        "reason": "the cells of the policy plan",
+    return {
+        "connector_id": ids[op_id],
+        "op_id": op_id,
+        "target": _BOX,
+        "params": {"reason": "the cells of the policy plan"},
     }
-    return {"connector_id": ids[op_id], "op_id": op_id, "params": params}
 
 
 # -- a Reader and reads above safe -------------------------------------------
@@ -205,7 +214,7 @@ _BELOW_ROLE = [
         answer,
         reason,
         rule,
-        id=f"below_role-spaces.assign-{column}-Operator-{door}-{stored}-{lines}",
+        id=f"below_role-{ADMIN_CHANGE}-{column}-Operator-{door}-{stored}-{lines}",
     )
     for stored in ("no_agent_rule", "agent_rule")
     for column, door, answer, reason, rule, lines in _BELOW_ROLE_ANSWERS
@@ -222,13 +231,13 @@ def test_a_caller_below_the_operation_s_role(
     reason: str,
     rule: str,
 ) -> None:
-    """``spaces.assign`` needs the Admin role; an Operator asks for it."""
+    """The made-up change needs the Admin role; an Operator asks for it."""
     if stored == "agent_rule":
         _store_agent_rule()
     doors = Doors(column, "Operator")
-    got = doors.ask(door, _call(built_in, "spaces.assign"))
+    got = doors.ask(door, _call(built_in, ADMIN_CHANGE))
     assert (got.answer, got.reason) == (answer, reason), got
-    check_call_row(got, op_id="spaces.assign", sub=doors.sub, kind=CALLER_KIND[column], rule=rule)
+    check_call_row(got, op_id=ADMIN_CHANGE, sub=doors.sub, kind=CALLER_KIND[column], rule=rule)
 
 
 # -- raised to destructive by a high-risk target ------------------------------
@@ -297,7 +306,7 @@ def test_a_call_its_target_raises_to_destructive_waits_for_an_admin_also_with_no
 
 
 def test_the_cells_use_the_stored_rows(built_in: dict[str, str]) -> None:
-    """A control: the built-in operations of the cells are stored with their levels."""
+    """A control: the operations of the cells are stored with their levels."""
 
     async def _levels() -> dict[str, str]:
         async with get_sessionmaker()() as session:
@@ -309,5 +318,5 @@ def test_the_cells_use_the_stored_rows(built_in: dict[str, str]) -> None:
     assert asyncio.run(_levels()) == {
         "vault.kv.read": "dangerous",
         "targets.probe": "safe",
-        "spaces.assign": "caution",
+        ADMIN_CHANGE: "caution",
     }

@@ -529,6 +529,39 @@ fails closed) and optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise); the
 unwrap timeout is fixed at 10 s. Wrapped brokering is a Vault
 feature; a Vault-free (`gsm`) deployment has no wrapped-brokering path yet.
 
+## Passwords kept at the site — `local:<name>`
+
+The decision is in `docs/decisions/satellite-write-path.md`, "Change on
+18 November 2026". The operator steps are in
+`docs-site/guides/satellite-gateway.md`, "Passwords kept at the site".
+
+- **Backend** (`connectors/_shared/local_creds.py`, kind `local` on the shared
+  credential seam). It reads one JSON file from the folder
+  `MEHO_RUNNER_LOCAL_SECRETS_DIR` and returns its fields. No connector changes:
+  `load_basic_credentials` and `load_vault_secret_data` reach it.
+- **Runner only.** It reads for an operator with `in_code_kind="runner"`, which
+  only `executor._build_operator` sets. Every other caller gets
+  `LocalSecretKeptAtSiteError`, also when the setting and the file are there.
+  The hourly topology refresh counts that error as an expected skip.
+- **No token needed.** A connector asks `credential_backend.needs_operator_token`
+  before it uses a kept login. A runner's read of a `local:` reference is the
+  one call with no person's token that may go on. A connector package that
+  still checks `operator.raw_jwt` itself refuses the call
+  (`OperatorTokenRequiredError`) until it uses this function.
+- **Fails closed.** A bad name, a link out of the folder, a file that others can
+  use, a file over 1 MiB, content that is not a JSON object, or a field with no
+  value raises `LocalSecretError`. No error text holds a value from the file.
+- **A missing file** gives the result the `error_code` `local_secret_missing`.
+  Central shows the check as `unknown` with the reason "password missing at the
+  site" (`gateway/runner_checks.py::_outcome_for`).
+- **The value stays at the site.** `executor._invoke` opens the call's list of
+  secrets, as the central dispatcher does, and takes the login secret out of the
+  answer and the error text. So a system that repeats the password does not
+  bring it into a log line, the retry spool or a post.
+- **Reads only.** A `remote-write` item with a `local:` reference is refused by
+  `screen_remote_write_credential`. An operation parameter may not name a
+  `local:` reference (`check_param_secret_ref`).
+
 ## Store-and-forward effect audit + un-reported-mint alarm — mechanism 4 (#3193)
 
 Mechanism 4 of the composed write-tier gate (decision
@@ -1385,6 +1418,9 @@ request.
   deleted.
 - **A private CA** goes in through `SSL_CERT_FILE`, which `httpx` and Python's
   `ssl` read. It replaces the public CAs.
+- **Passwords kept at the site** come in through `extraVolumes`,
+  `extraVolumeMounts` and `extraEnv`; the compose example has the same two
+  lines as comments. A render test reads the values from the guide.
 - **CI.** `.github/workflows/runner-packages.yml` starts both packages against
   `scripts/ci/runner_test_centre.py`, a stand-in for a central MEHO that takes
   the enrollment code for one key only. The job then takes the code away and

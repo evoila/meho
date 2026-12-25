@@ -89,6 +89,14 @@ RETIRED_OPS: frozenset[RetiredOp] = frozenset(
         RetiredOp("migration", "1.x", "migration-assess", "migration.inventory.csv"),
         # Renamed to installer.sddc.bringup.status; the old handler was removed.
         RetiredOp("installer", "9.1", "installer-rest", "installer.sddc.status"),
+        # Spaces (who owns which system in a tenant) left the MEHO core.
+        RetiredOp("spaces", "1.x", "spaces-records", "spaces.assign"),
+        RetiredOp("spaces", "1.x", "spaces-records", "spaces.drift"),
+        RetiredOp("spaces", "1.x", "spaces-records", "spaces.import"),
+        RetiredOp("spaces", "1.x", "spaces-records", "spaces.member.disable"),
+        RetiredOp("spaces", "1.x", "spaces-records", "spaces.overview"),
+        RetiredOp("spaces", "1.x", "spaces-records", "spaces.reassign"),
+        RetiredOp("spaces", "1.x", "spaces-records", "spaces.unassign"),
     }
 )
 """Built-in typed/composite ops the sweep deletes at boot.

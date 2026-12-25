@@ -97,6 +97,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.credential_backend import needs_operator_token
 from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import (
     failure_reason,
@@ -527,7 +528,7 @@ class KeycloakConnector(HttpConnector):
         one target; the slow token round-trip runs under the lock so two
         concurrent callers don't both pay it.
         """
-        if not operator.raw_jwt:
+        if needs_operator_token(target, operator):
             # No secret reference is a setup error, not a sign-in that needs a person.
             _require_secret_ref(target)
             raise OperatorTokenRequiredError(

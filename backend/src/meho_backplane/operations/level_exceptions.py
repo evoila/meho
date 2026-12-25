@@ -202,12 +202,6 @@ _NO_PREVIEW: Final[dict[str, frozenset[str]]] = {
             "secret.move",
         }
     ),
-    "spaces-records-1.x": frozenset(
-        {
-            "spaces.import",
-            "spaces.member.disable",
-        }
-    ),
     "targets-registry-1.x": frozenset(
         {
             "targets.remove",

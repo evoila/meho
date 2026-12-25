@@ -18,7 +18,6 @@ retrievable over MCP:
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -26,10 +25,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 import meho_backplane.operations.result_query as result_query_core
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import DATA_NOTICE
 from tests._result_store_helpers import MemoryResultStore
 from tests.mcp_test_fixtures import (
@@ -148,19 +147,13 @@ def test_result_query_wire_ceiling_counts_the_data_notice(
     bare = measure_delivered_wire_bytes({k: v for k, v in payload.items() if k != "data_notice"})
     assert with_notice > bare
 
-    def settings(wire_max_bytes: int) -> SimpleNamespace:
-        return SimpleNamespace(
-            result_query_max_output_bytes=1 << 20,
-            result_query_response_wire_max_bytes=wire_max_bytes,
-            result_query_timeout_seconds=10,
-        )
-
-    monkeypatch.setattr(result_query_core, "get_settings", lambda: settings(bare))
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 1 << 20)
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", bare)
     refused = _call(client, {"handle_id": str(handle), "limit": 10}).json()
     assert refused["error"]["code"] == INVALID_PARAMS
     assert refused["error"]["data"]["reason"] == "output_too_large"
 
-    monkeypatch.setattr(result_query_core, "get_settings", lambda: settings(with_notice))
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", with_notice)
     served = _call(client, {"handle_id": str(handle), "limit": 10}).json()
     assert "error" not in served, served
     assert measure_delivered_wire_bytes(_structured(served["result"])) <= with_notice
@@ -197,13 +190,7 @@ def test_result_query_paging_over_budget_is_recoverable_invalid_params(
         handle_id=handle,
         rows=rows,
     )
-    monkeypatch.setattr(
-        result_query_core,
-        "get_settings",
-        lambda: SimpleNamespace(
-            result_query_max_output_bytes=2048, result_query_timeout_seconds=10
-        ),
-    )
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 2048)
     response = _call(client, {"handle_id": str(handle), "offset": 0, "limit": 50})
     assert response.status_code == 200
     body = response.json()
@@ -388,8 +375,7 @@ def test_result_query_over_wire_ceiling_is_output_too_large(
     Both modes (paging and query) map it to ``data.reason=output_too_large``
     with ``data.delivery=unavailable``: nothing is delivered, nothing is cut.
     """
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "1024")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 1024)
     client, op = client_with_operator
     handle = uuid4()
     _seed(fake_store, op, handle)
@@ -504,8 +490,7 @@ def test_path_read_over_wire_ceiling_is_output_too_large(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A `path` read over the wire ceiling is refused like the other read modes."""
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "256")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 256)
     client, op = client_with_operator
     handle = uuid4()
     _seed_document(fake_store, op, handle)
@@ -536,15 +521,8 @@ def test_path_mode_reads_a_large_text_value_in_parts(
         handle_id=handle,
         document={"config_xml": text},
     )
-    monkeypatch.setattr(
-        result_query_core,
-        "get_settings",
-        lambda: SimpleNamespace(
-            result_query_max_output_bytes=1024,
-            result_query_response_wire_max_bytes=1 << 20,
-            result_query_timeout_seconds=10,
-        ),
-    )
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 1024)
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 1 << 20)
 
     parts: list[str] = []
     offset = 0

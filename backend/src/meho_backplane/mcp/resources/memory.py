@@ -104,6 +104,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.registry import (
     ResourceTemplateDefinition,
@@ -119,7 +120,6 @@ from meho_backplane.memory.schemas import (
 )
 from meho_backplane.memory.service import MemoryService
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import (
     with_data_notice,
     wrap_untrusted_strings,
@@ -164,13 +164,13 @@ def _render_entry(entry: MemoryEntry) -> dict[str, Any]:
 def _check_read_wire_limit(data: dict[str, Any]) -> None:
     """Refuse a selected read that is too large to deliver (#3641, #3751).
 
-    Uses the shared read limit, ``result_query_response_wire_max_bytes``,
+    Uses the shared read limit, ``answer_limits.QUERY_WIRE_BYTES``,
     measured on the ``resources/read`` text block the way the transport
     encodes it. An over-limit entry is never cut: the read fails with the
     same recoverable ``output_too_large`` / ``delivery=unavailable`` data
     a too-large ``result_query`` read returns.
     """
-    max_bytes = get_settings().result_query_response_wire_max_bytes
+    max_bytes = answer_limits.QUERY_WIRE_BYTES
     size = measure_delivered_wire_bytes(data, structured=False)
     if size > max_bytes:
         raise McpInvalidParamsError(

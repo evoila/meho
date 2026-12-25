@@ -457,6 +457,7 @@ _BUILT_IN_MARKS: dict[str, frozenset[str]] = {
     "vault.auth.userpass.write": frozenset({"password_secret_ref"}),
     "linux.script.run": frozenset({"secret_env"}),
     "linux.script.run_as_root": frozenset({"secret_env"}),
+    "msad.ldaps.certificate.set": frozenset({"certificate_ref", "private_key_ref"}),
     "msad.user.set-password": frozenset({"password_ref"}),
     "winsrv.forest.create": frozenset({"recovery_password_ref"}),
 }

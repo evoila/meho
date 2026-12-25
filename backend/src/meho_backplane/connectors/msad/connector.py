@@ -320,6 +320,22 @@ class MsadConnector(SshConnector):
 
         return await _h(self, target, params, operator)
 
+    async def msad_ldaps_certificate_get(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``msad.ldaps.certificate.get``."""
+        from meho_backplane.connectors.msad.ops_ldaps import msad_ldaps_certificate_get as _h
+
+        return await _h(self, target, params, operator)
+
+    async def msad_ldaps_certificate_set(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``msad.ldaps.certificate.set`` (dangerous, approval)."""
+        from meho_backplane.connectors.msad.ops_ldaps import msad_ldaps_certificate_set as _h
+
+        return await _h(self, target, params, operator)
+
     async def msad_user_create(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:

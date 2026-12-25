@@ -511,6 +511,7 @@ _READER_CALLERS: dict[tuple[str, str], str] = {
     ("operations/approval_queue.py", "not_readable_in"): "ApprovePolicy.not_readable_in, the fact",
     ("policy/approvals_part.py", "not_readable_in"): "the fact alone, by isinstance",
     ("ui/routes/policy/page.py", "_policy_page"): "shows the alert",
+    ("ui/routes/roles.py", "_roles_page"): "shows the alert, only a Platform Admin approves",
     ("operations/decide_call.py", "_inputs"): "the gate's op_rule: decide() waits",
     ("policy/model.py", "cells_of"): "Stricter.not_readable",
     ("policy/service.py", "_not_readable"): "a repair of the part is a change",

@@ -4146,7 +4146,8 @@ discovery — is a standing limitation</strong> with no fix yet.</p>
   client-side with "Tool execution failed" while the server logs a clean
   <code>200</code> and writes its audit row. <code>meho_status</code> — which declares no
   schema — is unaffected. Pin a build carrying the fix (merged after
-  v0.27.0); on it, <code>list_targets</code> returns and renders in a conversation.</li>
+  v0.27.0; since v0.53.0 no tool declares a schema to the client); on it,
+  <code>list_targets</code> returns and renders in a conversation.</li>
 </ul>
 <h3 id="meho-resources-are-not-discoverable-through-the-shim"><code>meho://</code> resources are not discoverable through the shim<a class="headerlink" href="#meho-resources-are-not-discoverable-through-the-shim" title="Permanent link">&para;</a></h3>
 <p><code>resources/list</code> returns <strong>zero</strong> concrete resources over the shim, so a

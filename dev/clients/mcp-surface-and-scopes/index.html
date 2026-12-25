@@ -3819,8 +3819,8 @@ of it before the user asks anything. So a client can ask for a
 </ul>
 <h3 id="profiles-that-limit-the-connectors">Profiles that limit the connectors<a class="headerlink" href="#profiles-that-limit-the-connectors" title="Permanent link">&para;</a></h3>
 <p>An admin can add profiles that also limit what the session may do. They
-are set on the backplane with <code>MCP_CONNECTOR_PROFILES</code> and count only
-while <code>MCP_PROFILE_CONNECTOR_LISTS</code> is on (both off by default). Example:</p>
+are set on the backplane with <code>MCP_CONNECTOR_PROFILES</code> (none by default).
+Example:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"k8s"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"tools"</span><span class="p">:</span><span class="w"> </span><span class="s2">"investigate"</span><span class="p">,</span><span class="w"> </span><span class="nt">"connectors"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"kubernetes"</span><span class="p">]}}</span>
 </code></pre></div>
 <p>A session at <code>https://&lt;meho-host&gt;/mcp?profile=k8s</code> then:</p>
@@ -3860,22 +3860,11 @@ that profile's URL. See "A login client for one tool profile" on the
 Keycloak realm setup page. The MCP resources (<code>resources/list</code>,
 <code>resources/read</code>) are not limited by a profile; they hold no connector
 data.</p>
-<p>A small model also gains from shorter tool texts. Add <code>texts=short</code> to
-the URL, for example <code>https://&lt;meho-host&gt;/mcp?texts=short</code>, or together
-with a profile: <code>https://&lt;meho-host&gt;/mcp?profile=investigate&amp;texts=short</code>.
-The biggest tools then show a short description. They accept the same
-inputs as before. Other sessions keep the full texts. A value other than
-<code>short</code> is refused with HTTP 400.</p>
-<p>A client that reads <code>structuredContent</code> can get each result once. Add
-<code>results=structured</code> to the URL, for example
-<code>https://&lt;meho-host&gt;/mcp?results=structured</code>. A tool that declares an
-output schema then sends one short line as its text, and the full result
-only in <code>structuredContent</code>. Errors and tools without an output schema
-still send the full text. Use it only with a client that gives the model
-<code>structuredContent</code>: a client that reads only the text (for example
-Cursor) would see only the short line. With <code>texts=short</code>, no tool
-declares an output schema, so this option then changes nothing. A value
-other than <code>structured</code> is refused with HTTP 400.</p>
+<p>Every session gets short tool texts. Each result comes once, as JSON
+text: no tool declares an output schema, and no result has
+<code>structuredContent</code>. The URL options <code>texts=short</code> and
+<code>results=structured</code> of older releases are gone. MEHO does not read them,
+so an old URL keeps working.</p>
 <h2 id="the-operator-planes-behind-mcpadmin">The operator planes (behind <code>mcp:admin</code>)<a class="headerlink" href="#the-operator-planes-behind-mcpadmin" title="Permanent link">&para;</a></h2>
 <p>The governance and lifecycle tools — connector lifecycle and ingest,
 agents / principals / grants, scheduler, sensors, broadcast overrides,

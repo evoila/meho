@@ -5866,8 +5866,8 @@ claim, also a renewed token and a token with fewer scopes.</p>
 <li>At <code>/mcp</code> without the profile, at another profile, at the REST API and
   at the status route, MEHO answers 403 <code>mcp_profile_scope_violation</code>.</li>
 <li>A claim value MEHO cannot read, or a profile MEHO does not know, gives
-  403 everywhere. A profile from <code>MCP_CONNECTOR_PROFILES</code> is known only
-  while <code>MCP_PROFILE_CONNECTOR_LISTS</code> is on.</li>
+  403 everywhere. MEHO knows the built-in profiles and those in
+  <code>MCP_CONNECTOR_PROFILES</code>.</li>
 <li>Tokens without the claim work as before.</li>
 </ul>
 <p>Limit: this stops someone from using the profile's token anywhere else.

@@ -804,10 +804,13 @@ async def test_search_knowledge_runs_under_the_run_tenant() -> None:
 
 
 @pytest.mark.parametrize("on", [False, True])
-def test_hosted_search_knowledge_has_the_texts_mcp_shows(
+def test_hosted_search_knowledge_says_the_same_order_and_hint_as_mcp(
     monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
-    """A hosted run reads the order of the hits and the ``query`` hint as MCP shows them."""
+    """A hosted run and an MCP session read the same order of the hits and ``query`` hint.
+
+    MCP shows the short text of the tool. A hosted run keeps the full one.
+    """
     monkeypatch.setenv("KB_WIKI_INTERLEAVE", "true" if on else "false")
     monkeypatch.setenv("KB_SEARCH_WORD_HINT", "true" if on else "false")
     get_settings.cache_clear()
@@ -821,11 +824,14 @@ def test_hosted_search_knowledge_has_the_texts_mcp_shows(
     hosted = _tool("search_knowledge").tool_def
     hosted_query = hosted.parameters_json_schema["properties"]["query"]["description"]
 
-    assert hosted.description == on_mcp.description + toolset_discovery._HOSTED_READ_NOTE
-    assert hosted_query == mcp_query
-    assert (INTERLEAVED_ORDER in hosted.description) is on
-    assert (PLAIN_ORDER in hosted.description) is not on
-    assert (hosted_query == QUERY_HINT) is on
+    assert hosted.description is not None
+    assert hosted.description.endswith(toolset_discovery._HOSTED_READ_NOTE)
+    assert len(hosted.description) > len(on_mcp.description)
+    for text in (hosted.description, on_mcp.description):
+        assert (INTERLEAVED_ORDER in text) is on
+        assert (PLAIN_ORDER in text) is not on
+    for query_text in (hosted_query, mcp_query):
+        assert (query_text == QUERY_HINT) is on
 
 
 async def test_search_memory_runs_under_the_run_operator() -> None:

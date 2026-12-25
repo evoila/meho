@@ -47,8 +47,8 @@ _SERVICE_SUB = "svc:declared-facts"
 #: (connector id, op id, never covered kind of the row).
 _CREDENTIAL_WRITES = [
     ("proxmox-api-8.x", "proxmox.api.write", "credential"),
-    ("keycloak-admin-26.x", "keycloak.client.create", "per_call_approval"),
-    ("keycloak-admin-26.x", "keycloak.client.update", "per_call_approval"),
+    ("keycloak-admin-26.x", "keycloak.client.create", "credential"),
+    ("keycloak-admin-26.x", "keycloak.client.update", "credential"),
     ("bind9-ssh-9.x", "bind9.config.apply_file", None),
     ("bind9-ssh-9.x", "bind9.config.apply_views", None),
 ]

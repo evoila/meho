@@ -168,99 +168,45 @@ def test_every_contract_test_file_exists() -> None:
     )
 
 
-# Unit test files that walk a folder tree, but not the backend package or
-# the docs. They do not need to join every one-connector run.
-WALKS_SOMETHING_ELSE = {
-    "tests/acceptance/test_g41_kb_canary.py": "a sample knowledge folder",
-    "tests/test_audit_client_identity.py": "the backend source for removed audit env vars",
-    "tests/test_chart_core_keycloak.py": "the Keycloak subchart login theme folder",
-    "tests/test_checks_events.py": "the backend source for removed CHECKS_AGENT_EVENTS",
-    "tests/test_connector_overlay_build.py": "a temp output folder of the overlay build",
-    "tests/test_connectors_azure_spec_reconcile.py": "the azure spec files",
-    "tests/test_connectors_bind9_atomic.py": "a temp folder",
-    "tests/test_capture_secret_scan.py": "the saved test captures",
-    "tests/test_connectors_vmware_rest_8_0_spec_reconcile.py": "the vmware_rest folder",
-    "tests/test_docs_site_links.py": "the docs site links in the backend and CLI source",
-    "tests/test_install_guides_zsh_safe.py": "the install guides under docs-site/install",
-    "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
-    "tests/test_kb_write_secret_check.py": "the kb package source files",
-    "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
-    "tests/test_keycloak_login_theme.py": "the Keycloak subchart login theme folder",
-    "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
-    "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
-    "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",
-    "tests/test_search_hit_call_hints.py": (
-        "the backend source for retired search hints, guidance, and group listing switches"
-    ),
-    "tests/test_search_typed_first.py": (
-        "the backend source for retired search discovery switches"
-    ),
-    "tests/test_ci_test_image_build.py": "the test files",
-    "tests/test_ci_test_images.py": "the test files",
-    "tests/test_ci_pull_test_images.py": "the integration test files",
-    "tests/test_integration_container_start_guard.py": "the integration test files",
-    "tests/test_runner_checks_count.py": "the backend source for removed RUNNER_CHECKS_ENABLED",
-    "tests/test_runner_entrypoint.py": "the backend source for removed runner and upload env vars",
-    "tests/test_runner_spool_old_files.py": "a temp runner spool folder",
-    "tests/test_sensor_runner.py": "the backend source for removed work-loop env vars",
-    "tests/test_time_limits.py": "the test files",
-    "tests/test_ui_approvals_reason_in_body.py": "the UI templates",
-    "tests/test_ui_brand_theme.py": "the UI templates and static source",
-    "tests/test_ui_csrf_cookie.py": "the UI package source files",
-    "tests/test_ui_editor_theme_js.py": "the UI templates",
-    "tests/test_ui_error_bar.py": "the UI templates and static source",
-    "tests/test_ui_operator_lift.py": "the UI routes package source files",
-    "tests/test_ui_static_assets.py": "the UI templates",
-    "tests/test_ui_templates.py": "the UI templates",
-    "tests/test_ui_tenant_chip.py": "the UI templates",
-    "tests/test_memory_broadcast_secret_check.py": "the memory package source files",
-    "tests/test_ui_text_contrast.py": "the UI templates and UI route files",
-    "tests/test_ui_texts_name_no_second_approver.py": "the UI templates and UI source files",
-    "tests/test_unit_connector_select.py": "this file",
-    "tests/test_unit_shard_split.py": "the test files",
-    "tests/test_unit_test_map.py": "the test files",
-    "tests/test_yolo_mode_console.py": "the console templates folder",
-}
+def test_every_listed_tree_walk_exists_and_is_in_one_list_only() -> None:
+    listed = picker.WALKS_SOMETHING_ELSE
+    gone = [name for name in listed if not (BACKEND_DIR / name).is_file()]
+
+    assert not gone, "remove these lines from WALKS_SOMETHING_ELSE"
+    assert not set(listed) & set(picker.CONTRACT_TESTS), "a file belongs in one list only"
+    assert all(reason.strip() for reason in listed.values())
 
 
-def test_every_tree_walking_test_is_in_the_contract_set() -> None:
-    """A unit test that walks a folder tree may scan every connector.
+@pytest.mark.parametrize("mark", ["root.rglob('*.py')", "os.walk(root)", 'root.glob("**/*.py")'])
+def test_a_new_tree_walking_test_always_runs_without_a_list_entry(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, mark: str
+) -> None:
+    backend = _with_folders(repo)
+    name = "tests/test_new_walk.py"
+    _write(repo, f"backend/{name}", f"{mark}\n")
+    # These lanes have their own jobs: the unit shards never run such a file.
+    _write(repo, "backend/tests/integration/test_walk.py", f"{mark}\n")
+    _write(repo, "backend/tests/migrations/test_walk.py", f"{mark}\n")
+    candidates = [name, "tests/test_unrelated.py", *picker.CONTRACT_TESTS]
 
-    Such a test must be in ``CONTRACT_TESTS`` (so a one-connector run runs
-    it) or in ``WALKS_SOMETHING_ELSE`` with a reason.
-    """
-    walk = ("rglob(", "os.walk(", 'glob("**')
-    known = set(picker.CONTRACT_TESTS) | set(WALKS_SOMETHING_ELSE)
-    unlisted = []
-    for path in sorted((BACKEND_DIR / "tests").rglob("test_*.py")):
-        rel = path.relative_to(BACKEND_DIR).as_posix()
-        if rel.startswith(("tests/integration/", "tests/migrations/")):
-            continue
-        text = path.read_text(encoding="utf-8")
-        if rel not in known and any(marker in text for marker in walk):
-            unlisted.append(rel)
+    assert picker.contract_tests(backend) == {*picker.CONTRACT_TESTS, name}
+    assert picker.folder_problems(backend) == []
+    for connector in ("alpha", "beta"):
+        selected = picker.select(connector, candidates, backend)
+        assert name in selected
+        assert "tests/test_unrelated.py" not in selected
 
-    assert not unlisted, "\n".join(_where_to_add(name) for name in unlisted)
-
-
-def _where_to_add(name: str) -> str:
-    """One sentence: which list a new tree-walking test belongs in, and the line."""
-    return (
-        f"{name} walks a folder tree, so add it to one list: when it reads the "
-        "backend package or the docs, add the line "
-        f"'    \"{name}\",' to CONTRACT_TESTS in backend/tests/_unit_connector_select.py; "
-        "when it walks something else, add the line "
-        f'\'    "{name}": "<what it walks>",\' to WALKS_SOMETHING_ELSE in '
-        "backend/tests/test_unit_connector_select.py."
-    )
+    monkeypatch.setitem(picker.WALKS_SOMETHING_ELSE, name, "a temp folder")
+    assert name not in picker.select("alpha", candidates, backend)
 
 
-def test_unlisted_tree_walk_names_the_file_the_lists_and_the_lines() -> None:
-    message = _where_to_add("tests/test_new.py")
+def test_a_tree_walking_test_that_is_not_a_candidate_is_not_picked(repo: Path) -> None:
+    """The shard gave a list without the file, so the shard cannot run it."""
+    _write(repo, "backend/tests/test_new_walk.py", "root.rglob('*.py')\n")
 
-    assert "tests/test_new.py walks a folder tree" in message
-    assert "'    \"tests/test_new.py\",' to CONTRACT_TESTS" in message
-    assert '\'    "tests/test_new.py": "<what it walks>",\' to WALKS_SOMETHING_ELSE' in message
+    selected = picker.select("alpha", list(picker.CONTRACT_TESTS), repo / "backend")
+
+    assert selected == sorted(picker.CONTRACT_TESTS)
 
 
 def test_real_tree_core_change_gives_the_full_run() -> None:

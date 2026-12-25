@@ -95,7 +95,9 @@ What it does:
   to type for them, so a request the person made there has this run's
   reference too. A person step that imports the tenant's policy file names
   the work reference for meho policy import --work-ref, so an import of this
-  run that still waits is withdrawn too. A waiting request of its logins
+  run that still waits is withdrawn too. That holds for the import that puts
+  the file back at the end as well: after that person step, or when the run
+  stops there, the script reads the waiting requests once more. A waiting request of its logins
   without that reference stays, with a [note] line. A queue that cannot be
   read prints a [left] line, and so does a waiting request of this run whose
   sender is none of the logins it knows. A request whose state cannot be
@@ -322,6 +324,7 @@ step_ref() { printf '%s-%s' "$WORK_REF" "$1"; }
 on_exit() {
     local rc=$?
     trap - EXIT INT TERM
+    if [[ -n "$ASKING" ]]; then echo; fi
     if [[ -n "$RUN_START" ]]; then
         if [[ -z "$TAKEN_BACK" ]]; then withdraw_requests || true; fi
         if [[ -z "$READ_BACK_DONE" ]]; then take_back_changes stopped || true; fi
@@ -475,13 +478,18 @@ JQ_TIME='def at: if type != "string" then null else
 #
 # person STEP TEXT: a person does TEXT in the web console. Returns 0 only when
 # the person answers yes; no terminal, no answer or "no" return 1.
+# ASKING: yes while a question waits for its answer, so a stop then starts a
+# new line before it prints anything.
+ASKING=""
 person_reply() {
     local step="$1" reply=""
     if [[ -n "$DRY_DIR" ]]; then
         recorded "$step"
         reply="$(jq -r 'if type == "string" then . else "" end' <<<"$REPLY_BODY")"
     else
+        ASKING=yes
         { read -r reply </dev/tty; } 2>/dev/null || reply=""
+        ASKING=""
     fi
     printf '%s\n' "${reply:-<no answer>}"
     PERSON_REPLY="$reply"
@@ -880,15 +888,21 @@ approve_step() {
 
 # run_state STEP REQUEST: read an approved request until its run ended
 # (result_state executed, failed or uncertain), at most 24 reads 5 seconds
-# apart. Sets RUN_STATE and RUN_AUDIT (the audit row of the run). It only
-# reads: the script never sends an approved call again.
-RUN_STATE=""; RUN_AUDIT=""
+# apart. Sets RUN_STATE and RUN_AUDIT (the audit row of the run), only from an
+# answer HTTP 200: the body of any other answer says nothing about the run.
+# RUN_CODE is the HTTP code of the last read. It only reads: the script never
+# sends an approved call again.
+RUN_STATE=""; RUN_AUDIT=""; RUN_CODE=""
 run_state() {
     local tries=0
+    RUN_STATE=""; RUN_AUDIT=""
     while :; do
         rest "$1" GET "/api/v1/approvals/$2" CPC_ADMIN_TOKEN
-        RUN_STATE="$(jq -r '.result_state // ""' <<<"$REPLY_BODY" 2>/dev/null || true)"
-        RUN_AUDIT="$(jq -r '.resume_outcome.audit_id // ""' <<<"$REPLY_BODY" 2>/dev/null || true)"
+        RUN_CODE="$REPLY_CODE"
+        if [[ "$RUN_CODE" == 200 ]]; then
+            RUN_STATE="$(jq -r '.result_state // ""' <<<"$REPLY_BODY" 2>/dev/null || true)"
+            RUN_AUDIT="$(jq -r '.resume_outcome.audit_id // ""' <<<"$REPLY_BODY" 2>/dev/null || true)"
+        fi
         [[ "$RUN_STATE" =~ ^(executed|failed|uncertain)$ || -n "$DRY_DIR" || $tries -ge 24 ]] && break
         tries=$((tries + 1))
         sleep 5
@@ -1367,7 +1381,7 @@ check_12() {
 
 # Check 13: a standing grant (decision 4, "What a grant covers").
 check_13() {
-    local sub body code grant refusal since row line answer problems=()
+    local sub body code grant refusal since row line answer target target_id="" problems=()
     call_op c13-dangerous rest CPC_SERVICE_TOKEN CPC_OP_GRANTED
     expect c13-dangerous-row 13 "a service login with a standing grant, a service agent" REST runs "model:standing_grant_runs" service_agent
     call_op c13-credential mcp CPC_SERVICE_TOKEN CPC_OP_GRANTED_CREDENTIAL
@@ -1378,13 +1392,25 @@ check_13() {
     line="check 13 destructive (an Admin's token, REST, a standing grant for the service login)"
     guarded "$line" || { waits_for "check 13 destructive (a service login, a service agent, REST)" 6; return 0; }
     sub="$(sub_of_token CPC_SERVICE_TOKEN || true)"
+    # The grant names the target of the call by its id. MEHO counts the mark
+    # "high risk" of a target only for a target the grant names, so a call
+    # that is destructive only on its target needs the id here.
+    target="$(op_part CPC_OP_DESTRUCTIVE 3)"
+    if [[ -n "$sub" && -n "$target" ]]; then
+        rest c13-target GET "/api/v1/targets/$(jq -rn --arg t "$target" '$t | @uri')" CPC_ADMIN_TOKEN
+        if [[ "$REPLY_CODE" == 200 ]]; then
+            target_id="$(jq -r 'if type == "object" and (.id | type) == "string" then .id else "" end' \
+                <<<"$REPLY_BODY" 2>/dev/null || true)"
+        fi
+    fi
     if [[ -z "$sub" ]]; then
         check_fail "$line: not tried; the login of SERVICE_TOKEN could not be read at the start"
+    elif [[ -n "$target" && -z "$target_id" ]]; then
+        check_fail "$line: not tried; the id of target $target could not be read: HTTP $REPLY_CODE"
     else
-        # The grant names no target: a grant names targets only by id, and
-        # MEHO refuses a destructive operation by its own level.
-        body="$(jq -nc --arg s "$sub" --arg c "$(op_part CPC_OP_DESTRUCTIVE 1)" --arg o "$(op_part CPC_OP_DESTRUCTIVE 2)" \
-            '{principal_sub:$s, connector_id:$c, op_id:$o, reason:"custom-policy-check.sh check 13: MEHO must refuse this grant"}')"
+        body="$(jq -nc --arg s "$sub" --arg c "$(op_part CPC_OP_DESTRUCTIVE 1)" --arg o "$(op_part CPC_OP_DESTRUCTIVE 2)" --arg t "$target_id" \
+            '{principal_sub:$s, connector_id:$c, op_id:$o, target_ids:(if $t == "" then [] else [$t] end),
+              reason:"custom-policy-check.sh check 13: MEHO must refuse this grant"}')"
         since="$(now_iso)"
         with_request_id c13-grant
         # A stop from here on names the grant: GRANT_ASKED while its state is
@@ -1478,6 +1504,7 @@ check_14() {
     # that run ended, and never sends the call again.
     [[ "$REQUEST_STATUS" == approved ]] || return 0
     run_state c14-admin-run "$request"
+    [[ "$RUN_CODE" == 200 ]] || problems+=("could not read the request: HTTP $RUN_CODE")
     [[ "$RUN_STATE" == executed ]] || problems+=("expected the run to end with result_state executed")
     [[ -n "$RUN_AUDIT" ]] || problems+=("no audit row of the run")
     report "check 14 destructive (the run after the Admin's approval, REST): request $request: ${RUN_STATE:-no state}, audit row ${RUN_AUDIT:-none}" \
@@ -1559,6 +1586,7 @@ check_16() {
     # that a step made for itself has it.
     ref="$(step_ref c16-call)"
     problems=()
+    [[ "$RUN_CODE" == 200 ]] || problems+=("could not read the request: HTTP $RUN_CODE")
     new_requests c16-step-requests CPC_SERVICE_TOKEN "$ref"
     [[ "$state" == executed ]] || problems+=("expected the run to end with every step done")
     [[ -n "$run" ]] || problems+=("no audit row of the run")
@@ -1829,7 +1857,12 @@ stopped_in_clean_up() {
 # is another session's: it stays, with one [note] line. Only an answer HTTP
 # 200 whose body is a list counts as the queue; any other answer prints a
 # [left] line.
+# QUEUE_STEP is the step of the queue read: withdraw-queue, then
+# takeback-queue for the read after the take-back question. DONE_IDS keeps
+# each request that has its line already, so the second read says nothing
+# about it again.
 DONE_IDS=" "
+QUEUE_STEP=withdraw-queue
 withdraw_requests() {
     TAKEN_BACK=yes
     trap 'stopped_in_clean_up 130' INT
@@ -1856,7 +1889,7 @@ withdraw_list() {
 # hold on the list.
 withdraw_queue() {
     local request token_name
-    rest withdraw-queue GET "/api/v1/approvals?status=pending&order=newest" CPC_ADMIN_TOKEN
+    rest "$QUEUE_STEP" GET "/api/v1/approvals?status=pending&order=newest" CPC_ADMIN_TOKEN
     if [[ "$REPLY_CODE" != 200 ]]; then
         left "the waiting requests of this run: could not read the queue (HTTP $REPLY_CODE)"
         return
@@ -1882,10 +1915,12 @@ withdraw_queue() {
             if [[ "$since" == true ]] && token_name="$(token_of_sub "$sub")"; then
                 note "request $request of ${token_name#CPC_} waits, but it does not carry this run's work reference (it has ${ref:-none}); it stays"
             fi
+            DONE_IDS+="$request "
             continue
         fi
         if ! token_name="$(token_of_sub "$sub")"; then
             left "request $request (work reference of this run): not withdrawn, its sender is not known"
+            DONE_IDS+="$request "
             continue
         fi
         REQUESTS+=("$request $token_name")
@@ -2113,7 +2148,7 @@ left_behind() {
 # not as before the run, with what a person must do. Then it names what
 # needs no read (left_behind).
 take_back_changes() {
-    local stopped="${1:-}" entry text kind label op_var
+    local stopped="${1:-}" entry text kind label op_var done_by_person=yes
     if [[ -n "$stopped" ]]; then
         READ_BACK_DONE=yes
         trap 'stopped_in_clean_up 130' INT
@@ -2125,8 +2160,22 @@ take_back_changes() {
         fi
     elif [[ ${#TAKE_BACK[@]} -gt 0 ]]; then
         text="Take back. As an Admin, in the web console:"
-        for entry in "${TAKE_BACK[@]}"; do text+=" $(take_back_text "$entry");"; done
-        if ! person p-takeback "${text%;}."; then
+        for entry in "${TAKE_BACK[@]}"; do
+            text+=" $(take_back_text "$entry")"
+            if [[ "$entry" == "policy|"* ]]; then
+                text+=" (import the file with \"meho policy import --work-ref $(step_ref p-takeback) <file>\")"
+            fi
+            text+=";"
+        done
+        text="${text%;}."
+        # The import that puts the policy file back is a request of this run,
+        # made after the clean-up. So the queue is read once more, after the
+        # answer, or by on_exit when the run stops before that.
+        TAKEN_BACK=""
+        QUEUE_STEP=takeback-queue
+        person p-takeback "$text" || done_by_person=""
+        withdraw_requests
+        if [[ -z "$done_by_person" ]]; then
             for entry in "${TAKE_BACK[@]}"; do
                 left "$(entry_label "$entry"): needs a person"
             done

@@ -257,7 +257,8 @@ of secrets from results, and a result handle (a link to the stored result)
 for a long list. The handler returns plain data.
 
 Before you build, run MEHO's operation contract check
-(`backend/tests/cross/test_operation_contracts.py`) with the package's folder in
+(`backend/tests/cross/test_operation_contracts.py`, rules in
+[operation-contracts.md](operation-contracts.md)) with the package's folder in
 a MEHO checkout. The review for tier 2 asks for it too.
 
 ### Bring catalog rows
@@ -968,6 +969,21 @@ machine, the message of a firewall log, the description and the command line
 of an alert. Do not declare its id, name or time. See
 [untrusted-text-envelope.md](untrusted-text-envelope.md), "Declared free-text
 fields".
+
+From kit 1.24 the kit has `has_caller_address` (`operations/caller_address.py`)
+and the reader for a secret that an input names
+(`connectors/_shared/param_secret.py`):
+
+- `split_secret_ref` splits `<path>#<field>`. Any other shape is
+  `invalid_params`, and the message never repeats the input.
+- `read_param_secret` reads one or more fields through
+  `load_param_secret_data`, so the caller's identity and the tenant check of
+  the reference apply. A field with no text raises `SecretRefFieldError`, a
+  `SecretRefReadError`: the caller gets `vault_credentials_read_error`. A
+  deleted secret, a path in the store's API form and a broken Google secret
+  give the same error, so the answer never blames the target's own login. It
+  does not check the target's TLS setting. A package calls
+  `require_authenticated_tls` first.
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,

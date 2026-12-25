@@ -757,7 +757,7 @@ the same pattern `ops_workload.py` / `ops_logs.py` use. Every op is
 | `k8s.annotate`         | dangerous | Strategic-merge patch of `metadata.annotations` over a kind table (deployment/pod/service/namespace/node); null value removes a key. |
 | `k8s.label`            | dangerous | Same as annotate over `metadata.labels`; relabeling a Service-selected workload can re-route traffic. |
 | `k8s.cordon`           | dangerous | `CoreV1Api.patch_node(spec.unschedulable)`; `uncordon=true` reverses. Eviction-free. |
-| `k8s.apply`            | dangerous | Server-side apply over `DynamicClient.server_side_apply` (`field_manager="meho"`), GVK resolved per manifest doc from discovery. `dry_run="server"` -> API `?dryRun=All` (mutates nothing, returns the would-be object). `force_conflicts=true` takes over fields another tool owns. |
+| `k8s.apply`            | dangerous | Server-side apply over `DynamicClient.server_side_apply` (`field_manager="meho"`), GVK resolved per manifest doc from discovery. `dry_run="server"` -> API `?dryRun=All` (mutates nothing, returns the would-be object). `force_conflicts=true` takes over fields another tool owns. `take_over_kubectl_apply=true` also removes what `kubectl apply` set and the manifest leaves out. |
 | `k8s.delete`           | dangerous | Kind dispatch **scoped to pod/job/replicaset in v1** (namespace/PVC/PV rejected); explicit `propagation_policy` / `grace_period_seconds`. |
 | `k8s.secret.create`    | dangerous | `CoreV1Api.create_namespaced_secret`; values written but never echoed (response is key-names only). Values may be inline (`string_data` / `data`) or ref-sourced (`string_data_secret_ref` / `data_secret_ref`, resolved server-side through the credential-backend seam). Optional `labels` / `annotations` maps go on the Secret's metadata. |
 | `k8s.job.create`       | dangerous | `BatchV1Api.create_namespaced_job` from a spec body; response is identity only. |
@@ -1130,6 +1130,53 @@ asks the API server without force, then lists each field it takes over in
 `preview.applied[].takes_over` (`{owner, field}` pairs), so the approver
 sees which fields move from which owner. The real apply forces whatever
 conflicts at that moment.
+
+**`k8s.apply` and `take_over_kubectl_apply`.** A server-side apply removes
+only fields that its own owner set before. An object made with client-side
+`kubectl apply` belongs to `kubectl-client-side-apply`, so `meho` cannot
+remove one of its fields. Example: a volume changes from `emptyDir` to a
+claim. The API server keeps both sources and answers HTTP 422 ("may not
+specify more than 1 volume type"). This is not a conflict, so
+`force_conflicts` does not help.
+
+With `take_over_kubectl_apply: true` MEHO does what
+`kubectl apply --server-side` does for itself
+(`_kubectl_takeover.py`, `ops_write_apply_takeover.py`):
+
+1. It reads the live object and moves the fields of `kubectl apply` to
+   `meho` in `metadata.managedFields`. No value of the object changes. A
+   manager counts as `kubectl apply` when it has that name or owns the
+   `last-applied-configuration` annotation. When the object changes in
+   between (HTTP 409), MEHO reads it again, five times at most.
+2. It applies the manifest. A field that the manifest leaves out and that
+   nobody else owns is removed, or goes back to its default. So the manifest
+   must be complete. The `last-applied-configuration` annotation goes too.
+
+The dry run of the approval request stores nothing. It asks the API server,
+always with `dryRun=All`, whether it accepts the move, whether a third tool
+owns a field (then `force_conflicts` is still needed), and whether it accepts
+the final object, which MEHO works out from the live object and the manifest.
+Each entry of `applied` then has:
+
+- `ownership_moved_from`: the old owners. Empty when `kubectl apply` owns
+  nothing of the object; the call is then a normal apply.
+- `removes`: the fields that are left out of the manifest and lose their
+  value. Only paths, never a value; an entry of a value list shows as
+  `[value]`. At most 200 per object, else the call is refused.
+
+The real run reads the object again and asks for one more dry run of the
+final object before it moves anything. An approved run compares the result
+with the approval card. When `kubectl apply` now has another name there, when
+a field would go that the card does not show, or when the card has no dry
+run, the object is not changed and a new request is needed.
+
+Errors: ownership records that MEHO cannot read, or an object without a
+`resourceVersion`, stop the call before the first change. When the apply is refused after the move, the error says that the
+fields already belong to `meho`, and the same call can run again. When the
+fields are recorded under another API version than the manifest, nothing is
+changed and the error names that version. A login below Operator gets no
+preview with this option, because the preview reads the live object. The
+cluster account needs the right to `get` and `patch` the object.
 
 **`k8s.apply` API-server rejections (#3876).** `DynamicClient.request`
 calls the API with `_preload_content=False`, and kubernetes_asyncio only
@@ -1796,6 +1843,82 @@ map (`_PLURAL_TO_SINGULAR_KIND`, pre-wired) forwards
 `k8s.ls /<ns>/persistentvolumeclaims` to the new op instead of the
 `unknown_op` envelope.
 
+### VKS clusters on a Supervisor (`ops_vks.py`)
+
+Five safe reads in the `vks` group. The target is the vSphere Supervisor
+(see [the sign-in section](#vsphere-supervisor-wcp-sso-auth-mode-2905)) or a
+standalone TKG management cluster, not a VKS cluster. On any other cluster
+they stop with an error that says so.
+
+| Operation | What it returns | Vendor kinds | Versions |
+| --- | --- | --- | --- |
+| `k8s.vks.cluster.list` | One row per cluster: health, phase, version, control plane, workers wanted and ready, what fails | `Cluster`, `MachineDeployment`, `TanzuKubernetesCluster` | 8.0 U3, 9.x |
+| `k8s.vks.cluster.info` | One cluster: the row, plus conditions, node pools with VM and storage class, and up to 50 machines | the same, and `Machine` | 8.0 U3, 9.x |
+| `k8s.vks.machine.list` | One row per machine: role, node pool, phase, ready, address, provider id, why it fails | `Machine` | 8.0 U3, 9.x |
+| `k8s.vks.release.list` | One row per Kubernetes release: version, ready, compatible, legacy | `KubernetesRelease`, `TanzuKubernetesRelease` | 8.0 U3, 9.x |
+| `k8s.vks.cluster_class.list` | One row per class in the namespace and in `vmware-system-vks-public`: worker classes and variables | `ClusterClass` | 8.0 U3, 9.x |
+
+The Versions column comes from the vendor's documents. These reads are
+tested with hand-written objects, not yet against a real Supervisor.
+
+- **API versions.** `cluster.x-k8s.io` is read as `v1beta2` when it is
+  served, else as `v1beta1`. VKS 3.4 serves only `v1beta1`; newer releases
+  serve both, and `v1beta1` is deprecated. `run.tanzu.vmware.com` is read as
+  `v1alpha3` and `kubernetes.vmware.com` as `v1alpha1`.
+- **"Not served" is a fact, not a guess.** `_vks_api.py` first asks the API
+  server which kinds it serves. Only a good answer without the kind means
+  "not served". A 403, a 404 or a timeout is an error, never an empty list.
+- **Every page is read.** So `total` is the number of all objects. A list
+  of more than 100 pages (500 objects each) is an error, never a cut list.
+- **Names are checked twice.** The parameter schema and `_vks_api.py` both
+  refuse a namespace or cluster name that is not a Kubernetes name.
+- **Ready means ready now.** `status.controlPlaneReady` is set once when the
+  cluster is built and never changes after that. The rows use the conditions
+  instead. A missing condition gives `null` or `unknown`.
+- **`health`** follows the vendor's summary condition (`Available` in
+  `v1beta2`, else `Ready`): `unhealthy` when it is false, `unknown` when it
+  is missing. It is `degraded` when the summary is true but another
+  condition fails or workers are missing. Conditions such as `Paused` or
+  `ScalingUp` are not faults.
+- **One cluster, one row.** When a `TanzuKubernetesCluster` and a `Cluster`
+  have the same name and namespace, there is one row, with `made_with` set
+  to `TanzuKubernetesCluster`.
+- **No secrets.** Cluster variables can hold a proxy login. Only `vmClass`
+  and `storageClass` are read from them. A class variable shows its name and
+  type, never its default value. The recorded trace masks them too, see
+  [Read-side Secret redaction](#read-side-secret-redaction-3501-redactionpy).
+- **Rights.** A user who may not list all namespaces must name one. A
+  Supervisor older than VKS 3.4 has no `vmware-system-vks-public`; if
+  reading it is refused, set `include_shared: false`.
+
+### Private AI Services reads -- `k8s.pais.*` (`ops_pais.py`)
+
+Two safe reads in the group `pais`, for a vSphere Supervisor target on VCF 9.x
+with VMware Private AI Services.
+
+| Operation | What it returns | Vendor kind |
+|---|---|---|
+| `k8s.pais.status` | One row per namespace where Private AI Services is turned on: state, why, planned components, whether it needs a database, ingress service, storage class | `PAISConfiguration` (`pais.vmware.com/v1alpha1`) |
+| `k8s.pais.model_endpoint.list` | One row per AI model: state, why, model, the name clients use, engine, replicas wanted, VM class, storage class, zone | `ModelEndpoint` (`pais.vmware.com/v1alpha1`) |
+
+The fields come from the vendor's
+[API reference](https://developer.broadcom.com/xapis/vmware-private-ai-service-kubernetes-api/latest/api-docs.html)
+(3.1.0, read 2026-12-25). Not checked on a real Supervisor yet.
+
+- **`state`** follows the condition `Ready`. The vendor's status can be about
+  the object before its last change (`observedGeneration` is smaller than
+  `metadata.generation`): then the state is `updating`, never `ready`. Without
+  the condition it is `unknown`.
+- **Not in the object, so not in the row:** the address of a model and the
+  number of replicas that run. `ingress_service` names the Kubernetes service
+  that clients connect to.
+- **No secrets.** The specs name logins, secrets and environment variables.
+  The rows copy only the fields above, and the trace of the call records the
+  objects with those values masked.
+- **Every page is read**, as for the VKS reads. No row means "not turned on
+  here". A target that does not know the kind, a refused read or a broken
+  answer is an error.
+
 ### What a MEHO install runs -- `k8s.meho.release.info` (`ops_meho_release.py`)
 
 The op shows what a MEHO install on a Kubernetes target runs today. It
@@ -1935,10 +2058,31 @@ are masked the same way. `k8s.meho.release.info` reads such objects, and
 the flight recorder (next paragraph) records the answer only in this
 masked form.
 
+The walk also masks the VKS cluster kinds, alone or in a list:
+
+- `Cluster`: every topology variable value, also in the `overrides` of the
+  control plane and the node pools. The VM class and storage class names stay.
+- `ClusterClass`: the default and example of each variable, and the values
+  of its patches. Names and types stay.
+- `TanzuKubernetesCluster`: the proxy settings.
+- All three: every annotation value (keys kept).
+
+Other products have a `Cluster` kind too. It is not touched when its API
+group is not `cluster.x-k8s.io` or `run.tanzu.vmware.com`.
+
+It masks the two kinds of VMware Private AI Services (`pais.vmware.com`) too:
+
+- `PAISConfiguration`: the database login, the runtime settings, the trace
+  receiver, and the Helm values of the GPU operator in the status.
+- `ModelEndpoint`: `inferenceServerCustomization` (command line and
+  environment of the model server) and `overrides`.
+- Both: every `env`, `envVars`, `proxy` and `credentials` field, and every
+  annotation value. The names of fields and environment variables stay.
+
 The redactor is wired into `custom_resource_row`
 (`ops_customresource.py`), the projection both `k8s.cr.list` and
-`k8s.cr.info` share. It runs on every `kind: Secret` and every
-`kind: HelmChart` object, so a dynamic read pointed at core Secrets
+`k8s.cr.info` share. It runs on every `kind: Secret`, every
+`kind: HelmChart` object and the two Private AI Services kinds, so a dynamic read pointed at core Secrets
 (`group=""` / `version="v1"` / `plural="secrets"`) or at the charts
 (`group="helm.cattle.io"` / `version="v1"` / `plural="helmcharts"`) is
 scrubbed before JSONFlux / audit / broadcast: a chart row's spec excerpt
@@ -2139,7 +2283,8 @@ a "200 but nothing happened" apply can be explained from the trace.
   `SecretList` (which carry no `kind` of their own). The normal body
   redaction then runs over the masked body. The same walk masks the
   values of a `kind: HelmChart` object and of the items of a
-  `HelmChartList` (`spec.valuesContent`, every `spec.set` value).
+  `HelmChartList` (`spec.valuesContent`, every `spec.set` value), and the
+  variable, proxy and patch values of the VKS cluster kinds.
 - Non-2xx (`ApiException`) and transport errors are recorded
   (`status` = HTTP code or `error:<ExceptionClass>`) and re-raised
   unchanged. With `_preload_content=False` the wrapper reads the body

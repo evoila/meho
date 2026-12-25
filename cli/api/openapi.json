@@ -7398,6 +7398,290 @@
         }
       }
     },
+    "/api/v1/kb/{slug}/revisions": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "List Kb Revisions",
+        "description": "List the revisions of one entry, newest first. 404 ``slug_not_found``.",
+        "operationId": "list_kb_revisions_api_v1_kb__slug__revisions_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "nullable": true,
+              "description": "List only revisions older than this number: `next_before` of the last page.",
+              "title": "Before"
+            },
+            "description": "List only revisions older than this number: `next_before` of the last page."
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbRevisionPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/kb/{slug}/revisions/{revision_id}": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Show Kb Revision",
+        "description": "Return one revision: its text and, where it was kept, its header.",
+        "operationId": "show_kb_revision_api_v1_kb__slug__revisions__revision_id__get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "revision_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Revision Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbEntryRevision"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/kb/{slug}/revisions/{revision_id}/diff": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Compare Kb Revisions",
+        "description": "Return what changed from this revision to ``against``.",
+        "operationId": "compare_kb_revisions_api_v1_kb__slug__revisions__revision_id__diff_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "revision_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Revision Id"
+            }
+          },
+          {
+            "name": "against",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "The revision to compare with. Default: the current one.",
+              "title": "Against"
+            },
+            "description": "The revision to compare with. Default: the current one."
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbRevisionDiff"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/kb/{slug}/restore": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Restore Kb Revision",
+        "description": "Write an old revision's text and header as a new revision.\n\nEvery older revision stays. The answer is the entry with its new\n``revision_id``; ``provenance.restored_from`` names the old revision. A\nrevision stored without a header restores the text and keeps the\ncurrent header. The checks of a normal write run too, so an old text\nthat holds a secret is refused with 422.",
+        "operationId": "restore_kb_revision_api_v1_kb__slug__restore_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KbRestoreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbEntry"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nothing was written. `detail.error` is `stale_revision` when the entry changed after `expected_revision`, else `detail` says that the entry already holds this revision's text and header."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runbooks/templates": {
       "post": {
         "tags": [
@@ -12140,6 +12424,89 @@
         }
       }
     },
+    "/api/v1/gateway/{runner}/effects": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Report Effect Records",
+        "description": "Take effect audit records of ``{runner}`` that no result report carried.\n\nAuthenticated as the runner principal for ``{runner}``. The records must\ncontinue the runner's chain. Records MEHO already has are not stored\nagain, so a runner that did not get the answer sends the same records\nagain. Returns ``200`` with the number of the last record MEHO has;\n``409`` when the records do not continue the chain (nothing is stored).",
+        "operationId": "report_effect_records_api_v1_gateway__runner__effects_post",
+        "parameters": [
+          {
+            "name": "runner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Runner"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Wire-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Wire-Version"
+            }
+          },
+          {
+            "name": "X-MEHO-Runner-Package-Set",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "X-Meho-Runner-Package-Set"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayEffectsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayEffectsAck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/checks/assignment/{runner}": {
       "put": {
         "tags": [
@@ -13898,6 +14265,114 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatopsChannelTestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/lists": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Make Approval List Link",
+        "description": "The console link of one passkey touch for the steps of one change.\n\nThe link approves nothing. The person opens it, checks the steps and the\nmatch code, and touches the passkey. MEHO then approves and runs the\nsteps one after the other, and stops at the first that does not end OK.\n\nHTTP status codes:\n\n* 200: the link, the match code and the steps of the list.\n* 403: not a person, or a role that may not decide approvals.\n* 404: a request of ``ids`` or ``exclude`` is not a request of this\n  tenant, or an ``exclude`` id does not wait in this change.\n* 409: no list. ``detail.detail`` is ``touch_not_required`` (the setting\n  is not ``required``, or no step is ``dangerous`` or ``destructive``:\n  approve as before), ``list_no_passkey``, ``list_empty``,\n  ``list_too_long``, ``list_not_one_change`` or ``list_refused``.\n  ``detail.message`` says why, ``detail.left_out`` names the steps.\n* 429: too many touch links in a short time. See ``Retry-After``.\n* 503: MEHO could not check something, so it made no link.",
+        "operationId": "make_approval_list_link_api_v1_approvals_lists_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalListBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListLinkView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/lists/{list_id}": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Show Approval List",
+        "description": "How the list goes, step by step.\n\nWhen the person took steps out on the console page, the answer is about\nthe new list: ``list_id`` and ``lines`` are those of the new one.\n\n404 when there is no such list, or another person made it. 409\n``list_step_missing`` when a step of the list is not stored any more.",
+        "operationId": "show_approval_list_api_v1_approvals_lists__list_id__get",
+        "parameters": [
+          {
+            "name": "list_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "List Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListRunView"
                 }
               }
             }
@@ -24395,6 +24870,261 @@
         }
       }
     },
+    "/ui/kb/{slug}/history": {
+      "get": {
+        "tags": [
+          "ui-kb"
+        ],
+        "summary": " History",
+        "description": "Render one page of the entry's history.",
+        "operationId": "_history_ui_kb__slug__history_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "nullable": true,
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/kb/{slug}/history/{revision_id}": {
+      "get": {
+        "tags": [
+          "ui-kb"
+        ],
+        "summary": " Revision",
+        "description": "Render one revision and what changed from it to the current one.",
+        "operationId": "_revision_ui_kb__slug__history__revision_id__get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "revision_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Revision Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/kb/{slug}/restore": {
+      "post": {
+        "tags": [
+          "ui-kb"
+        ],
+        "summary": " Restore",
+        "description": "Restore an old revision; ``expected_revision`` is the one the panel compared with.",
+        "operationId": "_restore_ui_kb__slug__restore_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body__restore_ui_kb__slug__restore_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/kb/{slug}/edit": {
+      "get": {
+        "tags": [
+          "ui-kb"
+        ],
+        "summary": " Edit Page",
+        "description": "Render the edit page with the current text and the revision it is.",
+        "operationId": "_edit_page_ui_kb__slug__edit_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ui-kb"
+        ],
+        "summary": " Save Edit",
+        "description": "Save the edited text; the header of the entry stays as it is.\n\nWhen someone else changed the entry meanwhile, nothing is saved and the\nnotice shows the difference. ``merged_revision`` is the box in that\nnotice: the person says that their text now includes that revision.",
+        "operationId": "_save_edit_ui_kb__slug__edit_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body__save_edit_ui_kb__slug__edit_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/corpus/collections/register": {
       "get": {
         "tags": [
@@ -29506,8 +30236,54 @@
           "ui-vault"
         ],
         "summary": "Vault Index",
-        "description": "Render the full-page KV browser: pickers + an empty key list.",
+        "description": "Render the full-page KV browser: pickers + an empty key list.\n\nThe address can fill in the form. It never starts a read.",
         "operationId": "vault_index_ui_vault_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "nullable": true,
+              "title": "Mount"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "nullable": true,
+              "title": "Path"
+            }
+          },
+          {
+            "name": "signed_in",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 8,
+              "default": "",
+              "title": "Signed In"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -29515,6 +30291,16 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -31189,6 +31975,275 @@
         ],
         "title": "ApprovalExpiredReason",
         "description": "Why an ``expired`` request expired (#5030).\n\nRead off the row, never stored, like :class:`ApprovalResultState`.\n\n* :attr:`DEADLINE_PASSED` -- the request waited past ``expires_at``\n  without a decision.\n* :attr:`RELEASE_CHANGED` -- MEHO started with a different release\n  while the request waited (:func:`expire_older_release_requests`).\n  Only this path expires a request before its deadline, so an\n  ``expired`` row with ``decided_at < expires_at`` is this case."
+      },
+      "ApprovalListBody": {
+        "properties": {
+          "work_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Work Ref",
+            "description": "The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused."
+          },
+          "ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "nullable": true,
+            "title": "Ids",
+            "description": "The requests of the list. All must belong to one change ticket."
+          },
+          "exclude": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Exclude",
+            "description": "Waiting requests of the change to leave out. Only with work_ref."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ApprovalListBody",
+        "description": "POST body: the steps of the list, as a change ticket or as request ids."
+      },
+      "ApprovalListGroupView": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "target": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target"
+          },
+          "risk_level": {
+            "type": "string",
+            "title": "Risk Level"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "removes": {
+            "type": "string",
+            "nullable": true,
+            "title": "Removes",
+            "description": "What the previews say is removed, for example vm."
+          }
+        },
+        "type": "object",
+        "required": [
+          "op_id",
+          "connector_id",
+          "risk_level",
+          "count"
+        ],
+        "title": "ApprovalListGroupView",
+        "description": "The steps with the same operation, target, risk level and kind of removed object."
+      },
+      "ApprovalListLineView": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "approval_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Approval Request Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "target": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target"
+          },
+          "risk_level": {
+            "type": "string",
+            "title": "Risk Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "approval_request_id",
+          "op_id",
+          "connector_id",
+          "risk_level"
+        ],
+        "title": "ApprovalListLineView",
+        "description": "One step of the list."
+      },
+      "ApprovalListLinkView": {
+        "properties": {
+          "list_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "List Id"
+          },
+          "touch_url": {
+            "type": "string",
+            "title": "Touch Url",
+            "description": "The path of the console page of the list, on the same server."
+          },
+          "match_code": {
+            "type": "string",
+            "title": "Match Code",
+            "description": "The 6 characters the console page shows for this list."
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds",
+            "description": "How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS)."
+          },
+          "list_hash": {
+            "type": "string",
+            "title": "List Hash",
+            "description": "SHA-256 over the steps and the summary."
+          },
+          "work_ref": {
+            "type": "string",
+            "title": "Work Ref"
+          },
+          "destructive": {
+            "type": "integer",
+            "title": "Destructive",
+            "description": "How many steps delete something. With any, only a phone can approve the list."
+          },
+          "more_waiting": {
+            "type": "integer",
+            "title": "More Waiting",
+            "description": "Waiting steps of the change that did not fit into this list."
+          },
+          "summary": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListGroupView"
+            },
+            "type": "array",
+            "title": "Summary"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListLineView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "list_id",
+          "touch_url",
+          "match_code",
+          "expires_in_seconds",
+          "list_hash",
+          "work_ref",
+          "destructive",
+          "more_waiting",
+          "summary",
+          "lines"
+        ],
+        "title": "ApprovalListLinkView",
+        "description": "Response for ``POST /api/v1/approvals/lists``."
+      },
+      "ApprovalListRunView": {
+        "properties": {
+          "list_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "List Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "ended",
+              "running",
+              "done",
+              "stopped"
+            ],
+            "title": "State",
+            "description": "waiting: no touch yet. ended: the link was not used in time. running, done: the steps run, or all ran OK. stopped: see stopped_at and detail; the steps after it were not approved."
+          },
+          "stopped_at": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Stopped At"
+          },
+          "detail": {
+            "type": "string",
+            "nullable": true,
+            "title": "Detail"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListStepView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "list_id",
+          "state",
+          "lines"
+        ],
+        "title": "ApprovalListRunView",
+        "description": "Response for ``GET /api/v1/approvals/lists/{list_id}``."
+      },
+      "ApprovalListStepView": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "approval_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Approval Request Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "result_state": {
+            "type": "string",
+            "nullable": true,
+            "title": "Result State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "approval_request_id",
+          "op_id",
+          "status"
+        ],
+        "title": "ApprovalListStepView",
+        "description": "How one step of the list stands now."
       },
       "ApprovalRequestStatus": {
         "type": "string",
@@ -33153,6 +34208,52 @@
           "status"
         ],
         "title": "Body__edit_ui_event_sources__slug__edit_post"
+      },
+      "Body__restore_ui_kb__slug__restore_post": {
+        "properties": {
+          "revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Revision Id"
+          },
+          "expected_revision": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision_id",
+          "expected_revision"
+        ],
+        "title": "Body__restore_ui_kb__slug__restore_post"
+      },
+      "Body__save_edit_ui_kb__slug__edit_post": {
+        "properties": {
+          "body": {
+            "type": "string",
+            "maxLength": 524288,
+            "title": "Body",
+            "default": ""
+          },
+          "expected_revision": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Revision"
+          },
+          "merged_revision": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Merged Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "title": "Body__save_edit_ui_kb__slug__edit_post"
       },
       "Body_annotate_ui_topology_edges_post": {
         "properties": {
@@ -41412,6 +42513,44 @@
         "title": "FreshnessCompare",
         "description": "Age comparator over a timestamp carried in the payload.\n\nThe observed value is the timestamp: an RFC3339 string (which **must**\ncarry a timezone offset -- a naive string is ``unknown`` because a\nhost-TZ-dependent comparison is banned) or an ``int``/``float`` of epoch\nseconds interpreted as UTC. ``age = now - timestamp``; ``age >\nmax_age_seconds`` is ``critical``, ``> degraded_age_seconds`` (when set)\nis ``degraded``, otherwise ``ok`` (a future timestamp is ``ok``). ``now``\nis injected by the caller -- the op-result envelope carries no timestamp\nfield of its own."
       },
+      "GatewayCommandDispatch": {
+        "properties": {
+          "product": {
+            "type": "string",
+            "title": "Product"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": ""
+          },
+          "impl_id": {
+            "type": "string",
+            "title": "Impl Id",
+            "default": ""
+          },
+          "handler_ref": {
+            "type": "string",
+            "title": "Handler Ref"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/RunnerPrincipal"
+          },
+          "package_set": {
+            "type": "string",
+            "nullable": true,
+            "title": "Package Set"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product",
+          "handler_ref",
+          "principal"
+        ],
+        "title": "GatewayCommandDispatch",
+        "description": "What the runner needs to run a gateway command, besides the call itself.\n\nStored on the ``gateway_command`` row at mint time. ``handler_ref`` and\n``principal`` are the values the signature binds, so a change of either\nmakes the runner refuse the command."
+      },
       "GatewayCommandEnvelope": {
         "properties": {
           "id": {
@@ -41444,6 +42583,15 @@
             "format": "date-time",
             "nullable": true,
             "title": "Expires At"
+          },
+          "safety_level": {
+            "type": "string",
+            "nullable": true,
+            "title": "Safety Level"
+          },
+          "dispatch": {
+            "$ref": "#/components/schemas/GatewayCommandDispatch",
+            "nullable": true
           }
         },
         "type": "object",
@@ -41454,7 +42602,43 @@
           "target_descriptor"
         ],
         "title": "GatewayCommandEnvelope",
-        "description": "The claimed-command envelope returned by ``GET .../next`` (200)."
+        "description": "The claimed command that ``GET /api/v1/gateway/{runner}/next`` returns."
+      },
+      "GatewayEffectsAck": {
+        "properties": {
+          "last_seq": {
+            "type": "integer",
+            "title": "Last Seq",
+            "description": "The number of the last effect record MEHO has."
+          }
+        },
+        "type": "object",
+        "required": [
+          "last_seq"
+        ],
+        "title": "GatewayEffectsAck",
+        "description": "Response for a successful ``.../effects`` report (200)."
+      },
+      "GatewayEffectsBody": {
+        "properties": {
+          "effect_records": {
+            "items": {
+              "$ref": "#/components/schemas/EffectAuditRecord"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Effect Records",
+            "description": "The oldest effect records MEHO does not have yet, in order."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "effect_records"
+        ],
+        "title": "GatewayEffectsBody",
+        "description": "POST body for ``.../effects``: effect records that no result report carried."
       },
       "GatewayResultAck": {
         "properties": {
@@ -42664,6 +43848,90 @@
         "title": "KbEntryPreview",
         "description": "Lightweight projection of :class:`KbEntry` for list responses.\n\nDrops the full body and emits a 200-char preview instead --\nconsumers that need the full body issue a follow-up ``GET\n/{slug}``. Mirrors the kb-search-hit snippet shape (T1's\n:class:`KbEntrySearchHit`) so an operator can do\n``list \u2192 identify slug \u2192 fetch full body`` without learning a\ndifferent field name on each surface."
       },
+      "KbEntryRevision": {
+        "properties": {
+          "entry_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entry Id"
+          },
+          "revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Revision Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "revision_number": {
+            "type": "integer",
+            "title": "Revision Number"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "body_hash": {
+            "type": "string",
+            "title": "Body Hash"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "nullable": true,
+            "title": "Metadata"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/KbProvenance"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "write",
+              "backfill-current"
+            ],
+            "title": "Origin"
+          },
+          "embedding_model": {
+            "type": "string",
+            "nullable": true,
+            "title": "Embedding Model"
+          },
+          "chunker_version": {
+            "type": "string",
+            "nullable": true,
+            "title": "Chunker Version"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "revision_id",
+          "tenant_id",
+          "slug",
+          "revision_number",
+          "body",
+          "body_hash",
+          "provenance",
+          "origin",
+          "embedding_model",
+          "chunker_version",
+          "created_at"
+        ],
+        "title": "KbEntryRevision",
+        "description": "One retained, immutable body of a kb entry.\n\nReturned by :meth:`KbService.get_revision`. ``entry_id`` is the\nentry UUID (``KbEntry.id``) and ``revision_id`` the revision UUID.\n``revision_number`` counts up from 1 per entry. ``body`` and\n``body_hash`` never change after the revision is stored.\n\n``origin=\"backfill-current\"`` means the revision was copied from\nthe entry's body when retained revisions were first added. It is\nthe body the entry had at that time, not a historical version, and\n``embedding_model`` / ``chunker_version`` are ``None`` because they\nwere not recorded. ``origin=\"write\"`` revisions record both.\n\n``metadata`` is the header the entry had with this body. It is ``None``\nfor a revision stored before revisions kept the header."
+      },
       "KbExportPage": {
         "properties": {
           "path": {
@@ -43022,6 +44290,36 @@
         "title": "KbListResponse",
         "description": "Response envelope for ``GET /api/v1/kb``.\n\nWrapped in ``{\"entries\": [...]}`` so a future paging / cursor\nfield can land non-breakingly -- same shape\n:mod:`meho_backplane.api.v1.connectors_ingest` adopted for its\nlist response. Per-entry shape matches :class:`KbEntryPreview`;\nthe body is truncated to a 200-char preview so a casual\n``meho kb list`` does not stream every entry's full body."
       },
+      "KbMetadataChange": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "removed",
+              "changed"
+            ],
+            "title": "Change"
+          },
+          "before": {
+            "title": "Before"
+          },
+          "after": {
+            "title": "After"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "change"
+        ],
+        "title": "KbMetadataChange",
+        "description": "One header field that differs between two revisions."
+      },
       "KbProvenance": {
         "properties": {
           "state": {
@@ -43052,6 +44350,12 @@
             "format": "date-time",
             "nullable": true,
             "title": "Ingested At"
+          },
+          "restored_from": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Restored From"
           }
         },
         "type": "object",
@@ -43059,7 +44363,191 @@
           "state"
         ],
         "title": "KbProvenance",
-        "description": "Where a kb entry came from, as read back from its metadata.\n\n``state=\"recorded\"`` means the service stored provenance when it\nwrote the entry; the other fields are then set (``relative_path``\nstays ``None`` for direct writes). ``state=\"legacy\"`` means the\nentry was written before provenance was stored, or the stored value\nis not in the expected shape; every other field is ``None``. Legacy\nrows are not rewritten -- the next write records real provenance."
+        "description": "Where a kb entry came from, as read back from its metadata.\n\n``state=\"recorded\"`` means the service stored provenance when it\nwrote the entry; the other fields are then set (``relative_path``\nstays ``None`` for direct writes). ``state=\"legacy\"`` means the\nentry was written before provenance was stored, or the stored value\nis not in the expected shape; every other field is ``None``. Legacy\nrows are not rewritten -- the next write records real provenance.\n``restored_from`` is the revision a restore took the text from; it is\n``None`` for every other write."
+      },
+      "KbRestoreRequest": {
+        "properties": {
+          "revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Revision Id",
+            "description": "The old revision to restore."
+          },
+          "expected_revision": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Revision",
+            "description": "The current `revision_id` as you read it. When the entry changed since, nothing is written and the answer is 409 stale_revision."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision_id",
+          "expected_revision"
+        ],
+        "title": "KbRestoreRequest",
+        "description": "POST body for ``/api/v1/kb/{slug}/restore``."
+      },
+      "KbRevisionDiff": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "from_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Revision Id"
+          },
+          "from_revision_number": {
+            "type": "integer",
+            "title": "From Revision Number"
+          },
+          "to_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Revision Id"
+          },
+          "to_revision_number": {
+            "type": "integer",
+            "title": "To Revision Number"
+          },
+          "body_changed": {
+            "type": "boolean",
+            "title": "Body Changed"
+          },
+          "body_diff": {
+            "type": "string",
+            "title": "Body Diff"
+          },
+          "body_diff_truncated": {
+            "type": "boolean",
+            "title": "Body Diff Truncated"
+          },
+          "metadata_changes": {
+            "items": {
+              "$ref": "#/components/schemas/KbMetadataChange"
+            },
+            "type": "array",
+            "nullable": true,
+            "title": "Metadata Changes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "from_revision_id",
+          "from_revision_number",
+          "to_revision_id",
+          "to_revision_number",
+          "body_changed",
+          "body_diff",
+          "body_diff_truncated",
+          "metadata_changes"
+        ],
+        "title": "KbRevisionDiff",
+        "description": "What changed from one revision to another.\n\n``body_diff`` is a line-by-line difference in the unified format. It can\nbe empty while ``body_changed`` is true: then only line ends differ.\n``metadata_changes`` is ``None`` when one of the two revisions was stored\nbefore revisions kept the header."
+      },
+      "KbRevisionPage": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "entry_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entry Id"
+          },
+          "current_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Current Revision Id"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/KbRevisionSummary"
+            },
+            "type": "array",
+            "title": "Revisions"
+          },
+          "next_before": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "entry_id",
+          "current_revision_id",
+          "revisions",
+          "next_before"
+        ],
+        "title": "KbRevisionPage",
+        "description": "One page of an entry's history, newest first.\n\n``next_before`` is the ``before`` value of the next (older) page, or\n``None`` when this page holds the first revision."
+      },
+      "KbRevisionSummary": {
+        "properties": {
+          "revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Revision Id"
+          },
+          "revision_number": {
+            "type": "integer",
+            "title": "Revision Number"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "written_by": {
+            "type": "string",
+            "nullable": true,
+            "title": "Written By"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "write",
+              "backfill-current"
+            ],
+            "title": "Origin"
+          },
+          "body_changed": {
+            "type": "boolean",
+            "title": "Body Changed"
+          },
+          "metadata_changed": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Metadata Changed"
+          },
+          "restored_from": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Restored From"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision_id",
+          "revision_number",
+          "created_at",
+          "written_by",
+          "origin",
+          "body_changed",
+          "metadata_changed",
+          "restored_from"
+        ],
+        "title": "KbRevisionSummary",
+        "description": "One line of an entry's history, without the text.\n\n``body_changed`` and ``metadata_changed`` compare with the revision\nbefore; both are true for the first one. ``metadata_changed`` and\n``written_by`` are ``None`` when they are not known, because the\nrevision was stored before revisions kept the header."
       },
       "KbSimilarCheck": {
         "properties": {
@@ -47448,6 +48936,16 @@
             "title": "Limit",
             "default": 10
           },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "ranked",
+              "exact"
+            ],
+            "title": "Mode",
+            "description": "`ranked` (default): full text plus meaning, best first. `exact`: only with source='kb'; finds the entries whose current text holds the query exactly as written (case and punctuation count), with no letter or digit directly before or after it, so `192.0.2.14` does not find `192.0.2.140`. A to Z by slug; each hit's `body` is the text around the match.",
+            "default": "ranked"
+          },
           "metadata_filters": {
             "additionalProperties": true,
             "type": "object",
@@ -47477,6 +48975,22 @@
           "query_duration_ms": {
             "type": "number",
             "title": "Query Duration Ms"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "ranked",
+              "exact"
+            ],
+            "title": "Mode",
+            "description": "The search mode that ran.",
+            "default": "ranked"
+          },
+          "complete": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Complete",
+            "description": "Only with mode='exact': false when more entries match than are listed, or when the search stopped at its scan limit. Null for a ranked search."
           },
           "wiki": {
             "$ref": "#/components/schemas/KbWikiSearch",
@@ -53906,6 +55420,11 @@
             "type": "boolean",
             "title": "Can Switch Tenant",
             "default": false
+          },
+          "session_kind": {
+            "type": "string",
+            "title": "Session Kind",
+            "default": "browser"
           },
           "client": {
             "additionalProperties": true,

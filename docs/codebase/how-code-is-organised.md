@@ -101,7 +101,8 @@ folder. Two kinds of tests have their own folder:
   reads every module or every connector, or checks a rule for every
   registered operation. These are exactly the files in `CONTRACT_TESTS`
   (`backend/tests/_unit_connector_select.py`). When you add a file there,
-  add it to that list too. The short CI run for a change to one connector
+  add it to that list too, unless it walks a folder tree: such a file counts
+  without an entry. The short CI run for a change to one connector
   always runs this list.
 - **Every other test** stays flat in `backend/tests/` for now.
 

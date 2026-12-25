@@ -58,7 +58,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-import structlog
 from pydantic import BaseModel, ConfigDict
 
 __all__ = [
@@ -71,8 +70,6 @@ __all__ = [
     "canonical_record_body",
     "compute_record_hash",
 ]
-
-_log = structlog.get_logger(__name__)
 
 _TMP_SUFFIX = ".tmp"
 
@@ -227,15 +224,14 @@ class EffectAuditChain:
         """Return ``(last_seq, last_hash)``; the genesis head for a fresh chain."""
         try:
             raw = self._head_path().read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return (-1, GENESIS_PREV_HASH)
-        try:
             head = json.loads(raw)
             return (int(head["last_seq"]), str(head["last_hash"]))
-        except (ValueError, KeyError, TypeError) as exc:
+        except FileNotFoundError:
+            return (-1, GENESIS_PREV_HASH)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             # A corrupt head is unrecoverable — refusing to guess is safer than
             # silently rewinding the chain (which reads as a gap at the centre).
-            raise EffectChainStateError(f"corrupt effect-audit head: {exc}") from exc
+            raise EffectChainStateError(f"corrupt effect-audit head: {type(exc).__name__}") from exc
 
     def _write_head(self, last_seq: int, last_hash: str) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -291,9 +287,9 @@ class EffectAuditChain:
             record_hash=record_hash,
         )
         # Persist the record first, then advance the head: a crash between the
-        # two re-derives the same seq/hash on the next append (idempotent), never
-        # a gap. The reverse order could advance the head past a record that was
-        # never written — an unrecoverable hole.
+        # two leaves a record one ahead of the head, and ``unforwarded`` moves
+        # the head to it. The reverse order could advance the head past a
+        # record that was never written — an unrecoverable hole.
         self._write_record(record)
         self._write_head(seq, record_hash)
         return record
@@ -342,13 +338,24 @@ class EffectAuditChain:
     # -- forward ----------------------------------------------------------
 
     def unforwarded(self) -> list[EffectAuditRecord]:
-        """Return the un-forwarded records, seq-ascending (oldest first)."""
+        """Return the un-forwarded records, seq-ascending (oldest first).
+
+        Raises :class:`EffectChainStateError` when the folder, the head or any
+        record cannot be read: a list without that record would look complete.
+        """
+        last_seq, _ = self._read_head()
         out: list[EffectAuditRecord] = []
         for path in self._record_files():
             try:
                 out.append(EffectAuditRecord.model_validate_json(path.read_text(encoding="utf-8")))
             except (OSError, ValueError) as exc:
-                _log.warning("runner_effect_chain_unreadable", path=str(path), error=str(exc))
+                raise EffectChainStateError(
+                    f"unreadable effect-audit record {path.name}: {type(exc).__name__}"
+                ) from exc
+        if out and out[-1].seq == last_seq + 1:
+            # The runner stopped after it wrote this record and before the head.
+            # Once the record is sent, the next one must not take its number.
+            self._write_head(out[-1].seq, out[-1].record_hash)
         return out
 
     def mark_forwarded(self, up_to_seq: int) -> None:
@@ -376,12 +383,17 @@ class EffectAuditChain:
         os.replace(tmp, final)
 
     def _record_files(self) -> list[Path]:
-        if not self._dir.exists():
+        # Not ``exists()`` and ``glob()``: both read a folder without access as empty.
+        try:
+            names = os.listdir(self._dir)
+        except FileNotFoundError:
             return []
+        except OSError as exc:
+            raise EffectChainStateError(
+                f"unreadable effect-audit folder: {type(exc).__name__}"
+            ) from exc
         return sorted(
-            p
-            for p in self._dir.glob("*.json")
-            if p.name != self._HEAD_NAME and not p.name.endswith(_TMP_SUFFIX)
+            self._dir / name for name in names if name.endswith(".json") and name != self._HEAD_NAME
         )
 
     @staticmethod

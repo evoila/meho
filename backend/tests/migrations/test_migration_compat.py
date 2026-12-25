@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import re
 import subprocess
 import sys
 import textwrap
@@ -314,6 +315,120 @@ def test_destructive_pattern_in_helper_function_is_still_flagged(
     violations = _module.check_versions_dir(versions)
     assert violations
     assert any("op.drop_column() is not allowed" in v for v in violations)
+
+
+# ---------------------------------------------------------------------------
+# Rule 7 -- a new NOT NULL column needs a server default
+# ---------------------------------------------------------------------------
+
+
+def _new_column_findings(tmp_path: pathlib.Path, body: str) -> list[str]:
+    """The findings on a migration whose ``upgrade()`` is *body*."""
+    versions = _versions_dir(tmp_path)
+    _write_migration(versions / "0099_new_column.py", body=body)
+    found: list[str] = _module.check_versions_dir(versions)
+    return found
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '    op.add_column("audit_log", sa.Column("seat", sa.Text(), nullable=False))',
+        # Keyword arguments, and a server default that is no default.
+        '    op.add_column(table_name="audit_log", column=sa.Column(name="seat", '
+        "type_=sa.Text(), nullable=False, server_default=None))",
+        # ``default`` is only for rows that the application writes.
+        '    op.add_column("audit_log", sa.Column("seat", sa.Text(), nullable=False, default="x"))',
+        # Names that the file sets once are read.
+        '    _T = "audit_log"\n    _C = sa.Column("seat", sa.Text(), nullable=False)\n'
+        "    op.add_column(_T, _C)",
+        # A nullable that the check cannot read counts as NOT NULL.
+        '    op.add_column("audit_log", sa.Column("seat", sa.Text(), nullable=bool(0)))',
+        '    with op.batch_alter_table("audit_log") as batch_op:\n'
+        '        batch_op.add_column(sa.Column("seat", sa.Text(), nullable=False))',
+        # The same batch name for another table first.
+        '    with op.batch_alter_table("audit_log") as batch_op:\n'
+        '        batch_op.add_column(sa.Column("seat", sa.Text(), nullable=False))\n'
+        '    with op.batch_alter_table("tenant") as batch_op:\n'
+        '        batch_op.add_column(sa.Column("note", sa.Text(), nullable=True))',
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN seat text NOT NULL")',
+        '    op.execute("alter table if exists only audit_log add seat text not null")',
+        # The statement is split over string parts, and one part is a name.
+        '    _T = "audit_log"\n    op.execute(sa.text(f"ALTER TABLE {_T} "\n'
+        '        "ADD COLUMN IF NOT EXISTS seat varchar(20) NOT NULL"))',
+        '    _T = "audit_log"\n    op.execute("ALTER TABLE " + _T + " ADD seat int NOT NULL")',
+        # The DEFAULT belongs to another column, to a comment, or is NULL.
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN n numeric(4, 2) NOT NULL DEFAULT 0, "\n'
+        '        "ADD COLUMN seat text NOT NULL")',
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN seat text NOT NULL -- no DEFAULT")',
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN seat text NOT NULL DEFAULT NULL")',
+    ],
+)
+def test_a_new_not_null_column_without_a_default_is_refused(
+    tmp_path: pathlib.Path, body: str
+) -> None:
+    findings = _new_column_findings(tmp_path, body)
+    assert len(findings) == 1, findings
+    assert re.search(r"0099_new_column\.py:\d+: ", findings[0])
+    assert "(table 'audit_log', column 'seat')" in findings[0]
+    assert "Add the column as nullable, or give it a server default" in findings[0]
+
+
+def test_raw_sql_in_a_constant_of_the_file_is_read(tmp_path: pathlib.Path) -> None:
+    """The finding names the line of the SQL, also outside ``upgrade()``."""
+    versions = _versions_dir(tmp_path)
+    path = versions / "0099_constant.py"
+    path.write_text(
+        "from alembic import op\nimport sqlalchemy as sa\n"
+        '_SQL = sa.text("ALTER TABLE audit_log ADD COLUMN seat text NOT NULL")\n\n\n'
+        "def upgrade():\n    op.execute(_SQL)\n"
+    )
+    findings = _module.check_versions_dir(versions)
+    assert len(findings) == 1, findings
+    assert findings[0].startswith(f"{path}:3: ")
+
+
+def test_a_column_that_cannot_be_read_is_refused(tmp_path: pathlib.Path) -> None:
+    findings = _new_column_findings(tmp_path, '    op.add_column("audit_log", _seat_column())')
+    assert len(findings) == 1, findings
+    assert "cannot read the column that add_column() adds to table 'audit_log'" in findings[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '    op.add_column("audit_log", sa.Column("seat", sa.Text(), nullable=True))',
+        '    op.add_column("audit_log", sa.Column("seat", sa.Text()))',
+        '    op.add_column("audit_log", '
+        'sa.Column("seat", sa.Text(), nullable=False, server_default=""))',
+        '    op.add_column("audit_log", '
+        'sa.Column("seat", sa.Integer(), sa.Identity(), nullable=False))',
+        '    with op.batch_alter_table("audit_log") as batch_op:\n'
+        '        batch_op.add_column(sa.Column("seat", sa.Boolean(), nullable=False, '
+        "server_default=sa.false()))",
+        '    op.create_table("seat", sa.Column("name", sa.Text(), nullable=False))',
+        '    op.execute("CREATE TABLE seat (name text NOT NULL)")',
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN seat text")',
+        "    op.execute(\"ALTER TABLE audit_log ADD COLUMN seat text NOT NULL DEFAULT ''\")",
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN seat int DEFAULT (1 + 1) NOT NULL")',
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN seat text; SELECT 1 IS NOT NULL")',
+        '    op.execute("ALTER TABLE audit_log ADD CONSTRAINT seat CHECK (seat IS NOT NULL)")',
+    ],
+)
+def test_a_new_column_that_old_rows_can_take_passes(tmp_path: pathlib.Path, body: str) -> None:
+    assert _new_column_findings(tmp_path, body) == []
+
+
+def test_a_new_not_null_column_in_downgrade_passes(tmp_path: pathlib.Path) -> None:
+    versions = _versions_dir(tmp_path)
+    (versions / "0099_downgrade.py").write_text(
+        "from alembic import op\nimport sqlalchemy as sa\n\n\n"
+        "def upgrade():\n    pass\n\n\n"
+        "def downgrade():\n"
+        '    op.add_column("audit_log", sa.Column("seat", sa.Text(), nullable=False))\n'
+        '    op.execute("ALTER TABLE audit_log ADD COLUMN seat2 text NOT NULL")\n'
+    )
+    assert _module.check_versions_dir(versions) == []
 
 
 # ---------------------------------------------------------------------------

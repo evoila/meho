@@ -86,10 +86,8 @@ def test_templates_dir_exists_under_ui_package() -> None:
 def test_static_src_carries_vendored_assets() -> None:
     """Every browser-bound vendor asset ships under ``static/src/vendor/``.
 
-    Pinned SHA256s live in ``static/src/vendor/VENDOR.md``; this test
-    only asserts the files are present. A SHA-mismatch check is
-    intentionally out of scope here (Dockerfile/CI verify step
-    covers that).
+    This test only asserts the files are present.
+    ``test_vendored_ui_files.py`` checks them against ``VENDOR.md``.
     """
     vendor = static_src_dir() / "vendor"
     assert (vendor / "htmx.min.js").is_file()
@@ -896,6 +894,7 @@ def test_kb_detail_code_block_is_theme_scoped(ui_env: Environment) -> None:
         source_path=None,
         body_hash=None,
         header_rows=[],
+        own_entry=False,
     )
 
     match = re.search(r"<style>.*?</style>", html, re.S)

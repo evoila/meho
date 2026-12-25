@@ -19,6 +19,13 @@
   Tenant scope: the mount/path picker defaults to the operator's
   ``secret`` mount + ``tenants/<tenant_id>`` path so the common case
   never trips the default-on per-tenant guard.
+
+  After "Sign in again" on a secret read, the form has the fields of that
+  read again, and the Secret region shows ``vault/_signed_in_again.html``.
+
+  Context: ``connector_id``; ``target``, ``mount``, ``path`` (the form);
+  ``signed_in_again`` (bool: show that note); ``form_filled_again`` (bool:
+  the fields came with the address).
 -#}
 {% extends "base.html" %}
 
@@ -84,7 +91,7 @@
         <input
           type="text"
           name="target"
-          value=""
+          value="{{ target }}"
           placeholder="(optional) target name"
           class="input input-bordered input-sm w-full font-mono"
           aria-label="Target name"
@@ -97,7 +104,7 @@
         <input
           type="text"
           name="mount"
-          value="{{ default_mount }}"
+          value="{{ mount }}"
           class="input input-bordered input-sm w-full font-mono"
           aria-label="KV mount"
           autocomplete="off"
@@ -109,7 +116,7 @@
         <input
           type="text"
           name="path"
-          value="{{ default_path }}"
+          value="{{ path }}"
           placeholder="tenants/&lt;tenant&gt;/&lt;target&gt;"
           class="input input-bordered input-sm w-full font-mono"
           aria-label="KV path"
@@ -227,9 +234,13 @@
       <section aria-label="Secret" class="space-y-2">
         <h2 class="text-sm font-semibold text-muted">Secret</h2>
         <div id="vault-secret-region">
-          <div class="rounded-box border border-base-300 bg-base-100 px-4 py-8 text-center text-sm text-subtle">
-            Read a secret to reveal its values.
-          </div>
+          {% if signed_in_again %}
+            {% include "vault/_signed_in_again.html" %}
+          {% else %}
+            <div class="rounded-box border border-base-300 bg-base-100 px-4 py-8 text-center text-sm text-subtle">
+              Read a secret to reveal its values.
+            </div>
+          {% endif %}
         </div>
       </section>
     </div>

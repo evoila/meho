@@ -131,6 +131,16 @@ _DECLARED: dict[str, tuple[tuple[str, ...], str]] = {
     "OFFAZURE_SERVER_SITES_PATH": (("GET",), "OFFAZURE_API_VERSION"),
     "OFFAZURE_IMPORT_SITES_PATH": (("GET",), "OFFAZURE_API_VERSION"),
     "OFFAZURE_MASTER_SITES_PATH": (("GET",), "OFFAZURE_API_VERSION"),
+    # migrate assessments of other kinds
+    "MIGRATE_AVS_ASSESSMENT_PATH": (("GET", "PUT"), "MIGRATE_API_VERSION"),
+    "MIGRATE_AVS_MACHINES_PATH": (("GET",), "MIGRATE_API_VERSION"),
+    "MIGRATE_SQL_ASSESSMENT_PATH": (("GET", "PUT"), "MIGRATE_API_VERSION"),
+    "MIGRATE_SQL_SUMMARIES_PATH": (("GET",), "MIGRATE_API_VERSION"),
+    "MIGRATE_SQL_INSTANCES_PATH": (("GET",), "MIGRATE_API_VERSION"),
+    "MIGRATE_AKS_ASSESSMENT_PATH": (("GET", "PUT"), "MIGRATE_API_VERSION"),
+    "MIGRATE_AKS_SUMMARIES_PATH": (("GET",), "MIGRATE_API_VERSION"),
+    "MIGRATE_AKS_CLUSTERS_PATH": (("GET",), "MIGRATE_API_VERSION"),
+    "MIGRATE_AKS_WEB_APPS_PATH": (("GET",), "MIGRATE_API_VERSION"),
     # migrate writes (Task #5094)
     "MIGRATE_PROJECT_PATH": (("GET",), "MIGRATE_API_VERSION"),
     "MIGRATE_IMPORT_COLLECTOR_PATH": (("PUT",), "MIGRATE_API_VERSION"),
@@ -349,6 +359,31 @@ def test_the_checked_paths_are_pinned() -> None:
         + "serversites@2023-06-06",
         "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.offazure/"
         + "vmwaresites@2023-06-06",
+        "# migrate assessments of other kinds",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/aksassessments/{}/assessedwebapps@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/aksassessments/{}/clusters@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/aksassessments/{}/summaries@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/aksassessments/{}@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/groups/{}/avsassessments/{}/avsassessedmachines@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/groups/{}/avsassessments/{}@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/groups/{}/sqlassessments/{}/assessedsqlinstances@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/groups/{}/sqlassessments/{}/summaries@2024-01-15",
+        "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/groups/{}/sqlassessments/{}@2024-01-15",
+        "PUT:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/aksassessments/{}@2024-01-15",
+        "PUT:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/groups/{}/avsassessments/{}@2024-01-15",
+        "PUT:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
+        + "assessmentprojects/{}/groups/{}/sqlassessments/{}@2024-01-15",
         "# migrate writes (Task #5094)",
         "GET:/subscriptions/{}/resourcegroups/{}/providers/microsoft.migrate/"
         + "assessmentprojects/{}/groups/{}@2024-01-15",

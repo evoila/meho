@@ -78,7 +78,13 @@ import uuid
 from typing import Any
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.kb.schemas import InvalidKbSlugError, validate_slug
+from meho_backplane.kb.history import (
+    DEFAULT_REVISION_PAGE,
+    KbRevisionPage,
+    list_revisions,
+    read_revision,
+)
+from meho_backplane.kb.schemas import InvalidKbSlugError, KbEntryRevision, validate_slug
 from meho_backplane.kb.service import KbService
 from meho_backplane.mcp.registry import (
     ResourceTemplateDefinition,
@@ -197,11 +203,61 @@ async def _kb_revision_handler(
     if revision is None:
         raise McpInvalidParamsError(_REVISION_NOT_FOUND)
 
+    return with_data_notice(_revision_payload(revision))
+
+
+def _revision_payload(revision: KbEntryRevision) -> dict[str, Any]:
+    """Dump one revision with the same stored-prompt-injection guard as the latest read."""
     data = revision.model_dump(mode="json")
-    # Same stored-prompt-injection guard as the latest-slug read.
     data["body"] = wrap_untrusted_text(data["body"])
+    data["metadata"] = wrap_untrusted_strings(data["metadata"])
     _wrap_relative_path(data)
-    return with_data_notice(data)
+    return data
+
+
+async def read_kb_revision(operator: Operator, slug: str, revision: str) -> dict[str, Any]:
+    """Return one revision of the operator's own entry *slug*, text and header wrapped.
+
+    For ``search_knowledge`` with ``slug`` and ``revision``. A malformed id,
+    an unknown entry and another tenant's entry give the same error.
+    """
+    try:
+        revision_id = uuid.UUID(revision)
+    except ValueError:
+        raise McpInvalidParamsError(_REVISION_NOT_FOUND) from None
+    found = await read_revision(operator.tenant_id, slug, revision_id)
+    if found is None:
+        raise McpInvalidParamsError(_REVISION_NOT_FOUND)
+    return _revision_payload(found)
+
+
+async def list_kb_revisions(
+    operator: Operator,
+    *,
+    slug: str | None = None,
+    entry_id: uuid.UUID | None = None,
+    limit: int = DEFAULT_REVISION_PAGE,
+    before: int | None = None,
+) -> dict[str, Any]:
+    """Return one page of the history of the operator's own entry, newest first."""
+    page: KbRevisionPage | None = await list_revisions(
+        operator.tenant_id, slug=slug, entry_id=entry_id, limit=limit, before=before
+    )
+    if page is None:
+        raise McpInvalidParamsError("kb entry not found")
+    data = page.model_dump(mode="json")
+    for item in data["revisions"]:
+        item["written_by"] = wrap_untrusted_strings(item["written_by"])
+    return data
+
+
+async def _kb_revisions_handler(operator: Operator, bound: dict[str, str]) -> dict[str, Any]:
+    """Return the newest revisions of one entry, named by its UUID."""
+    try:
+        entry_id = uuid.UUID(bound["entry"])
+    except ValueError:
+        raise McpInvalidParamsError("kb entry not found") from None
+    return with_data_notice(await list_kb_revisions(operator, entry_id=entry_id))
 
 
 register_mcp_resource(
@@ -256,4 +312,23 @@ register_mcp_resource(
         required_role=TenantRole.OPERATOR,
     ),
     handler=_kb_revision_handler,
+)
+
+register_mcp_resource(
+    definition=ResourceTemplateDefinition(
+        uriTemplate="meho://kb/id/{entry}/revisions",
+        name="Knowledge base entry history",
+        description=(
+            "The newest revisions of one kb entry of your tenant, by entry UUID: "
+            "number, id, time, writer, and whether the text or the header changed. "
+            "When `next_before` is not null there are older ones: call "
+            "`search_knowledge` with `slug`, `revision='list'` and `before`. Read "
+            "one with `meho://kb/id/{entry}/revision/{revision}`. Returns "
+            "INVALID_PARAMS 'kb entry not found' for a malformed, unknown, deleted "
+            "or other-tenant id, without saying which."
+        ),
+        mimeType="application/json",
+        required_role=TenantRole.OPERATOR,
+    ),
+    handler=_kb_revisions_handler,
 )

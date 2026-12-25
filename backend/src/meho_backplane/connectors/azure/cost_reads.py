@@ -32,11 +32,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
-from meho_backplane.connectors.adapters.http import json_payload_or_empty
-from meho_backplane.connectors.azure._errors import AzureApiError, AzureThrottledError
-from meho_backplane.connectors.azure._http import check_azure_url, send
-from meho_backplane.connectors.azure._paging import PagedRows, PageLimits, _Pager
+from meho_backplane.connectors.azure._errors import (
+    AzureApiError,
+    AzureThrottledError,
+    AzureUnauthorizedError,
+)
+from meho_backplane.connectors.azure._paging import PagedRows, list_all_pages
 from meho_backplane.connectors.azure._paths import (
     COST_FORECAST_PATH,
     COST_MANAGEMENT_API_VERSION,
@@ -136,7 +137,19 @@ _FORECAST_HINTS: Final[Mapping[str, str]] = {
     ),
 }
 
-#: The fix when Azure keeps answering 401 to a cost read after a new login.
+#: Azure's error codes for a token it does not accept. The login is the problem
+#: then, not a billing setting, so the general 401 error stays as it is.
+_TOKEN_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "AuthenticationFailed",
+        "ExpiredAuthenticationToken",
+        "InvalidAuthenticationToken",
+        "InvalidAuthenticationTokenTenant",
+    }
+)
+
+#: The fix when Azure keeps answering 401 to a cost read after a new login and
+#: its error code does not say which of the causes it is.
 _COST_401_HINT: Final[str] = (
     "If azure.about works for this target, the login is fine and the billing account "
     "hides costs. On an Enterprise Agreement, an enterprise administrator must switch "
@@ -329,24 +342,13 @@ async def _post_all_pages(
     """POST a cost query or forecast and follow ``nextLink`` with the same body.
 
     Azure puts the next page's token into ``nextLink``; the next page is the
-    same request body sent to that link. Every link goes through the URL
-    check first. The page, time and row limits of :mod:`._paging` apply.
-    Returns the rows as objects and the name of Azure's cost column.
+    same request body sent to that link. Returns the rows as objects and the
+    name of Azure's cost column.
     """
-    pager = _Pager(PageLimits())
     cost_column: str | None = None
-    response = await send(
-        connector,
-        target,
-        "POST",
-        path,
-        operator=operator,
-        params={"api-version": COST_MANAGEMENT_API_VERSION},
-        json=body,
-        repeatable=True,
-    )
-    while True:
-        answer = json_payload_or_empty(response)
+
+    def read_page(answer: dict[str, Any]) -> tuple[object, object]:
+        nonlocal cost_column
         properties = answer.get("properties") if isinstance(answer, dict) else None
         page: dict[str, Any] = properties if isinstance(properties, dict) else {}
         keys, column = _column_keys(page.get("columns"))
@@ -357,17 +359,18 @@ async def _post_all_pages(
                 f"Azure target {target.name!r}: Azure's cost answer has no cost column "
                 "(PreTaxCost or Cost), so MEHO cannot read the amounts."
             )
-        if not pager.add(rows):
-            return pager.result, cost_column
-        next_link = page.get("nextLink")
-        if not isinstance(next_link, str) or not next_link:
-            return pager.result, cost_column
-        check_azure_url(target, next_link)
-        if not pager.may_read_more():
-            return pager.result, cost_column
-        response = await send(
-            connector, target, "POST", next_link, operator=operator, json=body, repeatable=True
-        )
+        return rows, page.get("nextLink")
+
+    paged = await list_all_pages(
+        connector,
+        target,
+        path,
+        operator=operator,
+        api_version=COST_MANAGEMENT_API_VERSION,
+        body=body,
+        read_page=read_page,
+    )
+    return paged, cost_column
 
 
 def omissions_block(paged: PagedRows) -> dict[str, Any]:
@@ -449,26 +452,34 @@ def _with_cost_hint(
 def cost_errors(target: AzureTargetLike, *, forecast: bool = False) -> Iterator[None]:
     """Name the setting to switch on when Azure hides cost data from the login.
 
-    Only Azure's own 401 to the cost call is rewritten. A login that
-    Microsoft Entra ID refused (``stage="establish"``) keeps its own error,
-    because there the secret is the problem, not a billing setting.
+    Azure's own 401 to the cost call names one cause when Azure's error code
+    says which: a hidden cost view (:data:`_ACCESS_HINTS`) or a token Azure
+    does not accept (:data:`_TOKEN_CODES`, the error stays as it is). With any
+    other code, or none, it names the possible causes. A login that Microsoft
+    Entra ID refused keeps its own error, because there the secret is the
+    problem, not a billing setting.
     *forecast* adds the forecast's own error code.
     """
     hints = {**_ACCESS_HINTS, **_FORECAST_HINTS} if forecast else _ACCESS_HINTS
     try:
         yield
-    except ConnectorAuthError as exc:
-        if exc.stage == "establish":
+    except AzureUnauthorizedError as exc:
+        code = exc.azure_error_code
+        if code in _TOKEN_CODES:
             raise
-        raise ConnectorAuthError(
+        hint = hints.get(code or "", _COST_401_HINT)
+        note = f" (Azure error code {code})" if code else ""
+        raise AzureUnauthorizedError(
             f"Azure target {target.name!r}: Azure refused the cost data with HTTP 401, also "
-            f"after a new login. {_COST_401_HINT}",
+            f"after a new login{note}. {hint}",
+            azure_error_code=code,
+            azure_message=exc.azure_message,
             status_code=exc.status_code,
             cause=exc.cause,
             target_name=exc.target_name,
             host=exc.host,
             secret_ref=exc.secret_ref,
-            remediation=_COST_401_HINT,
+            remediation=hint,
             stage=exc.stage,
         ) from exc
     except AzureApiError as exc:

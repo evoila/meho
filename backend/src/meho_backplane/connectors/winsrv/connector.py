@@ -295,6 +295,14 @@ class WinsrvConnector(SshConnector):
 
         return await _h(self, target, params, operator)
 
+    async def winsrv_license(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``winsrv.system.license``."""
+        from meho_backplane.connectors.winsrv.ops_license import winsrv_license as _h
+
+        return await _h(self, target, params, operator)
+
     async def winsrv_uptime(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
@@ -488,6 +496,24 @@ class WinsrvConnector(SshConnector):
     ) -> dict[str, Any]:
         """Bound-method shim for ``winsrv.time.set`` (dangerous, approval)."""
         from meho_backplane.connectors.winsrv.ops_time import winsrv_time_set as _h
+
+        return await _h(self, target, params, operator)
+
+    # -- forest group shims -------------------------------------------------
+
+    async def winsrv_forest_status(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``winsrv.forest.status``."""
+        from meho_backplane.connectors.winsrv.ops_forest import winsrv_forest_status as _h
+
+        return await _h(self, target, params, operator)
+
+    async def winsrv_forest_create(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``winsrv.forest.create`` (destructive, approval)."""
+        from meho_backplane.connectors.winsrv.ops_forest import winsrv_forest_create as _h
 
         return await _h(self, target, params, operator)
 

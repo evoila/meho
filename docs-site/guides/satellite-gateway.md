@@ -133,10 +133,12 @@ the clean-up job deletes none of them.
 
 ## Changes through a satellite (not built yet)
 
-A satellite cannot run a change today. Parts of a design exist in the code
-(a signed, single-use work item; a per-runner allowlist; a one-time
-credential), but nothing sends an approved change to a runner, the runner
-does not fetch changes, and the one-time credential step is not connected.
+A satellite cannot run a change today. The runner side is there: a runner
+with a verification key asks MEHO for signed commands, checks the signature
+and its own allowlist, runs each command once, and reports the result with
+audit records. Two parts are missing: the run after an approval does not send
+the change to a runner yet, and a runner cannot read a password for a change
+from a store at its site yet.
 Run changes from the central MEHO, through the normal approval flow.
 `dangerous` and `destructive` operations will never run on a satellite.
 
@@ -241,10 +243,62 @@ python -m meho_backplane.runner
 Fixed runner values: poll cadence is 60 seconds, the key folder is
 `/var/lib/meho/runner-key`, the retry spool folder is
 `/var/lib/meho/runner-spool` (at most 1000 files), and the Vault unwrap
-timeout is 10 seconds.
+timeout is 10 seconds. Put both folders on a kept volume. The spool folder
+also holds the ids of the commands the runner already ran, so it never runs
+one twice after a restart.
 
-There is no chart, package or installer for the runner yet; you write your
-own container setup.
+Two ready-made setups are in the repository. Both open no inbound port and keep
+the key and the spool. Take the files of the release that your central MEHO
+runs, and use the same image as the central MEHO.
+
+*On Kubernetes, with the Helm chart* (`deploy/charts/meho-runner`). Paste the
+enrollment code after the first command, press Enter and then Ctrl-D, so the
+code is not in your shell history:
+
+```bash
+git clone --depth 1 --branch <release> https://github.com/evoila/meho.git
+kubectl create namespace meho-runner
+kubectl create secret generic meho-runner-enrollment -n meho-runner \
+  --from-file=code=/dev/stdin
+helm install meho-runner meho/deploy/charts/meho-runner -n meho-runner \
+  --set centralUrl=https://meho.example.com \
+  --set runnerId=edge-dc-a \
+  --set image.tag=<release>
+```
+
+When the log shows `runner_key_enrolled`, delete the used code:
+`kubectl delete secret meho-runner-enrollment -n meho-runner`. The pod starts
+without it from then on.
+
+- *Private CA:* put the CA certificates in a ConfigMap and set
+  `caBundle.configMapName`. This file replaces the public CAs, so put in every
+  CA the runner needs.
+- *Volume:* the chart mounts one volume at `/var/lib/meho` and sets
+  `fsGroupChangePolicy: OnRootMismatch`, so the key keeps mode `0600`.
+  `helm uninstall` leaves the volume in place. Delete it yourself when you
+  revoke the runner.
+- *Proxy or a mounted secret store:* use `extraEnv`, `extraVolumes` and
+  `extraVolumeMounts`.
+
+*On a Linux host with Docker* (`deploy/linux-server/runner`). Copy the folder
+to the host and run in it:
+
+```bash
+sudo install -d -o 1001 -g 0 -m 0700 /var/lib/meho-runner
+install -m 0600 runner.env.example runner.env
+# fill in runner.env, then:
+docker compose --env-file runner.env up -d
+```
+
+After the first good start, take `MEHO_RUNNER_ENROLLMENT_CODE` out of
+`runner.env` and run the last command again.
+
+**Updates:** update the central MEHO first, then the runners. A runner
+whose wire version differs from the central MEHO runs no work until you update
+it. A runner with other connector packages refuses the operations of those
+packages. For the chart, run `helm upgrade`
+with the new `image.tag`; on a Linux host, set the new `MEHO_IMAGE` and run
+`docker compose --env-file runner.env up -d`.
 
 **3. Confirm central sees it:**
 

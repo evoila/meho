@@ -363,6 +363,10 @@ _HOSTED_ON_MERGE_GROUP_ALLOWED: dict[tuple[str, str], str] = {
     ): "about 13 seconds of git diff; the other jobs need its answer",
     (
         "ci.yml",
+        "ci-scope",
+    ): "only prints one line from the outputs of `changes` (a few seconds)",
+    (
+        "ci.yml",
         "python-unit-lane",
     ): "only adds up the results of other jobs (about 6 seconds)",
     (

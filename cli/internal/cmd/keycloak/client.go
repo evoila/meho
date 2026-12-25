@@ -30,6 +30,32 @@ func newClientCmd() *cobra.Command {
 	return cmd
 }
 
+// clientSecretFlags names where the client secret is stored. There is no
+// flag for the secret itself, so it never lands in shell history, ps
+// output, or the op params.
+type clientSecretFlags struct {
+	ref   string
+	mount string
+}
+
+func (s *clientSecretFlags) bind(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&s.ref, "client-secret-ref", "",
+		"where the client secret is stored, for example vault:<path>#<field>; MEHO reads it (the secret is never passed inline)")
+	cmd.Flags().StringVar(&s.mount, "client-secret-mount", "",
+		"Vault KV-v2 mount point of the client secret (default 'secret')")
+}
+
+// apply writes the client-secret params into the dispatch param map. Only
+// non-empty values are written so the connector's defaults apply.
+func (s *clientSecretFlags) apply(params map[string]any) {
+	if s.ref != "" {
+		params["client_secret_ref"] = s.ref
+	}
+	if s.mount != "" {
+		params["client_secret_mount"] = s.mount
+	}
+}
+
 // newClientCreateCmd returns the `meho keycloak client create` command
 // (keycloak.client.create — approval-gated). POSTs
 // /admin/realms/{realm}/clients with the ClientRepresentation from
@@ -38,6 +64,7 @@ func newClientCmd() *cobra.Command {
 func newClientCreateCmd() *cobra.Command {
 	var (
 		f       writeFlags
+		secret  clientSecretFlags
 		repFile string
 	)
 	cmd := &cobra.Command{
@@ -46,8 +73,9 @@ func newClientCreateCmd() *cobra.Command {
 		Long: "create dispatches keycloak.client.create with the\n" +
 			"ClientRepresentation (flows / redirect URIs / mappers) read from\n" +
 			"--representation-file (JSON). Requires approval; a 409\n" +
-			"already-exists is an idempotent success. The client secret is\n" +
-			"never returned.\n\n" +
+			"already-exists is an idempotent success, and that client keeps\n" +
+			"its secret. Give the client secret as --client-secret-ref: MEHO\n" +
+			"reads the stored value. The client secret is never returned.\n\n" +
 			"Exit codes: 0=ok, 1=error/denied, 2=auth_expired,\n" +
 			"3=unreachable, 4=unexpected.",
 		Example:       "  meho keycloak client create --target keycloak-lab -f client-meho-web.json",
@@ -59,11 +87,14 @@ func newClientCreateCmd() *cobra.Command {
 			if serr != nil {
 				return output.RenderError(cmd.ErrOrStderr(), serr, f.jsonOut)
 			}
+			params := map[string]any{"representation": rep}
+			secret.apply(params)
 			return dispatchWrite(cmd, "keycloak.client.create", f.targetName,
-				map[string]any{"representation": rep}, f.jsonOut, f.backplaneOverride)
+				params, f.jsonOut, f.backplaneOverride)
 		},
 	}
 	f.bind(cmd)
+	secret.bind(cmd)
 	cmd.Flags().StringVarP(&repFile, "representation-file", "f", "",
 		"path to a JSON file with the ClientRepresentation body (required)")
 	if err := cmd.MarkFlagRequired("representation-file"); err != nil {
@@ -80,6 +111,7 @@ func newClientCreateCmd() *cobra.Command {
 func newClientUpdateCmd() *cobra.Command {
 	var (
 		f          writeFlags
+		secret     clientSecretFlags
 		repFile    string
 		clientUUID string
 		clientID   string
@@ -90,7 +122,9 @@ func newClientUpdateCmd() *cobra.Command {
 		Long: "update dispatches keycloak.client.update with the partial\n" +
 			"ClientRepresentation from --representation-file (JSON). Keys on the\n" +
 			"internal UUID — pass --id directly, or pass --client-id (the human\n" +
-			"clientId) and the connector resolves the UUID. Requires approval.\n\n" +
+			"clientId) and the connector resolves the UUID. Set a new client\n" +
+			"secret with --client-secret-ref: MEHO reads the stored value.\n" +
+			"Requires approval.\n\n" +
 			"Exit codes: 0=ok, 1=error/denied, 2=auth_expired,\n" +
 			"3=unreachable, 4=unexpected.",
 		Example:       "  meho keycloak client update --target keycloak-lab --client-id meho-web -f client-patch.json",
@@ -113,11 +147,13 @@ func newClientUpdateCmd() *cobra.Command {
 			if clientID != "" {
 				params["client_id"] = clientID
 			}
+			secret.apply(params)
 			return dispatchWrite(cmd, "keycloak.client.update", f.targetName,
 				params, f.jsonOut, f.backplaneOverride)
 		},
 	}
 	f.bind(cmd)
+	secret.bind(cmd)
 	cmd.Flags().StringVarP(&repFile, "representation-file", "f", "",
 		"path to a JSON file with the partial ClientRepresentation body (required)")
 	cmd.Flags().StringVar(&clientUUID, "id", "",

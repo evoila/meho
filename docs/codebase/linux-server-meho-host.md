@@ -77,7 +77,8 @@ This version has eleven commands:
   back in for a person of a local account who lost the one-time code app
   and the recovery codes. It removes both from the user in realm `meho`,
   makes the next login ask for a new password and a new code app, and
-  writes one audit row for each tenant of the user.
+  writes one audit row for each tenant of the user. With `--passkeys` it
+  removes the user's passkeys instead (#6232).
 - **`meho-host keycloak-console on`** and **`meho-host keycloak-console off`**
   open and close the Keycloak admin console on the MEHO address. An admin
   uses it to add people to MEHO, to connect an AD or LDAP directory and to
@@ -782,12 +783,14 @@ Steps of the module:
    then keep only the user whose name matches without case (Keycloak
    ignores case in user names). None: `[FAIL]`, nothing changed.
 3. Read the user, and the user's groups: the tenants of the user are the
-   tenants that the groups' `meho_tenant` attribute names.
+   tenants that the groups' `meho_tenant` attribute names. An answer of
+   another shape is a failure, not "no tenants".
 4. Check that the database answers (`SELECT 1`). If not: `[FAIL]`, nothing
    changed.
 5. `GET .../users/{id}/credentials`, and `DELETE .../credentials/{id}` for
    each of type `otp` and `recovery-authn-codes`. A 404 means it is gone
-   already.
+   already. The whole answer is checked first: an entry without a type, or
+   one to delete without an id, is a failure and nothing is deleted.
 6. `PUT .../users/{id}`: the user read in step 3 with `UPDATE_PASSWORD`
    and `CONFIGURE_TOTP` added to `requiredActions` (PUT replaces the whole
    list, so the other actions stay).
@@ -820,6 +823,36 @@ root, it takes the lock of `install.sh`
 core. The
 Linux user is `SUDO_USER`, or `root` without sudo. kubectl's request
 timeout is 2 minutes for this call, not RKE2's usual 10 seconds.
+
+**With `--passkeys`** (#6232), for a person who lost a passkey, steps 5
+and 6 are different, and step 7 does more:
+
+- Step 5 deletes the credentials of type `webauthn-passwordless` and
+  `webauthn`. The one-time code and the recovery codes stay.
+- Step 6 is `POST .../users/{id}/logout`: Keycloak ends every session of
+  the user. No required action is set, because a person with no new device
+  yet could then not sign in at all.
+- Step 7 also marks the person's rows in `webauthn_credentials` (the
+  approval passkeys, which Keycloak does not know) and `web_session` as
+  revoked, in every tenant, in the transaction of the audit rows. The
+  sessions end because a lost device that is still signed in could add a
+  new approval passkey. A tenant that had such a row gets an audit row
+  too, also when the user is in none of its groups now. The payload adds
+  `passkeys`, `signed_out`, `removed_approval_passkeys` (the ids of that
+  tenant only) and `ended_console_sessions`.
+
+Step 7 runs also when step 5 or 6 failed, or when step 3 could not read
+the groups. In that last case steps 5 and 6 are left out, and the audit
+rows go to the tenants of the person's own rows in MEHO (one row without a
+tenant when there is none), so run the command again. The rows have
+`result: error`, and the command ends with exit code 1. When steps 1 and 2,
+the read of the user or step 4 fail, nothing is changed in MEHO either:
+without the Keycloak user id, MEHO cannot tell whose passkeys to remove.
+When the row cannot be
+written, the approval passkeys and the console sessions stay as they were.
+A sign-out whose reply was lost is `signed_out` in `maybe_changed`.
+
+Tests: `backend/tests/test_core_reset_passkeys.py`.
 
 ### `keycloak-console on` and `keycloak-console off`
 

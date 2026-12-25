@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The ``permission_narrowing`` table (migration ``0220``)."""
+"""The ``permission_narrowing`` table (migration ``0222``)."""
 
 from __future__ import annotations
 

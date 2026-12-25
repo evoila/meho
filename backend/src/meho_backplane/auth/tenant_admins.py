@@ -75,7 +75,6 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
-from urllib.parse import quote
 
 import structlog
 
@@ -83,6 +82,7 @@ from meho_backplane.auth.claim_names import SERVICE_ACCOUNT_USERNAME_PREFIX
 from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminClient,
     KeycloakAdminNotConfiguredError,
+    encode_path_segment,
 )
 from meho_backplane.auth.operator import RoleGroup, TenantRole
 from meho_backplane.settings import Settings, get_settings
@@ -94,10 +94,18 @@ __all__ = [
     "NO_PLATFORM_ADMIN",
     "ONLY_ONE_ADMIN",
     "RIGHTS_CHANGE_GUIDE_URL",
+    "CannotReadError",
+    "RealmGroup",
     "admin_count",
+    "gives_platform_admin",
+    "is_service_account",
     "only_admin_note",
     "platform_admin_count",
     "platform_admin_ids",
+    "read_attributes",
+    "read_groups",
+    "read_list",
+    "read_members",
     "tenant_admin_ids",
 ]
 
@@ -168,8 +176,26 @@ class _Admins:
 _kept: dict[tuple[str, uuid.UUID], tuple[float, _Admins | None]] = {}
 
 
-class _CannotCountError(Exception):
-    """The read could not give a sure count; the arg says why."""
+class CannotReadError(Exception):
+    """The read could not give a sure answer; the arg says why."""
+
+
+@dataclass(frozen=True)
+class RealmGroup:
+    """One group of MEHO's sign-in realm.
+
+    *attributes* are the group's own ones; a missing one comes from the
+    nearest parent group, as Keycloak fills the token.
+
+    *tenant_entries* are the ``meho_tenant`` values of the group and of all
+    its parent groups. The mapper of that claim joins the values of every
+    level (``aggregate.attrs``) and keeps an equal text once.
+    """
+
+    id: str
+    path: str
+    attributes: Mapping[str, Any]
+    tenant_entries: frozenset[str]
 
 
 def _values(attributes: Mapping[str, Any], key: str) -> list[str]:
@@ -186,14 +212,14 @@ def _same_tenant(value: str, tenant_id: uuid.UUID) -> bool:
         return False
 
 
-def _gives_platform_admin(attributes: Mapping[str, Any]) -> bool:
+def gives_platform_admin(attributes: Mapping[str, Any]) -> bool:
     """Whether a group with these (inherited) attributes makes its members platform admins."""
     return any(v.lower() == "true" for v in _values(attributes, "platform_admin"))
 
 
 def _gives_admin(attributes: Mapping[str, Any], tenant_id: uuid.UUID) -> bool:
     """Whether a group with these (inherited) attributes makes its members admins of the tenant."""
-    if _gives_platform_admin(attributes):
+    if gives_platform_admin(attributes):
         return True
     for entry in _values(attributes, "meho_tenant"):
         parts = entry.split(":")
@@ -204,15 +230,32 @@ def _gives_admin(attributes: Mapping[str, Any], tenant_id: uuid.UUID) -> bool:
     )
 
 
-def _inherit(own: Any, parent: Mapping[str, Any]) -> dict[str, Any]:
-    """The group's own attributes; a missing one comes from the parent group."""
-    merged = dict(parent)
-    if isinstance(own, dict):
-        merged.update({k: v for k, v in own.items() if isinstance(v, list) and v})
-    return merged
+def read_attributes(row: Mapping[str, Any], what: str) -> dict[str, list[str]]:
+    """The attributes of a group or a login; a missing field is none, an odd shape raises.
+
+    Keycloak answers an object that holds a list of texts for each name. Any
+    other shape could hide a role, so it is not skipped.
+    """
+    raw = row.get("attributes", {})
+    if not isinstance(raw, dict) or not all(
+        isinstance(values, list) and all(isinstance(v, str) for v in values)
+        for values in raw.values()
+    ):
+        raise CannotReadError(f"the attributes of a {what} have an odd shape")
+    return raw
 
 
-async def _read_list(kc: KeycloakAdminClient, path: str, **params: str) -> list[dict[str, Any]]:
+def _inherit(own: Mapping[str, list[str]], parent: Mapping[str, Any]) -> dict[str, Any]:
+    """The group's own attributes; a missing or empty one comes from the parent group."""
+    return {**parent, **{key: values for key, values in own.items() if values}}
+
+
+def _group_path(group_id: str, part: str) -> str:
+    """The path of one list of a group. An id that is not one path part raises."""
+    return f"/groups/{encode_path_segment(group_id, what='group id')}/{part}"
+
+
+async def read_list(kc: KeycloakAdminClient, path: str, **params: str) -> list[dict[str, Any]]:
     """Every row of a list, page by page; a failed or odd read raises."""
     rows: list[dict[str, Any]] = []
     for _ in range(_MAX_PAGES):
@@ -220,39 +263,57 @@ async def _read_list(kc: KeycloakAdminClient, path: str, **params: str) -> list[
             path, {**params, "first": str(len(rows)), "max": str(_PAGE_SIZE)}
         )
         if status != 200 or not isinstance(body, list):
-            raise _CannotCountError(f"GET {path} answered HTTP {status}")
-        rows.extend(row for row in body if isinstance(row, dict))
+            raise CannotReadError(f"GET {path} answered HTTP {status}")
+        if not all(isinstance(row, dict) for row in body):
+            raise CannotReadError(f"GET {path} answered a row that is not an object")
+        rows.extend(body)
         if len(body) < _PAGE_SIZE:
             return rows
-    raise _CannotCountError(f"GET {path} has too many pages")
+    raise CannotReadError(f"GET {path} has too many pages")
 
 
-async def _admin_groups(kc: KeycloakAdminClient, tenant_id: uuid.UUID) -> list[tuple[str, bool]]:
-    """Every group, at any level, that makes its members admins of the tenant.
-
-    Each row is the group id and whether the group gives platform admin rights.
-    """
-    found: list[tuple[str, bool]] = []
-    seen = 0
-    todo: list[tuple[str, dict[str, Any]]] = [("/groups", {})]
+async def read_groups(kc: KeycloakAdminClient) -> list[RealmGroup]:
+    """Every group of the realm, at any level, with the attributes it gives its members."""
+    found: list[RealmGroup] = []
+    todo: list[tuple[str, dict[str, Any], frozenset[str]]] = [("/groups", {}, frozenset())]
     while todo:
-        path, parent_attributes = todo.pop()
-        for group in await _read_list(kc, path, briefRepresentation="false"):
-            seen += 1
-            if seen > _MAX_GROUPS:
-                raise _CannotCountError("the realm has too many groups")
+        path, parent_attributes, parent_entries = todo.pop()
+        for group in await read_list(kc, path, briefRepresentation="false"):
+            if len(found) >= _MAX_GROUPS:
+                raise CannotReadError("the realm has too many groups")
             group_id = group.get("id")
-            if not isinstance(group_id, str) or not group_id:
-                raise _CannotCountError("a group has no id")
-            attributes = _inherit(group.get("attributes"), parent_attributes)
-            if _gives_admin(attributes, tenant_id):
-                found.append((group_id, _gives_platform_admin(attributes)))
+            if not isinstance(group_id, str) or not group_id.strip():
+                raise CannotReadError("a group has no id")
+            own = read_attributes(group, "group")
+            attributes = _inherit(own, parent_attributes)
+            entries = parent_entries.union(own.get("meho_tenant", []))
+            name = group.get("path") or group.get("name")
+            found.append(RealmGroup(group_id, str(name or group_id), attributes, entries))
             if group.get("subGroupCount", 1) != 0:
-                todo.append((f"/groups/{quote(group_id, safe='')}/children", attributes))
+                todo.append((_group_path(group_id, "children"), attributes, entries))
     return found
 
 
-def _is_service_account(user: Mapping[str, Any]) -> bool:
+async def read_members(kc: KeycloakAdminClient, group: RealmGroup) -> list[dict[str, Any]]:
+    """Every direct member of *group*, with their own attributes."""
+    return await read_list(kc, _group_path(group.id, "members"), briefRepresentation="false")
+
+
+async def _admin_groups(
+    kc: KeycloakAdminClient, tenant_id: uuid.UUID
+) -> list[tuple[RealmGroup, bool]]:
+    """Every group, at any level, that makes its members admins of the tenant.
+
+    Each row is the group and whether the group gives platform admin rights.
+    """
+    return [
+        (group, gives_platform_admin(group.attributes))
+        for group in await read_groups(kc)
+        if _gives_admin(group.attributes, tenant_id)
+    ]
+
+
+def is_service_account(user: Mapping[str, Any]) -> bool:
     """Whether *user* is the login of a client (a service account), not a person.
 
     Only a person may approve a change of rights, so a service account in an
@@ -281,14 +342,13 @@ async def _admins(kc: KeycloakAdminClient, tenant_id: uuid.UUID) -> _Admins:
     ids: set[str] = set()
     platform: set[str] = set()
     every_id_read = True
-    for group_id, gives_platform in await _admin_groups(kc, tenant_id):
-        path = f"/groups/{quote(group_id, safe='')}/members"
-        for user in await _read_list(kc, path, briefRepresentation="false"):
+    for group, gives_platform in await _admin_groups(kc, tenant_id):
+        for user in await read_members(kc, group):
             user_id = user.get("id")
             if not isinstance(user_id, str) or not user_id.strip():
                 every_id_read = False
                 continue
-            if user.get("enabled") is not False and not _is_service_account(user):
+            if user.get("enabled") is not False and not is_service_account(user):
                 ids.add(user_id.casefold())
                 if gives_platform and _own_value_gives_platform_admin(user):
                     platform.add(user_id.casefold())

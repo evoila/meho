@@ -11,8 +11,7 @@ Copyright (c) 2026 evoila Group
 > [#948](https://github.com/evoila/meho/issues/948) credential-broker
 > wiring landed, `meho operation call k8s-1.x k8s.<op> --target …` reads the
 > kubeconfig out of Vault under the operator's identity and executes a
-> real read against the cluster — the rubric **State 2** wiring per
-> [`docs/codebase/connector-release-readiness.md`](../codebase/connector-release-readiness.md).
+> real read against the cluster (**State 2**, see "What 'State 2' means here").
 > The op handlers live in
 > [`backend/src/meho_backplane/connectors/kubernetes/`](../../backend/src/meho_backplane/connectors/kubernetes/);
 > the engineering-facing companion is
@@ -24,8 +23,7 @@ Copyright (c) 2026 evoila Group
 
 ## What "State 2" means here
 
-Per the
-[connector release-readiness rubric](../codebase/connector-release-readiness.md):
+A connector ships in three states:
 
 - **State 1** (where this connector was before G3.10): dispatch +
   catalog only — ops indexed and searchable, but the default
@@ -63,7 +61,7 @@ future EKS-specific transport would land as a sibling row under
 `("k8s", "1.x", "<other-impl>")` and the dispatcher picks via
 `target.preferred_impl_id`.
 
-The connector has 44 ops. The read ops are `safety_level="safe"` and
+The read ops are `safety_level="safe"` and
 need no approval. Every change op has `requires_approval=True`, so a
 person must approve it before it runs:
 
@@ -77,6 +75,8 @@ person must approve it before it runs:
 | storage | `k8s.persistentvolume.list`, `k8s.persistentvolumeclaim.list`, `k8s.storageclass.list` | — |
 | custom_resources | `k8s.crd.list`, `k8s.cr.list`, `k8s.cr.info` | — |
 | access | `k8s.auth.can_i`, `k8s.auth.rules`, `k8s.admission_webhook.list` | — |
+| vks (vSphere Supervisor targets) | `k8s.vks.cluster.list`, `k8s.vks.cluster.info`, `k8s.vks.machine.list`, `k8s.vks.release.list`, `k8s.vks.cluster_class.list` | — |
+| pais (vSphere Supervisor targets with Private AI Services) | `k8s.pais.status`, `k8s.pais.model_endpoint.list` | — |
 | events | `k8s.event.list` | — |
 | logs | `k8s.logs` | — |
 | exec | — | `k8s.exec` (`dangerous`) |

@@ -200,6 +200,15 @@ CHECKS: Final[tuple[Check, ...]] = (
         _AGENT_WRITE,
     ),
     _admin_only("3-blocked-people", "/ui/blocked-people", _AGENT_WRITE),
+    # The Roles page: the link to the People and roles page is for an Admin.
+    Check(
+        "roles",
+        "/ui/roles",
+        200,
+        _NO_READER_PAGE,
+        None,
+        shows='href="/ui/roles/people"',
+    ),
     # Row 4: the Admin buttons of the Agents pages.
     Check("4-agents", "/ui/agents", 200, _NO_READER_PAGE, None, shows="+ New agent"),
     Check(

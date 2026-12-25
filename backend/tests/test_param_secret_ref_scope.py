@@ -26,6 +26,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -427,11 +428,16 @@ async def test_msad_password_ref_outside_tenant_is_refused_before_read() -> None
     _assert_param_read_result(exc.value, "password_ref", path)
 
 
+#: What a new server answers: ``winsrv.forest.create`` reads it before the secret.
+_NEW_SERVER = json.dumps({"domain_role": 2, "part_of_domain": False, "role_installed": True})
+
+
 @pytest.fixture
-async def _ssh_targets() -> AsyncIterator[None]:
-    """Register the Linux and AD ops and seed one target of each in tenant A."""
+async def _ssh_targets(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Register the Linux, AD and Windows ops and seed one target of each in tenant A."""
     from meho_backplane.connectors.linux import LinuxSshConnector
     from meho_backplane.connectors.msad import MsadConnector
+    from meho_backplane.connectors.winsrv import WinsrvConnector
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import Target as TargetORM
     from meho_backplane.operations import reset_dispatcher_caches
@@ -442,10 +448,17 @@ async def _ssh_targets() -> AsyncIterator[None]:
     set_default_reducer(PassThroughReducer())
     await LinuxSshConnector.register_operations()
     await MsadConnector.register_operations()
+    await WinsrvConnector.register_operations()
+    monkeypatch.setattr(
+        WinsrvConnector,
+        "_run_command",
+        AsyncMock(return_value=SimpleNamespace(stdout=_NEW_SERVER, stderr="", exit_status=0)),
+    )
     async with get_sessionmaker()() as session:
         for name, product, version in (
             ("scope-linux", "linux", "1.x"),
             ("scope-ad", "msad", "2022.x"),
+            ("scope-forest", "winsrv", "2022.x"),
         ):
             session.add(
                 TargetORM(
@@ -487,6 +500,18 @@ async def _ssh_targets() -> AsyncIterator[None]:
             {"identity": "jdoe", "password_ref": f"{_OTHER}/ad/jdoe#password"},
             "password_ref",
             f"{_OTHER}/ad/jdoe",
+        ),
+        (
+            "winsrv-ssh-2022.x",
+            "winsrv.forest.create",
+            "scope-forest",
+            {
+                "domain_name": "ad.example.test",
+                "netbios_name": "EXAMPLE",
+                "recovery_password_ref": f"{_OTHER}/ad/forest#recovery",
+            },
+            "recovery_password_ref",
+            f"{_OTHER}/ad/forest",
         ),
     ],
 )

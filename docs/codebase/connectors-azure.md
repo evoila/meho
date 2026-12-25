@@ -5,16 +5,18 @@ subscription. The connector logs in to Microsoft Entra ID with a login (a
 service principal) from Vault, keeps the access token in its own cache, and
 calls Azure Resource Manager (Azure's management API) with it.
 
-The connector has 86 operations in 14 groups. The group `account` holds
+The connector has 92 operations in 15 groups. The group `account` holds
 `azure.about`, `azure.location.list` and `azure.operation.status`. The other
 groups are the families (inventory, compute, network, storage, cost and
 more), each with its own section at the end of this page. Every family builds
 on the login, the cache, the retry budget, the paging helper and the polling
-helper described here. Eleven operations change something in Azure and wait
+helper described here. Fourteen operations change something in Azure and wait
 for a person's approval:
 
-- `caution`: `azure.patching.assessment.start` and
-  `azure.migrate.assessment.create`.
+- `caution`: `azure.patching.assessment.start`,
+  `azure.migrate.assessment.create`, `azure.migrate.avs_assessment.create`,
+  `azure.migrate.sql_assessment.create` and
+  `azure.migrate.aks_assessment.create`.
 - `dangerous`: `azure.tag.update`, `azure.migrate.import.start`,
   `azure.migrate.group.create`, `azure.migrate.group.update`,
   `azure.network.dns.recordset.upsert`, `azure.storage.blob.link.create`,
@@ -34,7 +36,7 @@ Package: `backend/src/meho_backplane/connectors/azure/`. Shared login code:
 | Connector ID | `azure-arm-2026.10` (implementation `azure-arm`, version `2026.10`) |
 | Registration | the versioned row plus the wildcard row `("azure", "", "")` |
 | Kind | typed operations only; nothing is ingested from a spec |
-| Operations | 86 in 14 groups: `account`, `aks`, `arc`, `automation`, `avs`, `compute`, `cost`, `dns`, `inventory`, `migrate`, `monitor`, `network`, `security`, `storage` |
+| Operations | 92 in 15 groups: `account`, `aks`, `arc`, `automation`, `avs`, `compute`, `cost`, `dns`, `inventory`, `migrate`, `migrate_assessment`, `monitor`, `network`, `security`, `storage` |
 | Spec path check | `backend/tests/test_connectors_azure_spec_reconcile.py` against the shelf folder `azure-arm-2026.10` |
 | Onboarding | [`docs/cross-repo/azure-onboarding.md`](../cross-repo/azure-onboarding.md) |
 
@@ -235,9 +237,11 @@ and for a system call that read fails on purpose.
   `invalidate_session(target)`, which drops the target's tokens, and tries
   once more inside the same retry budget. The retry logs in again with the
   cached secret. When Azure answers 401 again, the call fails with
-  `ConnectorAuthError` (stage `after_relogin`), and the dispatcher returns
-  `connector_auth_failed`. No `HTTPStatusError` 401 leaves the connector, so
-  the dispatcher's own retry after a 401 does not run on top.
+  `AzureUnauthorizedError` (a `ConnectorAuthError`, stage `after_relogin`),
+  and the dispatcher returns `connector_auth_failed`. The error keeps Azure's
+  code and message as data; the caller sees them in `upstream_message`. No
+  `HTTPStatusError` 401 leaves the connector, so the dispatcher's own retry
+  after a 401 does not run on top.
 - **Microsoft refuses the login**: the dispatcher gets `ConnectorAuthError`,
   calls `invalidate_credentials(target)`, which drops the target's secret and
   tokens, and returns `connector_auth_failed` with the hint. It does not retry.
@@ -259,7 +263,7 @@ the connector and the dispatcher never multiply their tries.
 | `MAX_ATTEMPTS` | 4 | most tries of one call, the first one included; a 401 retry counts |
 | `MAX_WAIT_SECONDS` | 60 | most seconds of waiting between the tries, all waits together |
 | `BACKOFF_SECONDS` | 0.5, 1, 2 | wait after a 5xx or a lost connection without `Retry-After` |
-| `THROTTLE_BACKOFF_SECONDS` | 2, 4, 8 | wait after a 429 without `Retry-After` |
+| `THROTTLE_BACKOFF_SECONDS` | 2, 4, 8 | wait after a 429 that names no wait |
 
 What `send` does per answer:
 
@@ -267,14 +271,19 @@ What `send` does per answer:
 |---|---|---|
 | below 400 | returns it | returns it |
 | 401 | drops the token, logs in again, tries once more | the same: Azure did not run the call |
-| 429 | waits `Retry-After` (or the back-off) and tries again | the same: Azure did not run the call |
+| 429 | waits as long as Azure asks (or the back-off) and tries again | the same: Azure did not run the call |
 | 5xx | waits and tries again | fails at once: Azure may have run it |
 | lost connection (`ConnectError`, `ConnectTimeout`, `ReadError`) | waits and tries again | fails at once |
 | timeout | fails at once | fails at once |
 
-`Retry-After` is read as seconds or as an HTTP date. Resource Graph sends
-`x-ms-user-quota-resets-after` (`hh:mm:ss`); it is read when `Retry-After`
-is missing. When the next wait does not fit in the budget (not enough tries
+`Retry-After` is read as seconds or as an HTTP date. Cost Management sends its
+own headers, one per limit it counts, in seconds:
+`x-ms-ratelimit-microsoft.costmanagement-<limit>-retry-after`, where the limit
+is for example `entity`, `tenant`, `client`, `clienttype` or `qpu`. They can
+come without `Retry-After`. MEHO takes the longest of all these waits, because
+every limit must have passed. A value it cannot read is left out. Resource
+Graph sends `x-ms-user-quota-resets-after` (`hh:mm:ss`); it is read when there
+is no other wait. When the next wait does not fit in the budget (not enough tries
 or seconds left), the call fails at once. After a 429 it fails with
 `AzureThrottledError`, which says that Azure is throttling and when to try
 again.
@@ -307,7 +316,7 @@ into an error the dispatcher already knows
 
 | Azure answer | Error | What the caller gets |
 |---|---|---|
-| 401 twice (after a new login) | `ConnectorAuthError` | `connector_auth_failed` |
+| 401 twice (after a new login) | `AzureUnauthorizedError` | `connector_auth_failed`, with Azure's code and message in `upstream_message` |
 | 403 | `AzureForbiddenError` | `connector_error` with a hint about the missing role |
 | 404 | `AzureNotFoundError` | `not_found` |
 | 409 | `AzureConflictError` | `connector_error`: the resource is busy |
@@ -362,6 +371,9 @@ poll URL), `check_azure_url` checks it:
 - host equal to the target's Resource Manager host, and then the path must
   start with `/subscriptions/<the target's subscription>`, with no `.` or `..`
   part (also not percent-encoded);
+- or a path on that host that a read adds with `extra_paths`. It must match
+  exactly and is never a prefix, because the prefix `/subscriptions` would
+  allow every subscription;
 - or a host a later read adds with `extra_hosts` (for example a storage data
   host).
 
@@ -383,11 +395,29 @@ fails with `AzureUrlRefusedError`, and nothing is sent to the new address.
 
 `list_all_pages` (`_paging.py`) GETs a hand-written path and follows
 `nextLink` (a full URL that already holds the `api-version` and the page
-token). Every `nextLink` goes through the URL check above before it is
-followed. `query_resource_graph` posts a Resource Graph query to
+token), as Azure sends it. Every `nextLink` goes through the URL check above
+before it is followed. Per call a list can set:
+
+- `body`: every page is a POST of this body (the cost query and forecast).
+  Only for a read, because the call is sent again after a 5xx;
+- `read_page`: how to read the rows and the next link of one answer, when
+  they are not in `value` and `nextLink`;
+- `link_paths` and `link_hosts`: the other exact paths and hosts a next link
+  may point to. The target's token goes there too. Only the subscription
+  list uses `link_paths`; nothing uses `link_hosts` yet. A list with
+  `link_paths` adds its `api-version` to a link that has none.
+
+A read that cannot use this helper (the public price list, which gets no
+token, and the file list of a storage account, which is XML) uses `Pager`
+directly, so it has the same limits.
+
+`query_resource_graph` posts a Resource Graph query to
 `POST /providers/Microsoft.ResourceGraph/resources?api-version=2024-04-01`
 and sends the next page as the same query with `options.$skipToken`. Resource
-Graph returns at most 1,000 rows per page.
+Graph returns at most 1,000 rows per page. When a later page fails, the rows
+read before it stay and the omission is `page_failed`. When no row was read
+before, the error is raised. `read_graph_pages` is the loop behind it; a read
+of several queries calls it once per query with one shared `Pager`.
 
 Limits per list (`PageLimits`):
 
@@ -416,15 +446,19 @@ complete list has `truncated: false` and `null` for both omission fields.
 
 | Kind | Meaning |
 |---|---|
-| `page_limit`, `time_limit`, `row_limit` | MEHO stopped at its own limit; the message says how to narrow the request |
+| `page_limit`, `time_limit`, `row_limit` | MEHO stopped at its own limit; the message says how to narrow the request, and that a list with no parameter for it cannot be read further |
+| `page_failed` | A later page of a Resource Graph query failed; the rows read before it are kept |
+| `subscription_limit` | Azure answered a Resource Graph query with `x-ms-tenant-subscription-limit-hit: true`: it searched only the first 10,000 subscriptions |
 | `result_truncated` | Resource Graph cut the result itself and gave no `$skipToken` (`resultTruncated` is `"true"`); the message says why and what to change |
 
 Resource Graph gives no token when the query uses `limit`, `sample` or
 `take`, or when every output column is `dynamic` or `null`. When the answer
 also says how many rows match (`totalRecords`) and MEHO read all of them,
 nothing is missing and the result is not called cut. Inside `PagedRows`, the
-`omission` field holds the details (`kind`, `pages_read`, `rows_returned`,
-`message`, plus `limit` or `total_records`). Nothing is cut silently.
+`omissions` list holds the details of each one (`kind`, `pages_read`,
+`rows_returned`, `message`, plus for example `limit` or `total_records`).
+Only a Resource Graph query can have more than one: then `omission` holds all
+messages and `omission_kind` the first kind. Nothing is cut silently.
 
 ## Long-running operations
 
@@ -1509,13 +1543,17 @@ what the customer must switch on:
 
 | Azure answer | MEHO's error names |
 |---|---|
-| 401, also after a new login | "Account owners can view charges" (Enterprise Agreement) and the billing profile's "Azure charges" policy (Microsoft Customer Agreement), and the Cost Management Reader role |
+| 401, also after a new login, with no code or a code MEHO does not know | "Account owners can view charges" (Enterprise Agreement) and the billing profile's "Azure charges" policy (Microsoft Customer Agreement), and the Cost Management Reader role |
 | `AccountCostDisabled` | "Account owners can view charges" (AO view charges) |
 | `DepartmentCostDisabled` | "Department admins can view charges" (DA view charges) |
 | `IndirectCostDisabled` | the partner must publish its prices |
 | `FailedDependency` (forecast) | about one week of cost data is needed, and only one currency |
 
-The 401 error stays a `connector_auth_failed` error. The other errors keep
+When a 401 carries one of the codes in the table, the error names that one
+cause only. When its code says that Azure does not accept the token (for
+example `InvalidAuthenticationToken`), the login is the problem and the
+general 401 error stays as it is. A 401 always stays a
+`connector_auth_failed` error. The other errors keep
 their kind (for example `AzureForbiddenError`) and Azure's code; only the
 message and the remediation are MEHO's. A login that Microsoft Entra ID
 refuses (for example a wrong or expired client secret) keeps its own error:
@@ -1543,10 +1581,8 @@ proof must still show:
 - Azure's cost data arrives 8 to 24 hours late (up to 72 hours for
   pay-as-you-go), so today's cost is not complete. The costs of a month that
   has no invoice yet are estimates.
-- Cost Management answers a 429 with its own wait headers
-  (`x-ms-ratelimit-microsoft.costmanagement-*-retry-after`). The shared
-  retry budget reads only `Retry-After`, so it waits its short default
-  back-off instead.
+- Cost Management can ask for a longer wait than the retry budget (60
+  seconds). The call then fails at once and says when to try again.
 - The price list is not retried. A 429 fails at once and says how long Azure
   asked to wait.
 - All five operations read one subscription, the target's.
@@ -1766,11 +1802,8 @@ The lists read every page with `list_all_pages` and return the shape of
   see: the records only, not what is inside them. Reading inside a
   subscription still needs a registered target. The next page of this list
   is `/subscriptions` again, which is outside the target's subscription, so
-  the URL check of the other lists refuses it. `list_visible_subscriptions`
-  checks this link itself: https on port 443, no user name or password, the
-  target's Resource Manager host, the path exactly `/subscriptions`, at most
-  4,096 characters. It sends only the link's query values (the page token) to
-  the hand-written path, so the token cannot go anywhere else.
+  `list_visible_subscriptions` allows exactly this path (`link_paths`). A
+  link to one subscription is still refused.
 
 ### azure.tag.update
 
@@ -1832,7 +1865,7 @@ The result carries `subscriptions: {requested, completed, denied, failed}`;
    subscriptions per query (Microsoft advises fewer than 300). It never sends
    `managementGroups` or `authorizationScopeFilter`. Options:
    `resultFormat: objectArray`, and `$top` when `page_size` is given.
-3. Follows `$skipToken`. One limit of pages, rows and seconds holds for the
+3. Follows `$skipToken` with the shared `read_graph_pages`. One limit of pages, rows and seconds holds for the
    whole read (the `PageLimits` defaults: 50 pages, 10,000 rows, 120 seconds).
 4. Drops a row whose `subscriptionId` is not in its batch.
 5. A batch that Azure answers with an error is listed under `failed`, and the
@@ -1928,10 +1961,12 @@ meho targets import subscriptions.yaml
 
 The `migrate` group reads what Azure Migrate knows about the servers a team
 plans to move to Azure, and can add servers and plan their move. It has 11
-operations. Seven are reads (`safe`, no approval). Four change something in
-Azure: `azure.migrate.import.start`, `azure.migrate.group.create` and
-`azure.migrate.group.update` are `dangerous`, `azure.migrate.assessment.create`
-is `caution`. For each of
+operations. The `migrate_assessment` group has six more, for the other kinds of
+assessment. Ten of the 17 are reads (`safe`, no approval). Seven change
+something in Azure: `azure.migrate.import.start`, `azure.migrate.group.create`
+and `azure.migrate.group.update` are `dangerous`; the four that make an
+assessment (`azure.migrate.assessment.create` and the same for
+`avs_assessment`, `sql_assessment` and `aks_assessment`) are `caution`. For each of
 them: The call waits for a person's approval. A service login runs it at once when a
 standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
@@ -1939,8 +1974,9 @@ sign-in. A person in the web console then runs the `caution` one at once; a
 `dangerous` one waits by its level. Calls by token, by a
 service login without a grant and by an agent still wait. The import is the
 exception: it cannot be undone, so a person approves each call, and no standing
-grant and no run approval covers it. The four are described in "Writes: CSV
-import, groups and assessments" below.
+grant and no run approval covers it. They are described in "Writes: CSV
+import, groups and assessments" and "Azure VMware Solution, SQL and AKS
+assessments" below.
 
 Azure Migrate keeps its data with two providers, each with its own pinned
 API version:
@@ -2250,8 +2286,54 @@ SHA-256, size and row count.
   does not upload the same file again unless a new `repeat_key` is set); whether the group type `Import` is
   needed for imported servers; the exact upload host.
 
+### Azure VMware Solution, SQL and AKS assessments
+
+`azure.migrate.assessment.create` prices Azure VMs. Three more kinds have
+their own pair of operations, on the same API version (`2024-01-15`). They are
+in the group `migrate_assessment`: in one group, the 17 operations would not fit
+whole into the answer of `list_operation_groups` (4 KB per group):
+
+| Operation | Parameters | Sends or reads |
+|---|---|---|
+| `azure.migrate.avs_assessment.create` | the group names, `assessment`, `region`, `sizing`, `node_types`, optional `currency`, `pricing`, `comfort_factor` | `PUT .../groups/{group}/avsAssessments/{assessment}` |
+| `azure.migrate.avs_assessment.show` | the group names, `assessment` | the assessment, then `.../avsAssessedMachines` |
+| `azure.migrate.sql_assessment.create` | as above with `hybrid_benefit` and without `node_types` | `PUT .../groups/{group}/sqlAssessments/{assessment}` |
+| `azure.migrate.sql_assessment.show` | the group names, `assessment` | the assessment, then `.../summaries` and `.../assessedSqlInstances` |
+| `azure.migrate.aks_assessment.create` | as above, without `node_types` and `hybrid_benefit` | `PUT .../aksAssessments/{assessment}`; the body names the group |
+| `azure.migrate.aks_assessment.show` | `resource_group`, `project`, `assessment` | the assessment, then `.../summaries`, `.../clusters` and `.../assessedWebApps` |
+
+Which data each kind needs:
+
+| Kind | CSV import | Azure Migrate appliance |
+|---|---|---|
+| Azure VM, Azure VMware Solution | enough | enough, and gives measured use |
+| SQL, AKS | not enough: the file has no data about SQL Server or web apps | needed |
+
+- The creates share `create_and_follow` (`migrate_writes.py`) with the Azure
+  VM assessment, so the rules in "What a retry does" hold for them too: the
+  same call makes no second assessment, and one with other settings is
+  refused. An AKS assessment belongs to the project, not to a group, so an
+  assessment of the same name for another group is refused as well.
+- Fixed settings of an Azure VMware Solution assessment: the two failure and
+  RAID levels the Azure portal selects by default (`Ftt1Raid1`, `Ftt2Raid6`)
+  and four virtual cores per physical core. SQL: production, lowest cost. AKS:
+  production, all web apps, Standard tier.
+- A show reads the assessment first. When Azure has not computed it, `done`
+  is false, the results are not read, and `omissions` says `not_computed`.
+- A result list that cannot be read becomes an omission. So does an empty
+  list where Azure counts rows (`no_rows`), and any number of summaries other
+  than one (`not_one_summary`; `summary` is `null` then).
+- SQL results are per instance, with the totals per Azure SQL target. MEHO
+  does not list single databases.
+
+Files: `migrate_assessments.py` (bodies and rows) and
+`migrate_assessment_ops.py` (operation table, schemas, guidance). Tests:
+`test_connectors_azure_migrate_assessments.py`.
+
 ### Not in this group yet
 
+- The Azure Migrate business case. Microsoft offers it only in a preview API
+  version.
 - `azure.migrate.report.link` (a short-lived download link for an assessment
   report, `dangerous`, after approval) is not built yet. The link is a
   secret: it must reach only the caller, never the audit row, a trace or the

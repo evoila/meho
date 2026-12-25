@@ -161,7 +161,7 @@ def test_connector_id_triple_round_trips() -> None:
 
 def test_op_surface_ids_and_safety_tiers() -> None:
     by_id = {op.op_id: op for op in WINSRV_OPS}
-    assert len(by_id) == 26
+    assert len(by_id) == 29
     safe = {k for k, v in by_id.items() if v.safety_level == "safe"}
     caution = {k for k, v in by_id.items() if v.safety_level == "caution"}
     dangerous = {k for k, v in by_id.items() if v.safety_level == "dangerous"}
@@ -177,7 +177,9 @@ def test_op_surface_ids_and_safety_tiers() -> None:
         "winsrv.storage.iscsi.connect",
         "winsrv.time.set",
     }
-    assert {k for k, v in by_id.items() if v.requires_approval} == waits
+    destructive = {k for k, v in by_id.items() if v.safety_level == "destructive"}
+    assert destructive == {"winsrv.forest.create"}
+    assert {k for k, v in by_id.items() if v.requires_approval} == waits | destructive
     assert dangerous == waits | {"winsrv.localuser.create", "winsrv.service.restart"}
     assert caution == {"winsrv.feature.install", "winsrv.service.start"}
     assert "winsrv.time.get" in safe
@@ -199,6 +201,7 @@ def test_every_group_has_a_curated_when_to_use() -> None:
         "localusers",
         "storage",
         "time",
+        "forest",
     }
     assert groups <= set(WINSRV_WHEN_TO_USE_BY_GROUP)
 

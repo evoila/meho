@@ -431,8 +431,20 @@ _REFUSED: list[tuple[str, dict[str, Any], str, str]] = [
         _LOGIN_REALM_WORDS,
         "meho_login_realm",
     ),
+    # The reference sets the secret, so it counts as a change of the client,
+    # also next to a key that is allowed.
+    (
+        _CLIENT_UPDATE,
+        {
+            "id": _OWN_UUID,
+            "representation": {"description": "x"},
+            "client_secret_ref": "apps/web#client_secret",
+        },
+        _OWN_CLIENT_WORDS,
+        "meho_own_client",
+    ),
 ]
-_REFUSED_IDS = ["client-update", "client-delete", "realm-update"]
+_REFUSED_IDS = ["client-update", "client-delete", "realm-update", "client-secret-ref"]
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +510,10 @@ _NOT_REFUSED: list[tuple[str, dict[str, Any]]] = [
     (_CLIENT_UPDATE, {"id": _OTHER_UUID, "representation": {"enabled": False}}),
     (_CLIENT_DELETE, {"id": _OTHER_UUID}),
     (_REALM_UPDATE, {"representation": {"displayName": "MEHO sign-in"}}),
+    (
+        _CLIENT_UPDATE,
+        {"id": _OTHER_UUID, "representation": {}, "client_secret_ref": "apps/web#client_secret"},
+    ),
 ]
 
 
@@ -1257,8 +1273,8 @@ async def test_the_refusal_names_the_keycloak_admin_console(
         result = await _run(op_id, params)
     assert _WHERE in call["error"], call["error"]
     message = result["extras"]["exception_message"]
-    # keycloak.realm.update can send a secret, so MEHO withholds its error text.
-    assert "withheld" in message or _WHERE in message, message
+    # MEHO wrote the refusal, so it stays readable for an op that sends a secret too.
+    assert _WHERE in message, message
 
 
 async def test_a_refusal_when_meho_cannot_check_names_the_keycloak_admin_console(

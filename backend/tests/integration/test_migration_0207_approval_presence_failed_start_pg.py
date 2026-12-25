@@ -202,6 +202,8 @@ def test_down_and_up_run_with_rows_and_change_no_other_row(
     migration_cfg: tuple[Config, str],
 ) -> None:
     cfg, url = migration_cfg
+    # Compare rows at this revision: a later migration may add columns to these tables.
+    command.downgrade(cfg, _REVISION)
     before = _run_on(url, _rows_around)
     assert _run_on(url, _failed_starts) == [
         (APPROVAL_PRESENCE_NOT_STARTED_REASONS[0], _CHALLENGE),

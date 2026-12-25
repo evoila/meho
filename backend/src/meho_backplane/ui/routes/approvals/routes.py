@@ -184,6 +184,7 @@ from meho_backplane.operations.approval_deciders import (
     deciders_of,
     who_may_decide,
 )
+from meho_backplane.operations.approval_lists import lists_on
 from meho_backplane.operations.approval_outcome_check import list_outcome_unknown
 from meho_backplane.operations.approval_presence import compute_card_hash, touch_applies
 from meho_backplane.operations.approval_queue import (
@@ -1000,6 +1001,8 @@ def _history_view(
         "next_offset": offset + size,
         "has_more": has_more,
         "in_order_work_ref": in_order_work_ref,
+        # "Approve this change" with one touch (:mod:`.approval_list`).
+        "one_touch": lists_on(),
         "new_notice": work_ref_error is None and tab == "pending",
         "list_baseline": baseline,
         "list_since": drawn_at.isoformat() if drawn_at else "",

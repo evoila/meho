@@ -173,7 +173,7 @@ def parse_runner_allowlist(raw: str) -> tuple[RemoteWriteAllowEntry, ...]:
     """Parse a runner's own allowlist config string into allow-entries (edge side).
 
     The runner is DB-free, so it learns its allowlist from its provisioning
-    config (:attr:`meho_backplane.settings.Settings.satellite_write_allowlist`,
+    config (:func:`meho_backplane.runner.settings.write_allowlist`,
     provisioned at enrollment beside the verification key), not from the DB.
     The format is a comma-separated list of ``op_pattern`` or
     ``op_pattern@target_scope`` tokens (``@`` omitted ⇒ ``target_scope='*'``);

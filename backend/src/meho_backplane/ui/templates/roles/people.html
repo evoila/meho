@@ -1,0 +1,106 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The "People and roles" page (``GET /ui/roles/people``). It only reads.
+
+  Context contract:
+    * ``people`` -- TenantPeople, or None when MEHO has no list. It holds no
+                  platform admin when the viewer is not one.
+    * ``sections`` -- list[(role name, tuple[GroupPeople])]: the role groups.
+    * ``not_read`` -- str: why there is no list (PeopleNotReadError.reason).
+    * ``platform_admin`` -- bool: the viewer is a platform admin.
+    * ``platform_admin_role`` -- str: the realm role that also gives platform
+                  admin rights, else empty.
+-#}
+
+{% extends "base.html" %}
+
+{% block page_title %}People and roles &middot; MEHO Operator Console{% endblock %}
+
+{% macro group_table(group) %}
+  <div class="overflow-x-auto rounded-box border border-base-300" data-role-group="{{ group.path }}">
+    <table class="table table-sm">
+      <caption class="px-3 py-2 text-left font-mono text-xs text-muted">{{ group.path }}</caption>
+      <thead><tr><th scope="col">Username</th><th scope="col">Name</th><th scope="col">Notes</th></tr></thead>
+      <tbody>
+        {% for person in group.people %}
+          <tr data-person="{{ person.id }}">
+            <td class="break-all">{{ person.username }}</td>
+            <td>{{ person.name }}</td>
+            <td class="text-xs">
+              {% if person.several_groups %}<p class="text-error" data-note="several-groups">More than one role entry for this tenant, so MEHO refuses the sign-in, also when the role is the same. Keep this login in one role group with one entry.</p>{% endif %}
+              {% if person.own_values %}<p data-note="own-values">This login has a role value of its own in Keycloak. It can win over the group.</p>{% endif %}
+              {% if not person.enabled %}<p data-note="turned-off">Turned off in Keycloak.</p>{% endif %}
+              {% if person.service_login %}<p data-note="service-login">A service login, not a person.</p>{% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="3" class="text-muted">{% if platform_admin %}Nobody is in this group.{% else %}Nobody to show in this group.{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endmacro %}
+
+{% block content %}
+<section class="space-y-6" data-people-page>
+  <header class="max-w-3xl space-y-1">
+    <h1 class="flex items-center gap-2 text-2xl font-semibold">People and roles{% include "_maturity_badge.html" %}</h1>
+    <p class="text-sm text-muted">
+      The role groups of this tenant and their direct members, read from
+      Keycloak now. A login that has its rights only from its own values is
+      not listed. See <a class="link" href="/ui/roles">what each role may do</a>.
+    </p>
+  </header>
+
+  {% if people is none %}
+    <div role="alert" class="alert alert-error text-sm" data-people-not-read>
+      {% if not_read == "not_set_up" %}
+        <p>MEHO has no Keycloak admin client, so it cannot read the people. Set <span class="font-mono">KEYCLOAK_ADMIN_URL</span>, <span class="font-mono">KEYCLOAK_ADMIN_CLIENT_ID</span> and <span class="font-mono">KEYCLOAK_ADMIN_CLIENT_SECRET</span>.</p>
+      {% elif not_read == "platform_admins_not_known" %}
+        <p>On this install a realm role in Keycloak gives platform admin rights too, so MEHO cannot tell which people here are platform admins. Only a Platform Admin can open this list.</p>
+      {% else %}
+        <p>MEHO could not read all people from Keycloak, so it shows none. Try again. If it stays, look for <span class="font-mono">tenant_people_not_read</span> in the MEHO log.</p>
+      {% endif %}
+    </div>
+  {% else %}
+    {% for role, groups in sections %}
+      <section class="space-y-2" data-role-section="{{ role }}">
+        <h2 class="text-lg font-semibold">{{ role }}</h2>
+        {% for group in groups %}
+          {{ group_table(group) }}
+        {% else %}
+          <p class="text-sm text-muted">No group in Keycloak gives this role in this tenant.</p>
+        {% endfor %}
+      </section>
+    {% endfor %}
+
+    <section class="space-y-2" data-role-section="Platform Admin">
+      <h2 class="text-lg font-semibold">Platform Admin</h2>
+      {% if not platform_admin %}
+        <p class="text-sm text-muted">Platform admins act in every tenant. Only a Platform Admin sees their names. A platform admin who is also in one of the groups on this page is left out there.</p>
+      {% else %}
+        {% for group in people.platform_admins %}
+          {{ group_table(group) }}
+        {% else %}
+          <p class="text-sm text-muted">No group in Keycloak gives platform admin rights.</p>
+        {% endfor %}
+        {% if platform_admin_role %}
+          <p class="text-sm text-muted">The realm role <span class="font-mono">{{ platform_admin_role }}</span> gives these rights too. Its members are not listed here.</p>
+        {% endif %}
+      {% endif %}
+    </section>
+
+    {% if people.no_access %}
+      <section class="space-y-2" data-role-section="no-access">
+        <h2 class="text-lg font-semibold">Groups that give no access</h2>
+        <p class="max-w-3xl text-sm text-muted">These groups name this tenant, but MEHO takes no role from them. Move each person to one of the role groups above.</p>
+        {% for group in people.no_access %}
+          {{ group_table(group) }}
+        {% endfor %}
+      </section>
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

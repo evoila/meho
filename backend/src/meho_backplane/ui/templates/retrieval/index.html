@@ -33,6 +33,7 @@
     kind            -- str: current kind filter (empty on first render)
     source_options  -- tuple[str]: distinct retrieval-visible sources (datalist)
     kind_options    -- tuple[str]: distinct retrieval-visible kinds (datalist)
+    facets_unavailable -- bool: True when the two lists above could not be read
     limit           -- int: current limit selection
     limit_options   -- tuple[int]: the limit selector's options
     hits            -- list[RetrievalHit]: empty on first render
@@ -125,7 +126,9 @@
                   ``documents`` table. ``list=`` keeps the input free-typing (kinds
                   are free-form by design) while offering the real values, so an
                   operator no longer guesses a namespace that silently returns 0
-                  hits. Empty on the initial render when the corpus is empty. -#}
+                  hits. Empty when the tenant has no visible documents, or when
+                  the values could not be read; ``facets_unavailable`` tells the
+                  two apart. -#}
               <input
                 type="text"
                 name="source"
@@ -203,6 +206,12 @@
             substrate &mdash; search them on
             <a href="/ui/corpus" class="link">/ui/corpus</a>, not here.
           </p>
+          {% if facets_unavailable %}
+          <p class="text-sm text-muted" role="status" data-retrieval-facets-unavailable>
+            MEHO could not load the Source and Kind suggestions. You can still
+            type a value, or reload the page to try again.
+          </p>
+          {% endif %}
         </form>
       </div>
     </div>

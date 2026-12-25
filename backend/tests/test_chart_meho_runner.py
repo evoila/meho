@@ -21,8 +21,6 @@ from typing import Any
 import pytest
 import yaml
 
-from meho_backplane.connectors._shared.local_creds import LOCAL_SECRETS_DIR_ENV
-
 _DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 _CHART = _DEPLOY / "charts" / "meho-runner"
 _COMPOSE_DIR = _DEPLOY / "linux-server" / "runner"
@@ -32,6 +30,8 @@ _REQUIRED = {
     "image.tag": "v1.2.3",
 }
 _DATA_DIR = "/var/lib/meho"
+# Written out: this file runs with the light tests, which import no product code.
+_LOCAL_SECRETS_DIR_ENV = "MEHO_RUNNER_LOCAL_SECRETS_DIR"
 
 needs_helm = pytest.mark.skipif(
     shutil.which("helm") is None and os.environ.get("MEHO_REQUIRE_HELM") != "1",
@@ -156,7 +156,7 @@ def test_the_values_of_the_guide_mount_the_site_passwords_read_only(tmp_path: Pa
     (mount,) = [m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "site-secrets"]
     (volume,) = [v for v in pod["volumes"] if v["name"] == "site-secrets"]
     assert mount["readOnly"] is True
-    assert _env(docs)[LOCAL_SECRETS_DIR_ENV]["value"] == mount["mountPath"]
+    assert _env(docs)[_LOCAL_SECRETS_DIR_ENV]["value"] == mount["mountPath"]
     # The runner refuses a file that others can read or that its group can change.
     assert volume["secret"]["defaultMode"] == 0o440
 
@@ -269,4 +269,4 @@ def test_the_compose_example_has_the_site_passwords_ready_to_switch_on() -> None
     assert source == "/etc/meho-runner/secrets"
     assert "ro" in options.split(",")
     settings = (_COMPOSE_DIR / "runner.env.example").read_text(encoding="utf-8")
-    assert f"#{LOCAL_SECRETS_DIR_ENV}={folder}" in settings.splitlines()
+    assert f"#{_LOCAL_SECRETS_DIR_ENV}={folder}" in settings.splitlines()

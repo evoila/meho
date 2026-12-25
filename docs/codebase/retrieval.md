@@ -267,8 +267,9 @@ splits them into words and also returns entries that are only close.
   There is no trigram index: MEHO does not require the `pg_trgm` extension,
   because not every database MEHO runs on is known to have it. The time grows
   with the number and size of the entries the tenant can read.
-- `complete` is `false` when more entries match than `limit`, or when the scan
-  stopped at 1,000 rows. Then "not in the list" does not mean "not there".
+- `complete` is `false` when more entries match than `limit`, when the scan
+  stopped at 1,000 rows, or when the MCP answer left out hits to stay small
+  (`delivery` is `partial`). Then "not in the list" does not mean "not there".
 - The tenant's own wiki is not searched: its index has no exact search. The
   MCP answer says so in its wiki report.
 

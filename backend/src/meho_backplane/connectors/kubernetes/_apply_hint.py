@@ -77,8 +77,10 @@ _DRY_RUN_HINT = (
 )
 _OUTPUT_SHAPE = (
     "{dry_run, force_conflicts, field_manager, applied: [{api_version, kind, name, "
-    "namespace, resource_version, uid, warnings, takes_over?}], total}. takes_over "
-    "(dry run with force_conflicts) lists {owner, field} pairs the apply takes over. "
+    "namespace, resource_version, uid, warnings, takes_over?, ownership_moved_from?, "
+    "removes?}], total}. takes_over (dry run with force_conflicts) lists {owner, field} "
+    "pairs the apply takes over. ownership_moved_from and removes (with "
+    "take_over_kubectl_apply) list the old owners and the fields that lose their value. "
     "A conflict without force_conflicts is an error naming the owner and fields. "
     "warnings lists the API server's warnings for that document, such as a "
     "deprecated apiVersion."

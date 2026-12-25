@@ -4831,11 +4831,14 @@ got one in #4850. `k8s.secret.update` and `secret.handoff.import` came
 later, each with its own builder
 (`connectors/kubernetes/ops_secret_write_preview.py`,
 `connectors/secret/handoff_preview.py`). So did `keycloak.realm.update`
-(`connectors/keycloak/ops_write_realm_smtp.py`):
+(`connectors/keycloak/ops_write_realm_smtp.py`). The two Keycloak client
+writes are in the table because they can set a stored client secret
+(`connectors/keycloak/ops_write_rights_card.py`):
 
 | Op | Who waits for approval | The approver sees | Never shown |
 |---|---|---|---|
 | `keycloak.user.reset_password` | every call | user (`username` / `id`), realm, Vault path of the new password (`password_secret_ref`, mount, field), `temporary` | the password |
+| `keycloak.client.create`, `keycloak.client.update` | every call | realm, the new values (for an update also the values now), where the client secret is stored (`client_secret_ref`, `client_secret_mount`) | the client secret |
 | `keycloak.realm.update` | every call | realm, the requested realm fields (`representation`), the reference of the SMTP password (`smtp_password_secret_ref`) | any secret-named value; an SMTP password given inline is refused before the wait |
 | `vault.auth.userpass.update_password` | every call | mount, username, `sets_password` | the password |
 | `vault.auth.userpass.write` | every call | mount, username, `sets_password`, `token_policies` and whether they are replaced or kept | the password |
@@ -5080,6 +5083,7 @@ row:
 | `used_at` | When an approve used the row. Set once. |
 | `channel` | `web`, `cli_link` or `rest_link`. |
 | `session_kind` | What kind of session started the touch. |
+| `list_progress` | Only on the touch of a list (see "One touch for a list"): a hash per line before the use, then where the run is. |
 
 Each request must be `pending` and in the person's tenant, or
 `start_touch` refuses (`ApprovalNotFoundError`,
@@ -5577,8 +5581,9 @@ link has ended plus 60 seconds. That deadline also stops a read that
 hangs; when the last read did not work, the CLI says it does not know how
 the request ended and exits non-zero. `--no-wait` (one id) prints the
 link and exits; `--no-wait` with several ids, with `--in-order` or with
-`--wait` stops before any call. With several ids and `--in-order` each
-such request gets its own link. With several ids, a request that was
+`--wait` stops before any call. With several ids and `--in-order` the CLI
+first asks for one list (next section); without one, each such request
+gets its own link. With several ids, a request that was
 rejected, expired or whose link ended is `not_approved`, and the run
 exits non-zero after the summary. A link that is not a console page
 (`/ui/...`) on the same server, also after `..` steps, with no match
@@ -5588,6 +5593,85 @@ every other refusal.
 Tests: `tests/test_api_v1_approvals_touch_link.py` (the route),
 `tests/test_ui_approvals_touch_link.py` (the console page) and
 `cli/internal/cmd/approvals/touch_link_test.go`.
+
+## One touch for a list
+
+With `APPROVAL_PRESENCE_TOUCH=required` a person can approve the waiting
+steps of one change ticket (`work_ref`) with one passkey touch. The code is
+`operations/approval_lists.py` (the list, its hash, its use),
+`ui/routes/approvals/approval_list.py` (the console and the run) and
+`api/v1/approval_lists.py` (the link of the command line).
+
+**The list.** The server builds it: waiting requests of one tenant and one
+change, oldest first, at most `APPROVAL_BATCH_MAX_LINES` (default 50, never
+more). These requests are not in a list and need their own approval: the
+person may not approve it, its deadline has passed, it changes rights, it
+needs a fresh sign-in, it runs a script, it runs only when the person who
+asked calls again, it is a step of a multi-step operation, its preview
+failed, or it is `destructive` and has no stored preview. The window shows
+them first, with the reason.
+
+**The hash.** SHA-256 over the tenant, the change, every line in order (id,
+`params_hash`, `preview_hash`, `target_hash`, release, risk level, hash of
+the approval card) and the summary. It is the `card_hash` of the challenge
+row. The binding hash has its own algorithm name
+(`sha256/meho-list-touch-binding-v1`), so a touch of a list never approves
+one request on its own, and the other way round.
+
+**The console.** "Approve this change" on the approvals page of a change
+opens the list: how many steps delete something, the summary (equal steps
+are one line with a count), the match code, and every step with a box. When
+a box changes, MEHO builds a new list with a new match code and ends the
+touch before. When a step changed or was decided before the touch, MEHO
+approves nothing and shows the smaller list. The touch needs a passkey on
+the MEHO account page; there is no way through the sign-in page.
+
+**The run.** It goes on in the background. MEHO approves each step only when
+its turn comes, with the checks of "Approve group in order", a new look at
+the person's role and sign-in, and the line hash checked in the transaction
+of the approve. When a step does not end OK, the later steps were never
+approved: they still wait, and no other caller can run them. The run renews a
+note on the challenge row every 30 seconds. When MEHO restarts, the note gets
+old, and after 2 minutes the page says that the list stopped. The note never
+holds the error text of a run. An unexpected error is logged by its class
+only.
+
+**Steps that delete something.** A list with a `destructive` step is approved
+only in the installed MEHO app on a phone. The start page of the app is
+`/ui/approvals?app=1`; a sign-in that starts there stores the session kind
+`installed_app` (`web_session.session_kind`), and the browser must be a phone
+browser. The start of the touch and its use both check this. Both facts come
+from the browser, so they keep an honest person on the phone; they do not
+prove a device. The passkey proves the person. A person who was signed in
+before this release signs out and in again in the app. One destructive
+request on its own keeps the rules of the touch above.
+
+**REST.** `POST /api/v1/approvals/lists` with `{work_ref, exclude}` or
+`{ids}` gives the link, the match code, the summary and the lines, and
+approves nothing. `409` has `detail.detail`: `touch_not_required`,
+`list_no_passkey`, `list_empty`, `list_too_long`, `list_not_one_change` or
+`list_refused` with the steps in `left_out`. With `work_ref`, a step that may
+not be in a list refuses the list, so no later step runs before it by
+surprise; name it in `exclude` to go on without it. `GET
+/api/v1/approvals/lists/{list_id}` says how the run goes, only to the person
+who made it. It follows a list that the person changed on the page, up to 100
+changes; after that the answer is `404`. When a step of the list is not
+stored any more, the answer is `409` `list_step_missing`, never a shorter
+list. The console says the same with a `503`.
+
+**Command line.** `meho approvals approve --filter-work-ref REF --in-order`
+and several ids ask for one list first. When MEHO refuses the list, the
+command prints why and goes on one by one. It says that a step ran OK only
+when the step is `approved` and its `result_state` is `executed`; any other
+answer ends with an error.
+
+**Audit.** Each step has its own decision row. `approval_auth.list` has the
+list hash, the position and the count; `approval_auth.binding` names the
+touch.
+
+Tests: `tests/test_approval_lists.py`, `tests/test_ui_approval_lists.py`,
+`tests/test_api_v1_approval_lists.py` and
+`cli/internal/cmd/approvals/approve_list_test.go`.
 
 ## Limits on approval steps per person (#6218)
 
@@ -7335,15 +7419,18 @@ a message: the approve itself checks the person again, as always.
 
 **What the message holds.** A JSON object with `title`, `body` (the tenant
 name and the request id), `tag` (`approval-<request id>`) and `url`
-(`/ui/approvals`). Never the operation, the parameters or the target. It is
+(`/ui/approvals?open=<request id>`, which opens the request's window; a
+summary has `/ui/approvals`). Never the operation, the parameters or the target. It is
 encrypted for each browser (RFC 8291, `aes128gcm`; `web_push/encryption.py`),
 so the push service cannot read it. The request carries a token signed with
 the push key (RFC 8292, `Authorization: vapid t=..., k=...`), whose `sub` is
 `BACKPLANE_URL` when that is an `https://` address. Other headers: `TTL`
 (one day), `Urgency: high`, and `Topic` (the request id), so the result
 also replaces a first message that the push service has not delivered yet.
-The service worker shows the notification; a click opens the approvals page
-of this MEHO, never another address.
+The service worker shows the notification; a click opens that address on
+this MEHO, never another address. The page reads the request in the
+tenant of the person's session, so a request of another tenant does not
+open.
 
 **Rate limit.** A person gets at most one "An approval waits" message per
 tenant per 30 seconds (`RATE_LIMIT_SECONDS`). The messages held back in that

@@ -218,9 +218,12 @@ for a new link and a new match code. With `--no-wait` (one id only) it
 prints the link and exits at once; check the request later with
 `meho approvals show <id>`.
 
-With several ids or `--in-order`, each such request gets its own link,
-in order. `safe` and `caution` requests in the same run keep the
-approval sign-in. Only the person who ran the command can use the link,
+With several ids or `--in-order`, the command first asks for one link for
+all steps of the change, see
+[One touch for a whole change](#one-touch-for-a-whole-change). When MEHO
+cannot make one list, the command says why, and each such request gets its
+own link, in order. `safe` and `caution` requests in the same run then keep
+the approval sign-in. Only the person who ran the command can use the link,
 in their own tenant, while it lasts. Opening it starts nothing: the
 touch starts when you click **Touch to approve**.
 
@@ -267,6 +270,8 @@ This passkey is for approvals. It is not the passkey you
 in Keycloak. Without a passkey on this page, the touch still works, but
 it goes through the sign-in page (see
 [Without a passkey on your MEHO account page](#without-a-passkey-on-your-meho-account-page)).
+
+Lost a device with a passkey? See [I lost my passkey](i-lost-my-passkey.md).
 
 ### Which approvals ask for it
 
@@ -322,7 +327,7 @@ still waits, the window asks you to confirm that first.
 
 **On your phone.** Open the console on the phone and approve there, as
 above: the phone's passkey does the touch. A tap on the notification
-of a waiting approval opens the approvals page
+of a waiting approval opens that request
 (see [MEHO on your phone and laptop](phone-and-laptop.md)).
 
 **On the command line.** With `required`, `meho approvals approve`
@@ -331,6 +336,42 @@ prints a link to the touch page and a QR code for it (see
 With `observe` the command line runs no touch. To approve with a touch,
 open the request in the console on any device where you are signed in:
 `https://<meho-host>/ui/approvals`. A phone works best.
+
+### One touch for a whole change
+
+When a change ticket has many waiting steps and `APPROVAL_PRESENCE_TOUCH`
+is `required`, you can approve them with one touch.
+
+1. On the approvals page, filter the pending requests by the change
+   ticket and click **Approve this change**.
+2. Read the list. The top says how many steps delete something and sums up
+   equal steps. Open a step to see what it does.
+3. Take the tick away from a step to leave it out. The match code changes,
+   and that step still waits.
+4. Click **Approve … steps with one touch** and use your passkey.
+
+MEHO approves and runs the steps one after the other. When a step does not
+end OK, MEHO stops, and the steps after it still wait. You can close the
+window; the steps go on.
+
+A list has at most 50 steps (`APPROVAL_BATCH_MAX_LINES` can make it
+smaller). Some steps always need their own approval, for example a script or
+a change of rights. The list shows them first and says why.
+
+**When a step deletes something**, approve the list on your phone, in the
+installed MEHO app ([Phone and laptop](phone-and-laptop.md)). If you were
+signed in to the app before this feature came, sign out and sign in again
+in the app.
+
+From the command line:
+
+```
+meho approvals approve --filter-work-ref CHG-1234 --in-order
+```
+
+It prints the summary, one match code and one link, and then how each step
+ended. `--exclude <id>` leaves a step out. The exit code is not zero when a
+step was not approved or did not run OK.
 
 ### Without a passkey on your MEHO account page
 

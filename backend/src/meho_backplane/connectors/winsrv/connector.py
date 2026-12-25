@@ -295,6 +295,14 @@ class WinsrvConnector(SshConnector):
 
         return await _h(self, target, params, operator)
 
+    async def winsrv_license(
+        self, target: Target, params: dict[str, Any], operator: Operator | None = None
+    ) -> dict[str, Any]:
+        """Bound-method shim for ``winsrv.system.license``."""
+        from meho_backplane.connectors.winsrv.ops_license import winsrv_license as _h
+
+        return await _h(self, target, params, operator)
+
     async def winsrv_uptime(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:

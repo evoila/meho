@@ -996,6 +996,12 @@ password in a safe way, for example in the Keycloak admin console (see
 who log in through your company login: their second factor belongs to the
 company login.
 
+For a person who lost a passkey, for example with a phone, run
+`sudo meho-host reset-second-factor --passkeys <user>` instead. It removes
+the person's passkeys and signs the person out. The password and the
+one-time code stay. See
+[I lost my passkey](../guides/i-lost-my-passkey.md).
+
 ### Get help from support
 
 ```bash

@@ -129,6 +129,7 @@ from meho_backplane.ui.auth.routes import (
     page_from_htmx_current_url,
 )
 from meho_backplane.ui.auth.session_cookie import read_session_cookie
+from meho_backplane.ui.auth.session_kind import BROWSER
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.session_store import load_session
 from meho_backplane.ui.auth.tenant import (
@@ -231,6 +232,8 @@ class UISessionContext:
     tenant_name: str | None = None
     tenant_chosen: bool = True
     can_switch_tenant: bool = False
+    #: ``installed_app`` or ``browser``: how the sign-in of the session started.
+    session_kind: str = BROWSER
     #: The ``client`` block of the session's last token check, or ``None``.
     client: dict[str, Any] | None = None
     #: The person's name from the login token, or ``None`` when
@@ -532,6 +535,7 @@ async def _load_session_context(
         tenant_name=tenant_row[1] if tenant_row is not None else None,
         tenant_chosen=revalidated.tenant_chosen,
         can_switch_tenant=revalidated.can_switch_tenant,
+        session_kind=revalidated.session_kind,
         client=session_client_block(revalidated.id),
         display_name=revalidated.display_name,
     )

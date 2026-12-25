@@ -16,8 +16,8 @@
 //   once; the cached copy is used only when MEHO cannot be reached.
 // * Every other request is left to the browser, untouched.
 // * A push message (web_push/send.py) shows a notification. Its data is
-//   only a title, a body, a tag and the approvals page address. A message
-//   with the same tag replaces the one before it. A click opens only an
+//   only a title, a body, a tag and an address on the approvals page. A
+//   message with the same tag replaces the one before it. A click opens only an
 //   address on this MEHO.
 (function () {
   "use strict";

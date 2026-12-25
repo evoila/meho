@@ -109,6 +109,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_one_time_code_acr_values",
         "approval_outcome_unknown_after_minutes",
         "approval_presence_touch",
+        "approval_batch_max_lines",
         "approval_presence_touch_valid_seconds",
         "approval_reveal_fetch_window_seconds",
         "approval_touch_start_limit",

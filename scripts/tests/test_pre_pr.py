@@ -172,6 +172,32 @@ class PrePrScriptTests(unittest.TestCase):
         )
         self.assertNotEqual(empty_export.returncode, 0)
 
+    def test_no_private_name_list_warns_and_is_not_a_pass(self) -> None:
+        (self.repo / "README.md").write_text("updated\n", encoding="utf-8")
+        _git(self.repo, "add", "README.md")
+        _git(self.repo, "commit", "-s", "-m", "docs: update readme")
+        args = ("--base", "base-ref", "--skip-backend")
+
+        no_list = _run_pre_pr(self.repo, *args)
+        self.assertEqual(no_list.returncode, 0, no_list.stderr)
+        self.assertIn("WARN — private names not checked", no_list.stderr)
+        self.assertIn("PRE-PR PASS (base-sync", no_list.stdout)
+        self.assertNotIn("private-names", no_list.stdout)
+
+        with_list = _run_pre_pr(
+            self.repo, *args, env_extra={"PRIVATE_NAME_LIST": "made-up-name-12345"}
+        )
+        self.assertEqual(with_list.returncode, 0, with_list.stderr)
+        self.assertNotIn("private names not checked", with_list.stderr)
+        self.assertIn(", private-names", with_list.stdout)
+
+        # A list with only blank lines holds no name, so it must not pass.
+        blank_list = _run_pre_pr(
+            self.repo, *args, env_extra={"PRIVATE_NAME_LIST": " \n\n"}
+        )
+        self.assertNotEqual(blank_list.returncode, 0)
+        self.assertNotIn("PRE-PR PASS", blank_list.stdout)
+
     def test_shellcheck_pass_and_fail_on_changed_shell_script(self) -> None:
         fake_bin = Path(self._tmp.name) / "fake-bin"
         log_file = Path(self._tmp.name) / "shellcheck.log"

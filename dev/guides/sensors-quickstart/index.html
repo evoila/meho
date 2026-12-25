@@ -4076,9 +4076,8 @@ meho<span class="w"> </span>sensor<span class="w"> </span>resume<span class="w">
 the credential of the target.</p>
 <p>MEHO also pauses a sensor for you in two cases. The first is a stored
 cadence that no longer parses (<code>status_reason</code> is <code>invalid_cadence:&lt;error&gt;</code>).
-The second is a target that refuses the login several times in a row
-(<code>status_reason</code> is <code>auth_failed:ConnectorAuthError</code>). By default this is 3
-times; set <code>SENSOR_AUTH_FAILURE_PARK_THRESHOLD</code> to change it. This stops a
+The second is a target that refuses the login 3 times in a row
+(<code>status_reason</code> is <code>auth_failed:ConnectorAuthError</code>). This stops a
 stale credential from being tried on every run. MEHO then mails a warning to
 the mail recipients (<code>--notify-email</code>) of every dashboard that holds the
 sensor. Fix the credential, then resume the sensor. A sensor that reads <code>critical</code> or <code>unknown</code> for other

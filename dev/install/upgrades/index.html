@@ -5710,6 +5710,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td><code>CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS</code>, <code>GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER</code>, <code>SENSOR_AUTH_FAILURE_PARK_THRESHOLD</code>, <code>SENSOR_RUNNER_STALL_AFTER_TICKS</code>, <code>CHECKS_ALERT_ADVISORY_WINDOW_MINUTES</code>, <code>DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES</code>, <code>REFLEX_ADVISORY_WINDOW_MINUTES</code>, and <code>APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES</code> are now fixed at their defaults (600 s, 3, 3, 6, 30 minutes, 30 minutes, 30 minutes, and 15 minutes). The three hint windows can no longer be turned off with <code>0</code>.</td>
+<td>Remove the eight variables from <code>extraEnv</code>. If you had turned a hint off with <code>0</code>, agents see that hint again after the update.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A target page of the web console has a new address: <code>/ui/connectors/target/&lt;name&gt;</code> instead of <code>/ui/connectors/&lt;name&gt;</code>. A target named <code>create</code>, <code>import</code>, <code>overrides</code> or <code>registry</code> now opens its own page too. The old address of any other target page redirects to the new one.</td>
 <td>Reload console pages that were open during the upgrade; the buttons of an old target page use the old address. If a proxy or a monitor names the old address of a part of a target page (for example <code>/probe</code>), change it to the new one.</td>
 </tr>

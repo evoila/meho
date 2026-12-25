@@ -1348,6 +1348,11 @@ the existing mapper is changed.
 - The op reads the mapper, puts `representation` on top and writes the whole
   mapper back (`read_merge_write`). Fields not sent stay. `config` merges key
   by key, so `{"config": {"claim.value": "..."}}` changes only that key.
+- A config key sent as `null` is taken out of the mapper, so a key that an
+  earlier call added can go again. The approval card names these keys in
+  `config_keys_to_remove`, and the result names them in
+  `removed_config_keys`. When Keycloak still shows such a key after the
+  write, the call fails.
 - `representation` may hold only `name` and `config`. A change of the
   mapper's type (`protocolMapper`) or `protocol` makes another kind of
   mapper, whose config keys mean other things, so the approver could not

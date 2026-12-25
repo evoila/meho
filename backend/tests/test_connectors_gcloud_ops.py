@@ -18,7 +18,7 @@ Covers:
   required service_account_email; no key material in the row schema.
 - ``register_gcloud_typed_operations`` — idempotent; AttributeError on
   missing handler; raises on unknown group_key.
-- GCLOUD_OPS has 23 entries; all ops are safe + non-approving except the
+- GCLOUD_OPS has 24 entries; all ops are safe + non-approving except the
   workload identity changes (pool create and delete, provider create and key
   update) and the service-account binding add and removal,
   which wait for approval, as do the bucket changes and the service account create
@@ -142,7 +142,7 @@ def _make_connector(token: str = "test-bearer-token") -> GcloudConnector:
 
 
 def test_gcloud_ops_has_twenty_three_entries() -> None:
-    assert len(GCLOUD_OPS) == 23
+    assert len(GCLOUD_OPS) == 24
 
 
 def test_gcloud_ops_op_ids_are_unique() -> None:
@@ -160,6 +160,7 @@ _APPROVAL_OPS = {
     "gcloud.iam.workload_identity_pools.providers.update_keys",
     "gcloud.iam.service_accounts.binding.add",
     "gcloud.storage.buckets.access.add",
+    "gcloud.storage.buckets.access.remove",
 }
 _CAUTION_OPS = {
     "gcloud.storage.buckets.create",
@@ -210,6 +211,7 @@ def test_all_gcloud_ops_have_expected_op_ids() -> None:
         "gcloud.storage.buckets.update_settings",
         "gcloud.storage.buckets.read",
         "gcloud.storage.buckets.access.add",
+        "gcloud.storage.buckets.access.remove",
         "gcloud.iam.service_accounts.create",
     }
     actual = {op.op_id for op in GCLOUD_OPS}
@@ -1166,8 +1168,8 @@ async def test_register_gcloud_typed_operations_idempotent() -> None:
     ):
         await GcloudConnector.register_gcloud_typed_operations()
         await GcloudConnector.register_gcloud_typed_operations()
-    # 23 ops x 2 calls = 46 total register invocations
-    assert mock_register.call_count == 46
+    # 24 ops x 2 calls = 48 total register invocations
+    assert mock_register.call_count == 48
 
 
 @pytest.mark.asyncio
@@ -1193,7 +1195,7 @@ async def test_register_gcloud_typed_operations_accepts_embedding_service_kwarg(
     ):
         # Mirrors run_typed_op_registrars: the kwarg is always supplied.
         await GcloudConnector.register_gcloud_typed_operations(embedding_service=None)
-    assert mock_register.call_count == 23
+    assert mock_register.call_count == 24
 
 
 @pytest.mark.asyncio

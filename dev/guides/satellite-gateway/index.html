@@ -3826,8 +3826,50 @@ python<span class="w"> </span>-m<span class="w"> </span>meho_backplane.runner
 timeout is 10 seconds. Put both folders on a kept volume. The spool folder
 also holds the ids of the commands the runner already ran, so it never runs
 one twice after a restart.</p>
-<p>There is no chart, package or installer for the runner yet; you write your
-own container setup.</p>
+<p>Two ready-made setups are in the repository. Both open no inbound port and keep
+the key and the spool. Take the files of the release that your central MEHO
+runs, and use the same image as the central MEHO.</p>
+<p><em>On Kubernetes, with the Helm chart</em> (<code>deploy/charts/meho-runner</code>). Paste the
+enrollment code after the first command, press Enter and then Ctrl-D, so the
+code is not in your shell history:</p>
+<div class="highlight"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>--depth<span class="w"> </span><span class="m">1</span><span class="w"> </span>--branch<span class="w"> </span>&lt;release&gt;<span class="w"> </span>https://github.com/evoila/meho.git
+kubectl<span class="w"> </span>create<span class="w"> </span>namespace<span class="w"> </span>meho-runner
+kubectl<span class="w"> </span>create<span class="w"> </span>secret<span class="w"> </span>generic<span class="w"> </span>meho-runner-enrollment<span class="w"> </span>-n<span class="w"> </span>meho-runner<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--from-file<span class="o">=</span><span class="nv">code</span><span class="o">=</span>/dev/stdin
+helm<span class="w"> </span>install<span class="w"> </span>meho-runner<span class="w"> </span>meho/deploy/charts/meho-runner<span class="w"> </span>-n<span class="w"> </span>meho-runner<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--set<span class="w"> </span><span class="nv">centralUrl</span><span class="o">=</span>https://meho.example.com<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--set<span class="w"> </span><span class="nv">runnerId</span><span class="o">=</span>edge-dc-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--set<span class="w"> </span>image.tag<span class="o">=</span>&lt;release&gt;
+</code></pre></div>
+<p>When the log shows <code>runner_key_enrolled</code>, delete the used code:
+<code>kubectl delete secret meho-runner-enrollment -n meho-runner</code>. The pod starts
+without it from then on.</p>
+<ul>
+<li><em>Private CA:</em> put the CA certificates in a ConfigMap and set
+  <code>caBundle.configMapName</code>. This file replaces the public CAs, so put in every
+  CA the runner needs.</li>
+<li><em>Volume:</em> the chart mounts one volume at <code>/var/lib/meho</code> and sets
+  <code>fsGroupChangePolicy: OnRootMismatch</code>, so the key keeps mode <code>0600</code>.
+  <code>helm uninstall</code> leaves the volume in place. Delete it yourself when you
+  revoke the runner.</li>
+<li><em>Proxy or a mounted secret store:</em> use <code>extraEnv</code>, <code>extraVolumes</code> and
+  <code>extraVolumeMounts</code>.</li>
+</ul>
+<p><em>On a Linux host with Docker</em> (<code>deploy/linux-server/runner</code>). Copy the folder
+to the host and run in it:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>install<span class="w"> </span>-d<span class="w"> </span>-o<span class="w"> </span><span class="m">1001</span><span class="w"> </span>-g<span class="w"> </span><span class="m">0</span><span class="w"> </span>-m<span class="w"> </span><span class="m">0700</span><span class="w"> </span>/var/lib/meho-runner
+install<span class="w"> </span>-m<span class="w"> </span><span class="m">0600</span><span class="w"> </span>runner.env.example<span class="w"> </span>runner.env
+<span class="c1"># fill in runner.env, then:</span>
+docker<span class="w"> </span>compose<span class="w"> </span>--env-file<span class="w"> </span>runner.env<span class="w"> </span>up<span class="w"> </span>-d
+</code></pre></div>
+<p>After the first good start, take <code>MEHO_RUNNER_ENROLLMENT_CODE</code> out of
+<code>runner.env</code> and run the last command again.</p>
+<p><strong>Updates:</strong> update the central MEHO first, then the runners. A runner
+whose wire version differs from the central MEHO runs no work until you update
+it. A runner with other connector packages refuses the operations of those
+packages. For the chart, run <code>helm upgrade</code>
+with the new <code>image.tag</code>; on a Linux host, set the new <code>MEHO_IMAGE</code> and run
+<code>docker compose --env-file runner.env up -d</code>.</p>
 <p><strong>3. Confirm central sees it:</strong></p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>runner-principal<span class="w"> </span>list
 meho<span class="w"> </span>runner-principal<span class="w"> </span>show<span class="w"> </span>edge-dc-a

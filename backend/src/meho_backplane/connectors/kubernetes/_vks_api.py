@@ -98,6 +98,12 @@ VKS_KINDS: tuple[VksKind, ...] = (
 )
 
 
+_VKS_NEEDS = (
+    "The VKS operations need a vSphere Supervisor target with VKS, or a TKG management "
+    "cluster; a VKS cluster itself does not hold these objects."
+)
+
+
 class VksNotServedError(RuntimeError):
     """The target does not serve the kind an operation needs."""
 
@@ -184,19 +190,18 @@ class VksApi:
                 f"The API server sent no valid list of the kinds in {group}/{version}."
             ) from exc
 
-    async def require(self, *kinds: VksKind) -> None:
-        """Raise :class:`VksNotServedError` unless at least one of *kinds* is served."""
+    async def require(self, *kinds: VksKind, needs: str = _VKS_NEEDS) -> None:
+        """Raise :class:`VksNotServedError` unless at least one of *kinds* is served.
+
+        *needs* says in the error which target the operation needs.
+        """
         for kind in kinds:
             if await self.served_version(kind) is not None:
                 return
         wanted = " or ".join(
             f"{kind.kind} ({kind.group}/{' or '.join(kind.versions)})" for kind in kinds
         )
-        raise VksNotServedError(
-            f"This target does not serve {wanted}. The VKS operations need a vSphere "
-            "Supervisor target with VKS, or a TKG management cluster; a VKS cluster "
-            "itself does not hold these objects."
-        )
+        raise VksNotServedError(f"This target does not serve {wanted}. {needs}")
 
     async def list_all(
         self, kind: VksKind, *, namespace: str | None = None, cluster_name: str | None = None

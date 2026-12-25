@@ -180,6 +180,7 @@ decision and its reasons:
 | `k8s.logs`, `k8s.logs.read` | each log line | pod, container, times, `continuation` |
 | `k8s.pod.info`, `k8s.deployment.info`, `k8s.job.info` | `message` of a container or a condition | names, images, `reason` |
 | `k8s.vks.cluster.list`, `k8s.vks.cluster.info`, `k8s.vks.machine.list`, `k8s.vks.release.list`, `k8s.vks.cluster_class.list` | `failure_message`; in the info answer also the `message` of a condition | names, versions, `failure_reason`, condition names |
+| `k8s.pais.status`, `k8s.pais.model_endpoint.list` | `message`, also of a condition | names, the model, `reason` |
 | `k8s.configmap.info` | annotation values | annotation keys, labels, `data` |
 | `k8s.cr.list`, `k8s.cr.info` | annotation values, `spec_excerpt`, `status_excerpt`, every value under `fields` | name, `uid`, `resource_version`, labels |
 | `linux.journal.tail`, `linux.logs.read` | the message or line, `warning` | `unit`, times, `continuation` |

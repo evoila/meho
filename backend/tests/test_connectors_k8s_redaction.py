@@ -723,6 +723,149 @@ def test_a_cluster_of_another_vendor_is_untouched() -> None:
     assert redact_kubernetes_payload(other) == other
 
 
+# ---------------------------------------------------------------------------
+# VMware Private AI Services
+# ---------------------------------------------------------------------------
+
+_PAIS_VERSION = "pais.vmware.com/v1alpha1"
+_PAIS_SECRET = "made-up-pais-value-7731"
+_PAIS_ENV = [{"name": "TOKEN", "value": _PAIS_SECRET}]
+
+
+def _pais_object(kind: str) -> dict[str, Any]:
+    """Every field of the vendor's reference that can hold a secret, with one in it."""
+    annotations = {LAST_APPLIED_ANNOTATION: f'{{"value":"{_PAIS_SECRET}"}}'}
+    parts: dict[str, dict[str, Any]] = {
+        "PAISConfiguration": {
+            "spec": {
+                "defaultStorageClassName": "gold",
+                "database": {"username": _PAIS_SECRET, "passwordRef": {"name": _PAIS_SECRET}},
+                "runtimeConfig": {"env": _PAIS_ENV, "apiRuntimeConfig": {"env": _PAIS_ENV}},
+                "observability": {"llmTraces": {"endpoint": _PAIS_SECRET}},
+                "clientTls": {"proxy": {"httpProxy": _PAIS_SECRET}},
+            },
+            "status": {
+                "databaseRequired": True,
+                "gpuOperator": {"driverType": "OSS", "clusterPolicySpec": _PAIS_SECRET},
+            },
+        },
+        "ModelEndpoint": {
+            "spec": {
+                "defaultStorageClassName": "gold",
+                "replicas": 2,
+                "model": {"ociRef": "registry.test.invalid/demo:1"},
+                "inferenceServerCustomization": {
+                    "cliArgs": ["--api-key", _PAIS_SECRET],
+                    "envVars": _PAIS_ENV,
+                    "env": _PAIS_ENV,
+                },
+                "overrides": _PAIS_SECRET,
+            },
+            "status": {"controllerVersion": "3.1.0"},
+        },
+    }
+    head = {"apiVersion": _PAIS_VERSION, "kind": kind}
+    return {**head, "metadata": {"name": "demo", "annotations": annotations}, **parts[kind]}
+
+
+@pytest.mark.parametrize("kind", ["PAISConfiguration", "ModelEndpoint"])
+def test_private_ai_objects_are_redacted_and_the_rest_kept(kind: str) -> None:
+    item = _pais_object(kind)
+    out = redact_kubernetes_payload(item)
+    assert _PAIS_SECRET not in json.dumps(out)
+    assert item == _pais_object(kind), "the input must not change"
+    assert out["metadata"]["name"] == "demo"
+    assert out["metadata"]["annotations"][LAST_APPLIED_ANNOTATION].startswith(REDACTED_PREFIX)
+    assert out["spec"]["defaultStorageClassName"] == "gold"
+    masked = {"name": "TOKEN", "value": redact_secret_value(_PAIS_SECRET)}
+    if kind == "PAISConfiguration":
+        assert out["spec"]["runtimeConfig"]["apiRuntimeConfig"] == {"env": [masked]}
+        assert out["status"]["databaseRequired"] is True
+        assert out["status"]["gpuOperator"]["driverType"] == "OSS"
+    else:
+        assert out["spec"]["inferenceServerCustomization"]["envVars"] == [masked]
+        assert (out["spec"]["replicas"], out["spec"]["model"]) == (2, item["spec"]["model"])
+        assert out["status"] == {"controllerVersion": "3.1.0"}
+
+
+@pytest.mark.parametrize("kind", ["PAISConfiguration", "ModelEndpoint"])
+@pytest.mark.parametrize("named", [True, False], ids=["named-items", "kind-less-items"])
+def test_private_ai_list_items_are_redacted(kind: str, named: bool) -> None:
+    item = _pais_object(kind)
+    if not named:
+        del item["kind"], item["apiVersion"]
+    out = redact_kubernetes_payload(
+        {"apiVersion": _PAIS_VERSION, "kind": f"{kind}List", "items": [item]}
+    )
+    assert out["items"][0]["metadata"]["name"] == "demo"
+    assert _PAIS_SECRET not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        _PAIS_SECRET,
+        {"TOKEN": _PAIS_SECRET},
+        [_PAIS_SECRET],
+        [[_PAIS_SECRET]],
+        [{"name": [_PAIS_SECRET]}],
+        [{"name": "TOKEN", "valueFrom": {"name": _PAIS_SECRET}}],
+    ],
+)
+def test_private_ai_env_of_an_unexpected_shape_is_redacted(env: Any) -> None:
+    for spec in ({"envVars": env}, {"inferenceServerCustomization": {"envVars": env}}):
+        item = {"apiVersion": _PAIS_VERSION, "kind": "ModelEndpoint", "spec": spec}
+        assert _PAIS_SECRET not in json.dumps(redact_kubernetes_payload(item))
+
+
+def test_private_ai_objects_without_values_are_unchanged() -> None:
+    for spec in (None, "text", [], {}, {"database": None}, {"runtimeConfig": {"env": []}}):
+        item = {"apiVersion": _PAIS_VERSION, "kind": "PAISConfiguration", "spec": spec}
+        assert redact_kubernetes_payload(item) == item
+
+
+@pytest.mark.parametrize("kind", ["PAISConfiguration", "ModelEndpoint"])
+async def test_a_custom_resource_read_of_a_private_ai_object_holds_no_secret(kind: str) -> None:
+    connector = _make_connector()
+    params = {
+        "group": "pais.vmware.com",
+        "version": "v1alpha1",
+        "plural": f"{kind.lower()}s",
+        "fields": ["spec.overrides", "spec.database", "status.gpuOperator"],
+    }
+    # The API server leaves ``kind`` off the items of a list.
+    bare = {k: v for k, v in _pais_object(kind).items() if k not in ("kind", "apiVersion")}
+    listed = {"apiVersion": _PAIS_VERSION, "kind": f"{kind}List", "metadata": {}, "items": [bare]}
+    api = MagicMock(
+        list_cluster_custom_object=AsyncMock(return_value=listed),
+        get_namespaced_custom_object=AsyncMock(return_value=_pais_object(kind)),
+    )
+    module = "meho_backplane.connectors.kubernetes.connector"
+    with (
+        patch.object(connector, "_get_api_client", AsyncMock()),
+        patch(f"{module}.client.CustomObjectsApi", return_value=api),
+    ):
+        rows = (await connector.k8s_cr_list(_make_operator(), _TARGET, params))["rows"]
+        one = await connector.k8s_cr_info(
+            _make_operator(), _TARGET, {**params, "name": "demo", "namespace": "team-a"}
+        )
+    assert len(rows) == 1
+    for row in (*rows, one):
+        assert row["name"] == "demo"
+        assert "gold" in row["spec_excerpt"]
+        assert _PAIS_SECRET not in json.dumps(row)
+
+
+def test_a_model_endpoint_of_another_vendor_is_untouched() -> None:
+    other = {
+        "apiVersion": "models.example/v1",
+        "kind": "ModelEndpoint",
+        "metadata": {"annotations": {"owner": "platform-group"}},
+        "spec": {"database": {"size": "small"}},
+    }
+    assert redact_kubernetes_payload(other) == other
+
+
 def test_older_vks_cluster_proxy_settings_are_redacted() -> None:
     cluster = {
         "apiVersion": "run.tanzu.vmware.com/v1alpha3",

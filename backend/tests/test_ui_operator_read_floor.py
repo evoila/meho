@@ -80,6 +80,13 @@ _OPERATOR_FLOOR_PAGES: tuple[tuple[str, str, str, str], ...] = (
     ("POST", "/ui/kb/search", "GET", "/api/v1/kb"),
     ("GET", "/ui/kb/{slug}", "GET", "/api/v1/kb/{slug}"),
     ("GET", "/ui/kb/{slug}/preview", "GET", "/api/v1/kb/{slug}"),
+    ("GET", "/ui/kb/{slug}/history", "GET", "/api/v1/kb/{slug}/revisions"),
+    (
+        "GET",
+        "/ui/kb/{slug}/history/{revision_id}",
+        "GET",
+        "/api/v1/kb/{slug}/revisions/{revision_id}",
+    ),
     ("GET", "/ui/agents/runs", "GET", "/api/v1/agents/runs"),
     ("GET", "/ui/agents/runs/{handle}", "GET", "/api/v1/agents/runs/{handle}"),
     ("GET", "/ui/retrieval", "POST", "/api/v1/retrieve"),

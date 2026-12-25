@@ -91,10 +91,11 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
+from meho_backplane.kb.exact_search import KbSearchMode, check_exact_query, search_exact
 from meho_backplane.kb.schemas import KB_SOURCE
 from meho_backplane.kb.service import add_shared_hits, kb_any_word
 from meho_backplane.kb.wiki_search import KbWikiSearch, search_wiki, wiki_exact_filters
@@ -150,6 +151,16 @@ class RetrieveRequest(BaseModel):
     source: str | None = Field(default=None, max_length=64)
     kind: str | None = Field(default=None, max_length=64)
     limit: int = Field(default=10, ge=1, le=50)
+    mode: KbSearchMode = Field(
+        default="ranked",
+        description=(
+            "`ranked` (default): full text plus meaning, best first. `exact`: only with "
+            "source='kb'; finds the entries whose current text holds the query exactly as "
+            "written (case and punctuation count), with no letter or digit directly before "
+            "or after it, so `192.0.2.14` does not find `192.0.2.140`. A to Z by slug; each "
+            "hit's `body` is the text around the match."
+        ),
+    )
     metadata_filters: dict[str, Any] | None = Field(
         default=None,
         max_length=_METADATA_FILTERS_MAX_KEYS,
@@ -207,6 +218,15 @@ class RetrieveRequest(BaseModel):
                 )
         return value
 
+    @model_validator(mode="after")
+    def _exact_searches_only_kb(self) -> RetrieveRequest:
+        """Refuse ``mode=exact`` for a source or a query it cannot search."""
+        if self.mode == "exact":
+            if self.source != KB_SOURCE:
+                raise ValueError("mode 'exact' works only with source 'kb'")
+            check_exact_query(self.query)
+        return self
+
 
 class RetrieveResponse(BaseModel):
     """Successful response shape for ``/api/v1/retrieve``.
@@ -223,6 +243,14 @@ class RetrieveResponse(BaseModel):
 
     hits: list[RetrievalHit]
     query_duration_ms: float
+    mode: KbSearchMode = Field(default="ranked", description="The search mode that ran.")
+    complete: bool | None = Field(
+        default=None,
+        description=(
+            "Only with mode='exact': false when more entries match than are listed, or when "
+            "the search stopped at its scan limit. Null for a ranked search."
+        ),
+    )
     wiki: KbWikiSearch | None = Field(
         default=None,
         description=(
@@ -297,6 +325,9 @@ async def retrieve_endpoint(
         audit_metadata_filters_keys=metadata_filters_keys,
     )
 
+    if body.mode == "exact":
+        return await _retrieve_exact(body, operator, start)
+
     # Memory rows go through the Memory service's typed eligibility (#3741)
     # whenever they can be candidates (`source="memory"` or no source), so
     # an all-source query cannot bypass the Memory contract. Its principal
@@ -369,3 +400,28 @@ async def retrieve_endpoint(
         duration_ms=duration_ms,
     )
     return RetrieveResponse(hits=hits, query_duration_ms=duration_ms, wiki=wiki)
+
+
+async def _retrieve_exact(
+    body: RetrieveRequest, operator: Operator, start: float
+) -> RetrieveResponse:
+    """Answer ``mode=exact``: the stored entries that hold the query as written."""
+    structlog.contextvars.bind_contextvars(audit_search_mode=body.mode)
+    found = await search_exact(
+        operator.tenant_id,
+        body.query,
+        limit=body.limit,
+        kind=body.kind,
+        metadata_filters=body.metadata_filters,
+    )
+    wiki = await search_wiki(
+        operator, body.query, limit=body.limit, stored=[], filtered=False, exact_text=True
+    )
+    structlog.contextvars.bind_contextvars(audit_hit_count=len(found.matches))
+    return RetrieveResponse(
+        hits=found.retrieval_hits(),
+        query_duration_ms=round((time.monotonic() - start) * 1000, 2),
+        mode=body.mode,
+        complete=found.complete,
+        wiki=wiki,
+    )

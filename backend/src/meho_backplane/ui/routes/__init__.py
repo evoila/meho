@@ -112,7 +112,7 @@ from meho_backplane.ui.routes.event_source import build_event_source_router
 from meho_backplane.ui.routes.first_start import build_first_start_router
 from meho_backplane.ui.routes.get_started import build_get_started_router
 from meho_backplane.ui.routes.grants import build_grants_router
-from meho_backplane.ui.routes.kb import build_kb_router
+from meho_backplane.ui.routes.kb import build_kb_history_router, build_kb_router
 from meho_backplane.ui.routes.keycloak import build_keycloak_router
 from meho_backplane.ui.routes.memory import build_memory_router
 from meho_backplane.ui.routes.operations import build_operations_router
@@ -253,6 +253,7 @@ def build_router() -> APIRouter:
     router.include_router(build_runs_router())
     router.include_router(build_agents_router())
     router.include_router(build_kb_router())
+    router.include_router(build_kb_history_router())
     router.include_router(build_corpus_router())
     # Retrieval diagnostics & quality console (G10.14-T1 #1888): the anchor
     # surface for ``/ui/retrieval`` + ``POST /ui/retrieval/diagnostics``. The

@@ -247,9 +247,10 @@ cli/
     │   ├── kb/               # G4.1-T4 #418 — `meho kb …` verb tree.
     │   │   ├── kb.go             # NewRootCmd + newAuthedClient / retryOn401 / renderHTTPStatus typed-client helpers (G0.12-T9 #1267) + body/metadata/confirm helpers.
     │   │   ├── ingest.go         # `meho kb ingest <directory> [--dry-run]` (POST /api/v1/kb/ingest).
-    │   │   ├── search.go         # `meho kb search <query>` (POST /api/v1/retrieve, source="kb").
+    │   │   ├── search.go         # `meho kb search <query> [--mode exact]` (POST /api/v1/retrieve, source="kb").
     │   │   ├── list.go           # `meho kb list [--filter --limit --offset]` (GET /api/v1/kb).
-    │   │   ├── show.go           # `meho kb show <slug>` (GET /api/v1/kb/{slug}); body to stdout.
+    │   │   ├── show.go           # `meho kb show <slug> [--revision <id>]` (GET /api/v1/kb/{slug}); body to stdout.
+    │   │   ├── history.go        # `meho kb history | diff | restore <slug>` (/api/v1/kb/{slug}/revisions, /restore).
     │   │   ├── add.go            # `meho kb add <slug> --body @file|@-|text` (POST /api/v1/kb).
     │   │   ├── delete.go         # `meho kb delete <slug> [--confirm]` (DELETE /api/v1/kb/{slug}).
     │   │   ├── kb_test.go        # helpers + register-all-verbs + body/metadata/confirm contract tests.

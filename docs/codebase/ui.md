@@ -2275,6 +2275,35 @@ so the operator's draft persists without a hidden-textarea seed.
 `max-width: 100%` and scroll inside their own box; tables use
 `display: block; overflow-x: auto`; images cap at `max-width: 100%`.
 
+## KB history and edit page (#4950)
+
+`ui/routes/kb/history.py` adds five routes. The rules are in
+[`kb.md`](./kb.md#history-compare-and-restore-kbhistorypy-4950).
+
+- `GET /ui/kb/<slug>/history` — the History section of the entry page: the
+  revisions, newest first, with a link to older ones. The section loads when
+  a person opens it.
+- `GET /ui/kb/<slug>/history/<revision_id>` — one revision and what changed
+  from it to the current text, with a Restore button.
+- `POST /ui/kb/<slug>/restore` — writes that revision as a new one.
+- `GET /ui/kb/<slug>/edit` and `POST /ui/kb/<slug>/edit` — the edit page. It
+  changes the text only; the header stays as it is.
+
+Reading needs `operator`. The edit page and both writes need a person with
+`tenant_admin`, and are for the tenant's own entries only: a shared entry of
+another tenant has no Edit button and no History section.
+
+**A refused save loses nothing.** The edit form carries the revision it
+loaded (`expected_revision`). If the entry changed meanwhile, the save is
+refused. The answer is `kb/_change_refused.html` with status 200 (HTMX does
+not swap a 4xx answer). It replaces only `#kb-change-notice` above the text
+field, so the person's text stays on the page. The notice names the newer
+revision, who wrote it and what changed. To save anyway, the person ticks the
+box that says the changes are taken over; the form then sends that newer
+revision as `merged_revision`. If the entry changed once more, the save is
+refused again. The same notice shows a refused secret, a wrong header and a
+restore that changes nothing.
+
 ## KB upload surface (G10.2-T2 #871)
 
 Task [#871](https://github.com/evoila/meho/issues/871) extends

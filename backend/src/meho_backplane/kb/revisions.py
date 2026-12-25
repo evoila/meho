@@ -638,6 +638,7 @@ async def get_revision(
         revision_number=revision.revision_number,
         body=revision.body,
         body_hash=revision.body_hash,
+        metadata=revision.entry_metadata,
         provenance=read_provenance(stored),
         origin=revision.origin,
         embedding_model=revision.embedding_model,

@@ -72,20 +72,23 @@ func newRunCmd(t *testing.T) (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	return cmd, &stdout, &stderr
 }
 
-// TestNewRootCmdRegistersAllSixVerbs — AC1: every advertised verb
+// TestNewRootCmdRegistersEveryVerb — AC1: every advertised verb
 // has a cobra subcommand. The CLI manifest is the contract operators
 // build muscle memory around; dropping a verb silently is the
 // regression class we want to catch at unit-time.
-func TestNewRootCmdRegistersAllSixVerbs(t *testing.T) {
+func TestNewRootCmdRegistersEveryVerb(t *testing.T) {
 	root := NewRootCmd()
 	want := map[string]bool{
-		"ingest": false,
-		"search": false,
-		"list":   false,
-		"show":   false,
-		"add":    false,
-		"delete": false,
-		"export": false,
+		"ingest":  false,
+		"search":  false,
+		"list":    false,
+		"show":    false,
+		"add":     false,
+		"delete":  false,
+		"export":  false,
+		"history": false,
+		"diff":    false,
+		"restore": false,
 	}
 	for _, sub := range root.Commands() {
 		name := strings.SplitN(sub.Use, " ", 2)[0]

@@ -1072,6 +1072,7 @@ def test_show_returns_provenance_block(client: TestClient) -> None:
         "source_kind": "directory",
         "relative_path": "ops/k8s-ingress.md",
         "ingested_at": "2026-01-03T00:00:00Z",
+        "restored_from": None,
     }
 
 

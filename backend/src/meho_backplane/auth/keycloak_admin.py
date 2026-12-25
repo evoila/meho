@@ -75,6 +75,7 @@ __all__ = [
     "KeycloakClientNotFoundError",
     "KeycloakConsentNotFoundError",
     "KeycloakForbiddenError",
+    "encode_path_segment",
 ]
 
 _ADMIN_HTTP_TIMEOUT_SECONDS: float = 10.0
@@ -216,7 +217,7 @@ def _agent_protocol_mappers(
     return mappers
 
 
-def _encode_path_segment(value: str, *, what: str) -> str:
+def encode_path_segment(value: str, *, what: str) -> str:
     """Validate and percent-encode one single URL path segment.
 
     Rejects empty values, dot-segments (``.`` / ``..``), path separators
@@ -867,7 +868,7 @@ class KeycloakAdminClient:
         """
         assert self._http is not None
         assert self._token
-        encoded_client_id = _encode_path_segment(keycloak_internal_id, what="client id")
+        encoded_client_id = encode_path_segment(keycloak_internal_id, what="client id")
         url = f"{self._admin_url}/clients/{encoded_client_id}/protocol-mappers/models"
         try:
             resp = await self._http.get(url, headers=self._auth_headers())
@@ -882,7 +883,7 @@ class KeycloakAdminClient:
                 f"Keycloak set_client_tenant_role GET failed: HTTP {resp.status_code}"
             )
         mapper = _tenant_role_mapper(resp)
-        encoded_mapper_id = _encode_path_segment(mapper["id"], what="mapper id")
+        encoded_mapper_id = encode_path_segment(mapper["id"], what="mapper id")
         mapper["config"] = {**mapper["config"], "claim.value": tenant_role}
         try:
             put_resp = await self._http.put(

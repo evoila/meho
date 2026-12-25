@@ -212,11 +212,6 @@ Code: `ops_domain_config.py`, `ops_groups.py`, `ops_ou_access.py`. Tests:
 
 ### Steps of a build that are not here yet
 
-- **Making the server the first DC of a new forest** (`Install-ADDSForest`).
-  It needs the recovery-mode password. The password can now travel on
-  standard input (`pwsh_run(stdin=...)`, as `msad.user.set-password` does).
-  What is still missing is the multi-step part: check the prerequisites,
-  promote, wait for the restart, check the domain.
 - **A certificate for LDAP on port 636.** A self-signed certificate is only
   useful when the clients trust it, and how the DC picks it up could not be
   checked without a Windows server. It needs its own decision.

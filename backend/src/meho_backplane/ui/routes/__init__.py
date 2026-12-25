@@ -112,7 +112,7 @@ from meho_backplane.ui.routes.event_source import build_event_source_router
 from meho_backplane.ui.routes.first_start import build_first_start_router
 from meho_backplane.ui.routes.get_started import build_get_started_router
 from meho_backplane.ui.routes.grants import build_grants_router
-from meho_backplane.ui.routes.kb import build_kb_router
+from meho_backplane.ui.routes.kb import build_kb_history_router, build_kb_router
 from meho_backplane.ui.routes.keycloak import build_keycloak_router
 from meho_backplane.ui.routes.memory import build_memory_router
 from meho_backplane.ui.routes.operations import build_operations_router
@@ -120,6 +120,7 @@ from meho_backplane.ui.routes.pairing import build_pairing_router
 from meho_backplane.ui.routes.policy import build_policy_router
 from meho_backplane.ui.routes.principal_blocks import build_principal_blocks_router
 from meho_backplane.ui.routes.retrieval import build_retrieval_router
+from meho_backplane.ui.routes.roles import build_roles_router
 from meho_backplane.ui.routes.run_approvals import build_run_approvals_router
 from meho_backplane.ui.routes.run_notices import build_run_notices_router
 from meho_backplane.ui.routes.runbooks import build_runbooks_router
@@ -242,6 +243,8 @@ def build_router() -> APIRouter:
     router.include_router(build_grants_router())
     # Admin block list: ``/ui/blocked-people`` + its block / unblock forms.
     router.include_router(build_principal_blocks_router())
+    # The four default roles, and who has them: ``/ui/roles`` + ``/ui/roles/people``.
+    router.include_router(build_roles_router())
     # Agent-runs read surface (G10.8-T3 #1830) before the agents-definition
     # router: ``/ui/agents/runs`` + ``/ui/agents/runs/{handle}`` are literal-
     # prefixed under ``/ui/agents`` and MUST win the first-match-wins lookup
@@ -250,6 +253,7 @@ def build_router() -> APIRouter:
     router.include_router(build_runs_router())
     router.include_router(build_agents_router())
     router.include_router(build_kb_router())
+    router.include_router(build_kb_history_router())
     router.include_router(build_corpus_router())
     # Retrieval diagnostics & quality console (G10.14-T1 #1888): the anchor
     # surface for ``/ui/retrieval`` + ``POST /ui/retrieval/diagnostics``. The

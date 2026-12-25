@@ -79,10 +79,11 @@ import (
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "kb",
-		Short: "Operate the MEHO knowledge base (ingest / search / list / show / add / delete / export)",
+		Short: "Operate the MEHO knowledge base (ingest / search / list / show / history / diff / add / restore / delete / export)",
 		Long: "Operate the tenant-scoped knowledge base wired by G4.1. " +
-			"Ingest, search, list, show, add, delete, and export kb entries. " +
-			"Write verbs (ingest / add / delete) require tenant_admin; " +
+			"Ingest, search, list, show, add, delete, and export kb entries, " +
+			"and list, compare and restore their revisions. " +
+			"Write verbs (ingest / add / restore / delete) require tenant_admin; " +
 			"read verbs are operator-level. Tenant scoping is enforced " +
 			"server-side via the JWT — no surface accepts a tenant id.",
 		SilenceUsage: true,
@@ -94,6 +95,9 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newAddCmd())
 	cmd.AddCommand(newDeleteCmd())
 	cmd.AddCommand(newExportCmd())
+	cmd.AddCommand(newHistoryCmd())
+	cmd.AddCommand(newDiffCmd())
+	cmd.AddCommand(newRestoreCmd())
 	return cmd
 }
 

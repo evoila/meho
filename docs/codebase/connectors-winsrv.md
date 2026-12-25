@@ -35,7 +35,7 @@ marks the cmdlet surface (stable across Windows Server 2019 → 2025).
 
 Source: `backend/src/meho_backplane/connectors/winsrv/`.
 
-## Op surface (26 ops across seven groups, plus one multi-step read)
+## Op surface (28 ops across eight groups, plus one multi-step read)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
 = `safe` (ride satellite runners); writes = `caution` (satellite-
@@ -79,6 +79,41 @@ for a person (`auth/permissions.py`). An op with a caller-address field
 | `winsrv.storage.disk.format` | dangerous | **yes** | `Initialize-Disk` + `New-Partition` + `Format-Volume` |
 | `winsrv.time.get` | safe | no | W32Time registry (`NtpServer`, `Type`, `AnnounceFlags`) + `w32tm /query /source` |
 | `winsrv.time.set` | dangerous | **yes** | `w32tm /config [/manualpeerlist:<peers>] /syncfromflags:<source> [/reliable:yes\|no] /update` |
+| `winsrv.forest.status` | safe | no | `Win32_ComputerSystem.DomainRole`, `Get-Service`, `SysvolReady`, `Get-ADForest` |
+| `winsrv.forest.create` | **destructive** | **yes** | `Test-ADDSForestInstallation`, `Install-ADDSForest`, `shutdown.exe /r` |
+
+### New forest (`forest` group)
+
+`winsrv.forest.create` makes the server the first domain controller of a new
+Active Directory forest. It cannot be undone, so it is `destructive`: a person
+sees the server in a preview and approves the call. An agent cannot run it alone.
+
+| Parameter | Meaning |
+| --- | --- |
+| `domain_name` | The DNS name of the new domain, 64 characters at most. |
+| `netbios_name` | The short name, 15 characters at most. MEHO sends it in capitals. |
+| `recovery_password_ref` | Where the directory recovery (DSRM) password is in the secret store: `"<vault-path>#<field>"`. Never the password itself. |
+
+What the call does:
+
+1. It reads the server. A server that is already a domain controller of this
+   domain gives `already_done`. A server in another domain, or without the role
+   `AD-Domain-Services`, is refused.
+2. It reads the password as the caller and runs `Test-ADDSForestInstallation`.
+   A failed check stops the call. Nothing was changed.
+3. It runs `Install-ADDSForest` with a DNS server and `-NoRebootOnCompletion`,
+   and starts the restart only after a good answer. Without that switch the
+   server restarts "regardless of success or failure"
+   ([Microsoft](https://learn.microsoft.com/en-us/powershell/module/addsdeployment/install-addsforest)).
+
+The answer is `restarting`, never "done". Then call `winsrv.forest.status`
+until `ready` is true. During the restart it answers `reachable: false`. A
+refused login is still an error.
+
+The password travels on standard input only (`pwsh_run(stdin=...)`). The
+server's error text can repeat an input, so MEHO does not return it: the error
+names the log on the server, `C:\Windows\debug\dcpromo.log`. When the answer of
+the install is lost, the error says that the forest may exist or not.
 
 ### Failed storage reads (`storage` group)
 
@@ -353,7 +388,7 @@ script; and put destructive ops on the `dangerous` + `requires_approval` tier
 (`_StubTarget`, `_completed_process`, `patch.object(connector, "_run_command",
 AsyncMock(...))`); assertions decode the `-EncodedCommand` base64 back to the
 script text. Covers the transport (`powershell` + `$ProgressPreference`), the
-registry-triple round-trip, the 26-op surface + safety-tier + group-coverage
+registry-triple round-trip, the 28-op surface + safety-tier + group-coverage
 invariants, every op group's script construction, the injection-safety escape on
 every parameterized script (service / feature / user name, iSCSI IQN, volume
 label, reboot message — single-quote doubling), the secret-hygiene invariant (no
@@ -365,7 +400,8 @@ drift protection is this ordinary unit suite.
 `backend/tests/test_connectors_winsrv_feature_remove.py` pins the `dangerous` +
 approval tier of `feature.remove`, and
 `backend/tests/test_connectors_windows_dc_build_ops.py` covers `time.get` /
-`time.set`.
+`time.set`. `backend/tests/test_connectors_winsrv_forest.py` covers the
+`forest` group.
 
 ## CLI
 
@@ -391,7 +427,7 @@ generated Go client knows the token).
   deliberately not offered on this `caution` op: per the #3259 tier doctrine a
   wipe belongs to a separate `dangerous` op with its own ticket.
 - **No live proof against a Windows Server host yet.** The probe,
-  feature-install and service ops are checked by the unit tests only.
+  feature-install, service and forest ops are checked by the unit tests only.
 - Host-key checking is on for the whole SSH family. The target's Vault secret
   holds a `known_hosts` pin for the host, or `known_hosts_insecure: true` to
   turn the check off for that one target. A secret with neither stops the

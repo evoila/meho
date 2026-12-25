@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.23",
+  "kit_version": "1.24",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -407,6 +407,13 @@
       "kind": "function",
       "returns": "Iterator[None]"
     },
+    "has_caller_address": {
+      "inputs": [
+        "schema: object"
+      ],
+      "kind": "function",
+      "returns": "bool"
+    },
     "is_acceptable_auth_model": {
       "inputs": [
         "value: Any"
@@ -455,6 +462,20 @@
       ],
       "kind": "function",
       "returns": "dict[str, Any]"
+    },
+    "read_param_secret": {
+      "inputs": [
+        "target: BasicCredentialsTargetLike",
+        "operator: Operator",
+        "secret_ref: str",
+        "*",
+        "param: str",
+        "fields: Sequence[str]",
+        "optional: Sequence[str] = ()",
+        "mount: str | None = None"
+      ],
+      "kind": "function",
+      "returns": "dict[str, str]"
     },
     "read_zip_member_bounded": {
       "inputs": [
@@ -605,6 +626,15 @@
       ],
       "kind": "function",
       "returns": "httpx.Response"
+    },
+    "split_secret_ref": {
+      "inputs": [
+        "value: object",
+        "*",
+        "param: str"
+      ],
+      "kind": "function",
+      "returns": "tuple[str, str]"
     },
     "strip_credential_value": {
       "inputs": [

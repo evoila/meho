@@ -470,6 +470,7 @@ _CONSOLE_AREAS: Final[frozenset[str]] = frozenset(
         "pairing",
         "policy",
         "retrieval",
+        "roles",
         "run-approvals",
         "runbooks",
         "runners",

@@ -1,0 +1,42 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Edit page of one kb entry: the current text and the revision it is.
+  A refused save swaps only ``#kb-change-notice`` (``_change_refused.html``),
+  so the person's text is never lost. The first line break after the
+  opening ``textarea`` tag is not part of the text (HTML rule).
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Edit {{ entry.slug }} &middot; Knowledge &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<form
+  id="kb-edit-form"
+  class="space-y-4"
+  hx-post="/ui/kb/{{ entry.slug }}/edit"
+  hx-target="#kb-change-notice"
+  hx-swap="outerHTML"
+  hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+>
+  <h1 class="text-xl font-mono font-semibold">Edit {{ entry.slug }}</h1>
+  <p class="text-sm text-muted">You change the Markdown text. The header (tags, status, dates) stays as it is.</p>
+  <div id="kb-change-notice"></div>
+  <input type="hidden" name="expected_revision" value="{{ entry.revision_id }}" />
+  <textarea
+    name="body"
+    class="textarea textarea-bordered w-full font-mono text-sm"
+    rows="28"
+    maxlength="{{ max_chars }}"
+    required
+    spellcheck="false"
+    aria-label="Markdown text of {{ entry.slug }}"
+  >
+{{ entry.body }}</textarea>
+  <div class="flex justify-end gap-3">
+    <a href="/ui/kb/{{ entry.slug }}" class="btn btn-ghost btn-sm">Cancel</a>
+    <button type="submit" class="btn btn-primary btn-sm">Save</button>
+  </div>
+</form>
+{% endblock %}

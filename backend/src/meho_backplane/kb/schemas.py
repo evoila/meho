@@ -240,6 +240,8 @@ class KbProvenance(BaseModel):
     entry was written before provenance was stored, or the stored value
     is not in the expected shape; every other field is ``None``. Legacy
     rows are not rewritten -- the next write records real provenance.
+    ``restored_from`` is the revision a restore took the text from; it is
+    ``None`` for every other write.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -248,6 +250,7 @@ class KbProvenance(BaseModel):
     source_kind: Literal["directory", "direct", "import"] | None = None
     relative_path: str | None = None
     ingested_at: datetime | None = None
+    restored_from: uuid.UUID | None = None
 
 
 class KbEntry(BaseModel):
@@ -292,6 +295,9 @@ class KbEntryRevision(BaseModel):
     the body the entry had at that time, not a historical version, and
     ``embedding_model`` / ``chunker_version`` are ``None`` because they
     were not recorded. ``origin="write"`` revisions record both.
+
+    ``metadata`` is the header the entry had with this body. It is ``None``
+    for a revision stored before revisions kept the header.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -303,6 +309,7 @@ class KbEntryRevision(BaseModel):
     revision_number: int
     body: str
     body_hash: str
+    metadata: dict[str, object] | None = None
     provenance: KbProvenance
     origin: Literal["write", "backfill-current"]
     embedding_model: str | None

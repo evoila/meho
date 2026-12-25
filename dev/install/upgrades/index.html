@@ -5750,6 +5750,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Knowledge search has no hidden switches any more. <code>KB_SEARCH_PLAIN_SENTENCES</code>, <code>KB_SEARCH_WORD_HINT</code>, <code>KB_WIKI_FILTERED_SEARCH</code> and <code>KB_WIKI_INTERLEAVE</code>, and the Helm values <code>config.kbSearchWordHint</code>, <code>config.kbWikiFilteredSearch</code> and <code>config.kbWikiInterleave</code>, are gone; what they did is always on, as it was by default since release 0.50. The meaning search now reads the whole vector index (<code>RETRIEVAL_IVFFLAT_PROBES</code> is 100 by default, before 0), so a knowledge or memory search on a new install no longer misses entries. MEHO now supports the embedding model <code>intfloat/multilingual-e5-small</code> for knowledge in more than one language; the default model does not change.</td>
+<td>Remove the four variables from <code>extraEnv</code> and the three values from your values file; Helm refuses a file that still sets one. To keep the old index setting, set <code>RETRIEVAL_IVFFLAT_PROBES=0</code> in <code>extraEnv</code>. To use the multilingual model, read "Choosing a multilingual model" in https://github.com/evoila/meho/blob/main/docs/codebase/retrieval.md first: it needs more memory and one run of the re-embed command.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>When an uploaded session part holds the <code>END</code> line of a private key whose start can be in an earlier upload of the same file, those earlier uploads go to quarantine too. Only a tenant admin can read them. The audit row of the upload lists their numbers in <code>quarantined_earlier</code>.</td>
 <td>None.</td>
 </tr>

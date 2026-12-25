@@ -400,12 +400,6 @@ def _work_item(
 ) -> wire.RunnerWorkItem:
     """Build the wire work item for a runnable, safe *descriptor*."""
     assert descriptor is not None and descriptor.handler_ref is not None
-    package_set = local_package_set()
-    needs_package_set = (
-        package_set.digest
-        if package_set.package_for_handler(descriptor.handler_ref) is not None
-        else None
-    )
     return wire.RunnerWorkItem(
         check_ref=check_ref,
         op_id=op,
@@ -417,7 +411,7 @@ def _work_item(
         safety_level=descriptor.safety_level,
         principal=principal,
         target_descriptor=descriptor_from_target(target) if target is not None else None,
-        package_set=needs_package_set,
+        package_set=local_package_set().needed_for_handler(descriptor.handler_ref),
     )
 
 

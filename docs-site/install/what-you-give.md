@@ -178,6 +178,8 @@ You set these variables on the runner, not on MEHO. See
 | `MEHO_RUNNER_ID` | The name of the runner. | The runner does not start. |
 | `MEHO_RUNNER_ENROLLMENT_CODE` | The one-time code for the first start. | The first start fails, unless you give a token. |
 | `MEHO_RUNNER_TOKEN` | A fixed token in place of the code. | The runner uses the code, or the login it saved. |
+| `SATELLITE_WRITE_VERIFY_KEY` | The public key that checks the signature of a command. Leave it out: [changes through a runner](../guides/satellite-gateway.md#changes-through-a-satellite-not-built-yet) are not built yet. | The runner takes no commands. |
+| `SATELLITE_WRITE_ALLOWLIST` | The changes this runner may run. Leave it out, like the key. | The runner refuses every change. |
 
 ### Checks that need a login
 

@@ -3321,7 +3321,7 @@ most 1,000 runs for a search by creation time. Each of these cancels comes
 right after a fresh read that shows every shard of the site, at least one of
 them with a waiting status (queued, waiting, requested or pending), and none
 that has started. A started shard shows the site is up, so the watchdog keeps
-waiting. When such a run still waits after 65 minutes, the watchdog ends with
+waiting. When such a run still waits after 70 minutes, the watchdog ends with
 a warning and does not stop the run. If the site died right after that start,
 the run waits until a person cancels it, at most the 24 hours of GitHub. When three fresh reads
 of the run in a row fail, or do not show the state of every shard (for

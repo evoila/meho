@@ -174,11 +174,15 @@ for a person to approve it, reads the result back, and is safe to run twice.
 - **`msad.domain.password-policy.set`** changes only the rules you give:
   `min_length`, `history_count`, `max_age_days` (0 = never expires),
   `min_age_days`, `complexity_enabled`, `lockout_threshold`,
-  `lockout_duration_minutes`, `lockout_window_minutes`. Every value is a
-  checked integer or boolean, so no operator text reaches the script.
+  `lockout_duration_minutes`, `lockout_window_minutes`. An age that is not
+  whole days goes in `max_age` or `min_age` (`days.hours:minutes:seconds`, for
+  example `41.23:59:30`), the form that `msad.domain.settings` shows. MEHO turns
+  it into a whole number of 100-nanosecond steps. So every value in the script
+  is a checked integer or boolean, and no operator text reaches it.
   Reversible password encryption is not offered on purpose. The op sets rules;
   it never takes or returns a password.
-- **`msad.domain.machine-account-quota.set`** sets the join limit (0 to 1000).
+- **`msad.domain.machine-account-quota.set`** sets the join limit (0 or
+  more, up to the 2147483647 of the 4-byte attribute).
   With 0, give a group the right to create computers with
   `msad.ou.grant-create-child`, or prestage accounts with
   `msad.computer.join-prestage`.

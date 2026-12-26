@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from importlib import import_module
 from types import SimpleNamespace
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 from unittest.mock import AsyncMock
 
 import meho_connector_kit
@@ -44,6 +44,7 @@ from meho_backplane.policy.agent_rules_plan import (
     _service_agent as _card_service_agent,
 )
 from meho_backplane.policy.explain_asker import what_if_operator
+from meho_backplane.policy.explain_logins import KnownLogin, login_operator
 from meho_backplane.runbooks.run_service import check_step_caller
 from meho_backplane.runner.executor import _build_operator
 from meho_backplane.settings import get_settings
@@ -249,6 +250,26 @@ def _shim(module: str, cls: str) -> _Build:
     return _run
 
 
+def _real_login(
+    kind: PrincipalKind,
+    *,
+    via: Literal["web", "token"] | None = None,
+    role: TenantRole | None = TenantRole.OPERATOR,
+    groups: tuple[str, ...] = (),
+) -> _Build:
+    """Ask the explain form for a real login of *kind*; only the lookups are stand-ins."""
+
+    async def _run(monkeypatch: pytest.MonkeyPatch) -> Operator:
+        module = "meho_backplane.policy.explain_logins"
+        known = KnownLogin(id="login-2", label="login two", kind=kind, role=role)
+        monkeypatch.setattr(f"{module}._find", AsyncMock(return_value=known))
+        monkeypatch.setattr(f"{module}._token_sub", AsyncMock(return_value=known.id))
+        monkeypatch.setattr(f"{module}.is_principal_blocked", AsyncMock(return_value=False))
+        return await login_operator(_login(), login=known.id, groups=groups, via=via)
+
+    return _run
+
+
 #: Each connector with a legacy shim: its folder and its class.
 _SHIMS: tuple[tuple[str, str], ...] = (
     ("argocd", "ArgoCdConnector"),
@@ -343,6 +364,36 @@ _IN_CODE: dict[str, tuple[str, _Build, CallerKind]] = {
     "explain asker, service": (
         "policy/explain_asker.py",
         _sync(lambda: _what_if("service", None)),
+        "service_agent",
+    ),
+    "explain a real login, person in the web console": (
+        "policy/explain_logins.py",
+        _real_login(PrincipalKind.USER, via="web"),
+        "person",
+    ),
+    "explain a real login, person with a token": (
+        "policy/explain_logins.py",
+        _real_login(PrincipalKind.USER, via="token"),
+        "personal_agent",
+    ),
+    "explain a real login, person with no way in named": (
+        "policy/explain_logins.py",
+        _real_login(PrincipalKind.USER),
+        "personal_agent",
+    ),
+    "explain a real login, agent": (
+        "policy/explain_logins.py",
+        _real_login(PrincipalKind.AGENT),
+        "service_agent",
+    ),
+    "explain a real login, paired add-on": (
+        "policy/explain_logins.py",
+        _real_login(PrincipalKind.SERVICE),
+        "service_agent",
+    ),
+    "explain a real login, service with its groups named": (
+        "policy/explain_logins.py",
+        _real_login(PrincipalKind.SERVICE, role=None, groups=("Operators",)),
         "service_agent",
     ),
     "import card, a person with a token": (

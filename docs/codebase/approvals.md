@@ -2253,7 +2253,8 @@ preview or the click. It refuses, in this order: the
 card has no plan; the plan has mistakes (it names them); the file does not
 match the call's `file_sha256`; the stored policy changed after the plan
 (the call's `based_on`); the install's limits or classifications changed
-after the plan of a tenant import. A changed stored policy depends on the
+after the plan of a tenant import; the plan is not the one the caller looked
+at (the optional `plan_sha256` of the call, which the policy page sends). A changed stored policy depends on the
 moment, so it can still turn up at the run. An admin's run at once in the web console has no card; there the
 import plans the file itself and its own checks refuse it.
 

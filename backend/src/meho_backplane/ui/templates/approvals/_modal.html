@@ -1089,6 +1089,11 @@
           the fields WITHIN that sub-dict as a table -- scalars inline, nested
           values pretty-printed per row. -#}
       {% set fields = effect.get("params_echo") or effect.get("preview") %}
+      {#- The plan of a policy file: what the file loosens comes before all of it. -#}
+      {% if preview_obj is mapping %}
+        {% set diff = preview_obj.get("diff") %}
+        {% include "policy/_loosening.html" %}
+      {% endif %}
       {% if fields is mapping and fields %}
         {% set script_request_id = request.id if request.status == "pending" else none %}
         {% include "approvals/_script.html" %}

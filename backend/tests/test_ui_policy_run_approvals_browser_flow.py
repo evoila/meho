@@ -64,7 +64,7 @@ _PROBE = '<img src=x data-xss-probe onerror="alert(1)">'
 _RULE_FILE = (
     "policy: v1\nagents:\n"
     "  - {name: helper, caller: personal_agent, roles: [Admin, Operator], up_to: safe,"
-    " connectors: [harbor-rest-2.x]}\n"
+    " connectors: [policy-registry-1.x]}\n"
 )
 
 
@@ -272,7 +272,7 @@ def test_admin_previews_a_file_then_asks_to_import_it(monkeypatch: pytest.Monkey
     # The 4-cell grid: two kinds of agent by two risk levels; with no rule all wait.
     assert page.text.count('data-policy-cell="wait"') == 4
     assert 'data-policy-diff="agents:added"' in preview.text
-    assert "harbor-rest-2.x" in preview.text
+    assert POLICY_REGISTRY_CONNECTOR_ID in preview.text
     assert "data-policy-file-requested" in asked.text
     (request,) = _rows(ApprovalRequest)
     assert request.status == "pending"

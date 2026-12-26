@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, cast
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
@@ -55,6 +55,7 @@ __all__ = [
     "higher_role",
     "not_readable_in",
     "operation_rule_for",
+    "operation_rules",
     "stricter_approvals",
 ]
 
@@ -430,10 +431,37 @@ def operation_rule_for(
     if isinstance(install_part, NotReadable) or isinstance(tenant_part, NotReadable):
         not_readable = _not_readable_in(install_part, tenant_part)
         return OperationRule(op_id, "Platform Admin", preview=False, not_readable=not_readable)
-    install = _operation_of(install_part, op_id)
-    tenant = _operation_of(tenant_part, op_id)
+    return _both(_operation_of(install_part, op_id), _operation_of(tenant_part, op_id))
+
+
+def _both(install: OperationRule | None, tenant: OperationRule | None) -> OperationRule | None:
+    """The one rule of an operation that either file, or both, name."""
     if install is None or tenant is None:
         return install or tenant
     return OperationRule(
-        op_id, higher_role(install.approver, tenant.approver), install.preview or tenant.preview
+        install.op_id,
+        higher_role(install.approver, tenant.approver),
+        install.preview or tenant.preview,
     )
+
+
+def operation_rules(install_document: Any, tenant_document: Any) -> dict[str, OperationRule]:
+    """The rule of every operation the two stored policies name, by op id.
+
+    Each one is the answer of :func:`operation_rule_for`, with one read of
+    the two parts. It is empty when a part cannot be read: ask
+    :func:`not_readable_in` first.
+    """
+    parts = (
+        _readable(install_document, "install:approvals"),
+        _readable(tenant_document, "tenant:approvals"),
+    )
+    if any(isinstance(part, NotReadable) for part in parts):
+        return {}
+    found: dict[str, OperationRule] = {}
+    for part in parts:
+        entries = part.operations if isinstance(part, PolicyApprovals) else None
+        for entry in entries or []:
+            rule = OperationRule(entry.op_id, cast("Role", entry.approver), entry.preview)
+            found[entry.op_id] = cast("OperationRule", _both(found.get(entry.op_id), rule))
+    return found

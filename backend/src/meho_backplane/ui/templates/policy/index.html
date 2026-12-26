@@ -192,10 +192,11 @@
     <h2 class="text-lg font-semibold">Explain a call</h2>
     <p class="text-sm text-muted">
       Ask whether a call runs, waits or is denied with the stored policy, and
-      who may approve it. MEHO runs nothing. Leave the groups empty to ask
-      for yourself.
+      who may approve it. MEHO runs nothing. Leave the login and the groups
+      empty to ask for yourself. With a policy file, MEHO also shows the
+      answer after an import of that file. It does not store the file.
     </p>
-    <form hx-post="/ui/policy/explain" hx-target="#policy-explain-result" hx-swap="innerHTML"
+    <form hx-post="/ui/policy/explain" hx-encoding="multipart/form-data" hx-target="#policy-explain-result" hx-swap="innerHTML"
           hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="grid gap-2 sm:grid-cols-3 max-w-3xl">
       <input name="connector_id" required maxlength="256" placeholder="<connector-id>" class="input input-bordered input-sm" />
       <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-bordered input-sm" />
@@ -206,6 +207,17 @@
         <option value="agent">an agent</option>
         <option value="service">a service</option>
       </select>
+      <select name="via" aria-label="How a person calls" class="select select-bordered select-sm">
+        <option value="token">a person with a tool</option>
+        <option value="web">a person in the web console</option>
+      </select>
+      <div id="policy-explain-logins" class="sm:col-span-2">
+        <button type="button" class="btn btn-sm" hx-get="/ui/policy/explain/logins"
+                hx-target="#policy-explain-logins" hx-swap="innerHTML" data-policy-explain-pick>Choose a real login</button>
+      </div>
+      <label class="text-sm sm:col-span-3">Policy file (optional)
+        <input type="file" name="file" accept=".yaml,.yml,.json" class="file-input file-input-bordered file-input-sm" />
+      </label>
       <button type="submit" class="btn btn-sm" data-policy-explain-ask>Explain</button>
     </form>
     <div id="policy-explain-result" aria-live="polite"></div>

@@ -12,9 +12,10 @@ and :func:`with_short_lists` for the card that ``preview_operation`` gives.
 * No reader gets ``planned_with_install_limits``. Only the run reads it,
   from the stored card.
 * A reader that gets the short form (every MCP answer, and a caller that
-  is not a person over REST) gets, for each role of ``runs_at_once``, the
-  count, the first :data:`SHORT_LIST_ITEMS` items, and "N more" when there
-  are more. A person over REST and in the web console gets the whole list.
+  is not a person over REST) gets, for each role of ``runs_at_once`` and for
+  ``loosening``, the count, the first :data:`SHORT_LIST_ITEMS` items, and
+  "N more" when there are more. An item of ``loosening`` has no target name
+  there. A person over REST and in the web console gets the whole list.
   Both forms keep the sentence next to the list (``runs_at_once_note``).
 
 An approval card is not an operation result, so it has no result link.
@@ -56,6 +57,16 @@ def _diff_short(diff: dict[str, Any]) -> dict[str, Any]:
         lists = diff.get(key)
         if isinstance(lists, dict):
             updated[key] = {role: _short(items) for role, items in lists.items()}
+    if isinstance(diff.get("loosening"), list):
+        # An MCP session can be kept to some targets, so it gets no target name.
+        updated["loosening"] = _short(
+            [
+                {key: value for key, value in item.items() if key != "target"}
+                if isinstance(item, dict)
+                else item
+                for item in diff["loosening"]
+            ]
+        )
     if not updated:
         return diff
     return {**diff, **updated}

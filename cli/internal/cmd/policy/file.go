@@ -211,8 +211,20 @@ func printPlan(w io.Writer, answer planAnswer, validateOnly bool) {
 	}
 }
 
-// printDiff prints each section's added, changed and removed items.
+// printDiff prints what the file loosens first, then each section's added,
+// changed and removed items.
 func printDiff(w io.Writer, diff map[string]any) {
+	loosening, _ := diff["loosening"].([]any)
+	for _, item := range loosening {
+		entry, _ := item.(map[string]any)
+		text, ok := entry["text"].(string)
+		if !ok {
+			text = describeItem(item)
+		} else if target, _ := entry["target"].(string); target != "" {
+			text += " The target is " + target + "."
+		}
+		fmt.Fprintf(w, "! loosens: %s\n", sanitize(text))
+	}
 	for _, section := range []string{
 		"description", "taxonomy", "classifications", "routing", "bindings", "limits", "approvals",
 	} {

@@ -689,7 +689,8 @@ class KeycloakAdminClient:
             The internal id is unknown (Keycloak 404).
         KeycloakAdminError
             A non-404 failure, or a 200 whose body carries no ``id`` (a
-            client without service accounts enabled).
+            client without service accounts enabled) or an ``id`` that is
+            not a text.
         """
         assert self._http is not None
         assert self._token
@@ -712,14 +713,15 @@ class KeycloakAdminClient:
             raise KeycloakAdminError(
                 f"Keycloak get_service_account_user_id failed: HTTP {resp.status_code}"
             )
-        representation: dict[str, Any] = resp.json()
-        service_account_sub = str(representation.get("id", "")).strip()
-        if not service_account_sub:
+        representation = resp.json()
+        raw_id = representation.get("id") if isinstance(representation, dict) else None
+        # Never str(raw_id): "None" or "123" would be the id of nobody.
+        if not isinstance(raw_id, str) or not raw_id.strip():
             raise KeycloakAdminError(
                 f"Keycloak get_service_account_user_id returned no user id for "
                 f"client {keycloak_internal_id!r} (service accounts not enabled?)"
             )
-        return service_account_sub
+        return raw_id.strip()
 
     async def disable_client(self, keycloak_internal_id: str) -> None:
         """Disable the Keycloak client identified by *keycloak_internal_id*.

@@ -329,6 +329,26 @@ func TestDiffPrintsTheRuleChangesAndWhatRunsAtOnceForEachRole(t *testing.T) {
 	}
 }
 
+func TestDiffPrintsWhatTheFileLoosensFirst(t *testing.T) {
+	var got seen
+	srv := server(t, 200, `{"preview":true,"ok":true,"scope":"tenant","mistakes":[],"warnings":[],`+
+		`"no_change":false,"file_sha256":"a","based_on":"b","diff":{`+
+		`"loosening":[{"kind":"approver_role_lowered","text":"An Operator may approve\u001b it."},`+
+		`{"kind":"standing_grant_exposed","text":"A grant.","target":"node-1"},`+
+		`{"kind":"x"}],`+
+		`"approvals":{"added":[],"changed":[],"removed":[{"key":"levels.caution","value":"Admin"}]},`+
+		`"operations_changed":0}}`, &got)
+	stdout, stderr, err := run(t, "diff", writeFile(t), "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("diff: %v; stderr=%s", err, stderr)
+	}
+	want := "! loosens: An Operator may approve\uFFFD it.\n" +
+		"! loosens: A grant. The target is node-1.\n! loosens: kind=x\n- approvals: "
+	if !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+}
+
 func TestDiffPrintsTheNoteOfAnOperationThatRunsAtOnce(t *testing.T) {
 	const note = "It can start to run in an ordinary realm when the target's risk level allows it. " +
 		"In a protected realm (MEHO's own login realm, master, the admin realm of the target) " +

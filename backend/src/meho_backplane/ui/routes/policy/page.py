@@ -59,6 +59,7 @@ from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.policy.edit import (
     POLICY_NEEDS_ADMIN,
     explain_form,
+    explain_logins,
     import_file,
     preview_file,
     resolve_policy_admin,
@@ -138,6 +139,7 @@ def build_policy_router() -> APIRouter:
         ("/ui/policy/file/preview", preview_file, "POST"),
         ("/ui/policy/file/import", import_file, "POST"),
         ("/ui/policy/explain", explain_form, "POST"),
+        ("/ui/policy/explain/logins", explain_logins, "GET"),
     ]
     for path, endpoint, method in routes:
         router.add_api_route(

@@ -233,7 +233,7 @@ async def test_a_person_gets_the_whole_list_and_another_caller_a_short_one(
     for cards in short:
         for card in cards:
             assert card["diff"]["runs_at_once"] == expected
-            assert {**card, "diff": {**card["diff"], "runs_at_once": whole}} == shown
+            assert _whole(card, stored["diff"]) == shown
     assert runner.status_code == 403, runner.text
     assert await _stored_card() == stored
 
@@ -241,6 +241,15 @@ async def test_a_person_gets_the_whole_list_and_another_caller_a_short_one(
 # ---------------------------------------------------------------------------
 # The card in every view
 # ---------------------------------------------------------------------------
+
+
+def _whole(card: dict[str, Any], stored: dict[str, Any]) -> dict[str, Any]:
+    """*card* with its two long lists as stored, after a check of the short ``loosening``."""
+    loosening = stored["loosening"]
+    short = {"count": len(loosening), "items": loosening}
+    assert loosening and card["diff"]["loosening"] in (loosening, short)
+    whole = {key: stored[key] for key in ("runs_at_once", "loosening")}
+    return {**card, "diff": {**card["diff"], **whole}}
 
 
 def _every_view(client: TestClient, request_id: str) -> list[dict[str, Any]]:
@@ -275,7 +284,7 @@ async def test_every_view_shows_the_card_as_stored(
     for card in views:
         # A person gets the whole list, every other reader the short form.
         assert card["diff"]["runs_at_once"] in (whole, _short_form(whole, None))
-        assert {**card, "diff": {**card["diff"], "runs_at_once": whole}} == shown
+        assert _whole(card, stored["diff"]) == shown
     assert page.status_code == 200, page.text
     assert "planned_with_install_limits" not in page.text
     for part in ("runs_at_once", "tenant_rule:helper"):
@@ -400,5 +409,5 @@ async def test_the_history_gives_a_service_login_the_short_form(
     ((entry,), (service_entry,)) = (person, service)
     assert entry["diff"] == stored_diff
     assert service_entry["diff"]["runs_at_once"] == _short_form(whole, "70 more")
-    assert {**service_entry["diff"], "runs_at_once": whole} == stored_diff
+    assert _whole(service_entry, stored_diff)["diff"] == stored_diff
     assert await _revision_diffs() == [stored_diff]

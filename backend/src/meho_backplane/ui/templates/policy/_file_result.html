@@ -9,9 +9,11 @@
                        ``sign_in_url`` links to a fresh sign-in when that is why.
     * ``requested`` -- the id of the approval request: the import waits.
     * ``plan``      -- PolicyPlan: the mistakes, warnings and diff. With
-                       ``file_b64`` (a preview with no mistake and a change)
-                       it carries the form that asks for the import.
-                       ``message`` is "No change." when the file changes nothing.
+                       ``form_fields`` (a preview with no mistake and a
+                       change) it carries the form that asks for the import.
+                       The fields bind the form to this preview
+                       (``preview_form.py``). What the file loosens comes
+                       first (``_loosening.html``).
 -#}
 {% if error %}
   <p class="alert alert-error text-sm" data-policy-file-error>{{ error }}
@@ -30,9 +32,14 @@
     {% for warning in plan.warnings %}
       <p class="alert alert-warning text-sm" data-policy-file-warning>{{ warning }}</p>
     {% endfor %}
-    {% if message or plan.no_change %}
+    {% if plan.no_change %}
       <p class="text-sm" data-policy-file-no-change>No change. The file holds the stored policy.</p>
     {% elif plan.diff %}
+      {% set diff = plan.diff %}
+      {% include "policy/_loosening.html" %}
+      {% if not diff.get("loosening") %}
+        <p class="text-sm" data-policy-loosens-nothing>This file loosens nothing: it lets no more calls run at once, and no lower role approve.</p>
+      {% endif %}
       <ul class="space-y-1 text-sm" data-policy-file-diff>
         {% for section, change in plan.diff.items() %}
           {% if change is mapping %}
@@ -47,11 +54,13 @@
           {% endif %}
         {% endfor %}
       </ul>
-      {% if not plan.mistakes and file_b64 %}
+      {% if form_fields %}
         <form hx-post="/ui/policy/file/import" hx-encoding="multipart/form-data"
               hx-target="#policy-file-result" hx-swap="innerHTML"
               hx-confirm="Ask to import this file? It replaces the whole policy of this tenant.">
-          <input type="hidden" name="file_b64" value="{{ file_b64 }}" />
+          {% for name, value in form_fields.items() %}
+            <input type="hidden" name="{{ name }}" value="{{ value }}" />
+          {% endfor %}
           <button type="submit" class="btn btn-sm btn-warning" data-policy-file-import>Ask to import</button>
         </form>
       {% endif %}

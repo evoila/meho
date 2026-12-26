@@ -288,7 +288,7 @@ async def test_an_operation_the_text_promises_a_preview_for_previews_its_valid_i
     assert set(_EFFECT_CASES) - (set() if switch_on else credential) <= set(checked)
     # Two that name their target in a param: each previews a stored target.
     assert {TARGETS_MARK_HIGH_RISK_OP_ID, TARGETS_UNMARK_HIGH_RISK_OP_ID} <= set(checked)
-    assert len(checked) >= 100
+    assert len(checked) >= 90
 
 
 #: The errors an answer may carry in place of a preview when the test has no

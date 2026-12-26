@@ -103,6 +103,8 @@ import pytest
 from sqlalchemy import update
 
 import meho_backplane.connectors
+from meho_backplane.connectors.inventory.source_register import SOURCE_ADAPTERS
+from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations import typed_register
@@ -1189,13 +1191,25 @@ def _definition_lines(
             stored.add(_Key(owner, None, row.op_id))
             stored.add(_Key(owner, _connector_of_row(row), row.op_id))
     queued = set(_owners())
+    not_loaded = _adapters_of_packages_not_loaded()
     return [
         f"{key.op_id}: defined in {sorted(set().union(*places.values()))}, but {key.owner} "
         + ("stores no row of it" if key.owner in queued else "queues no registrar, so no row")
         + (f" for {'/'.join(key.connector)}" if key.connector else "")
         for key, places in sorted(found.marks.items(), key=repr)
-        if key not in stored
+        if key not in stored and (key.connector, key.op_id) not in not_loaded
     ]
+
+
+def _adapters_of_packages_not_loaded() -> set[tuple[Connector, str]]:
+    """The inventory sources that a start leaves out, because their connector is a package."""
+    loaded = all_connectors_v2()
+    return {
+        (connector, adapter.op_id)
+        for adapter in SOURCE_ADAPTERS
+        if adapter.from_a_package
+        and (connector := (adapter.product, adapter.version, adapter.impl_id)) not in loaded
+    }
 
 
 def _spec_dict_lines(found: _Definitions) -> list[str]:

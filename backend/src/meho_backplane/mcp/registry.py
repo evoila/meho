@@ -77,7 +77,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.features import FEATURE_MATURITY
-from meho_backplane.mcp.profiles import profile_admits
+from meho_backplane.mcp.profiles import profile_admits, profile_admits_resource
 
 __all__ = [
     "MCP_ADMIN_SCOPE",
@@ -923,6 +923,12 @@ class ResourceTemplateDefinition(BaseModel):
     ``audit_*`` contextvar convention so the row stays correlatable.
     ``False`` (the default) preserves the per-URI forensic path every
     other resource relies on.
+
+    ``profile_tools`` names the tools that give the same data as this
+    resource. A session with a tool profile lists and reads the resource
+    only when its profile keeps all of them. An empty tuple: every known
+    profile keeps the resource. ``None`` (the default): no profile keeps
+    it, so a new resource without the value fails closed.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -935,6 +941,7 @@ class ResourceTemplateDefinition(BaseModel):
     required_role: TenantRole = TenantRole.OPERATOR
     required_capability: str | None = None
     audit_redact_uri: bool = False
+    profile_tools: tuple[str, ...] | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """Serialise to the MCP wire shape, dropping internal fields."""
@@ -1253,14 +1260,18 @@ def all_resource_templates_for(
 ) -> list[ResourceTemplateDefinition]:
     """Return resource templates the operator may see, in registration order.
 
-    Same two-gate (role AND capability) filter as :func:`all_tools_for`.
+    Same role and capability gates as :func:`all_tools_for`, then the
+    session's tool profile (:func:`profile_admits_resource`).
     """
-    return [
-        defn
-        for defn, _ in _RESOURCES.values()
-        if role_at_least(operator.effective_tenant_role, defn.required_role)
+    return [defn for defn, _ in _RESOURCES.values() if _resource_visible(operator, defn)]
+
+
+def _resource_visible(operator: Operator, defn: ResourceTemplateDefinition) -> bool:
+    return (
+        role_at_least(operator.effective_tenant_role, defn.required_role)
         and capability_satisfied(operator, defn.required_capability)
-    ]
+        and profile_admits_resource(operator.mcp_tool_profile, defn.profile_tools)
+    )
 
 
 def all_listed_resources_for(operator: Operator) -> list[dict[str, Any]]:
@@ -1270,8 +1281,8 @@ def all_listed_resources_for(operator: Operator) -> list[dict[str, Any]]:
     the ``list_uris`` provider passed to :func:`register_mcp_resource`
     (default: none). For every contributed URI the concrete
     :class:`Resource` wire object is built from the owning template
-    (:meth:`ResourceTemplateDefinition.to_listed_wire`). The same two-gate
-    (role AND capability) filter as :func:`all_resource_templates_for` is
+    (:meth:`ResourceTemplateDefinition.to_listed_wire`). The same role,
+    capability and profile filter as :func:`all_resource_templates_for` is
     applied on the *owning template*, so a concrete resource never leaks
     past the gate its template enforces. Registration order is preserved
     (the Python dict guarantee) for a deterministic wire shape (#2746).
@@ -1281,10 +1292,7 @@ def all_listed_resources_for(operator: Operator) -> list[dict[str, Any]]:
         provider = _LISTED_URI_PROVIDERS.get(template)
         if provider is None:
             continue
-        if not (
-            role_at_least(operator.effective_tenant_role, defn.required_role)
-            and capability_satisfied(operator, defn.required_capability)
-        ):
+        if not _resource_visible(operator, defn):
             continue
         listed.extend(defn.to_listed_wire(uri) for uri in provider(operator))
     return listed

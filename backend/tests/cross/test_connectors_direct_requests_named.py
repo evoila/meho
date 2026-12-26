@@ -40,9 +40,6 @@ _NOT_THE_POOLED_CLIENT: dict[str, str] = {
         "the send of _request_json, _post_json and _send_traced: the operation's own request"
     ),
     "_shared/no_redirect_client.py::send": "the client that follows no redirect: its own send",
-    "_shared/microsoft_login.py::fetch_client_credentials_token": (
-        "a new httpx client of its own, which follows no redirect"
-    ),
     "github/session.py::exchange_jwt_for_installation_token": (
         "a new httpx client of its own, which follows no redirect"
     ),

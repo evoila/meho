@@ -309,11 +309,15 @@ One multi-step read per source, registered on the source's own connector
 
 | Op | Connector | Records | Module |
 |---|---|---|---|
-| `hyperv.migration.inventory` | `hyperv-ssh-2022.x` | one server per VM | `source_hyperv.py` |
 | `proxmox.migration.inventory` | `proxmox-api-8.x` | one server per QEMU VM | `source_proxmox.py` |
 | `linux.migration.inventory` | `linux-ssh-1.x` | one server: the host | `source_hosts.py` |
 | `winsrv.migration.inventory` | `winsrv-ssh-2022.x` | one server: the host | `source_hosts.py` |
 | `k8s.migration.inventory` | `k8s-1.x` | one server per node, one workload per Deployment / StatefulSet / DaemonSet | `source_k8s.py` |
+
+The Windows Server connector is a connector package of evoila's enterprise
+pack. Its adapter stays here, marked `from_a_package=True` in
+`source_register.py`. MEHO registers it only when the package is loaded, so
+the public image does not show `winsrv.migration.inventory`.
 
 How every adapter works (`adapter_kit.py`):
 
@@ -356,7 +360,7 @@ How every adapter works (`adapter_kit.py`):
    firmware without a serial reports) and anything that is not a UUID.
    Two machines with the same placeholder stay two records.
 7. Every adapter fills the disk flags the readiness check reads where the
-   platform defines them. Hyper-V and Proxmox never leave a disk out of a
+   platform defines them. Proxmox never leaves a disk out of a
    snapshot, so `independent` is `false` on every disk there. The host
    adapters see a machine from inside its OS, where snapshots and the
    hypervisor's disk settings are not visible (`not_supported`); for a VM,
@@ -364,22 +368,6 @@ How every adapter works (`adapter_kit.py`):
 
 Per source:
 
-- **Hyper-V.** `hyperv.vms.list` (the source total), `hyperv.vms.guest.list`
-  (BIOS GUID and guest OS from the integration services), and per VM
-  `hyperv.vms.config`, `hyperv.disks.vm.list`, `hyperv.disks.vhd.get` per
-  disk, `hyperv.checkpoints.list`. `source_id` is `hyperv:<VM id>`; the VM
-  id stays the same when a VM moves between cluster nodes, so reading every
-  node and merging finds each VM once. Generation 1 is BIOS, generation 2 is
-  UEFI. Configured memory is the startup memory; assigned memory is what
-  the VM has now (it differs with dynamic memory; unknown when off). Disk
-  size is the VHDX size, used space is the file size on the host, a shared
-  disk is `SupportPersistentReservations`, a pass-through physical disk is
-  a raw mapping. Checkpoints count as snapshots; a checkpoint always takes
-  every virtual hard disk, so no disk is `independent`.
-  Hyper-V allows two VMs with the same name, and the per-VM reads find a VM
-  by name, so for a repeated name those reads are skipped (`not_supported`).
-  A disk whose path does not start with a drive letter, a colon and a slash
-  is not read: the step stores `not_supported` for that disk and keeps the VM.
 - **Proxmox VE.** Only `proxmox.api.get`: `nodes`, `nodes/{node}/qemu`,
   each VM's `config` and `snapshot`, and for a running VM with the guest
   agent on, `agent/get-osinfo`. Cores are cores times sockets. `ovmf` is
@@ -399,7 +387,7 @@ Per source:
   `/sys/class/dmi/id/product_uuid` (root only; without root the read ends
   as a `permission_denied` error, so `no_permission`), `sys_vendor` / `product_name` (a known hypervisor
   name makes it `virtual`), `/etc/machine-id` (the stable `source_id`).
-- **Windows Server host.** `winsrv.system.os-info`,
+- **Windows Server host** (with the enterprise pack). `winsrv.system.os-info`,
   `winsrv.system.hardware`, `winsrv.storage.disk.list`. `source_id` is the
   product UUID, or the host name when the UUID is missing or a placeholder.
   BIOS firmware cannot have Secure Boot, so `secure_boot` is `false` there.
@@ -449,8 +437,7 @@ whose UUID it reports with reversed bytes, placeholder and shared BIOS
 UUIDs, a failed second page, pod paging, and the count dicts read back
 from the handle of a long answer.
 `backend/tests/test_migration_source_reads.py` covers the reads added for
-the adapters (`hyperv.vms.guest.list`, `winsrv.system.hardware`,
-`k8s.workload.list`, and the new `k8s.node.list` fields).
+the adapters (`k8s.workload.list` and the new `k8s.node.list` fields).
 
 `backend/tests/test_migration_contracts.py` pins the shapes with made-up
 fixtures: a Windows VM with three disks, a Linux VM with no utilization,
@@ -473,8 +460,6 @@ a result with no backplane code, including the two missing-data rules).
 
 ## Known issues
 
-- Hyper-V reads one host. A cluster is read node by node; the VM id merges
-  the results.
 - A bare-metal Kubernetes node has no disk, firmware or boot data; only the
   OS and capacity from the node object.
 - Disk speeds and utilization are not read by the adapters of this package

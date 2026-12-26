@@ -1187,22 +1187,17 @@ const (
 // Defines values for TargetCreateProduct.
 const (
 	TargetCreateProductArgocd     TargetCreateProduct = "argocd"
-	TargetCreateProductAzure      TargetCreateProduct = "azure"
 	TargetCreateProductBind9      TargetCreateProduct = "bind9"
-	TargetCreateProductEntra      TargetCreateProduct = "entra"
 	TargetCreateProductFreeipa    TargetCreateProduct = "freeipa"
 	TargetCreateProductGcloud     TargetCreateProduct = "gcloud"
 	TargetCreateProductGh         TargetCreateProduct = "gh"
 	TargetCreateProductHarbor     TargetCreateProduct = "harbor"
 	TargetCreateProductHetzner    TargetCreateProduct = "hetzner"
-	TargetCreateProductHyperv     TargetCreateProduct = "hyperv"
 	TargetCreateProductK8s        TargetCreateProduct = "k8s"
 	TargetCreateProductKeycloak   TargetCreateProduct = "keycloak"
 	TargetCreateProductLinux      TargetCreateProduct = "linux"
 	TargetCreateProductLoki       TargetCreateProduct = "loki"
 	TargetCreateProductMongodb    TargetCreateProduct = "mongodb"
-	TargetCreateProductMsad       TargetCreateProduct = "msad"
-	TargetCreateProductMssql      TargetCreateProduct = "mssql"
 	TargetCreateProductPfsense    TargetCreateProduct = "pfsense"
 	TargetCreateProductPhpipam    TargetCreateProduct = "phpipam"
 	TargetCreateProductPostgres   TargetCreateProduct = "postgres"
@@ -1212,9 +1207,6 @@ const (
 	TargetCreateProductRke2       TargetCreateProduct = "rke2"
 	TargetCreateProductTempo      TargetCreateProduct = "tempo"
 	TargetCreateProductVault      TargetCreateProduct = "vault"
-	TargetCreateProductWindns     TargetCreateProduct = "windns"
-	TargetCreateProductWinsrv     TargetCreateProduct = "winsrv"
-	TargetCreateProductWsfc       TargetCreateProduct = "wsfc"
 )
 
 // Defines values for TargetSummaryHighRiskSource.

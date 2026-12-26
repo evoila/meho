@@ -389,8 +389,7 @@ def _op(op_id: str) -> EndpointDescriptor:
 @pytest.mark.parametrize(
     ("op_id", "fact", "value"),
     [
-        ("mssql.backup.database", "caller_address", True),
-        ("mssql.backup.restore", "caller_address", True),
+        ("gcloud.iam.workload_identity_pools.providers.create", "caller_address", True),
         ("k8s.apply", "credential", "write"),
         ("secret.move", "credential", "write"),
         ("argocd.app.set", "credential", "write"),

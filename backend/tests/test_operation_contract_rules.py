@@ -26,11 +26,11 @@ from tests._operation_contract_addresses import (
     unmarked_address_fields,
 )
 from tests._operation_contract_placeholders import REAL_TOP_LEVEL_DOMAINS, load_top_level_domains
+from tests.cross import test_operation_contracts as operation_contracts
 from tests.cross.test_operation_contracts import (
     DESCRIPTION_MAX,
     GAPS_FILE,
     NOT_OPERATION_IDS,
-    READS_WITH_A_WRITE_WORD,
     SUMMARY_MAX,
     OperationContract,
     check_operation,
@@ -288,8 +288,21 @@ def test_a_write_word_inside_a_longer_word_does_not_count(op_id: str) -> None:
     assert check_operation(_safe_op(op_id)) == {}
 
 
-def test_an_allow_listed_read_passes_the_name_rule() -> None:
-    assert check_operation(_safe_op(next(iter(READS_WITH_A_WRITE_WORD)))) == {}
+#: A read whose id holds a write word. The real list may be empty.
+_LISTED_READ: Final[str] = "fake.vm.power.get"
+
+
+@pytest.fixture
+def listed_read(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Put one read on the allow list for the test."""
+    monkeypatch.setattr(
+        operation_contracts, "READS_WITH_A_WRITE_WORD", {_LISTED_READ: "a read, for this test"}
+    )
+    return _LISTED_READ
+
+
+def test_an_allow_listed_read_passes_the_name_rule(listed_read: str) -> None:
+    assert check_operation(_safe_op(listed_read)) == {}
 
 
 def test_a_change_may_carry_a_write_word() -> None:
@@ -319,9 +332,9 @@ def test_a_safe_write_with_a_write_word_and_a_change_row_names_both() -> None:
     assert "'change'" in problems[1]
 
 
-def test_an_allow_listed_read_whose_row_is_a_change_still_fails() -> None:
+def test_an_allow_listed_read_whose_row_is_a_change_still_fails(listed_read: str) -> None:
     op = _good_op(
-        op_id=next(iter(READS_WITH_A_WRITE_WORD)),
+        op_id=listed_read,
         safety_level="safe",
         requires_approval=False,
         effect="change",

@@ -17,8 +17,6 @@ registries — no database, no live backplane:
   by :func:`~meho_backplane.mcp.registry.eager_import_mcp_modules`) plus
   the human-only decision verbs
   (:data:`meho_backplane.mcp.human_only.HUMAN_ONLY_MCP_TOOLS`).
-* ``docs-site/reference/azure-risk-levels.md`` — the risk level of every
-  Azure and Entra ID operation (:mod:`scripts.cloud_risk_levels`).
 
 All pages are **committed**, not built on the fly: the docs-site CI job
 installs only the ``docs`` dependency group (``uv sync --locked
@@ -66,7 +64,6 @@ if __package__ in (None, ""):
     # Run as a file (``python scripts/...py``): make ``scripts`` importable.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.cloud_risk_levels import CLOUD_RISK_RELPATH, render_cloud_risk_levels
 from scripts.live_test_cells import LiveTestRecord
 
 #: Where the rendered pages land, relative to the repo root.
@@ -175,7 +172,6 @@ _DOCS_PAGE_BY_PRODUCT = {
     "gh": "connectors-github.md",
     "hetzner": "connectors-hetzner-robot.md",
     "k8s": "connectors-kubernetes.md",
-    "windns": "connectors-windows-dns.md",
 }
 
 #: The connectors of evoila's enterprise pack, a commercial add-on image on
@@ -284,6 +280,55 @@ _ENTERPRISE_PACK: tuple[tuple[str, str, str, str], ...] = (
         "holodeck-ssh-9.0",
         "9.0",
         "Builds and manages nested VCF lab environments.",
+    ),
+    (
+        "Microsoft Windows Server",
+        "winsrv-ssh-2022.x",
+        "2019 to 2025",
+        "Reads and manages services, features, disks, local users, time and power.",
+    ),
+    (
+        "Microsoft Active Directory",
+        "msad-ssh-2022.x",
+        "2019 to 2025",
+        "Reads and manages users, groups, computers, organizational units and domain settings.",
+    ),
+    (
+        "Microsoft Entra ID",
+        "entra-graph-1.0",
+        "cloud service",
+        "Reads users, groups, app registrations, service principals and role assignments.",
+    ),
+    (
+        "Microsoft Windows DNS",
+        "windns-ssh-2016.x",
+        "2016 to 2025",
+        "Reads and manages zones, records and forwarders.",
+    ),
+    (
+        "Microsoft Failover Clustering",
+        "wsfc-ssh-2022.x",
+        "2019 to 2025",
+        "Reads cluster health, moves clustered roles, and pauses and resumes nodes.",
+    ),
+    (
+        "Microsoft SQL Server",
+        "mssql-tds-2022.x",
+        "2016 to 2022",
+        "Reads instances, databases and availability groups, and starts backups.",
+    ),
+    (
+        "Microsoft Hyper-V",
+        "hyperv-ssh-2022.x",
+        "no range stated",
+        "Reads and manages virtual machines, disks and checkpoints.",
+    ),
+    (
+        "Microsoft Azure",
+        "azure-arm-2026.10",
+        "cloud service",
+        "Reads VMs, clusters, networks, storage, costs and security, and changes tags, "
+        "DNS records and role assignments.",
     ),
     (
         "Fortinet FortiGate",
@@ -414,7 +459,7 @@ def render_connector_index() -> str:
         "This page lists every MEHO connector in two tables. The first table "
         "lists the open source connectors of the public image. The second "
         "table lists the connectors of evoila's enterprise pack, a commercial "
-        "add-on with the VMware and VCF connectors. Agents and "
+        "add-on with the VMware, VCF and Microsoft connectors. Agents and "
         "operators drive all of them through the same governed surface — "
         "pick a connector, list its operation groups, search operations, "
         "then call — so no tool name carries a vendor name.",
@@ -453,7 +498,7 @@ def render_connector_index() -> str:
         "## evoila's enterprise pack",
         "",
         "evoila's enterprise pack is a commercial add-on. It adds the VMware "
-        "and VCF connectors, and connectors for Fortinet, CrowdStrike "
+        "and VCF connectors, and connectors for Microsoft, Fortinet, CrowdStrike "
         "and Dell NetWorker products, as a signed package on top of the public image. "
         "Their setup guides and operation lists come with the pack. To get "
         "the pack, contact evoila.",
@@ -665,17 +710,11 @@ def render_mcp_tool_index() -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_cloud_risk_page() -> str:
-    """Render the page with the risk level of every Azure and Entra ID operation."""
-    return render_cloud_risk_levels(_REPO_ROOT)
-
-
 def main() -> None:
     """Write the rendered reference pages."""
     for relpath, render in (
         (CONNECTORS_RELPATH, render_connector_index),
         (MCP_TOOLS_RELPATH, render_mcp_tool_index),
-        (CLOUD_RISK_RELPATH, render_cloud_risk_page),
     ):
         target = _REPO_ROOT / relpath
         target.write_text(render(), encoding="utf-8")

@@ -28,8 +28,7 @@ and password; both also take the known hosts text), Harbor (one way: user name a
 way: kubeconfig). Nothing is declared on the shared `SshConnector` class.
 
 The host, directory and database connectors declare them too: `rke2`, `bind9`,
-`pfsense`, `freeipa`, `msad`, `winsrv`, `windows_dns`, `wsfc`, `hyperv`,
-`mongodb`, `mssql` and `postgres`. The SSH ways come from
+`pfsense`, `freeipa`, `mongodb` and `postgres`. The SSH ways come from
 `backend/src/meho_backplane/connectors/adapters/ssh_target_form.py`. The new test
 `test_connector_declarations_hosts.py` fails when a connector class in these
 folders has no `credential_ways`.

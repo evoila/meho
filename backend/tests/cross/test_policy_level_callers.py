@@ -57,10 +57,6 @@ _TESTS = Path(__file__).resolve().parents[1]
 #: :func:`test_every_caller_of_the_policy_gate_has_a_cell` until it is added
 #: here with a cell that exists.
 _CELL_OF: dict[str, tuple[str, str]] = {
-    "connectors/azure/_subscription_set.py": (
-        "test_policy_switch_cells_callers.py",
-        "test_the_azure_subscription_set_cell",
-    ),
     "connectors/targets/high_risk_ops.py": (
         "test_targets_high_risk_ops.py",
         "test_the_preview_of_an_agent_the_policy_refuses_sends_no_key_read",

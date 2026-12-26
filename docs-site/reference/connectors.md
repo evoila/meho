@@ -6,7 +6,7 @@
 
 # Connector inventory
 
-This page lists every MEHO connector in two tables. The first table lists the open source connectors of the public image. The second table lists the connectors of evoila's enterprise pack, a commercial add-on with the VMware and VCF connectors. Agents and operators drive all of them through the same governed surface — pick a connector, list its operation groups, search operations, then call — so no tool name carries a vendor name.
+This page lists every MEHO connector in two tables. The first table lists the open source connectors of the public image. The second table lists the connectors of evoila's enterprise pack, a commercial add-on with the VMware, VCF and Microsoft connectors. Agents and operators drive all of them through the same governed surface — pick a connector, list its operation groups, search operations, then call — so no tool name carries a vendor name.
 
 You can add your own connectors the same way as the enterprise pack: see [Write a connector package](../extend/connector-kit.md).
 
@@ -19,22 +19,17 @@ MEHO has two kinds of connector, both first-class and indistinguishable to an ag
 | Connector | Product | What it does | Built for | Tested live on | Kind | Docs |
 | --- | --- | --- | --- | --- | --- | --- |
 | `argocd-api-3.x` | `argocd` | — | >=3.0,<4.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-argocd.md) |
-| `azure-arm-2026.10` | `azure` | Reads Azure subscriptions (VMs, Kubernetes clusters, networks, storage, costs, security and policy), changes tags and starts patch checks. | Azure has no product version. Each call names the API version of its resource type. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-azure.md) |
 | `bind9-ssh-9.x` | `bind9` | — | >=9.18,<9.21 | not yet recorded | typed | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-bind9.md) |
-| `entra-graph-1.0` | `entra` | Reads Microsoft Entra ID users, groups, app registrations, service principals and role assignments. | Entra ID has no product version. The connector calls Microsoft Graph v1.0. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-entra.md) |
 | `freeipa-jsonrpc-4.x` | `freeipa` | Reads FreeIPA users, groups, hosts and access rules; creates users, groups, hosts, host groups and rules, adds members, deletes hosts, users and roles, and sets the password policy. | >=4.9,<5.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-freeipa.md) |
 | `gcloud-rest-1.0` | `gcloud` | — | Google Cloud has no product version. Each call uses the versioned path of its API. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-gcloud.md) |
 | `gh-rest-3` | `gh` | Reads GitHub repositories, issues, pull requests and projects, and creates issues, comments, repositories and commits. | GitHub.com has no product version. Each call sends REST API version 2022-11-28. | not yet recorded | generic | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-github.md) |
 | `harbor-rest-2.x` | `harbor` | — | >=2.0,<3.0 | not yet recorded | generic | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-harbor.md) |
 | `hetzner-rest-2026.04` | `hetzner` | — | Hetzner Robot has no product version. The connector version 2026.04 is a date. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-hetzner-robot.md) |
-| `hyperv-ssh-2022.x` | `hyperv` | — | no range stated | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-hyperv.md) |
 | `k8s-1.x` | `k8s` | — | >=1.32,<1.38 | not yet recorded | typed | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-kubernetes.md) |
 | `keycloak-admin-26.x` | `keycloak` | — | >=26.0,<27.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-keycloak.md) |
 | `linux-ssh-1.x` | `linux` | — | Any Linux host that runs systemd fits. A rule for the distribution applies, not a range. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-linux.md) |
 | `loki-api-3.x` | `loki` | — | >=2.9,<4.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-loki.md) |
 | `mongodb-wire-7` | `mongodb` | — | >=7,<9 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-mongodb.md) |
-| `msad-ssh-2022.x` | `msad` | — | no range stated | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-msad.md) |
-| `mssql-tds-2022.x` | `mssql` | — | >=13,<17 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-mssql.md) |
 | `pfsense-ssh-2.7` | `pfsense` | — | >=2.7,<2.10 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-pfsense.md) |
 | `phpipam-rest-1.x` | `phpipam` | Lists phpIPAM subnets and free addresses, and reserves or releases an IP address. | The phpIPAM API reports no version. The connector is built from the 1.8.2 API reference. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-phpipam.md) |
 | `postgres-wire-16` | `postgres` | — | >=15,<19 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-postgres.md) |
@@ -45,13 +40,10 @@ MEHO has two kinds of connector, both first-class and indistinguishable to an ag
 | `tempo-api-2.x` | `tempo` | — | >=2.0,<3.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-tempo.md) |
 | `vault-1.x` | `vault` | — | >=1.18,<2.0 | not yet recorded | typed | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md) |
 | `vault-openbao-2.x` | `vault` | — | >=2.0,<3.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md) |
-| `windns-ssh-2016.x` | `windns` | — | no range stated | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-windows-dns.md) |
-| `winsrv-ssh-2022.x` | `winsrv` | — | no range stated | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-winsrv.md) |
-| `wsfc-ssh-2022.x` | `wsfc` | — | no range stated | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-wsfc.md) |
 
 ## evoila's enterprise pack
 
-evoila's enterprise pack is a commercial add-on. It adds the VMware and VCF connectors, and connectors for Fortinet, CrowdStrike and Dell NetWorker products, as a signed package on top of the public image. Their setup guides and operation lists come with the pack. To get the pack, contact evoila.
+evoila's enterprise pack is a commercial add-on. It adds the VMware and VCF connectors, and connectors for Microsoft, Fortinet, CrowdStrike and Dell NetWorker products, as a signed package on top of the public image. Their setup guides and operation lists come with the pack. To get the pack, contact evoila.
 
 | Product | Connectors | Built for | Tested live on | What it does |
 | --- | --- | --- | --- | --- |
@@ -72,6 +64,14 @@ evoila's enterprise pack is a commercial add-on. It adds the VMware and VCF conn
 | VMware vSphere Replication | `vr-rest-9.1` | 8.8 to 9.x | not yet tested live | Reads and manages the replication of virtual machines. |
 | VMware Aria Automation Config (Salt) | `salt-raas-8.18` | 8.18 to 9.x | not yet tested live | Reads minions and jobs, accepts minion keys and starts jobs. |
 | VMware Holodeck | `holodeck-ssh-9.0` | 9.0 | not yet tested live | Builds and manages nested VCF lab environments. |
+| Microsoft Windows Server | `winsrv-ssh-2022.x` | 2019 to 2025 | not yet recorded | Reads and manages services, features, disks, local users, time and power. |
+| Microsoft Active Directory | `msad-ssh-2022.x` | 2019 to 2025 | not yet recorded | Reads and manages users, groups, computers, organizational units and domain settings. |
+| Microsoft Entra ID | `entra-graph-1.0` | cloud service | not yet recorded | Reads users, groups, app registrations, service principals and role assignments. |
+| Microsoft Windows DNS | `windns-ssh-2016.x` | 2016 to 2025 | not yet recorded | Reads and manages zones, records and forwarders. |
+| Microsoft Failover Clustering | `wsfc-ssh-2022.x` | 2019 to 2025 | not yet recorded | Reads cluster health, moves clustered roles, and pauses and resumes nodes. |
+| Microsoft SQL Server | `mssql-tds-2022.x` | 2016 to 2022 | not yet recorded | Reads instances, databases and availability groups, and starts backups. |
+| Microsoft Hyper-V | `hyperv-ssh-2022.x` | no range stated | not yet recorded | Reads and manages virtual machines, disks and checkpoints. |
+| Microsoft Azure | `azure-arm-2026.10` | cloud service | not yet recorded | Reads VMs, clusters, networks, storage, costs and security, and changes tags, DNS records and role assignments. |
 | Fortinet FortiGate | `fortigate-rest-7.x` | 7.2 to 7.x | not yet recorded | Reads firewalls and changes interfaces, routes, addresses, policies and IPsec VPNs. |
 | Fortinet FortiManager | `fortimanager-jsonrpc-7.x` | 7.2 to 7.x | not yet recorded | Changes addresses, groups and policies, then installs the policy package to devices. |
 | Fortinet FortiAnalyzer | `fortianalyzer-jsonrpc-7.x` | 7.2 to 7.x | not yet recorded | Searches the logs and events that FortiAnalyzer keeps for many devices. |

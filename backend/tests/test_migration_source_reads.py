@@ -3,18 +3,14 @@
 
 """The reads added for the migration inventory.
 
-* ``hyperv.vms.guest.list`` -- BIOS GUID and guest OS per Hyper-V VM.
-* ``winsrv.system.hardware`` -- processors, memory, product UUID, firmware.
 * ``k8s.workload.list`` -- Deployments, StatefulSets, DaemonSets with size.
 * ``k8s.node.list`` rows now carry the node's BIOS UUID and capacity.
 
-The SSH reads run against a mocked ``_run_command``; the Kubernetes read
-against a mocked ``AppsV1Api``. Names are made up.
+The Kubernetes read runs against a mocked ``AppsV1Api``. Names are made up.
 """
 
 from __future__ import annotations
 
-import base64
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -45,8 +41,6 @@ from kubernetes_asyncio.client import (
     V1VolumeResourceRequirements,
 )
 
-from meho_backplane.connectors.hyperv import HYPERV_OPS, HypervConnector
-from meho_backplane.connectors.hyperv.ops_guest import hyperv_vms_guest_list
 from meho_backplane.connectors.inventory.source_k8s import build_workload_record
 from meho_backplane.connectors.kubernetes import ops_workload_set
 from meho_backplane.connectors.kubernetes.ops import KUBERNETES_OPS
@@ -55,67 +49,14 @@ from meho_backplane.connectors.kubernetes.ops_workload_set import (
     k8s_workload_list,
     workload_set_row,
 )
-from meho_backplane.connectors.winsrv import WINSRV_OPS, WinsrvConnector
-from meho_backplane.connectors.winsrv.ops_hardware import winsrv_hardware
 from meho_backplane.operations._validate import validate_params
 
 
 class _Target:
-    name = "host-test"
-    host = "host.test.invalid"
-    port = 22
-    secret_ref = "meho/testing/host-test"
-
-
-def _run(stdout: str) -> AsyncMock:
-    proc = MagicMock(stdout=stdout, stderr="", exit_status=0)
-    return AsyncMock(return_value=proc)
-
-
-def _script(run_mock: AsyncMock) -> str:
-    cmd: str = run_mock.await_args.args[1]
-    return base64.b64decode(cmd.rsplit(" ", 1)[1]).decode("utf-16-le")
-
-
-async def test_hyperv_guest_list_reads_bios_guid_and_kvp_items() -> None:
-    connector = HypervConnector()
-    run_mock = _run(
-        '{"rows":[{"Id":"6f9c2d1e-0a4b-4c3d-9e8f-1a2b3c4d5e6f","Name":"app-win-01",'
-        '"BIOSGUID":"{1B2C3D4E-5F60-4718-8293-A4B5C6D7E8F9}","OSName":"Windows Server 2022",'
-        '"OSVersion":"10.0.20348","FullyQualifiedDomainName":null}],"total":1}'
-    )
-    with patch.object(connector, "_run_command", run_mock):
-        result = await hyperv_vms_guest_list(connector, _Target(), {})
-    script = _script(run_mock)
-    assert "Msvm_VirtualSystemSettingData" in script
-    assert "Microsoft:Hyper-V:System:Realized" in script
-    assert "GuestIntrinsicExchangeItems" in script
-    assert result["total"] == 1 and result["rows"][0]["OSName"] == "Windows Server 2022"
-
-
-def test_hyperv_guest_list_is_a_registered_safe_read() -> None:
-    op = next(op for op in HYPERV_OPS if op.op_id == "hyperv.vms.guest.list")
-    assert (op.safety_level, op.requires_approval, op.group_key) == ("safe", False, "vms")
-    assert hasattr(HypervConnector, op.handler_attr)
-
-
-async def test_winsrv_hardware_reads_the_machine_facts() -> None:
-    connector = WinsrvConnector()
-    run_mock = _run(
-        '{"Hostname":"SQL-01","LogicalProcessors":8,"TotalPhysicalMemory":34359738368,'
-        '"ProductUuid":"0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9","FirmwareType":"Uefi",'
-        '"SecureBoot":null}'
-    )
-    with patch.object(connector, "_run_command", run_mock):
-        result = await winsrv_hardware(connector, _Target(), {})
-    script = _script(run_mock)
-    assert "Win32_ComputerSystemProduct" in script
-    assert "BiosFirmwareType" in script
-    assert "Confirm-SecureBootUEFI" in script
-    assert result["LogicalProcessors"] == 8 and result["SecureBoot"] is None
-    op = next(op for op in WINSRV_OPS if op.op_id == "winsrv.system.hardware")
-    assert (op.safety_level, op.requires_approval) == ("safe", False)
-    assert hasattr(WinsrvConnector, op.handler_attr)
+    name = "cluster-test"
+    host = "cluster.test.invalid"
+    port = 443
+    secret_ref = "meho/testing/cluster-test"
 
 
 def _statefulset() -> V1StatefulSet:

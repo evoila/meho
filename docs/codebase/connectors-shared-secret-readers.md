@@ -165,7 +165,6 @@ login, and the target update route calls it after a target change
 | GitHub | `_installation_tokens`, `_pat_tokens` | target |
 | Keycloak | `_admin_tokens` | target |
 | Profiled (ingested) connectors | `_session_tokens` | credential |
-| Azure, Entra ID | `_credentials`, `_tokens` | target + secret (tokens: also login + scope) |
 | FreeIPA | `_sessions` | credential |
 | phpIPAM | `_credentials`, `_tokens` | credential / target + secret |
 
@@ -217,12 +216,10 @@ ends. A connection that fails to close is logged by the error's class name
 only, and the others still close. A close that is stopped part way leaves
 the connections it did not reach for `aclose`. These use it:
 
-- **The nine connectors that subclass `SshConnector`**: `bind9`, `hyperv`,
-  `linux`, `msad`, `pfsense`, `rke2`, `windows_dns`, `winsrv`, `wsfc`.
+- **The connectors that subclass `SshConnector`**: `bind9`, `linux`,
+  `pfsense` and `rke2`, and the SSH connectors of connector packages.
   Their operations call `_run_command` (or `_connect`), so they share
   one pool per connector instance.
-- **`connectors/_shared/pwsh.py`**: the PowerShell helper that the Windows
-  connectors use. It runs its script through the connector's `_run_command`.
 - **`connectors/bind9/topology.py`**: reads the BIND files through
   `_run_command`.
 - **`connectors/linux/_sudo.py`, `connectors/rke2/_sudo.py` and the bind9

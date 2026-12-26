@@ -130,7 +130,6 @@ PROJECT_VIEW_DOCUMENTS: Final[tuple[str, ...]] = tuple(
 #: (connector, op_id) of one declared read.
 ReadKey = tuple[str, str]
 
-_AZURE: Final[str] = "azure-arm-2026.10"
 _FREEIPA: Final[str] = "freeipa-jsonrpc-4.x"
 _K8S: Final[str] = "k8s-1.x"
 _NET: Final[str] = "net-probe-1.x"
@@ -139,40 +138,6 @@ _NET: Final[str] = "net-probe-1.x"
 #: send, and why that request changes nothing on the target. Each entry is a
 #: vendor that reads by ``POST``.
 NON_GET_READS: Final[Mapping[ReadKey, tuple[str, str]]] = {
-    ("azure-arm-2026.10", "azure.avs.quota.show"): (
-        r"POST /subscriptions/[^/]+/providers/Microsoft\.AVS/.+/checkQuotaAvailability",
-        "Azure VMware Solution answers the quota check by POST; it only reads the quota",
-    ),
-    ("azure-arm-2026.10", "azure.cost.forecast"): (
-        r"POST /subscriptions/[^/]+/providers/Microsoft\.CostManagement/forecast",
-        "Cost Management takes the forecast question in a POST body; it only reads",
-    ),
-    ("azure-arm-2026.10", "azure.cost.query"): (
-        r"POST /subscriptions/[^/]+/providers/Microsoft\.CostManagement/query",
-        "Cost Management takes the cost question in a POST body; it only reads",
-    ),
-    **dict.fromkeys(
-        (
-            (_AZURE, op_id)
-            for op_id in (
-                "azure.graph.query",
-                "azure.inventory.aks.list",
-                "azure.inventory.network.list",
-                "azure.inventory.summary",
-                "azure.inventory.vm.list",
-                "azure.patching.assessment.list",
-                "azure.patching.installation.list",
-            )
-        ),
-        (
-            r"POST /providers/Microsoft\.ResourceGraph/resources",
-            "Azure Resource Graph takes the query in a POST body; it only reads",
-        ),
-    ),
-    ("azure-arm-2026.10", "azure.policy.compliance.summary"): (
-        r"POST /subscriptions/[^/]+/providers/Microsoft\.PolicyInsights/.+/summarize",
-        "Policy Insights sums up the compliance state by POST; it only reads",
-    ),
     ("gcloud-rest-1.0", "gcloud.iam.policy.read"): (
         r"POST /v1/projects/[^/]+:getIamPolicy",
         "Google reads an IAM policy by POST getIamPolicy; it changes nothing",
@@ -199,11 +164,7 @@ NON_GET_READS: Final[Mapping[ReadKey, tuple[str, str]]] = {
 }
 
 #: Login requests that the client does not mark as a login, and why.
-UNMARKED_LOGINS: Final[Mapping[str, str]] = {
-    r"POST login\.microsoftonline\.com /[^/]+/oauth2/v2\.0/token": (
-        "the Microsoft sign-in of Azure and Entra ID gets a token with its own client"
-    ),
-}
+UNMARKED_LOGINS: Final[Mapping[str, str]] = {}
 
 #: The reason of a multi-step read that only calls other operations. Each of its
 #: declared steps must itself be a declared read that this test covers.
@@ -290,18 +251,13 @@ CHANGE_CHILDREN: Final[Mapping[tuple[str, str, str], str]] = {}
 #: reads are counted, not run.
 OUT_OF_REACH: Final[Mapping[str, str]] = {
     "vault": "the hvac library",
-    **dict.fromkeys(("mongodb-wire", "mssql-tds", "postgres-wire"), "a database driver"),
+    **dict.fromkeys(("mongodb-wire", "postgres-wire"), "a database driver"),
     **dict.fromkeys(
         (
             "bind9-ssh",
-            "hyperv-ssh",
             "linux-ssh",
-            "msad-ssh",
             "pfsense-ssh",
             "rke2-ssh",
-            "windns-ssh",
-            "winsrv-ssh",
-            "wsfc-ssh",
         ),
         "commands over SSH or WinRM",
     ),
@@ -309,8 +265,6 @@ OUT_OF_REACH: Final[Mapping[str, str]] = {
 
 #: Settings of the test target that a connector checks before it sends.
 TARGET_SETTINGS: Final[Mapping[str, Mapping[str, Any]]] = {
-    "azure-arm": {"host": "management.azure.com", "extras": {"subscription_id": _ZERO_GUID}},
-    "entra-graph": {"host": "graph.microsoft.com"},
     "gcloud-rest": {
         "auth_model": "impersonation",
         "extras": {
@@ -324,8 +278,6 @@ TARGET_SETTINGS: Final[Mapping[str, Mapping[str, Any]]] = {
 
 #: Fake secrets of connectors that check the shape of the secret.
 SECRETS: Final[Mapping[str, Mapping[str, str]]] = {
-    "azure-arm": {"tenant_id": _ZERO_GUID, "client_id": _ZERO_GUID, "client_secret": "fake"},
-    "entra-graph": {"tenant_id": _ZERO_GUID, "client_id": _ZERO_GUID, "client_secret": "fake"},
     "gh-rest": {"token": "fake-token"},
     "keycloak-admin": {"username": "fake-user", "password": "fake-password"},
 }

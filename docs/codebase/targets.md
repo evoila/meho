@@ -240,8 +240,7 @@ MEHO's own jobs, the audit query, the topology graph) or on a reviewed
 list with its reason. `tests/cross/test_target_lookups_use_the_caller_view.py`
 reads every module of the package and fails on a read on no list. A few
 such reads keep only the rows inside the view themselves
-(`rows_in_view`): the Azure subscription set and the Azure inventory read,
-and the certificate pin of an HTTP probe.
+(`rows_in_view`), for example the certificate pin of an HTTP probe.
 
 In tests, a test file that reads targets with no entrance is on one list,
 `tests/_target_view_test_default.py`, and gets the view of the whole
@@ -1450,9 +1449,7 @@ A probe that cannot detect the system stores `reachable: false` and a
 - **A 403.** Read from the failed request, never from a text: a 401 on
   any request is `auth_failed`; a 403 on the login request (the shared
   HTTP client marks each login it sends) is `auth_failed`; a 403 on any
-  other request is `access_denied`. Azure's `AzureForbiddenError` and
-  Entra's `EntraPermissionError` (a 403 on the probe's read) are
-  `access_denied` too. `other` is never wrong; it is less exact.
+  other request is `access_denied`. `other` is never wrong; it is less exact.
 - **Stored values that change** against v0.49.0:
 
   | Case | v0.49.0 | This version |

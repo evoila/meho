@@ -983,9 +983,7 @@ redaction (`_dispatch.redact_answer._protect_secret_values`), for **every** oper
   declared field with its whole value, at every depth of the answer. A
   field that is not declared stays hidden, so a forgotten declaration never
   shows a secret.
-  Declared in this repo today: the Active Directory password and domain
-  operations, the Windows local user list (`winsrv.localuser.list`),
-  `vault.auth.approle.read` (the SecretID settings), `k8s.pod.info`,
+  Declared in this repo today: `vault.auth.approle.read` (the SecretID settings), `k8s.pod.info`,
   `k8s.deployment.info` and `rke2.posture.show`. Connector packages
   outside this repo declare their own fields through the same registrar. A generic (ingested)
   operation cannot declare fields: a plain field with a secret-shaped name
@@ -1951,10 +1949,9 @@ secret-named field (`password`, `vcPassword`, `token`, ...) of every
 answer this way, so a stored pairing password never reaches the trace
 (`docs/codebase/connectors-hcx.md`, in the private connectors repository). The Keycloak connector runs its
 result scrubber (`redact_secret_fields`) on every recorded Admin REST
-answer the same way (`docs/codebase/connectors-keycloak.md`). The Azure
-connector masks key and password fields (`connectors/azure/trace_mask.py`),
-the Entra and phpIPAM connectors mask their answers the same way, and the
-Argo CD connector masks the free-form values of an Application source
+answer the same way (`docs/codebase/connectors-keycloak.md`). The phpIPAM
+connector masks its answers the same way, and the Argo CD connector masks
+the free-form values of an Application source
 (`connectors/argocd/trace_mask.py`). The hook
 runs only while a trace is being captured.
 

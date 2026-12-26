@@ -137,7 +137,7 @@ nav:
       - Scheduler: guides/scheduler.md
       - Event ingestion: guides/event-ingestion.md
       - Satellite gateway: guides/satellite-gateway.md
-      - Windows estate and in-guest execution: guides/windows-and-guest-execution.md
+      - Windows estate and in-guest execution (enterprise pack): guides/windows-and-guest-execution.md
       - Add-ons: guides/add-ons.md
   - Extend MEHO:
       - Write a connector package: extend/connector-kit.md
@@ -151,7 +151,6 @@ nav:
       # by backend/tests/cross/test_reference_docs_drift.py.
       - Connectors: reference/connectors.md
       - MCP tools: reference/mcp-tools.md
-      - Azure and Entra ID risk levels: reference/azure-risk-levels.md
       # Generated from the cobra command tree by cli/cmd/docgen; freshness
       # is enforced by the cli-api-snapshot-freshness CI job.
       - CLI: reference/cli.md

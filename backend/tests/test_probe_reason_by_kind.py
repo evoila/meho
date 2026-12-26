@@ -50,7 +50,6 @@ from uuid import UUID
 
 import asyncssh
 import httpx
-import pytds
 import pytest
 from aiohttp import web
 from cryptography import x509
@@ -66,10 +65,6 @@ from meho_backplane.connectors.adapters.ssh import (
     ConnectorUnreachableError,
     ssh_unreachable_fingerprint,
 )
-from meho_backplane.connectors.azure._errors import AzureForbiddenError
-from meho_backplane.connectors.azure.connector import AzureConnector
-from meho_backplane.connectors.entra._errors import EntraPermissionError
-from meho_backplane.connectors.entra.connector import EntraConnector
 from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.github.session import GitHubInstallationTokenMintError
 from meho_backplane.connectors.harbor.connector import HarborConnector
@@ -79,7 +74,6 @@ from meho_backplane.connectors.kubernetes import wcp
 from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.linux.connector import LinuxSshConnector
 from meho_backplane.connectors.mongodb import session as mongo_session
-from meho_backplane.connectors.mssql import session as mssql_session
 from meho_backplane.connectors.phpipam.connector import PhpipamConnector
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.settings import get_settings
@@ -326,15 +320,6 @@ _KINDS: dict[str, dict[str, Any]] = {
             "d": "InvalidPasswordError",
         },
     },
-    "mssql": {
-        "product": "mssql",
-        "port": "faked",
-        "classes": {
-            "a": "TargetDestinationBlockedError",
-            "b": "DialHostUnresolvedError",
-            "d": "OperationalError",
-        },
-    },
     "mongodb": {
         "product": "mongodb",
         "port": "faked",
@@ -380,10 +365,10 @@ def _params() -> list[Any]:
 
 
 def _fake_logins(monkeypatch: pytest.MonkeyPatch, systems: _RefusingSystems, port: int) -> None:
-    """A fixed, wrong login for every kind; MSSQL and MongoDB refuse it themselves."""
+    """A fixed, wrong login for every kind; MongoDB refuses it itself."""
 
     async def _basic(*_a: Any, **_k: Any) -> dict[str, str]:
-        return {"username": "u", "password": "p", "sql_username": "u", "sql_password": "p"}
+        return {"username": "u", "password": "p"}
 
     async def _secret(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {
@@ -396,7 +381,7 @@ def _fake_logins(monkeypatch: pytest.MonkeyPatch, systems: _RefusingSystems, por
     async def _harbor_auth(*_a: Any, **_k: Any) -> dict[str, str]:
         return {"Authorization": "Basic dTpw"}
 
-    for module in ("postgres.session", "mssql.session", "mongodb.session"):
+    for module in ("postgres.session", "mongodb.session"):
         monkeypatch.setattr(f"meho_backplane.connectors.{module}.load_basic_credentials", _basic)
     monkeypatch.setattr("meho_backplane.connectors.adapters.ssh.load_vault_secret_data", _secret)
     monkeypatch.setattr(
@@ -406,17 +391,8 @@ def _fake_logins(monkeypatch: pytest.MonkeyPatch, systems: _RefusingSystems, por
 
 
 def _fake_driver_logins(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
-    """MSSQL and MongoDB: the driver's own answer to a wrong login, for case ``d``."""
-    real_connect = mssql_session._blocking_connect
+    """MongoDB: the driver's own answer to a wrong login, for case ``d``."""
     real_ping = mongo_session._ping
-
-    def _mssql(**kwargs: Any) -> Any:
-        if case == "d":
-            # What the driver raises for a refused password: not LoginError.
-            refused = pytds.OperationalError("Login failed for user 'u'.")
-            refused.msg_no = 18456
-            raise refused
-        return real_connect(**kwargs)
 
     async def _mongo_ping(client: Any) -> None:
         if case == "d":
@@ -425,9 +401,6 @@ def _fake_driver_logins(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
             raise OperationFailure("not authorized on admin to execute command", code=13)
         await real_ping(client)
 
-    monkeypatch.setattr(mssql_session, "_blocking_connect", _mssql)
-    # A closed port: pytds waits out its login timeout; keep the test short.
-    monkeypatch.setattr(mssql_session, "DEFAULT_LOGIN_TIMEOUT_S", 2)
     monkeypatch.setattr(mongo_session, "_ping", _mongo_ping)
 
 
@@ -690,33 +663,6 @@ def test_a_keycloak_403_is_read_by_the_failed_request(
     )
     fp = asyncio.run(connector.fingerprint(target, _operator()))
     assert (fp.reachable, fp.reason) == (False, reason)
-
-
-@pytest.mark.parametrize(
-    ("cls", "read", "error"),
-    [
-        (AzureConnector, "read_subscription", AzureForbiddenError),
-        (EntraConnector, "read_organization", EntraPermissionError),
-    ],
-)
-def test_a_cloud_403_on_the_read_is_access_denied(
-    monkeypatch: pytest.MonkeyPatch, cls: type[Any], read: str, error: type[Exception]
-) -> None:
-    """Azure and Entra: a 403 on the probe's read is ``access_denied``, not ``other``."""
-
-    codes = (
-        {"azure_error_code": "AuthorizationFailed", "azure_message": "made-up"}
-        if error is AzureForbiddenError
-        else {"graph_error_code": "Authorization_RequestDenied", "graph_message": "made-up"}
-    )
-
-    async def _refused(*_a: Any, **_k: Any) -> Any:
-        raise error("made-up refusal", http_status=403, remediation="made-up", **codes)
-
-    monkeypatch.setattr(cls, read, _refused)
-    fp = asyncio.run(cls().fingerprint(_target(), _operator()))
-    assert (fp.reachable, fp.reason) == (False, "access_denied")
-    assert fp.extras["error"] == f"{error.__name__}: access_denied"
 
 
 @pytest.mark.parametrize("store", [False, True])

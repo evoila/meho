@@ -4,9 +4,8 @@
 """A handler's ``audit_*`` binds land on its own audit row only (#5211).
 
 A connector handler enriches its DISPATCH row by binding ``audit_*``
-structlog contextvars (bind9's ``audit_state_before`` / ``audit_state_after``,
-Azure's subscription block). The dispatcher puts the context back as it was
-when the dispatch ends, so:
+structlog contextvars (bind9's ``audit_state_before`` / ``audit_state_after``).
+The dispatcher puts the context back as it was when the dispatch ends, so:
 
 * the next dispatch in the same context (an agent loop, a runbook) does not
   carry the earlier call's values;

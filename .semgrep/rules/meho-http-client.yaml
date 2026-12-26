@@ -19,12 +19,10 @@ rules:
       exclude:
         # The one place that builds the checked client.
         - "/backend/src/meho_backplane/connectors/_shared/http_client.py"
-        # Reviewed: these call one fixed public vendor address (Microsoft
-        # login, GitHub API, Azure retail prices) or read only what a system
-        # says about itself, with no login and no secret (net fingerprint).
-        - "/backend/src/meho_backplane/connectors/_shared/microsoft_login.py"
+        # Reviewed: these call one fixed public vendor address (GitHub API)
+        # or read only what a system says about itself, with no login and no
+        # secret (net fingerprint).
         - "/backend/src/meho_backplane/connectors/github/session.py"
-        - "/backend/src/meho_backplane/connectors/azure/cost_prices.py"
         - "/backend/src/meho_backplane/connectors/net/fingerprint.py"
     patterns:
       - pattern-either:

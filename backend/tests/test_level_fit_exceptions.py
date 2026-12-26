@@ -38,7 +38,6 @@ from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connector_packages import record_installed_connector_packages
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride
-from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.attribute_rules import LEVELS, Decision, facts_of, lowest_level
 from meho_backplane.operations.level_exceptions import (
@@ -142,9 +141,6 @@ _UNPINNED: list[ExceptionKey] = [
     ("argocd-api-3.x", "argocd.app.sync"),
     ("argocd-api-3.x", "argocd.appproject.create"),
     ("argocd-api-3.x", "argocd.appproject.update"),
-    ("azure-arm-2026.10", "azure.network.dns.recordset.upsert"),
-    ("azure-arm-2026.10", "azure.role.assignment.delete"),
-    ("azure-arm-2026.10", "azure.storage.blob.link.create"),
     ("bind9-ssh-9.x", "bind9.config.apply_file"),
     ("bind9-ssh-9.x", "bind9.config.apply_views"),
     ("freeipa-jsonrpc-4.x", "freeipa.host.delete"),
@@ -154,8 +150,6 @@ _UNPINNED: list[ExceptionKey] = [
     ("gcloud-rest-1.0", "gcloud.iam.service_accounts.binding.remove"),
     ("gcloud-rest-1.0", "gcloud.iam.workload_identity_pools.delete"),
     ("gcloud-rest-1.0", "gcloud.iam.workload_identity_pools.providers.update_keys"),
-    ("hyperv-ssh-2022.x", "hyperv.checkpoints.delete"),
-    ("hyperv-ssh-2022.x", "hyperv.checkpoints.revert"),
     ("k8s-1.x", "k8s.apply"),
     ("k8s-1.x", "k8s.delete"),
     ("k8s-1.x", "k8s.exec"),
@@ -170,11 +164,6 @@ _UNPINNED: list[ExceptionKey] = [
     ("linux-ssh-1.x", "linux.firewall.load"),
     ("linux-ssh-1.x", "linux.script.run"),
     ("linux-ssh-1.x", "linux.sysctl.write"),
-    ("msad-ssh-2022.x", "msad.computer.delete"),
-    ("msad-ssh-2022.x", "msad.group.delete"),
-    ("msad-ssh-2022.x", "msad.user.delete"),
-    ("mssql-tds-2022.x", "mssql.backup.restore"),
-    ("mssql-tds-2022.x", "mssql.databases.drop"),
     ("pfsense-ssh-2.7", "pfsense.openvpn.user.delete"),
     ("pfsense-ssh-2.7", "pfsense.user.disable"),
     ("phpipam-rest-1.x", "phpipam.address.release"),
@@ -185,10 +174,6 @@ _UNPINNED: list[ExceptionKey] = [
     ("secret-broker-1.x", "secret.handoff.import"),
     ("secret-broker-1.x", "secret.move"),
     ("targets-registry-1.x", "targets.remove"),
-    ("winsrv-ssh-2022.x", "winsrv.feature.remove"),
-    ("winsrv-ssh-2022.x", "winsrv.localuser.delete"),
-    ("winsrv-ssh-2022.x", "winsrv.power.shutdown"),
-    ("wsfc-ssh-2022.x", "wsfc.nodes.evict"),
     ("vault-1.x", "vault.auth.approle.delete"),
     ("vault-1.x", "vault.auth.jwt.role.write"),
     ("vault-1.x", "vault.auth.userpass.delete"),
@@ -377,42 +362,3 @@ async def _store_overrides(
                     set_at=datetime.now(UTC),
                 )
             )
-
-
-#: The agent preview of ``msad.ou.move``, called with its params, for each
-#: value of ``PREVIEW_TYPED_WRITES`` and no stored override. With
-#: ``PREVIEW_TYPED_WRITES`` on, it opens. With it off, it is ``unavailable``.
-_AD_MOVE_PREVIEW_OPENS = [
-    ("false", False),
-    ("true", True),
-]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("switch", "opens"), _AD_MOVE_PREVIEW_OPENS)
-async def test_the_ad_move_preview_opens_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, switch: str, opens: bool
-) -> None:
-    await register_all_descriptors()
-    monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
-    get_settings.cache_clear()
-    reset_dispatcher_caches()
-    agent = _make_operator(
-        sub="agent:preview", principal_kind=PrincipalKind.AGENT, client_id="agent:preview"
-    )
-    params = {"identity": "OU=Web,DC=example,DC=test", "target_path": "OU=Apps,DC=example,DC=test"}
-    with respx.mock(assert_all_called=False) as router:
-        answer = await preview_dispatch(
-            operator=agent,
-            connector_id="msad-ssh-2022.x",
-            op_id="msad.ou.move",
-            target=_FakeTarget(product="msad", version="2022.x"),
-            params=params,
-        )
-    assert router.calls.call_count == 0
-    if opens:
-        assert answer["status"] == "ok", (answer.get("error"), answer.get("extras"))
-        assert answer["preview_hash"]
-        return
-    assert answer["status"] == "unavailable", answer
-    assert answer["extras"]["error_code"] == "preview_unavailable"

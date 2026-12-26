@@ -427,9 +427,8 @@ operation:
 - At call time the gate never lets a run approval or a standing grant clear
   a marked operation.
 
-A platform admin can turn approval off for some of these operations, for
-example the MSAD group membership changes, for the whole install or for one
-tenant's own copy. Both the console and the REST API or CLI need a written
+A platform admin can turn approval off for some of these operations, for the
+whole install or for one tenant's own copy. Both the console and the REST API or CLI need a written
 reason; the REST API and the CLI also need a fresh sign-in. The edit is written
 to the audit log. After it, a person in the web console runs a `caution`
 operation at once. A `dangerous` operation still waits because of its risk
@@ -443,8 +442,6 @@ wait.
 
 Marked today:
 
-- `msad.group.add-member` and `msad.group.remove-member`. A group
-  membership gives rights in the domain.
 - `secret.move`. A move writes a secret into a store or into a file on a
   host, so a person checks each place and owner.
 - Every operation registered as a change of rights

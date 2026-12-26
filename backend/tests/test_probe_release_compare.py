@@ -82,7 +82,6 @@ from meho_backplane.connectors._shared import credential_backend, dial_guard
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.adapters.ssh import SshConnector
 from meho_backplane.connectors.base import Connector
-from meho_backplane.connectors.mssql import session as mssql_session
 from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID
 from meho_backplane.connectors.targets.probe import (
@@ -160,7 +159,7 @@ def _transport_kind(product: str) -> str:
         return "ssh"
     if issubclass(cls, HttpConnector):
         return "http"
-    if product in ("postgres", "mssql", "mongodb", "k8s", "vault"):
+    if product in ("postgres", "mongodb", "k8s", "vault"):
         return product
     return "http"
 
@@ -176,9 +175,6 @@ _NOT_RUN: dict[tuple[str, str], str] = {
     },
     ("postgres", "403"): "a PostgreSQL login has no 403",
     ("postgres", "tls"): "the probe asks for no TLS",
-    ("mssql", "401"): "no stand-in speaks the TDS login",
-    ("mssql", "403"): "no stand-in speaks the TDS login",
-    ("mssql", "tls"): "no stand-in speaks the TDS login",
     ("mongodb", "401"): "no stand-in speaks the MongoDB protocol",
     ("mongodb", "403"): "no stand-in speaks the MongoDB protocol",
     ("mongodb", "tls"): "the probe asks for no TLS",
@@ -507,15 +503,7 @@ class _Store:
         return self._systems.secret()
 
 
-_GUID_SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
-_GUID_TENANT = "00000000-0000-0000-0000-000000000002"
 _TARGET_SETTINGS: dict[str, dict[str, Any]] = {
-    "azure": {
-        "host": "management.azure.com",
-        "port": None,
-        "extras": {"subscription_id": _GUID_SUBSCRIPTION, "tenant_id": _GUID_TENANT},
-    },
-    "entra": {"host": "graph.microsoft.com", "port": None, "extras": {"tenant_id": _GUID_TENANT}},
     "gcloud": {
         "extras": {
             "gcp_project": "example-project",
@@ -533,7 +521,7 @@ def _port(product: str, case: str, systems: _StandIns) -> int | None:
         return {"401": systems.https_401, "403": systems.https_403}.get(case, systems.https_200)
     if kind == "postgres":
         return systems.silent if case == "timeout" else systems.pg
-    if kind in ("mssql", "mongodb"):
+    if kind == "mongodb":
         return systems.silent
     return 443
 
@@ -551,7 +539,6 @@ def _setup(monkeypatch: pytest.MonkeyPatch, systems: _StandIns, product: str, ca
         "meho_backplane.targets.ssrf_guard._resolve_addrs", lambda _h: list(answers)
     )
     monkeypatch.setattr(dial_guard, "_unresolved", _REAL_UNRESOLVED)
-    monkeypatch.setattr(mssql_session, "DEFAULT_LOGIN_TIMEOUT_S", 2)
     vault_port = {"401": systems.http_401, "403": systems.http_403}.get(case, systems.http_403)
     monkeypatch.setattr(
         "meho_backplane.connectors.vault.connector.get_settings",
@@ -606,8 +593,6 @@ async def _target(product: str, case: str, systems: _StandIns, side: str) -> Tar
         "extras": {"app_id": "meho", "managed_realm": "example"},
         **_TARGET_SETTINGS.get(product, {}),
     }
-    if product in ("azure", "entra"):
-        settings["verify_tls"] = True
     return await _insert_target(
         tenant_id=_TENANT_ID,
         name=f"{side}-{product}-{case}",

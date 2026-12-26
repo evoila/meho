@@ -64,9 +64,9 @@ Exit codes: 0 no target fails, 1 at least one target fails, 2 usage error.
 HELP
 }
 
-# The products of the built-in connectors that use SSH. A backend test
-# (test_ssh_host_key_pins_script.py) keeps this list equal to the
-# SshConnector subclasses.
+# The products that use SSH: the built-in connectors, and the Windows
+# connectors of the enterprise pack. A backend test
+# (test_ssh_host_key_pins_script.py) keeps this list complete.
 SSH_PRODUCTS=(bind9 hyperv linux msad pfsense rke2 windns winsrv wsfc)
 
 BACKPLANE=""

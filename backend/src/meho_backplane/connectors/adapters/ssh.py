@@ -975,7 +975,7 @@ class SshConnector(Connector):
         """
         # Flight-recorder typed span (#3217, F8) -- the shared SSH-transport
         # seam, so every SSH-based typed connector (bind9 / holodeck / pfsense
-        # / rke2 / windows_dns) records one span per command with no
+        # / rke2 / linux) records one span per command with no
         # per-connector edit. ``typed_span_start`` is one contextvar read
         # (``None`` when capture is off, so the seam pays nothing). The
         # command + output are handed to the fail-closed redaction engine as

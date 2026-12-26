@@ -40,15 +40,10 @@ _SECRET = "made-up-secret-7Qk2"
 # (module, class) of every connector whose ``execute`` uses the shared body.
 _CONNECTORS = [
     ("bind9", "Bind9Connector"),
-    ("hyperv", "HypervConnector"),
     ("kubernetes", "KubernetesConnector"),
     ("linux", "LinuxSshConnector"),
-    ("msad", "MsadConnector"),
     ("pfsense", "PfSenseConnector"),
     ("rke2", "Rke2SshConnector"),
-    ("windows_dns", "WindowsDnsConnector"),
-    ("winsrv", "WinsrvConnector"),
-    ("wsfc", "WsfcConnector"),
 ]
 
 

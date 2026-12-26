@@ -3,19 +3,14 @@
 
 """No public module imports a connector folder that left in the split (#5272).
 
-The VMware connector folders and ``salt`` moved out of this repository into
-their own package (#3345). The public code must import and run without
-them. So no module may import one of them, and none of the folders may
-come back by accident.
+The VMware connector folders and ``salt`` (#3345), the seven Microsoft
+estate connector folders and ``azure`` moved out of this repository. The
+public code must import and run without them. So no module may import one of
+them, and none of the folders may come back by accident.
 
 The test reads every module under ``meho_backplane`` with :mod:`ast`. It
 does not import them. It checks plain imports, ``from`` imports and
 relative imports, also the ones inside a function body.
-
-A second check covers the Microsoft and Azure connectors, which are in this
-repository. No module of another product may import them, so a change in one
-of them cannot break that product. Code that others need too lives in a
-shared module, for example in ``connectors/_shared/``.
 """
 
 from __future__ import annotations
@@ -50,6 +45,14 @@ LEAVING_FOLDERS: frozenset[str] = frozenset(
         "vro",
         "salt",
         "idb",
+        "winsrv",
+        "msad",
+        "entra",
+        "windows_dns",
+        "wsfc",
+        "mssql",
+        "hyperv",
+        "azure",
     }
 )
 
@@ -61,26 +64,6 @@ _ALL_LEAVING: frozenset[str] = LEAVING_FOLDERS | LEAVING_SHARED_FOLDERS
 #: Public modules that may still import a leaving folder, as paths under
 #: ``meho_backplane/``. Empty since the removal; keep it empty.
 KNOWN_EXCEPTIONS: frozenset[str] = frozenset()
-
-#: The Microsoft and Azure connectors: their folders, and the Hyper-V source
-#: of the inventory. Paths under ``connectors/``. They may import each other.
-MICROSOFT_PARTS: frozenset[str] = frozenset(
-    {
-        "azure",
-        "entra",
-        "hyperv",
-        "msad",
-        "mssql",
-        "windows_dns",
-        "winsrv",
-        "wsfc",
-        "inventory/source_hyperv",
-    }
-)
-
-#: The only other module that imports one of them: it registers every
-#: inventory source, the Hyper-V one included.
-MICROSOFT_IMPORTERS: frozenset[str] = frozenset({"connectors/inventory/source_register.py"})
 
 _PACKAGE_ROOT = Path(meho_backplane.__file__).parent
 _PACKAGE_NAME = "meho_backplane"
@@ -162,32 +145,6 @@ def _all_violations() -> dict[str, list[str]]:
     return result
 
 
-def _microsoft_part(module: str) -> str | None:
-    """The entry of :data:`MICROSOFT_PARTS` that *module* belongs to, else ``None``."""
-    path = module.removeprefix(f"{_PACKAGE_NAME}.connectors.").replace(".", "/")
-    if path == module.replace(".", "/"):
-        return None
-    return next((p for p in MICROSOFT_PARTS if path == p or path.startswith(f"{p}/")), None)
-
-
-def _microsoft_importers() -> dict[str, list[str]]:
-    """Each module outside the Microsoft connectors that imports one, with what it imports."""
-    found: dict[str, list[str]] = {}
-    for path in sorted(_PACKAGE_ROOT.rglob("*.py")):
-        parts = _module_parts(path)
-        if _microsoft_part(".".join(parts)) is not None:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        modules = {
-            module
-            for module in _imported_modules(tree, parts, _is_package(path))
-            if _microsoft_part(module) is not None
-        }
-        if modules:
-            found[path.relative_to(_PACKAGE_ROOT).as_posix()] = sorted(modules)
-    return found
-
-
 def test_leaving_folders_are_gone() -> None:
     """None of the folders that left is back in the public tree."""
     connectors = _PACKAGE_ROOT / "connectors"
@@ -237,6 +194,9 @@ def test_guard_catches_each_import_form() -> None:
         "from meho_backplane.connectors._shared.soap_fault import parse_soap_fault": False,
         "from meho_backplane.connectors import vault": False,
         "from meho_backplane.connectors.vrops_like import x": False,
+        "from meho_backplane.connectors.azure._http import x": True,
+        "from meho_backplane.connectors.azure_like import x": False,
+        "from meho_backplane.connectors.inventory.azure_migrate_csv import x": False,
         "from . import _branches": False,
     }
     for source, expected in cases.items():
@@ -251,42 +211,3 @@ def test_guard_resolves_relative_imports_from_a_package() -> None:
         "meho_backplane.connectors.vmware_rest.soap",
     ]
     assert _violations("from .vault import x", package, is_package=True) == []
-
-
-def test_no_other_product_imports_a_microsoft_connector() -> None:
-    """Only the inventory registrar imports one; it must stay the only one."""
-    importers = _microsoft_importers()
-    extra = {path: found for path, found in importers.items() if path not in MICROSOFT_IMPORTERS}
-    assert extra == {}, (
-        "These modules import a Microsoft or Azure connector. Move the code they "
-        f"need into a shared module, for example connectors/_shared/: {extra}"
-    )
-    assert sorted(importers) == sorted(MICROSOFT_IMPORTERS), "Remove the unused exception."
-
-
-def test_microsoft_check_knows_its_own_parts() -> None:
-    """A folder, a module in it and the Hyper-V source count; a similar name does not."""
-    base = "meho_backplane.connectors"
-    cases = {
-        f"{base}.azure": "azure",
-        f"{base}.azure._http.NoRedirectClient": "azure",
-        f"{base}.inventory.source_hyperv.os_family": "inventory/source_hyperv",
-        f"{base}.azure_like.x": None,
-        f"{base}.inventory.azure_migrate_csv": None,
-        f"{base}._shared.microsoft_login": None,
-        base: None,
-        "azure": None,
-        "": None,
-    }
-    assert {module: _microsoft_part(module) for module in cases} == cases
-
-
-def test_every_microsoft_part_exists() -> None:
-    """A misspelled entry would check nothing."""
-    connectors = _PACKAGE_ROOT / "connectors"
-    missing = sorted(
-        part
-        for part in MICROSOFT_PARTS
-        if not (connectors / part).is_dir() and not (connectors / f"{part}.py").is_file()
-    )
-    assert missing == []

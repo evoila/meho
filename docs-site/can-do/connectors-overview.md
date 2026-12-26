@@ -34,19 +34,18 @@ versions that a person ran against a real system, are on the
 | Area | Systems | Built for |
 |---|---|---|
 | Kubernetes and delivery | Kubernetes, RKE2, Argo CD, Harbor | Kubernetes 1.x, Argo CD 2 to 3, Harbor 2.x |
-| Secrets and login | Vault and OpenBao, Keycloak, FreeIPA, Microsoft Entra ID | Keycloak 26.x, FreeIPA 4.9 and later |
-| Databases and queues | PostgreSQL, SQL Server, MongoDB, RabbitMQ | PostgreSQL 13 to 17, SQL Server 2016 to 2022, MongoDB 5 to 8, RabbitMQ 3.8 to 4.x |
+| Secrets and login | Vault and OpenBao, Keycloak, FreeIPA | Keycloak 26.x, FreeIPA 4.9 and later |
+| Databases and queues | PostgreSQL, MongoDB, RabbitMQ | PostgreSQL 13 to 17, MongoDB 5 to 8, RabbitMQ 3.8 to 4.x |
 | Monitoring and logs | Prometheus, Loki, Tempo | Prometheus 2.x, Loki 2.9 to 3.x, Tempo 2.x |
-| Cloud | Azure, Google Cloud, Hetzner | Current cloud APIs |
-| Windows | Windows Server, Active Directory, DNS, failover clusters, Hyper-V | Windows Server 2022 (DNS: 2016 and later) |
+| Cloud | Google Cloud, Hetzner | Current cloud APIs |
 | Network and servers | pfSense, BIND 9, phpIPAM, Linux over SSH, Proxmox | Proxmox 7 to 8 |
 | Code hosting | GitHub | GitHub REST API |
 
 ### In evoila's enterprise pack
 
 The enterprise pack is a commercial add-on. It brings the VMware and
-VCF connectors, and connectors for Fortinet, CrowdStrike and Dell NetWorker products,
-as a signed package on top of the public image. To get the pack,
+VCF connectors, and connectors for Microsoft, Fortinet, CrowdStrike and
+Dell NetWorker products, as a signed package on top of the public image. To get the pack,
 contact evoila.
 
 <!-- live-tests:start -->
@@ -69,6 +68,14 @@ contact evoila.
 | VMware vSphere Replication | 8.8 to 9.x | not yet tested live |
 | VMware Aria Automation Config (Salt) | 8.18 to 9.x | not yet tested live |
 | VMware Holodeck | 9.0 | not yet tested live |
+| Microsoft Windows Server | 2019 to 2025 | not yet recorded |
+| Microsoft Active Directory | 2019 to 2025 | not yet recorded |
+| Microsoft Entra ID | cloud service | not yet recorded |
+| Microsoft Windows DNS | 2016 to 2025 | not yet recorded |
+| Microsoft Failover Clustering | 2019 to 2025 | not yet recorded |
+| Microsoft SQL Server | 2016 to 2022 | not yet recorded |
+| Microsoft Hyper-V | no range stated | not yet recorded |
+| Microsoft Azure | cloud service | not yet recorded |
 | Fortinet FortiGate | 7.2 to 7.x | not yet recorded |
 | Fortinet FortiManager | 7.2 to 7.x | not yet recorded |
 | Fortinet FortiAnalyzer | 7.2 to 7.x | not yet recorded |

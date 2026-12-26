@@ -466,13 +466,10 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "addon-registry",
         "argocd-api",
         "audit-integrity",
-        "azure-arm",
         "bind9-ssh",
-        "entra-graph",
         "freeipa-jsonrpc",
         "gcloud-rest",
         "harbor-rest",
-        "hyperv-ssh",
         "inventory",
         "k8s",
         "keycloak-admin",
@@ -480,8 +477,6 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "loki-api",
         "mail-smtp",
         "mongodb-wire",
-        "msad-ssh",
-        "mssql-tds",
         "net-probe",
         "pfsense-ssh",
         "phpipam-rest",
@@ -497,9 +492,6 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "tools-admin",
         "topology-graph",
         "vault",
-        "windns-ssh",
-        "winsrv-ssh",
-        "wsfc-ssh",
     }
 )
 
@@ -559,7 +551,7 @@ async def test_typed_enumeration_is_not_vacuous(typed_descriptors: list[_DescRef
     """Guard against a broken enumeration silently covering nothing."""
     assert len(typed_descriptors) >= 200
     impls = {d.impl_id for d in typed_descriptors}
-    assert len(impls) >= 30
+    assert len(impls) >= 25
 
 
 @pytest.mark.asyncio

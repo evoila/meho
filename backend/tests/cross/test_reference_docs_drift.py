@@ -3,11 +3,11 @@
 
 """Freshness + public-safety gate for the generated docs-site reference pages.
 
-``docs-site/reference/connectors.md``, ``docs-site/reference/mcp-tools.md``
-and ``docs-site/reference/azure-risk-levels.md`` are rendered from the in-process
-backend registries by ``backend/scripts/generate_reference_docs.py`` and
-**committed** (the docs-site CI job installs only the ``docs`` dependency
-group and must not import the backend — see
+``docs-site/reference/connectors.md`` and ``docs-site/reference/mcp-tools.md``
+are rendered from the in-process backend registries by
+``backend/scripts/generate_reference_docs.py`` and **committed** (the docs-site
+CI job installs only the ``docs`` dependency group and must not import the
+backend — see
 ``.github/workflows/docs-site.yml``). This module is the drift guard: a
 registry or catalog edit that changes either page without regeneration
 turns the unit lane red — the same committed-derived-artifact shape as
@@ -29,14 +29,12 @@ import re
 from pathlib import Path
 
 import pytest
-from scripts.cloud_risk_levels import CLOUD_RISK_RELPATH
 from scripts.generate_reference_docs import (
     CONNECTORS_RELPATH,
     MCP_TOOLS_RELPATH,
     OVERVIEW_END,
     OVERVIEW_RELPATH,
     OVERVIEW_START,
-    render_cloud_risk_page,
     render_connector_index,
     render_mcp_tool_index,
     render_overview_block,
@@ -60,7 +58,6 @@ _FORBIDDEN_PATTERNS = (
     [
         (CONNECTORS_RELPATH, render_connector_index),
         (MCP_TOOLS_RELPATH, render_mcp_tool_index),
-        (CLOUD_RISK_RELPATH, render_cloud_risk_page),
     ],
 )
 def test_reference_page_is_fresh(relpath: str, render) -> None:
@@ -78,7 +75,6 @@ def test_reference_page_is_fresh(relpath: str, render) -> None:
     [
         (CONNECTORS_RELPATH, render_connector_index),
         (MCP_TOOLS_RELPATH, render_mcp_tool_index),
-        (CLOUD_RISK_RELPATH, render_cloud_risk_page),
     ],
 )
 def test_reference_page_carries_no_internal_reference(relpath: str, render) -> None:

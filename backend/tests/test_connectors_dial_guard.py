@@ -50,7 +50,6 @@ from meho_backplane.connectors.adapters.ssh import SshConnector
 from meho_backplane.connectors.kubernetes._dial_check import check_api_client_dials
 from meho_backplane.connectors.kubernetes.wcp import wcp_login
 from meho_backplane.connectors.mongodb import session as mongo_session
-from meho_backplane.connectors.mssql import session as mssql_session
 from meho_backplane.connectors.postgres import session as pg_session
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
 from meho_backplane.connectors.secret import handoff as handoff_module
@@ -523,51 +522,6 @@ async def test_postgres_tries_the_next_checked_ip_when_the_first_refuses(
         _PUBLIC_IP_2,
     ]
     assert lookups == ["public.example.test"]
-
-
-def _mssql_with_fake_connect(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    fake_connect = MagicMock(return_value=MagicMock())
-    monkeypatch.setattr(mssql_session, "_blocking_connect", fake_connect)
-    monkeypatch.setattr(mssql_session, "_blocking_fetch", MagicMock(return_value=[]))
-    monkeypatch.setattr(mssql_session, "_blocking_execute", MagicMock())
-    monkeypatch.setattr(
-        mssql_session,
-        "resolve_sql_credentials",
-        AsyncMock(return_value={"sql_username": "u", "sql_password": "p"}),
-    )
-    return fake_connect
-
-
-@pytest.mark.asyncio
-async def test_mssql_dials_the_checked_ip(_live: pytest.MonkeyPatch) -> None:
-    fake_connect = _mssql_with_fake_connect(_live)
-    await mssql_session.fetch_rows(_target("public.example.test"), None, "SELECT 1")
-    assert fake_connect.call_args.kwargs["host"] == _PUBLIC_IP
-
-
-@pytest.mark.asyncio
-async def test_mssql_refuses_before_connecting(_live: pytest.MonkeyPatch) -> None:
-    fake_connect = _mssql_with_fake_connect(_live)
-    with pytest.raises(TargetDestinationBlockedError):
-        await mssql_session.execute_statement(_target("private.example.test"), None, "SELECT 1")
-    fake_connect.assert_not_called()
-    mssql_session._blocking_execute.assert_not_called()  # type: ignore[attr-defined]
-
-
-@pytest.mark.asyncio
-async def test_mssql_tries_the_next_checked_ip_when_the_first_refuses(
-    _live: pytest.MonkeyPatch,
-) -> None:
-    fake_connect = _mssql_with_fake_connect(_live)
-    conn = fake_connect.return_value
-    fake_connect.side_effect = [ConnectionRefusedError("refused"), conn]
-    await mssql_session.execute_statement(_target("public.example.test"), None, "SELECT 1")
-    assert [call.kwargs["host"] for call in fake_connect.call_args_list] == [
-        _PUBLIC_IP,
-        _PUBLIC_IP_2,
-    ]
-    mssql_session._blocking_execute.assert_called_once()  # type: ignore[attr-defined]
-    assert mssql_session._blocking_execute.call_args.args[0] is conn  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------

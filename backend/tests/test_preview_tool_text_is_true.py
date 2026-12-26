@@ -103,8 +103,6 @@ _TEXT_SAYS: dict[bool, tuple[str, ...]] = {
 #: for approval (it needs a realm or an object that only a real target has).
 _EXAMPLE_IS_NOT_A_VALID_INPUT = frozenset(
     {
-        "azure.role.assignment.create",
-        "azure.role.assignment.delete",
         "gh.composite.branch_commit_files",
         "gh.composite.issue_comment",
         "gh.composite.issue_create",
@@ -288,7 +286,7 @@ async def test_an_operation_the_text_promises_a_preview_for_previews_its_valid_i
     assert set(_EFFECT_CASES) - (set() if switch_on else credential) <= set(checked)
     # Two that name their target in a param: each previews a stored target.
     assert {TARGETS_MARK_HIGH_RISK_OP_ID, TARGETS_UNMARK_HIGH_RISK_OP_ID} <= set(checked)
-    assert len(checked) >= 100
+    assert len(checked) >= 80
 
 
 #: The errors an answer may carry in place of a preview when the test has no

@@ -53,9 +53,8 @@ _SAFE_OPERATIONS_THAT_CHANGE_THINGS: Final[frozenset[str]] = frozenset()
 #: Operations named in the bug reports, with the class they must get.
 _EXPECTED: Final[dict[str, str]] = {
     "pfsense.firewall.rules": "read",
-    "azure.vm.show": "read",
     "k8s.apply": "write",
-    "winsrv.power.reboot": "write",
+    "linux.power.reboot": "write",
     "k8s.scale": "write",
     "vault.kv.read": "credential_read",
     "vault.kv.put": "credential_write",

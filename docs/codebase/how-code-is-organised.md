@@ -94,10 +94,9 @@ folder. Two kinds of tests have their own folder:
   with that connector's test helpers. Such a test uses only that
   connector. The folder name is the name of the connector folder in
   `backend/src/meho_backplane/connectors/`. The connectors get their
-  folders step by step; `azure` has one. Until a connector has its folder,
-  its tests stay flat, named `test_connectors_<name>_*.py`. A test that also
-  uses another connector stays flat too, for example
-  `test_connectors_azure_storage_writes.py` (it stores a key in Vault).
+  folders step by step. Until a connector has its folder, its tests stay
+  flat, named `test_connectors_<name>_*.py`. A test that also uses another
+  connector stays flat too, for example a test that stores a key in Vault.
 - **A test that looks at many parts at once** goes in
   `backend/tests/cross/`. For example: a test that starts the whole app,
   reads every module or every connector, or checks a rule for every

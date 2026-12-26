@@ -28,7 +28,7 @@ Both ride the **same** per-dispatch capture scope + op context that
   enricher** seam. A transport with request/response-shaped detail records
   its own richer span under the same trace. REST-backed typed connectors are
   already covered by the shared httpx ``vendor_call`` seam; the SSH families
-  (bind9 / holodeck / pfsense / rke2 / windows_dns) record per-command spans
+  (bind9 / holodeck / pfsense / rke2 / linux) record per-command spans
   from the shared :meth:`SshConnector._run_command` seam. The Kubernetes
   connector records one ``vendor_call`` span per API HTTP request from its
   ``kubernetes_asyncio`` transport

@@ -124,7 +124,7 @@ declares all nine facts:
   person). A `dangerous` call with a credential or an address from the
   caller can be covered. The one mark that refuses the grant lookup is
   `declare_per_call_approval` (`op_classes.py`; for example
-  `msad.group.add-member`, `msad.group.remove-member`, `secret.move` and
+  `secret.move` and
   every operation registered as a change of rights, such as the Keycloak
   writes that change a token or a role): a person approves each call, and
   grant create refuses such a grant — `per_call_approval_grant_reason`. A
@@ -138,9 +138,8 @@ declares all nine facts:
   "always wait" mark, or has a delete sign (`never_covered_reason`). A
   person approves each such call.
 
-A platform admin can turn approval off for some of these operations, for
-example `msad.group.add-member`, for the whole install or for one tenant's own
-copy. Both the console and the REST API or CLI need a written reason; the REST
+A platform admin can turn approval off for some of these operations, for the
+whole install or for one tenant's own copy. Both the console and the REST API or CLI need a written reason; the REST
 API and the CLI also need a fresh sign-in. The edit is written to the audit
 log. After it, a person in the web console runs a `caution` operation at once,
 and a `dangerous` operation still waits because of its risk level. A standing

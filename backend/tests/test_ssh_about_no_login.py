@@ -27,25 +27,15 @@ from meho_backplane.connectors.adapters.ssh import (
     SshConnector,
 )
 from meho_backplane.connectors.bind9 import Bind9Connector
-from meho_backplane.connectors.hyperv import HypervConnector
 from meho_backplane.connectors.linux import LinuxSshConnector
-from meho_backplane.connectors.msad import MsadConnector
 from meho_backplane.connectors.pfsense import PfSenseConnector
 from meho_backplane.connectors.rke2 import Rke2SshConnector
-from meho_backplane.connectors.windows_dns import WindowsDnsConnector
-from meho_backplane.connectors.winsrv import WinsrvConnector
-from meho_backplane.connectors.wsfc import WsfcConnector
 
 _CONNECTORS: list[type[SshConnector]] = [
     Bind9Connector,
-    HypervConnector,
     LinuxSshConnector,
-    MsadConnector,
     PfSenseConnector,
     Rke2SshConnector,
-    WindowsDnsConnector,
-    WinsrvConnector,
-    WsfcConnector,
 ]
 
 _NO_TOKEN_TEXT = (

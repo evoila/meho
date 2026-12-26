@@ -14,9 +14,11 @@ times out, stay a plain failure that can run again.
 from __future__ import annotations
 
 import asyncio
+import sys
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from types import ModuleType
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -25,7 +27,6 @@ import aiohttp
 import asyncpg
 import asyncssh
 import pymongo.errors
-import pytds
 import pytest
 
 import meho_backplane.operations.dispatcher as dispatcher_module
@@ -42,6 +43,7 @@ from meho_backplane.operations import (
     register_typed_operation,
     reset_dispatcher_caches,
     set_default_reducer,
+    uncertain_outcome,
 )
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
@@ -326,12 +328,38 @@ async def test_refused_ssh_connection_stays_a_plain_failure(
         pymongo.errors.AutoReconnect("lost"),
         pymongo.errors.NetworkTimeout("slow"),
         asyncpg.exceptions.ConnectionDoesNotExistError("lost"),
-        pytds.TimeoutError("slow"),
-        pytds.ClosedConnectionError(),
     ],
 )
 def test_lost_after_send(exc: BaseException) -> None:
     assert connection_lost_after_send(exc)
+
+
+@pytest.fixture
+def _fresh_driver_types() -> Iterator[None]:
+    """The types of the database drivers are kept after the first use; read them again."""
+    uncertain_outcome._lazy_types.cache_clear()
+    yield
+    uncertain_outcome._lazy_types.cache_clear()
+
+
+def test_a_sql_server_driver_of_a_package_counts_when_it_is_installed(
+    monkeypatch: pytest.MonkeyPatch, _fresh_driver_types: None
+) -> None:
+    driver = ModuleType("pytds")
+    for name in ("TimeoutError", "ClosedConnectionError"):
+        setattr(driver, name, type(name, (Exception,), {}))
+    monkeypatch.setitem(sys.modules, "pytds", driver)
+    assert connection_lost_after_send(driver.TimeoutError("slow"))
+    assert connection_lost_after_send(driver.ClosedConnectionError())
+    assert not connection_lost_after_send(ValueError("bad input"))
+
+
+def test_the_other_drivers_count_without_the_sql_server_driver(
+    monkeypatch: pytest.MonkeyPatch, _fresh_driver_types: None
+) -> None:
+    monkeypatch.setitem(sys.modules, "pytds", None)
+    assert connection_lost_after_send(pymongo.errors.AutoReconnect("lost"))
+    assert not connection_lost_after_send(pymongo.errors.ServerSelectionTimeoutError("no server"))
 
 
 @pytest.mark.parametrize(

@@ -22,8 +22,8 @@ naming one raises `ReservedAuthSchemeError` ("author a typed connector").
 ## Coverage table (the HTTP connectors of September 2026)
 
 The table is a record of September 2026. Later HTTP connectors (for example
-azure, entra, freeipa, loki, phpipam, prometheus, proxmox, rabbitmq and
-tempo) have their own `auth_headers` and are not in it. Rows marked
+freeipa, loki, phpipam, prometheus, proxmox, rabbitmq and tempo) have
+their own `auth_headers` and are not in it. Rows marked
 "VMware package" are connectors that ship in the separate VMware connector
 package, not in this repository.
 

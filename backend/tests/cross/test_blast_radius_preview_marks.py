@@ -24,7 +24,6 @@ stores. The real code that builds the block runs. No network.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -54,7 +53,6 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.realm_users import RealmUser
 from meho_backplane.connectors.argocd.connector import ArgoCdConnector
-from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.bind9.connector import Bind9Connector
 from meho_backplane.connectors.freeipa.connector import FreeipaConnector
@@ -62,10 +60,7 @@ from meho_backplane.connectors.harbor.connector import HarborConnector
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.linux.connector import LinuxSshConnector
-from meho_backplane.connectors.msad import MsadConnector
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
-from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
-from meho_backplane.connectors.winsrv import WinsrvConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, Target
 from meho_backplane.operations import _preview
@@ -353,58 +348,6 @@ def _linux_packages(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) ->
     )
     _fake_run_command(monkeypatch, LinuxSshConnector, lambda _cmd: answer)
     return LinuxSshConnector()
-
-
-def _windns(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
-    """The PowerShell read of the record set answers with one value."""
-    row = f'{{"type": "{params["type"]}", "rdata": "192.0.2.40"}}'
-    answer = f'{{"ok": true, "rows": [{row}], "total": 1}}'
-    _fake_run_command(monkeypatch, WindowsDnsConnector, lambda _cmd: answer)
-    return WindowsDnsConnector()
-
-
-def _msad(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
-    """The read of the OU: it is empty and not protected."""
-    answer = json.dumps(
-        {
-            "state": "empty",
-            "distinguished_name": params["identity"],
-            "object_guid": str(uuid.UUID(int=7882)),
-            "children": [],
-        }
-    )
-    _fake_run_command(monkeypatch, MsadConnector, lambda _cmd: answer)
-    return MsadConnector()
-
-
-def _winsrv(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
-    """The PowerShell read says: a new server with the role installed, in no domain."""
-    del params
-    answer = '{"domain_role": 2, "part_of_domain": false, "role_installed": true}'
-    _fake_run_command(monkeypatch, WinsrvConnector, lambda _cmd: answer)
-    return WinsrvConnector()
-
-
-def _azure(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
-    """The Resource Manager GET of the record set answers with the version the params name."""
-    record_set = {
-        "id": f"/dnsZones/{params['zone']}/{params['record_type']}/{params['name']}",
-        "etag": params.get("etag") or "example-etag",
-        "name": params["name"],
-        "type": f"Microsoft.Network/dnsZones/{params['record_type']}",
-        "properties": {
-            "fqdn": f"{params['name']}.{params['zone']}.",
-            "TTL": 300,
-            "provisioningState": "Succeeded",
-            "ARecords": [{"ipv4Address": "198.51.100.77"}],
-        },
-    }
-
-    async def arm_get(_self: Any, _target: Any, _path: str, **_kwargs: Any) -> dict[str, Any]:
-        return record_set
-
-    monkeypatch.setattr(AzureConnector, "arm_get", arm_get)
-    return AzureConnector()
 
 
 class _FakeKubeApi:
@@ -726,15 +669,9 @@ class BuilderCase:
 _KC_TARGET: Final[Target] = _target(
     "keycloak", extras={"managed_realm": _KC_REALM, "admin_realm": "master"}
 )
-_AZURE_TARGET: Final[Target] = _target(
-    "azure",
-    host="management.azure.com",
-    extras={"subscription_id": "11111111-0000-0000-0000-00000000e001"},
-)
 
 #: op id -> how its builder runs. One row per marked op.
 MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
-    "azure.network.dns.recordset.delete": BuilderCase(_azure, _AZURE_TARGET, {}),
     "bind9.record.delete": BuilderCase(
         _bind9, _target("bind9"), {"fqdn": "web.example.com", "type": "A"}
     ),
@@ -753,7 +690,6 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         _linux_packages, _target("linux"), {"packages": ["openssl"]}
     ),
     "linux.script.run_as_root": BuilderCase(_no_connector, _target("linux"), {}),
-    "msad.ou.delete": BuilderCase(_msad, _target("msad"), {}),
     "pfsense.alias.delete": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.alias.member.remove": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.filter.rule.delete": BuilderCase(
@@ -774,10 +710,6 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         {"target_id": str(_STORED_TARGET_ID), "reason": "the system is a plain test box"},
     ),
     "vault.kv.metadata.delete": BuilderCase(_no_connector, _target("vault"), {}),
-    "windns.record.remove": BuilderCase(_windns, _target("windns"), {"type": "A"}),
-    "winsrv.forest.create": BuilderCase(
-        _winsrv, _target("winsrv"), {"recovery_password_ref": "example/forest#recovery"}
-    ),
 }
 
 
@@ -791,7 +723,6 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         _target("argocd"),
         {"project": {"metadata": {"name": "team-a"}, "spec": {"sourceRepos": ["*"]}}},
     ),
-    "azure.network.dns.recordset.upsert": BuilderCase(_azure, _AZURE_TARGET, {}),
     "freeipa.hbacrule.disable": BuilderCase(_freeipa, _target("freeipa"), {}),
     "freeipa.host.delete": BuilderCase(_freeipa, _target("freeipa"), {}),
     "freeipa.role.delete": BuilderCase(_freeipa, _target("freeipa"), {}),

@@ -622,6 +622,10 @@ Path existence is version-stable across the 8.x↔9.x boundary, so the modern
 
 ### azure-arm-2026.10 — the public Retail Prices API is excluded (no spec exists) (#5088)
 
+The connector and its check file are part of evoila's enterprise pack, see
+[the decision](2026-11-06-microsoft-estate-connectors-leave-the-public-tree.md).
+The text below is the record of how the check was made.
+
 The Azure connector's lane (`backend/tests/connectors/azure/test_connectors_azure_spec_reconcile.py`)
 compares every `*_PATH` constant of `connectors/azure/_paths.py` with the
 pinned Azure Resource Manager spec files. One call of the connector is not
@@ -653,6 +657,10 @@ no login, and MEHO sends it no token.
   a `*_PATH` on the lane, and this entry is withdrawn.
 
 ### entra-graph-1.0 — spec exists but is too big for the shelf; check ships skipping (#5097)
+
+The connector and its check file are part of evoila's enterprise pack, see
+[the decision](2026-11-06-microsoft-estate-connectors-leave-the-public-tree.md).
+The text below is the record of how the check was made.
 
 The `entra-graph-1.0` connector (product `entra`) calls Microsoft Graph
 v1.0 with eight hand-written `GET` paths. Microsoft publishes an OpenAPI

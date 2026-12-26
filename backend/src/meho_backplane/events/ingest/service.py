@@ -237,6 +237,9 @@ async def refuse_without_secret(reason: str) -> NoReturn:
     :class:`IngestVaultError` when MEHO cannot log in to Vault, else
     :class:`IngestAuthError`. The login result is kept like a secret, so a
     flood of unknown slugs logs in about once per minute and process.
+
+    Like a real source, it asks Valkey first. A Valkey failure propagates, so
+    an unknown slug fails the same way as an active one (503 at the boundary).
     """
     await cached_secret(_NO_SOURCE_ID, _LOGIN_CHECK_REF, current_window(), _vault_login_or_fail)
     raise IngestAuthError(reason)

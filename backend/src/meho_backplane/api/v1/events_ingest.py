@@ -36,9 +36,11 @@ A missing source, a paused source, a source with no secret, and a bad or
 missing credential all answer ``401`` with the same body, however many came
 before. The reason (``unknown_source``, ``source_paused``, ``bad_signature``,
 ...) is logged server-side only. When MEHO cannot log in to Vault, all of
-them answer ``503`` instead, so a real sender retries. The source's rate
-limit (``429``) and its own body cap (``413``) apply only after the sender
-check. MEHO has no limit per client address here; put one on the ingress.
+them answer ``503`` instead, so a real sender retries. When Valkey fails,
+every slug answers ``503 intake_unavailable``, because a known and an unknown
+slug both ask Valkey before the sender check. The source's rate limit
+(``429``) and its own body cap (``413``) apply only after the sender check.
+MEHO has no limit per client address here; put one on the ingress.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from __future__ import annotations
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_raw_session
@@ -184,6 +187,13 @@ async def ingest_event(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"error": "secret_unavailable"},
+        ) from exc
+    except RedisError as exc:
+        # Valkey is asked for every slug, so this answer shows none exists.
+        _log.warning("ingest_valkey_failed", slug=source_slug[:120], error_class=type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "intake_unavailable"},
         ) from exc
     except IngestPayloadError as exc:
         raise HTTPException(

@@ -11,7 +11,8 @@ Acceptance-criteria coverage:
 * bad signature -> 401; a non-ASCII signature or a ``nan`` timestamp too
 * failed sender checks always get the same 401: they do not use up the
   source's delivery limit, and together they read Vault once
-* a source's own body cap and a Vault outage do not show that a slug exists
+* a source's own body cap, a Vault outage and a Valkey outage do not show that
+  a slug exists
 * an empty or blank stored secret refuses every sender
 * accepted delivery -> 202 ``{event_id}`` with one ``event_outbox`` row
   (``origin`` = source id, ``dedupe_key`` set) and one synchronous
@@ -44,6 +45,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from redis.exceptions import ConnectionError as ValkeyConnectionError
+from redis.exceptions import TimeoutError as ValkeyTimeoutError
 from sqlalchemy import func, select
 from structlog.testing import capture_logs
 
@@ -595,6 +598,66 @@ async def test_a_vault_outage_answers_the_same_for_every_slug(
     assert {r.text for r in answers} == {'{"detail":{"error":"secret_unavailable"}}'}
     assert len(logins) == 1
     assert "made-up-vault-text" not in str(logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [ValkeyConnectionError, ValkeyTimeoutError])
+async def test_a_valkey_outage_answers_the_same_for_every_slug(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    """While Valkey is down every slug gets the same 503, never a 500, with a
+    right or a wrong signature. Nothing is stored or read from Vault, and the
+    answer and the log hold no text of the Valkey error."""
+
+    async def _down(_self: _FakeValkey, _name: str) -> bytes | None:
+        raise error_type("made-up-valkey-text")
+
+    monkeypatch.setattr(_FakeValkey, "get", _down)
+    reads = _count_secret_reads(monkeypatch)
+    logins = _vault_logins(monkeypatch)
+    await _seed_source()
+    await _seed_source(slug="paused-am", name="paused-am", status="paused")
+    await _seed_source(slug="no-secret", name="no-secret", secret_ref=None)
+    body = b'{"alert":"firing"}'
+
+    with capture_logs() as logs:
+        answers = [
+            client.post(f"/api/v1/events/ingest/{slug}", content=body, headers=headers)
+            for slug in ("prod-am", "paused-am", "no-secret", "nope")
+            for headers in (_bad_signature(body), _signed(body), {})
+        ]
+
+    assert [r.status_code for r in answers] == [503] * 12
+    assert {r.text for r in answers} == {'{"detail":{"error":"intake_unavailable"}}'}
+    assert reads == []
+    assert logins == []
+    assert await _count(EventOutbox) == 0
+    assert "made-up-valkey-text" not in str(logs)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delivery_counter_refuses_the_real_sender_with_503(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valkey fails after the sender check: the delivery is not stored, and the
+    same delivery is accepted once Valkey is back."""
+    await _seed_source()
+    body = b'{"alert":"firing"}'
+    headers = _signed(body)
+    url = "/api/v1/events/ingest/prod-am"
+
+    async def _down(_self: _FakePipeline) -> list[object]:
+        raise ValkeyConnectionError("made-up-valkey-text")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(_FakePipeline, "execute", _down)
+        failed = client.post(url, content=body, headers=headers)
+    assert failed.status_code == 503
+    assert failed.json() == {"detail": {"error": "intake_unavailable"}}
+    assert await _count(EventOutbox) == 0
+    assert await _count(AuditLog) == 0
+
+    assert client.post(url, content=body, headers=headers).status_code == 202
 
 
 @pytest.mark.asyncio

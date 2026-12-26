@@ -508,8 +508,8 @@ the source's Vault-custodied secret, not by a Keycloak JWT.
 4. **Rate limit** (`429` + `Retry-After`) — the broadcast fixed-window
    `INCR`/`EXPIRE` pattern under the key namespace
    `meho:ratelimit:ingest:{tenant}:{source}`. It runs **after** the
-   sender check, so only deliveries that passed it count. Fail-loud on a
-   Valkey outage. Then the source's own lower body cap applies (`413`).
+   sender check, so only deliveries that passed it count. A Valkey
+   outage answers `503 intake_unavailable`. Then the source's own lower body cap applies (`413`).
 5. **Dedupe** — a SHA-256 of the signed message, namespaced by source
    id, written as `event_outbox.dedupe_key` (#2879). Only data the
    credential covers goes into the key; no request header does. So a
@@ -575,6 +575,11 @@ source, or one with no secret) therefore first checks that MEHO can log
 in to Vault (`refuse_without_secret`) and answers the same `503` when it
 cannot. The result is kept for the window like a secret, so a flood of
 unknown slugs logs in about once per minute and process.
+
+When Valkey fails, every slug answers `503 intake_unavailable`, and nothing
+is stored. An active source asks Valkey for its secret version, so
+`refuse_without_secret` asks too. If it did not, an unknown slug would
+still answer `401` and an active one would stand out.
 
 Two things still differ. A source whose own secret path Vault refuses
 (`403`) answers `503` while other slugs answer `401`; the fix is the
@@ -786,7 +791,7 @@ shown in parens):
     static-header, basic, and the `compare_digest`-for-every-secret guard
   - [backend/tests/test_events_ingest_rate_limit.py](../../backend/tests/test_events_ingest_rate_limit.py)
     — 429 + `Retry-After`, per-source isolation, `0` disables, Valkey
-    fail-loud, failed checks counted apart from deliveries
+    fail-loud
   - [backend/tests/test_events_ingest_config.py](../../backend/tests/test_events_ingest_config.py)
     — per-source `extras` config resolution + security clamps
   - [backend/tests/test_api_v1_events_ingest.py](../../backend/tests/test_api_v1_events_ingest.py)

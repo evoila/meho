@@ -5965,6 +5965,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.54.0</strong></td>
+<td>MEHO hides two more secrets. The private key of a kubeconfig (<code>client-key-data</code>) shows as <code>[REDACTED:param_name]</code> or <code>[REDACTED:kubeconfig]</code> in results, approval previews, audit rows, error texts and call traces, in JSON and in YAML. A stored call trace shows <code>[REDACTED:target_secret]</code> where a system repeats the login of its target.</td>
+<td>Check scripts that read <code>client-key-data</code> from a result: they get the marker. Read the kubeconfig through its secret reference. Traces stored before the upgrade keep their text until their keep time ends.</td>
+</tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
 <td>An MCP session with a tool profile (<code>?profile=&lt;name&gt;</code>) now gets only the MCP resources that match the tools of its profile. The docs resources are in no profile. The announcement feed of the tenant is only in a profile that starts from <code>operate</code>. A session without a profile works as before.</td>
 <td>Nothing, unless a client with a profile reads <code>meho://docs/...</code> or the announcement feed. Connect that client without the profile, or with a profile that starts from <code>operate</code> for the feed.</td>
 </tr>

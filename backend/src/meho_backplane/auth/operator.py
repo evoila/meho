@@ -613,6 +613,19 @@ def is_human_principal(operator: Operator) -> bool:
     return operator.principal_kind not in MACHINE_PRINCIPAL_KINDS
 
 
+def is_admin_person(operator: Operator) -> bool:
+    """Return ``True`` for a person who is an admin in a chosen current tenant.
+
+    An admin has the ``tenant_admin`` role or is a platform admin. A machine
+    login (agent, service or runner) is never one, whatever its role. For a
+    route that every operator may call and that gives an admin more: to end
+    or see the runs of other people, or to read a runbook template before a
+    run of it has ended.
+    """
+    is_admin = operator.effective_tenant_role is TenantRole.TENANT_ADMIN
+    return is_admin and operator.tenant_chosen and is_human_principal(operator)
+
+
 #: Who may stop a hosted agent run or a background operation run. The 403
 #: text of a refused stop.
 RUN_STOP_RULE: Final[str] = (
@@ -632,7 +645,4 @@ def may_stop_run(operator: Operator, owner_sub: str) -> bool:
     its role. A run that a login's own schedule or event trigger started
     carries that login's ``sub``, so it is its own.
     """
-    if operator.sub == owner_sub:
-        return True
-    is_admin = operator.effective_tenant_role is TenantRole.TENANT_ADMIN
-    return is_admin and operator.tenant_chosen and is_human_principal(operator)
+    return operator.sub == owner_sub or is_admin_person(operator)

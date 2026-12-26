@@ -28,8 +28,9 @@ import (
 //	  [--backplane URL]
 //
 // Wraps POST /api/v1/runbooks/runs/{run_id}/abort. Role: operator
-// (assignee) OR any tenant_admin -- the backend's caller_is_admin
-// widening admits a senior cleaning up someone else's stuck run.
+// (assignee) OR a person with tenant_admin -- the backend's
+// caller_is_admin widening admits a senior cleaning up someone else's
+// stuck run. A machine login aborts only its own runs.
 //
 // --reason is required (the backend's Field(min_length=1) rejects
 // an empty reason at the wire). When --reason is missing AND stdin
@@ -60,8 +61,9 @@ func newAbortRunCmd() *cobra.Command {
 			"to mark the run abandoned with the supplied reason. The " +
 			"reason is persisted to audit_log for senior review (per " +
 			"Initiative #1198's abort-with-audit guarantee).\n\n" +
-			"Permitted callers: the run's assignee, OR any tenant_admin " +
-			"(the admin path is the senior taking over to clean up). " +
+			"Permitted callers: the run's assignee, OR a person with " +
+			"tenant_admin (the senior taking over to clean up). A machine " +
+			"login aborts only its own runs. " +
 			"Operators who aren't the assignee and aren't admins get " +
 			"403.\n\n" +
 			"--reason is required. When omitted and stdin is a TTY, the " +

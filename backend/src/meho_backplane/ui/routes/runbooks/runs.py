@@ -26,12 +26,12 @@ Route inventory (all registered ahead of ``/ui/runbooks/{slug}``)
 
 * ``GET /ui/runbooks/runs`` -- runs list page. Resolves ``caller_is_admin``
   via the read surface's soft role lift
-  (:func:`~meho_backplane.ui.routes.runbooks.routes._is_admin`, which fails
+  (:func:`~meho_backplane.ui.roles.is_ui_admin_person`, which fails
   soft to operator privileges rather than 5xx-ing the read page) and calls
   :meth:`RunbookRunService.list_runs` with it. The visibility split is
   **service-enforced**: an ``OPERATOR`` only ever sees their own runs (the
   service forces ``assignee=caller_sub`` regardless of the filter), a
-  ``TENANT_ADMIN`` sees every tenant run and may filter by ``assignee``.
+  person who is ``TENANT_ADMIN`` sees every tenant run and may filter by ``assignee``.
   ``HX-Request: true`` returns only the ``runbooks/_runs_list.html``
   fragment (filter swap); direct navigation returns the full page.
 
@@ -237,7 +237,7 @@ async def _render_runs(
     fails soft to operator privileges, so the ``assignee`` filter is only
     honoured for a real ``tenant_admin`` (the service ignores it otherwise).
     """
-    is_admin = await ui_roles.is_ui_tenant_admin(session)
+    is_admin = await ui_roles.is_ui_admin_person(session)
     # The assignee control is admin-only; an operator never renders it, and
     # the service would ignore a forged value anyway. Drop it pre-call so an
     # operator's run list is never even filter-shaped by a stray query param.

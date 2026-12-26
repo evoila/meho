@@ -73,8 +73,9 @@ func newUsageCmd() *cobra.Command {
 			"is empty, and it covers only the time since collection started.\n\n" +
 			"--since accepts the same relative shorthand (`30d` / `7d` / " +
 			"`24h`) and absolute ISO-8601 date forms the backplane's " +
-			"parser supports. Malformed values surface the backplane's " +
-			"400 detail as the CLI error message.\n\n" +
+			"parser supports, at most 90 days back. A malformed value, a " +
+			"wider window, or a window with too many events surfaces the " +
+			"backplane's 400 detail as the CLI error message.\n\n" +
 			"--tenant scopes a tenant_admin query to a specific tenant; " +
 			"operator-role tokens that pass --tenant get a friendly " +
 			"insufficient_role error (HTTP 403, exit code 5).\n\n" +

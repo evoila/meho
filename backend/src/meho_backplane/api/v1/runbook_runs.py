@@ -35,7 +35,7 @@ Route inventory
   mid-flight with a required reason. Body:
   :class:`~meho_backplane.runbooks.runs_schemas.AbortRunRequest`.
   Returns :class:`AbortRunResponse`. Role: ``operator`` at the gate;
-  the service permits caller ∈ ``{run.assigned_to, any TENANT_ADMIN}``
+  the service permits caller ∈ ``{run.assigned_to, an admin person}``
   via the ``caller_is_admin`` flag the handler passes through.
 * ``POST /api/v1/runbooks/runs/{run_id}/reassign`` -- transfer
   ownership of a run to a new assignee. Body:
@@ -81,7 +81,7 @@ take over is :func:`reassign_run`, not a role-based bypass. The
 ``abort`` route is the one place where the route layer explicitly
 informs the service of the caller's role -- it passes
 ``caller_is_admin=True`` so the service widens its allowance from
-"only the assignee" to "the assignee or any TENANT_ADMIN" (per #1198,
+"only the assignee" to "the assignee or a tenant admin" (per #1198,
 admins can mop up abandoned runs without reassigning to themselves
 first).
 
@@ -185,7 +185,7 @@ from meho_backplane.api.v1._person_writes import (
     MACHINE_RUNBOOK_WRITE_REMEDIATION,
     require_admin_person,
 )
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole, is_admin_person
 from meho_backplane.auth.rbac import require_role
 from meho_backplane.runbooks.engine import (
     PreviousStepNotVerifiedError,
@@ -445,18 +445,17 @@ async def abort_run(
     """Mark the run ``abandoned`` and write an audit row with the reason.
 
     Role floor: ``operator`` at the gate. The service then permits
-    caller ∈ ``{run.assigned_to, any TENANT_ADMIN}``; the handler
-    passes ``caller_is_admin=True`` when the operator's
-    ``effective_tenant_role`` is ``TENANT_ADMIN`` (so also for a
-    platform admin, whatever their role group is) so the service widens
-    its allowance. Non-assignee non-admin callers get
+    the run's assignee and a person who is a tenant admin (also a
+    platform admin, whatever their role group is). A machine login
+    (agent, service or runner) aborts only its own runs, also with the
+    ``tenant_admin`` role. Any other caller gets
     :class:`NotRunAssigneeError` from the service -> 403.
 
     Typed-error mapping:
 
     * :class:`RunNotFoundError` -> 404.
     * :class:`NotRunAssigneeError` -> 403 (caller is neither the
-      assignee nor a tenant admin).
+      assignee nor a person who is a tenant admin).
     * :class:`RunAlreadyTerminalError` -> 400 (re-aborting a
       terminal run would invalidate the audit story).
 
@@ -473,7 +472,7 @@ async def abort_run(
         audit_op_class="write",
         row_is_audit_query=False,
     )
-    caller_is_admin = operator.effective_tenant_role == TenantRole.TENANT_ADMIN
+    caller_is_admin = is_admin_person(operator)
     try:
         return await service.abort_run(
             operator.tenant_id,
@@ -539,10 +538,10 @@ async def list_runs(
 ) -> RunbookListRunsResponse:
     """List runs for the operator's tenant, scoped by role.
 
-    Role floor: ``operator``. The handler computes
-    ``caller_is_admin`` from ``operator.effective_tenant_role`` (a
-    platform admin counts as ``TENANT_ADMIN``) and passes it to the
-    service:
+    Role floor: ``operator``. The handler sets ``caller_is_admin`` for
+    a person who is a tenant admin or a platform admin. A machine login
+    (agent, service or runner) lists only its own runs, also with the
+    ``tenant_admin`` role. The service then scopes the list:
 
     * ``caller_is_admin=False`` (operator path) -- the service forces
       ``assignee=operator.sub`` regardless of what the query string
@@ -585,7 +584,7 @@ async def list_runs(
         audit_op_class="read",
         row_is_audit_query=False,
     )
-    caller_is_admin = operator.effective_tenant_role == TenantRole.TENANT_ADMIN
+    caller_is_admin = is_admin_person(operator)
     filter_ = ListRunsFilter(
         assignee=assignee,
         status=status,

@@ -52,7 +52,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import Document, Tenant
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.retrieval.usage import UsageReport
+from meho_backplane.retrieval.usage import UsageReport, UsageTooLargeError
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
     SESSION_COOKIE_NAME,
@@ -1294,6 +1294,41 @@ def test_usage_malformed_since_renders_inline_400_card_not_500() -> None:
     assert "Invalid lookback window" in body
     # The substrate was never reached -- the bad window short-circuits the run.
     usage_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("since", "raised", "text", "reads"),
+    [
+        ("9999d", None, "the window may cover at most 90 days", 0),
+        ("2999-01-01", None, "since must be in the past", 0),
+        ("7d", UsageTooLargeError("too many usage events"), "too many usage events", 1),
+    ],
+)
+def test_usage_window_over_a_limit_renders_the_error_card(
+    since: str, raised: Exception | None, text: str, reads: int
+) -> None:
+    """A window that is too wide, or holds too many rows, is refused with its reason."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    csrf = _csrf_token(session_id)
+    usage_mock = AsyncMock(side_effect=raised)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        client.cookies.set(CSRF_COOKIE_NAME, csrf)
+        operator = _operator(tenant_id=_TENANT_A)
+        with (
+            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+            patch(_COMPUTE_USAGE, usage_mock),
+        ):
+            response = client.post(
+                "/ui/retrieval/usage", data={"since": since}, headers={CSRF_HEADER_NAME: csrf}
+            )
+
+    assert response.status_code == 200, response.text
+    assert 'role="alert"' in response.text
+    assert text in response.text
+    assert usage_mock.await_count == reads
 
 
 def test_usage_rejected_without_csrf_token() -> None:

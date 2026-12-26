@@ -145,7 +145,7 @@ from meho_backplane.api.v1._person_writes import (
     MACHINE_RUNBOOK_WRITE_REMEDIATION,
     require_admin_person,
 )
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole, is_admin_person
 from meho_backplane.auth.rbac import require_role
 from meho_backplane.kb.schemas import InvalidKbSlugError, validate_slug
 from meho_backplane.runbooks.hydration_errors import (
@@ -423,10 +423,11 @@ async def show_template(
 ) -> ShowTemplateResponse:
     """Return the full body of one template by slug (latest, or ``version``).
 
-    Role floor: ``operator``. A ``tenant_admin`` is a pass-through (the
-    authoring / review surface); a platform admin counts as one, whatever
-    their role group is. An ``operator`` is granted the read only
-    when
+    Role floor: ``operator``. A person who is a ``tenant_admin`` is a
+    pass-through (the authoring / review surface); a platform admin counts
+    as one, whatever their role group is. An ``operator``, and a machine
+    login (agent, service or runner) whatever its role, is granted the
+    read only when
     :meth:`~meho_backplane.runbooks.run_service.RunbookRunService.can_show_template_post_completion`
     returns ``True`` for the resolved ``(slug, version)`` -- i.e. the
     operator already has a ``completed`` or ``abandoned`` run against that
@@ -462,7 +463,7 @@ async def show_template(
         audit_slug=slug,
     )
     template_service = RunbookTemplateService()
-    if operator.effective_tenant_role == TenantRole.TENANT_ADMIN:
+    if is_admin_person(operator):
         return await _show_template_admin(template_service, operator, slug, version)
     return await _show_template_operator(
         template_service, RunbookRunService(), operator, slug, version

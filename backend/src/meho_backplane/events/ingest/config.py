@@ -19,7 +19,9 @@ Body-cap ceiling
 in-repo pre-parse-cap precedent -- ``ui/csrf.py``, the connector-import and
 topology caps). A per-source override can only *lower* it: the resolved cap
 is ``min(override, DEFAULT_MAX_BODY_BYTES)`` so no operator config can widen
-the endpoint's own DoS ceiling above 256 KiB.
+the endpoint's own DoS ceiling above 256 KiB. Before the sender check the
+endpoint applies the 256 KiB default to every slug; it applies a source's
+lower cap only after the check, so an unknown sender cannot read it.
 """
 
 from __future__ import annotations

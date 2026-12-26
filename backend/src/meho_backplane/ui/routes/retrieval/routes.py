@@ -114,8 +114,9 @@ from meho_backplane.retrieval.usage import (
     SUPPORTED_SURFACES,
     SinceValueError,
     UsageReport,
+    UsageTooLargeError,
     compute_usage,
-    parse_since,
+    parse_usage_window,
 )
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator_read
@@ -155,7 +156,7 @@ _LIMIT_OPTIONS: Final[tuple[int, ...]] = (5, 10, 20, 50)
 #: Maximum ``since`` value length accepted by the usage fragment. Mirrors the
 #: backend ``GET /api/v1/retrieve/usage`` ``since`` query cap (max 32 chars,
 #: ``retrieve_usage.py``) so an oversized free-form window is rejected at the
-#: form boundary rather than forwarded to :func:`parse_since`.
+#: form boundary rather than forwarded to :func:`parse_usage_window`.
 _MAX_SINCE_LENGTH: Final[int] = 32
 
 #: The ``since`` presets the usage selector offers. ``30d`` is the backend
@@ -534,8 +535,9 @@ async def _render_usage(
     :func:`~meho_backplane.db.engine.get_sessionmaker` exactly as the corpus
     console does -- the helper is read-only and does not commit or close the
     session (lifetime is the caller's concern). The ``since`` string is
-    resolved with :func:`~meho_backplane.retrieval.usage.parse_since`; a
-    :class:`~meho_backplane.retrieval.usage.SinceValueError` renders an inline
+    resolved with :func:`~meho_backplane.retrieval.usage.parse_usage_window`; a
+    :class:`~meho_backplane.retrieval.usage.SinceValueError` or a
+    :class:`~meho_backplane.retrieval.usage.UsageTooLargeError` renders an inline
     400 error card (mirroring the REST route's
     ``raise HTTPException(status_code=400, ...)``) rather than escaping as a
     500.
@@ -552,15 +554,14 @@ async def _render_usage(
     error_message: str | None = None
     now = datetime.now(UTC)
     try:
-        since_dt = parse_since(since_value, now=now)
-    except SinceValueError as exc:
+        since_dt = parse_usage_window(since_value, now=now)
+        operator = await ui_roles.lift_ui_operator(session)
+        report = await _run_usage(operator, since_dt, now)
+    except (SinceValueError, UsageTooLargeError) as exc:
         # Surface the parser's rejection as an inline 400-class error card --
         # the same shape the REST route maps to ``HTTPException(400, ...)`` --
         # rather than letting it escape as a 500.
         error_message = str(exc)
-    else:
-        operator = await ui_roles.lift_ui_operator(session)
-        report = await _run_usage(operator, since_dt, now)
 
     csrf_token, set_csrf = _resolve_fragment_csrf(request, str(session.session_id))
     context: dict[str, object] = {

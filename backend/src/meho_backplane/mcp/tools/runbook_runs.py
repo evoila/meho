@@ -84,7 +84,7 @@ from typing import Any, Final
 
 from pydantic import ValidationError
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole, is_admin_person
 from meho_backplane.input_refusal import refusal_text
 from meho_backplane.mcp.human_only import ensure_human_mcp_caller, person_only_check
 from meho_backplane.mcp.registry import (
@@ -317,8 +317,9 @@ _ABORT_DESCRIPTION: Final[str] = (
     "Use when: a step has failed and there's no path forward, OR the "
     "human operator asks to stop. The reason is persisted to audit_log "
     "for senior review.\n\n"
-    "Permitted callers: the assignee, OR any TENANT_ADMIN (the admin "
-    "path is the senior taking over to clean up).\n\n"
+    "Permitted callers: the assignee, OR a person who is TENANT_ADMIN "
+    "(the senior taking over to clean up). A machine login aborts only "
+    "its own runs.\n\n"
     "This is the only way out of a 'failed' state -- there is no "
     "force_advance.\n\n"
     "Errors:\n"
@@ -344,8 +345,9 @@ _REASSIGN_DESCRIPTION: Final[str] = (
 
 _LIST_DESCRIPTION: Final[str] = (
     "List runs in the tenant.\n\n"
-    "OPERATORS see only their own runs (their assigned_to). TENANT_ADMINs "
-    "see all runs in the tenant. Filters: assignee, status (in_progress / "
+    "OPERATORS and machine logins see only their own runs (their "
+    "assigned_to). A person who is TENANT_ADMIN "
+    "sees all runs in the tenant. Filters: assignee, status (in_progress / "
     "completed / abandoned), template_slug, limit (default 100).\n\n"
     'Use when: the human asks "what\'s in flight?", "what have I '
     'completed recently?", or the senior asks "who\'s stuck on what?" '
@@ -520,9 +522,8 @@ async def _abort_handler(
 
     The role gate on the :class:`ToolDefinition` admits ``OPERATOR``
     and above; the assignee-OR-admin allowance is the service's job.
-    The handler passes the caller's role-derived ``caller_is_admin``
-    flag through so a ``TENANT_ADMIN`` can clean up someone else's
-    stuck run.
+    ``caller_is_admin`` is ``True`` only for a person, so a senior can
+    clean up someone else's stuck run and a machine login cannot.
     """
     service = RunbookRunService()
     run_id = _parse_run_id("meho_runbook_abort", arguments["run_id"])
@@ -533,7 +534,7 @@ async def _abort_handler(
             operator_sub=operator.sub,
             run_id=run_id,
             request=request,
-            caller_is_admin=operator.effective_tenant_role == TenantRole.TENANT_ADMIN,
+            caller_is_admin=is_admin_person(operator),
         )
     except (ValidationError, *_INVALID_PARAMS_ERRORS) as exc:
         raise _to_invalid_params("meho_runbook_abort", exc) from exc
@@ -576,8 +577,9 @@ async def _list_runs_handler(
 
     ``caller_is_admin=False`` forces ``assignee=operator.sub`` regardless
     of the filter -- an ``OPERATOR`` only ever sees their own runs.
-    ``caller_is_admin=True`` honours the filter, so a ``TENANT_ADMIN``
-    can pass ``assignee=<other_sub>`` to inspect a junior's runs.
+    ``caller_is_admin=True`` (a person who is ``TENANT_ADMIN``; never a
+    machine login) honours the filter, so an admin can pass
+    ``assignee=<other_sub>`` to inspect a junior's runs.
 
     Returns :class:`~meho_backplane.runbooks.runs_schemas.RunSummary`
     rows -- run-level state only, never step bodies (opacity is enforced
@@ -595,7 +597,7 @@ async def _list_runs_handler(
             }
         )
         limit = int(arguments.get("limit", _DEFAULT_LIST_LIMIT))
-        caller_is_admin = operator.effective_tenant_role == TenantRole.TENANT_ADMIN
+        caller_is_admin = is_admin_person(operator)
         summaries = await service.list_runs(
             tenant_id=operator.tenant_id,
             caller_sub=operator.sub,

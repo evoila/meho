@@ -42,16 +42,18 @@ Eleven verbs grouped by audience and lifecycle phase:
 | Authoring   | `publish-template`    | TENANT_ADMIN           | `POST /api/v1/runbooks/templates/{slug}/publish`        |
 | Authoring   | `deprecate-template`  | TENANT_ADMIN           | `POST /api/v1/runbooks/templates/{slug}/deprecate`      |
 | Discovery   | `list-templates`      | OPERATOR               | `GET /api/v1/runbooks/templates`                        |
-| Discovery   | `show-template`       | TENANT_ADMIN (carve-out: OPERATOR post-completion) | `GET /api/v1/runbooks/templates/{slug}`                 |
-| Discovery   | `runs`                | OPERATOR (own) / TENANT_ADMIN (all) | `GET /api/v1/runbooks/runs`                |
+| Discovery   | `show-template`       | a person with TENANT_ADMIN (carve-out: OPERATOR post-completion) | `GET /api/v1/runbooks/templates/{slug}`                 |
+| Discovery   | `runs`                | OPERATOR (own) / a person with TENANT_ADMIN (all) | `GET /api/v1/runbooks/runs`                |
 | Execution   | `start`               | OPERATOR               | `POST /api/v1/runbooks/runs`                            |
 | Execution   | `next`                | OPERATOR (assignee)    | `POST /api/v1/runbooks/runs/{run_id}/next`              |
-| Execution   | `abort`               | OPERATOR (assignee) or any TENANT_ADMIN | `POST /api/v1/runbooks/runs/{run_id}/abort` |
+| Execution   | `abort`               | OPERATOR (assignee) or a person with TENANT_ADMIN | `POST /api/v1/runbooks/runs/{run_id}/abort` |
 | Escalation  | `reassign`            | TENANT_ADMIN           | `POST /api/v1/runbooks/runs/{run_id}/reassign`          |
 
 Tenant scoping is enforced server-side via the JWT — there is no
 `--tenant` flag. The role on your token decides what each verb does
-(operators see their own runs; admins see all tenant runs). Run
+(operators see their own runs; admins see all tenant runs). A machine
+login (agent, service or runner) with TENANT_ADMIN gets what an operator
+gets for `runs`, `abort` and `show-template`. Run
 `meho login <backplane-url>` once per workstation; subsequent verbs
 recover the bearer from the OS keyring (see
 [`cli/README.md`](../../cli/README.md#login)).
@@ -252,7 +254,8 @@ Read the full body of a template — title, description, ordered
 steps with verify summary. `--version` pins; omitted means the
 latest non-deprecated version.
 
-**Role gate.** TENANT_ADMIN unconditionally. OPERATOR only with the
+**Role gate.** A person with TENANT_ADMIN unconditionally. OPERATOR, or
+a machine login with any role, only with the
 **post-completion carve-out** (G12.3-T4 #1309): once the operator
 has a `completed` or `abandoned` run against `(slug, version)`,
 they can read the template for post-mortem review. While a run is
@@ -436,9 +439,9 @@ Terminate an in-progress run. The reason is persisted to
 `audit_log` for senior review (per Initiative #1198's
 abort-with-audit guarantee).
 
-Permitted callers: the run's `assigned_to`, **or** any TENANT_ADMIN
-(the admin path is the senior cleaning up someone else's stuck
-run). Operators who aren't the assignee and aren't admins get HTTP
+Permitted callers: the run's `assigned_to`, **or** a person with
+TENANT_ADMIN (the senior cleaning up someone else's stuck run). A
+machine login aborts only its own runs. Operators who aren't the assignee and aren't admins get HTTP
 403.
 
 `--reason` is required. When omitted **and** stdin is a TTY, the

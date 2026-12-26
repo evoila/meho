@@ -46,7 +46,7 @@ regardless of their role. The right way for a senior to take over a
 junior's run is ``reassign_run``, not bypass; the service treats role
 as orthogonal to ownership.
 
-The :meth:`abort_run` allowance — "assignee OR any TENANT_ADMIN" — is
+The :meth:`abort_run` allowance — "assignee OR an admin person" — is
 the only place the service reads the caller's role. The route layer
 passes the ``caller_is_admin`` flag from the JWT; the service does not
 do its own role lookup. Same shape used by :meth:`list_runs` so an
@@ -773,10 +773,10 @@ class RunbookRunService:
     ) -> AbortRunResponse:
         """Mark the run ``abandoned`` and write an audit row with the reason.
 
-        Permits caller ∈ ``{run.assigned_to, any TENANT_ADMIN}``. The
-        ``caller_is_admin`` flag is passed by the route / MCP boundary
-        based on the JWT's role claim; the service does not look up
-        roles itself. Non-assignee non-admin callers get
+        Permits the run's assignee and an admin person. The
+        ``caller_is_admin`` flag is passed by the route / MCP / console
+        boundary (:func:`~meho_backplane.auth.operator.is_admin_person`);
+        the service does not look up roles itself. Non-assignee non-admin callers get
         :class:`NotRunAssigneeError`.
 
         Refuses (:class:`RunAlreadyTerminalError`) when the run is
@@ -799,7 +799,8 @@ class RunbookRunService:
             if run.assigned_to != operator_sub and not caller_is_admin:
                 raise NotRunAssigneeError(
                     f"caller {operator_sub!r} is not the assignee of run {run_id} "
-                    f"and does not have TENANT_ADMIN; use meho_runbook_reassign to take over",
+                    "and is not a person with TENANT_ADMIN; "
+                    "use meho_runbook_reassign to take over",
                 )
             self._refuse_if_terminal(run)
 

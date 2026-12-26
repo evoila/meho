@@ -89,12 +89,24 @@ audit middleware writes to. Tests use SQLite (per the existing
 :func:`sqlalchemy.func.date` compiles to ``date(col)`` on both dialects
 — PG drops the time component of a ``timestamptz``; SQLite's stdlib
 ``date()`` does the same against an ISO-8601 string. The conversion
-window check fetches all candidate-action rows in the extended window
-and computes the per-search verdict in Python rather than expressing
+window check fetches the rows of the principals who searched and
+computes the per-search verdict in Python rather than expressing
 ``occurred_at + interval '5 minutes'`` (PG) versus
-``datetime(occurred_at, '+5 minutes')`` (SQLite), because the v0.2
-audit_log volume (≪ 1M rows in any reasonable retrieval-eval window)
-makes the in-process cost negligible and the SQL stays portable.
+``datetime(occurred_at, '+5 minutes')`` (SQLite), so the SQL stays
+portable.
+
+Limits of one report
+--------------------
+
+One call never reads an open-ended slice of the table:
+
+* :func:`parse_usage_window` refuses a window wider than
+  :data:`MAX_WINDOW` and a start that is not in the past.
+* :func:`compute_usage` reads at most :data:`MAX_USAGE_ROWS` search rows
+  and as many follow-up rows. When a window holds more, it raises
+  :class:`UsageTooLargeError`. It never reports on a part of the rows.
+* Each search finds its next action with a binary search, and the count
+  runs in a worker thread, so other requests go on meanwhile.
 
 Tenant boundary
 ---------------
@@ -122,7 +134,9 @@ References
 
 from __future__ import annotations
 
+import asyncio
 import re
+from bisect import bisect_right
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from datetime import date as date_type
@@ -130,10 +144,10 @@ from typing import Any, Final, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.db.models import AuditLog
+from meho_backplane.db.models import AuditLog, RequestUsageEvent
 from meho_backplane.request_usage.reader import (
     UsageSource,
     mcp_tool_route,
@@ -145,6 +159,8 @@ __all__ = [
     "CONVERSION_WINDOW",
     "COUNTED_SEARCH_SURFACES",
     "DEFAULT_SINCE",
+    "MAX_USAGE_ROWS",
+    "MAX_WINDOW",
     "MCP_TOOL_PATH_PREFIX",
     "REST_RETRIEVE_EXCLUDED",
     "SEARCH_OPS",
@@ -152,8 +168,10 @@ __all__ = [
     "DailyUsageBucket",
     "SinceValueError",
     "UsageReport",
+    "UsageTooLargeError",
     "compute_usage",
     "parse_since",
+    "parse_usage_window",
 ]
 
 #: MCP tool calls land in :class:`AuditLog` with
@@ -225,6 +243,14 @@ CONVERSION_WINDOW: Final[timedelta] = timedelta(minutes=5)
 #: at the retire threshold yet?".
 DEFAULT_SINCE: Final[str] = "30d"
 
+#: The widest window one report may cover, the same as the reflex report's.
+#: A wider window is refused, never cut short.
+MAX_WINDOW: Final[timedelta] = timedelta(days=90)
+
+#: The most search rows, and the most follow-up rows, one report reads.
+#: A window with more is refused, never counted in part.
+MAX_USAGE_ROWS: Final[int] = 200_000
+
 #: Internal — relative-window grammar ``\d+[dh]``. ISO-8601 dates fall
 #: through to :meth:`datetime.fromisoformat` when this doesn't match.
 _RELATIVE_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?P<n>\d{1,4})(?P<unit>[dh])")
@@ -238,6 +264,10 @@ class SinceValueError(ValueError):
     code can pin "this specific parser rejected the input" without
     matching on every ``ValueError`` the call stack might raise.
     """
+
+
+class UsageTooLargeError(ValueError):
+    """Raised by :func:`compute_usage` when the window holds too many rows."""
 
 
 def parse_since(value: str, *, now: datetime) -> datetime:
@@ -299,6 +329,22 @@ def parse_since(value: str, *, now: datetime) -> datetime:
         # by the local offset without the operator noticing.
         parsed = parsed.replace(tzinfo=UTC)
     return parsed
+
+
+def parse_usage_window(value: str, *, now: datetime) -> datetime:
+    """Resolve *value* like :func:`parse_since` and check the window up to *now*.
+
+    Raises :class:`SinceValueError` when the start is not in the past or
+    lies more than :data:`MAX_WINDOW` before *now*.
+    """
+    since = parse_since(value, now=now)
+    if since >= now:
+        raise SinceValueError("since must be in the past")
+    if now - since > MAX_WINDOW:
+        raise SinceValueError(
+            f"the window may cover at most {MAX_WINDOW.days} days; use a later since"
+        )
+    return since
 
 
 class DailyUsageBucket(BaseModel):
@@ -390,36 +436,30 @@ def _search_paths_for(
     return paths, mapping
 
 
-async def _fetch_search_rows(
-    session: AsyncSession,
+def _search_stmt(
     *,
     since: datetime,
     until: datetime,
     paths: list[str],
     tenant_id: UUID | None,
-    source: UsageSource = "audit_log",
-) -> list[Any]:
-    """Pull successful search rows from ``audit_log`` in the time window.
+    source: UsageSource,
+) -> Select[Any]:
+    """Select the successful search rows in the time window.
 
     Successful rows only (``status_code = 200``) — a 4xx/5xx search
-    attempt isn't "daily use". Ordering by ``(operator_sub,
-    occurred_at)`` lets the downstream conversion loop walk the per-
-    operator action timeline without re-sorting. With
-    ``source="request_usage"`` the same rows come from ``ok``
-    ``request_finished`` usage events.
+    attempt isn't "daily use". With ``source="request_usage"`` the same
+    rows come from ``ok`` ``request_finished`` usage events.
     """
     if source == "request_usage":
-        usage_stmt = select_finished_events(
+        return select_finished_events(
             since=since,
             until=until,
             tenant_id=tenant_id,
             routes=paths,
             ok_only=True,
         )
-        return list((await session.execute(usage_stmt)).all())
     stmt = (
         select(
-            AuditLog.id,
             AuditLog.occurred_at,
             AuditLog.operator_sub,
             AuditLog.tenant_id,
@@ -433,92 +473,86 @@ async def _fetch_search_rows(
     )
     if tenant_id is not None:
         stmt = stmt.where(AuditLog.tenant_id == tenant_id)
-    return list((await session.execute(stmt)).all())
+    return stmt
 
 
-async def _fetch_action_universe(
-    session: AsyncSession,
+def _action_stmt(
+    searches: Select[Any],
     *,
     since: datetime,
     until: datetime,
     tenant_id: UUID | None,
-    source: UsageSource = "audit_log",
-) -> list[Any]:
-    """Pull every audit_log row in the extended window (conversion universe).
+    source: UsageSource,
+) -> Select[Any]:
+    """Select every row of the principals in *searches* (conversion universe).
 
     Over-fetches by :data:`CONVERSION_WINDOW` on the upper bound so a
     search at exactly ``until`` still sees a same-tenant follow-up
-    action that lands just inside the window. With
-    ``source="request_usage"`` the universe is every
-    ``request_finished`` usage event instead.
+    action that lands just inside the window. A principal who made no
+    search (a runner that polls, for example) cannot convert one, so its
+    rows are left out.
     """
+    searchers = select(searches.order_by(None).subquery().c.operator_sub)
     if source == "request_usage":
-        usage_stmt = select_finished_events(
+        events = select_finished_events(
             since=since,
             until=until + CONVERSION_WINDOW,
             tenant_id=tenant_id,
         )
-        return list((await session.execute(usage_stmt)).all())
+        return events.where(RequestUsageEvent.principal_sub.in_(searchers))
     stmt = (
-        select(
-            AuditLog.id,
-            AuditLog.operator_sub,
-            AuditLog.tenant_id,
-            AuditLog.occurred_at,
-        )
+        select(AuditLog.operator_sub, AuditLog.tenant_id, AuditLog.occurred_at)
         .where(AuditLog.occurred_at >= since)
         .where(AuditLog.occurred_at <= until + CONVERSION_WINDOW)
+        .where(AuditLog.operator_sub.in_(searchers))
         .order_by(AuditLog.operator_sub, AuditLog.occurred_at)
     )
     if tenant_id is not None:
         stmt = stmt.where(AuditLog.tenant_id == tenant_id)
-    return list((await session.execute(stmt)).all())
+    return stmt
+
+
+async def _fetch_capped(session: AsyncSession, stmt: Select[Any]) -> list[Any]:
+    """Return every row of *stmt*, or raise when there are too many."""
+    rows = list((await session.execute(stmt.limit(MAX_USAGE_ROWS + 1))).all())
+    if len(rows) > MAX_USAGE_ROWS:
+        raise UsageTooLargeError(
+            f"the window holds more than {MAX_USAGE_ROWS} usage events; use a later since"
+        )
+    return rows
 
 
 def _index_actions_by_principal(
     action_rows: Iterable[Any],
-) -> dict[tuple[str, UUID | None], list[tuple[datetime, UUID]]]:
-    """Group action rows into per-``(operator_sub, tenant_id)`` timelines.
+) -> dict[tuple[str, UUID | None], list[datetime]]:
+    """Group action times into per-``(operator_sub, tenant_id)`` timelines.
 
-    Each timeline stays sorted because :func:`_fetch_action_universe`
-    issued ``ORDER BY operator_sub, occurred_at``. The conversion loop
-    relies on that ordering to short-circuit on the first action past
-    the window.
+    Each timeline stays sorted because :func:`_action_stmt` orders by
+    ``operator_sub, occurred_at``. The binary search in
+    :func:`_has_conversion` relies on that order.
     """
-    timelines: dict[tuple[str, UUID | None], list[tuple[datetime, UUID]]] = {}
+    timelines: dict[tuple[str, UUID | None], list[datetime]] = {}
     for action in action_rows:
-        timelines.setdefault((action.operator_sub, action.tenant_id), []).append(
-            (action.occurred_at, action.id),
-        )
+        timelines.setdefault((action.operator_sub, action.tenant_id), []).append(action.occurred_at)
     return timelines
 
 
-def _has_conversion(
-    *,
-    search_id: UUID,
-    search_occurred_at: datetime,
-    timeline: list[tuple[datetime, UUID]],
-) -> bool:
-    """Return True iff *timeline* has any non-self row in ``(search, search+window]``.
+def _has_conversion(*, search_occurred_at: datetime, timeline: list[datetime]) -> bool:
+    """Return True iff *timeline* has any row in ``(search, search+window]``.
 
-    The timeline is sorted ascending by ``occurred_at``; we early-exit
-    on the first action past the window so the loop stays O(actions-
-    inside-window) rather than O(timeline) per search.
+    The first action strictly after the search decides; a binary search
+    finds it. The search's own row has the same time, so it never counts.
     """
-    deadline = search_occurred_at + CONVERSION_WINDOW
-    for action_ts, action_id in timeline:
-        if action_ts <= search_occurred_at:
-            continue
-        if action_id == search_id:
-            continue
-        return action_ts <= deadline
-    return False
+    following = bisect_right(timeline, search_occurred_at)
+    return (
+        following < len(timeline) and timeline[following] <= search_occurred_at + CONVERSION_WINDOW
+    )
 
 
 def _build_buckets(
     *,
     search_rows: Iterable[Any],
-    timelines: dict[tuple[str, UUID | None], list[tuple[datetime, UUID]]],
+    timelines: dict[tuple[str, UUID | None], list[datetime]],
     path_to_surface: dict[str, str],
 ) -> tuple[list[DailyUsageBucket], int]:
     """Bucket the search rows into ``(date, surface)`` aggregates.
@@ -537,7 +571,6 @@ def _build_buckets(
         operators.setdefault(key, set()).add(row.operator_sub)
         total += 1
         if _has_conversion(
-            search_id=row.id,
             search_occurred_at=row.occurred_at,
             timeline=timelines.get((row.operator_sub, row.tenant_id), []),
         ):
@@ -574,9 +607,9 @@ async def compute_usage(
 
     Algorithm (three phases, each in a dedicated helper):
 
-    1. :func:`_fetch_search_rows` — successful search-class rows in the
+    1. :func:`_search_stmt` — successful search-class rows in the
        requested window + tenant scope.
-    2. :func:`_fetch_action_universe` — every audit_log row in the
+    2. :func:`_action_stmt` — every row of those principals in the
        extended window (used to score conversion).
     3. :func:`_build_buckets` — Python correlation per ``(date, surface)``.
 
@@ -593,6 +626,9 @@ async def compute_usage(
 
     *source* picks the row source: ``audit_log`` wrapper rows (default)
     or ``request_usage`` events (see the module docstring).
+
+    Raises :class:`UsageTooLargeError` when either read has more than
+    :data:`MAX_USAGE_ROWS` rows.
     """
     surfaces_list = list(surfaces)
     paths, path_to_surface = _search_paths_for(surfaces_list, source)
@@ -609,26 +645,18 @@ async def compute_usage(
             total_searches=0,
         )
 
-    search_rows = await _fetch_search_rows(
-        session,
-        since=since,
-        until=until,
-        paths=paths,
-        tenant_id=tenant_id,
-        source=source,
+    searches = _search_stmt(
+        since=since, until=until, paths=paths, tenant_id=tenant_id, source=source
     )
-    action_rows = await _fetch_action_universe(
-        session,
-        since=since,
-        until=until,
-        tenant_id=tenant_id,
-        source=source,
-    )
-    timelines = _index_actions_by_principal(action_rows)
-    buckets, total = _build_buckets(
-        search_rows=search_rows,
-        timelines=timelines,
-        path_to_surface=path_to_surface,
+    actions = _action_stmt(searches, since=since, until=until, tenant_id=tenant_id, source=source)
+    search_rows = await _fetch_capped(session, searches)
+    action_rows = await _fetch_capped(session, actions) if search_rows else []
+    buckets, total = await asyncio.to_thread(
+        lambda: _build_buckets(
+            search_rows=search_rows,
+            timelines=_index_actions_by_principal(action_rows),
+            path_to_surface=path_to_surface,
+        )
     )
 
     return UsageReport(

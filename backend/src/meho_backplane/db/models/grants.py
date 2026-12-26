@@ -223,7 +223,8 @@ class _StandingGrantColumns:
 
     :class:`ServicePrincipalGrant` holds the standing grants.
     :class:`SandboxDeleteGrant` holds the delete grants of an older release;
-    no code reads them. The two tables have one shape.
+    no code reads them. Only the first table has a column of its own
+    (``creator_role``).
     """
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -394,7 +395,9 @@ class ServicePrincipalGrant(_StandingGrantColumns, Base):
     visible in the grant history — same forensic visibility as a human
     approval decision. Expiry (``expires_at``) and revocation are both
     honoured **at dispatch time** by the lookup filter; no sweeper is
-    needed (an expired / revoked row simply stops matching).
+    needed (an expired / revoked row simply stops matching). A block of the
+    person who made the grant revokes it too
+    (:func:`meho_backplane.operations.grant_creator.end_for_blocked_creator`).
 
     Indexes / constraints
     ---------------------
@@ -414,13 +417,20 @@ class ServicePrincipalGrant(_StandingGrantColumns, Base):
     """
 
     __tablename__ = "service_principal_grant"
+
+    # The role the one approve rule read for the person who made the grant
+    # (operations/grant_creator.py). The role that counts at a call is never
+    # higher. NULL on a grant made before migration 0223: then only a role
+    # read from the sign-in realm at the call counts.
+    creator_role: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     __table_args__ = _standing_grant_table_args("service_principal_grant")
 
 
 class SandboxDeleteGrant(_StandingGrantColumns, Base):
     """A delete grant of an older release (#4622). The rows stay as data.
 
-    Same shape as :class:`ServicePrincipalGrant`, in its own table. An
+    The shared columns of :class:`ServicePrincipalGrant`, in its own table. An
     older release let a tenant admin make such a grant for an operation
     with a delete sign. MEHO makes no delete grant any more, and no code
     reads this table for a call: every delete waits by its risk level.

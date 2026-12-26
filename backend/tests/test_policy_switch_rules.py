@@ -102,6 +102,7 @@ async def _give_a_grant(kind: str, asker: Operator, row: EndpointDescriptor) -> 
                     target_id=None,
                     reason="test: the role cases",
                     created_by_sub="test-admin",
+                    creator_role="Admin",
                 )
             )
         if kind == "agent_with_grant":

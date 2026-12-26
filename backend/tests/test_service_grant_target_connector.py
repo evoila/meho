@@ -153,6 +153,7 @@ async def _seed_grant(product: str) -> uuid.UUID:
                 target_id=_target_id(product),
                 reason="nightly restarts",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await s.commit()

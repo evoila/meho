@@ -26,6 +26,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import respx
@@ -37,6 +38,7 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, ServicePrincipalGrant
 from meho_backplane.main import app
+from meho_backplane.operations import service_grants
 from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 
@@ -171,6 +173,23 @@ async def test_machine_principal_denied_on_create_and_revoke(
     rows = await _refusal_audit_rows(sub, method, path)
     assert len(rows) == 1
     assert rows[0].status_code == 403
+
+
+def test_a_person_blocked_while_the_create_runs_gets_403(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token check passed; the block committed before the grant was stored."""
+    blocked = AsyncMock(return_value=True)
+    monkeypatch.setattr(service_grants, "is_creator_blocked_for_create", blocked)
+    key = make_rsa_keypair("kid-blocked")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {"Authorization": f"Bearer {_token(key, role=TenantRole.OPERATOR)}"}
+        response = client.post(_BASE, headers=headers, json=_ENDPOINTS[2][2])
+        listed = client.get(_BASE, headers=headers)
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"].startswith("principal_blocked: ")
+    assert listed.json() == {"grants": []}
 
 
 def test_operator_crud_round_trip(client: TestClient) -> None:

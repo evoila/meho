@@ -1152,6 +1152,7 @@ async def test_a_stored_grant_row_does_not_clear_a_get_secret_call(
                 target_id=target.id,
                 reason="read the ACME plugins",
                 created_by_sub="proxmox-person",
+                creator_role="Admin",
             )
         )
         await session.commit()

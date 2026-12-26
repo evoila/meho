@@ -275,6 +275,7 @@ async def test_a_wait_or_a_refusal_of_the_agent_uses_no_standing_grant_of_the_ca
                 connector_id="notes-1.x",
                 reason="unattended reads",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()
@@ -306,6 +307,7 @@ async def test_agent_needs_approval_does_not_use_the_person_standing_grant() -> 
                 connector_id="vmware-rest-9.0",
                 reason="unattended build",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

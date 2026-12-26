@@ -315,6 +315,7 @@ async def _seed_grants(rows: list[EndpointDescriptor], principal_sub: str = _PRI
                     target_id=None,
                     reason="test: every operation",
                     created_by_sub="test-admin",
+                    creator_role="Admin",
                 )
             )
 

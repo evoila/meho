@@ -450,6 +450,7 @@ async def _seed_grant() -> None:
                 target_id=None,
                 reason="fixture: stored before the marker",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

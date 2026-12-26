@@ -257,6 +257,7 @@ async def _seed_grants() -> None:
                 target_id=None,
                 reason="test: every operation",
                 created_by_sub="test-admin",
+                creator_role="Admin",
             )
             for descriptor in _OPS.values()
         ]
@@ -391,6 +392,7 @@ async def test_a_standing_grant_never_clears_a_change_of_rights() -> None:
                 target_id=None,
                 reason="test: a change of rights",
                 created_by_sub="test-admin",
+                creator_role="Admin",
             )
         )
     assert fixed_rule_for(descriptor, operator) == "rights_change_waits"

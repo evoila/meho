@@ -530,6 +530,50 @@ both selector columns NULL), in the same transaction. Then:
   part of the read shape;
 - a refused create is rolled back, so it marks nothing.
 
+### The person who made the grant, checked at every call
+
+A standing grant is a person's approval given ahead of time. So it covers a
+call only while that person could approve the call now
+(`operations/grant_creator.py::creator_at_call`, asked by
+`_consult_live_grant` after the lookup). The checks are the ones of a run
+approval ([run-approvals.md](run-approvals.md)):
+
+1. **Blocked.** The person is not blocked in the tenant of the grant or in
+   every tenant. The block list is read from the database with no copy. A
+   list that cannot be read runs nothing
+   (`principal_block_check_unavailable`).
+2. **Role now.** MEHO reads the person's role from the sign-in realm
+   (`approver_role_now`: kept for one minute). It is never higher than
+   `creator_role`, the role stored on the grant at the create (migration
+   `0223`). When the read fails, or with no Keycloak admin client, the last
+   role read counts, and then the stored one. No role (gone, turned off, no
+   group): no cover.
+3. **May approve.** That role may approve a call at the level in force now,
+   under the policy files stored now (`may_approve`, relation `own_agent`),
+   and it reaches the role the operation needs (`role_floor_denial`). Grant
+   create asks the same two questions.
+
+When a check says no, the call waits for a person. The wait reason names the
+grant. It names the level when the role may not approve the call, and else
+says only that the grant "covers no call at this time": only admins see
+blocks and the state of a login.
+
+A grant from before migration `0223` has no `creator_role`. For it only a
+role read from the sign-in realm counts; with no such answer it covers no
+call.
+
+**A block revokes the grants.** A block of the person revokes every live
+standing grant they made, in the scope of the block and in the transaction of
+the block (`end_for_blocked_creator`). `revoked_reason` is "The person who
+made it was blocked.", and each revoke writes one `service_grant.revoke` audit
+row in the tenant of the grant. An unblock does not bring a grant back. A
+create takes the same lock as the block (`APPROVER_LOCK_SCOPE`), so a grant
+made at the moment of the block is revoked, or not stored (403
+`principal_blocked`).
+
+Tests: `tests/test_grant_creator_at_call.py`,
+`tests/integration/test_block_revokes_standing_grants_pg.py`.
+
 ### Orphaned grants — the target was deleted or registered again (#3430)
 
 A grant with a concrete `target_id` matches only that exact target id. When
@@ -631,7 +675,10 @@ runs (the synchronous-audit invariant), and a fail-open
 `approval.auto_approved` broadcast is published for parity with a human
 decision's `approval.approved`. The row names the target that matched: the
 row's `target_id` column and the payload's `target_id` (null for a call with
-no target), with `matched_by="target"`.
+no target), with `matched_by="target"`. The payload also names the person who
+made the grant (`created_by_sub`), their role that counted at the call
+(`creator_role_at_call`) and where it came from (`creator_role_source`:
+`realm`, `last_read` or `stored`).
 
 The row also carries lineage ids (#3695): `request_id` (the same value the
 call's `DISPATCH` row carries), `agent_session_id` (agent-run or MCP

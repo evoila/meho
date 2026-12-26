@@ -78,6 +78,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.caller_record import caller_columns
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.principal_block import PRINCIPAL_BLOCKED_MESSAGE
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
@@ -101,12 +102,18 @@ from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.card_reads import card_reads_open, remembered
 from meho_backplane.operations.credential_read import has_credential_read_floor
+from meho_backplane.operations.grant_creator import (
+    creator_at_call,
+    is_creator_blocked_for_create,
+)
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate, ServiceGrantRead
 from meho_backplane.policy.approve_rule import may_approve, roles_in_words, roles_that_may_approve
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB, WHAT_IF_SUB_REFUSAL
 
 if TYPE_CHECKING:
+    from meho_backplane.operations.approval_queue import ApprovePolicy
+    from meho_backplane.operations.approver_role_now import RoleAtCall
     from meho_backplane.policy.approvals_part import Role
 
 __all__ = [
@@ -114,6 +121,7 @@ __all__ = [
     "CREDENTIAL_CLASSES",
     "CREDENTIAL_USE_CARD_LINE",
     "GrantApproveRuleError",
+    "GrantCreatorBlockedError",
     "GrantValidationError",
     "ServicePrincipalGrantService",
     "always_wait_grant_reason",
@@ -189,6 +197,17 @@ class GrantApproveRuleError(GrantValidationError):
     The REST route maps this to HTTP 403 ``approval_group_required``. It
     subclasses :class:`GrantValidationError`, so a caller that catches that
     one still refuses the grant.
+    """
+
+
+class GrantCreatorBlockedError(GrantValidationError):
+    """The person who makes the grant is blocked in its tenant.
+
+    A request of a blocked login is refused before it gets here. This is for
+    a block that commits while the create runs. The REST route maps it to
+    HTTP 403 ``principal_blocked``. It subclasses
+    :class:`GrantValidationError`, so a caller that catches that one still
+    refuses the grant.
     """
 
 
@@ -916,9 +935,13 @@ class ServicePrincipalGrantService:
         makes grants, so a caller that does not pass it is held to the floor.
         ``creator_platform_admin`` says the maker is a platform admin. The
         maker must also be a person the one approve rule lets approve the
-        calls the grant covers (:exc:`GrantApproveRuleError`).
+        calls the grant covers (:exc:`GrantApproveRuleError`). That role is
+        stored on the grant, and each call asks the rule again
+        (:mod:`~meho_backplane.operations.grant_creator`). A maker whom a
+        block names at this moment makes no grant
+        (:exc:`GrantCreatorBlockedError`).
         """
-        await self._review(
+        creator = await self._review(
             tenant_id,
             payload,
             from_console=from_console,
@@ -927,8 +950,10 @@ class ServicePrincipalGrantService:
         )
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
+            if await is_creator_blocked_for_create(session, tenant_id, created_by_sub):
+                raise GrantCreatorBlockedError(PRINCIPAL_BLOCKED_MESSAGE)
             entries = [
-                await self._insert(session, tenant_id, created_by_sub, payload, target_id)
+                await self._insert(session, tenant_id, created_by_sub, creator, payload, target_id)
                 for target_id in _target_list(payload)
             ]
             await session.commit()
@@ -956,8 +981,8 @@ class ServicePrincipalGrantService:
         from_console: bool,
         creator_role: TenantRole,
         creator_platform_admin: bool = False,
-    ) -> type[ServicePrincipalGrant]:
-        """Run the full create-time review; return the table the grant goes in.
+    ) -> Role:
+        """Run the full create-time review; return the maker's role the approve rule read.
 
         Raises when the grant is refused. *from_console* says whether the
         web console asked. The review is the same for both ways. Each named
@@ -987,7 +1012,7 @@ class ServicePrincipalGrantService:
                 await _review_by_level(
                     tenant_id, payload, descriptor, creator_role, creator, target_id
                 )
-            return ServicePrincipalGrant
+            return creator
         credential_reason = credential_refusal(payload.op_id)
         if credential_reason is not None:
             raise GrantValidationError(credential_reason)
@@ -1017,7 +1042,7 @@ class ServicePrincipalGrantService:
             for target_id in _target_list(payload):
                 await _named_target(tenant_id, target_id)
             await _check_approve_rule(tenant_id, payload, _COVERABLE_LEVELS, creator)
-            return ServicePrincipalGrant
+            return creator
         for target_id in _target_list(payload):
             target = await _named_target(tenant_id, target_id)
             level_in_force = await call_level(tenant_id, descriptor, target)
@@ -1025,13 +1050,14 @@ class ServicePrincipalGrantService:
             if refusal is not None:
                 raise GrantValidationError(refusal)
             await _check_approve_rule(tenant_id, payload, (level_in_force.level,), creator)
-        return ServicePrincipalGrant
+        return creator
 
     async def _insert(
         self,
         session: AsyncSession,
         tenant_id: uuid.UUID,
         created_by_sub: str,
+        creator_role: Role,
         payload: ServiceGrantCreate,
         target_id: uuid.UUID | None,
     ) -> ServiceGrantRead:
@@ -1052,6 +1078,7 @@ class ServicePrincipalGrantService:
             target_id=target_id,
             reason=payload.reason,
             created_by_sub=created_by_sub,
+            creator_role=creator_role,
             expires_at=payload.expires_at,
         )
         await self._mark_ended_grants_replaced(session, tenant_id, payload, target_id)
@@ -1414,6 +1441,9 @@ async def consult_and_record_grant(
     descriptor: EndpointDescriptor,
     target: Any,
     connector_id: str,
+    level: str,
+    policy: ApprovePolicy,
+    refused: list[str] | None = None,
     record: bool = True,
 ) -> uuid.UUID | None:
     """Look up a live standing grant and, on a hit, record its use.
@@ -1424,6 +1454,13 @@ async def consult_and_record_grant(
     grant-use audit row (``approval.decision`` shape) in its own committed
     transaction before returning. The audit row is the record; no
     Broadcast event is published (#3758).
+
+    A grant covers the call only while the person who made it could approve
+    the call now: not blocked, and a role at this moment that may approve a
+    call at *level* under *policy*, the level in force and the policy files
+    the policy gate decided with
+    (:func:`~meho_backplane.operations.grant_creator.creator_at_call`). When
+    not, the words of the wait reason go into *refused*.
 
     A grant names one connector. When the target picks another connector
     (:func:`~meho_backplane.operations._target_connector_limit.target_picks_other_connector`),
@@ -1489,6 +1526,9 @@ async def consult_and_record_grant(
             descriptor=descriptor,
             target=target,
             connector_id=connector_id,
+            level=level,
+            policy=policy,
+            refused=refused,
             record=record,
         )
     never = never_covered_reason(descriptor)
@@ -1510,6 +1550,9 @@ async def consult_and_record_grant(
         descriptor=descriptor,
         target=target,
         connector_id=connector_id,
+        level=level,
+        policy=policy,
+        refused=refused,
         record=record,
     )
 
@@ -1520,9 +1563,15 @@ async def _consult_live_grant(
     descriptor: EndpointDescriptor,
     target: Any,
     connector_id: str,
+    level: str,
+    policy: ApprovePolicy,
+    refused: list[str] | None,
     record: bool,
 ) -> uuid.UUID | None:
-    """A live standing grant for the call. On a hit its use is recorded, unless *record* is off."""
+    """A live standing grant whose maker may approve the call now.
+
+    On a hit its use is recorded, unless *record* is off.
+    """
     target_id = _target_uuid(target)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -1536,6 +1585,11 @@ async def _consult_live_grant(
         )
     if grant is None:
         return None
+    at_call = await creator_at_call(
+        grant, level=level, policy=policy, refused=refused if refused is not None else []
+    )
+    if at_call is None:
+        return None
 
     if not record:
         return grant.id
@@ -1544,6 +1598,7 @@ async def _consult_live_grant(
         grant=grant,
         connector_id=connector_id,
         target_id=target_id,
+        at_call=at_call,
     )
     _log.info(
         "service_grant_auto_approved",
@@ -1563,6 +1618,7 @@ async def _record_grant_use(
     grant: ServicePrincipalGrant,
     connector_id: str,
     target_id: uuid.UUID | None,
+    at_call: RoleAtCall,
 ) -> uuid.UUID:
     """Write one ``approval.decision`` audit row for a standing-grant use.
 
@@ -1575,7 +1631,10 @@ async def _record_grant_use(
     runs (the synchronous-audit invariant).
 
     The row's ``target_id`` and the payload's ``target_id`` name the target
-    that matched (null for a call with no target).
+    that matched (null for a call with no target). The payload also names the
+    person who made the grant, their role that counted at the call
+    (``creator_role_at_call``) and where it came from
+    (``creator_role_source``: ``realm``, ``last_read`` or ``stored``).
 
     Lineage (#3695): the row carries the same ids the parked path stamps, so
     an auto-approval links to the call it cleared. ``request_id`` is the
@@ -1605,6 +1664,9 @@ async def _record_grant_use(
         "result_status": "decision",
         "matched_by": "target",
         "target_id": str(target_id) if target_id else None,
+        "created_by_sub": grant.created_by_sub,
+        "creator_role_at_call": at_call.role,
+        "creator_role_source": at_call.source,
     }
     payload.update(tenant_role_source_payload(operator))
     sessionmaker = get_sessionmaker()

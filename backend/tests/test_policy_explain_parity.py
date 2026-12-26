@@ -368,6 +368,7 @@ async def _seed(embedding: AsyncMock, *, announce_rule: bool) -> None:
                     target_id=None,
                     reason="test: standing grant",
                     created_by_sub="seed-admin",
+                    creator_role="Admin",
                 )
             )
         await session.commit()

@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The role that the person who approved a run approval has at a call.
+"""The role that the person who gave an approval ahead of time has at a call.
+
+That is the person who approved a run approval, or who made a standing grant
+(:mod:`~meho_backplane.operations.grant_creator`). "The approve" below is also
+the create of a standing grant.
 
 MEHO reads it from its own sign-in realm with the Keycloak admin client,
 the way sign-in gives it. The rules are in ``docs/codebase/run-approvals.md``.
@@ -249,14 +253,16 @@ def warn_if_role_is_not_read(settings: Settings) -> None:
     """At start: one warning line when no Keycloak admin client is set up.
 
     Then MEHO does not read the role of the person who approved a run
-    approval at the call: the role stored at the approve counts.
+    approval, or made a standing grant, at the call: the role stored at the
+    approve or at the create counts.
     """
     if not _admin_client_set_up(settings):
         _log.warning(
             _NOT_READ,
             reason="no_admin_client",
-            detail="the role at the call of the person who approved a run approval is not "
-            "read, because no Keycloak admin client is set up; the stored role counts",
+            detail="the role at the call of the person who approved a run approval or made a "
+            "standing grant is not read, because no Keycloak admin client is set up; the "
+            "stored role counts",
         )
 
 

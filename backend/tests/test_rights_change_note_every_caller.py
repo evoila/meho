@@ -178,6 +178,7 @@ async def _grant_row() -> None:
                 connector_id=_CONNECTOR_ID,
                 reason="nightly group sync",
                 created_by_sub="grant-giver",
+                creator_role="Admin",
             )
         )
         await session.commit()

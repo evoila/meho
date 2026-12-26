@@ -106,6 +106,7 @@ async def _seed_grant(*, op_id: str, connector_id: str) -> uuid.UUID:
                 target_id=None,
                 reason="unattended build",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await s.commit()

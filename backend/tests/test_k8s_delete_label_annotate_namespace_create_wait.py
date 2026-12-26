@@ -208,6 +208,7 @@ async def _seed_standing_grant(row: EndpointDescriptor) -> None:
                 target_id=None,
                 reason="test: a plain write",
                 created_by_sub="test-admin",
+                creator_role="Admin",
             )
         )
 

@@ -330,6 +330,7 @@ async def _grant_of_0_49(op_id: str) -> None:
                 target_id=None,
                 reason="made on 0.49",
                 created_by_sub="admin-a",
+                creator_role="Admin",
             )
         )
 

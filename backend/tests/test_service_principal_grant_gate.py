@@ -111,6 +111,7 @@ async def _seed_grant(
                 target_id=target_id,
                 reason="unattended build",
                 created_by_sub="op-admin",
+                creator_role="Admin",
                 expires_at=expires_at,
                 revoked_at=revoked_at,
             )
@@ -505,6 +506,7 @@ async def _seed_selector_grant(
                 target_name_pattern=target_name_pattern,
                 reason="authorise runtime-created appliances",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await s.commit()

@@ -46,9 +46,13 @@ The order:
    stored.
 4. **A cover.** A waiting call of a service login may run under a live
    standing grant or a live run approval, by level only: never at
-   ``destructive``. The read scope of the service login is asked for every
-   read, also under a cover: a read outside the scope is refused
-   (``model:read_scope``), and the cover is not used.
+   ``destructive``. The person who made the grant, or approved the run
+   approval, must not be blocked and must be allowed to approve the call
+   now (:mod:`~meho_backplane.operations.grant_creator`,
+   :mod:`~meho_backplane.operations.run_approval_gate`). The read scope
+   of the service login is asked for every read, also under a cover: a read
+   outside the scope is refused (``model:read_scope``), and the cover is
+   not used.
 5. **A check of the call's input.** An operation can register a check of
    its params that says the call needs a person
    (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`):
@@ -359,9 +363,9 @@ class _Inputs:
     approve_policy: ApprovePolicy
     #: An agent, a service login or a hosted run whose role is below the operation's role.
     below_role: bool = False
-    #: The wait reason's words for each run approval that lists the call but
-    #: does not cover it; the cover lookup fills it, and the wait reason has the first.
-    refused_run_approvals: list[str] = field(default_factory=list)
+    #: The wait reason's words for each standing grant or run approval that names the call
+    #: but does not cover it; the cover lookup fills it, and the wait reason has the first.
+    refused_covers: list[str] = field(default_factory=list)
     #: The answer of the read scope of a service login, asked once per call: the
     #: cover lookup and the run read the same answer (:func:`_read_scope_refusal`).
     read_scope: dict[str, str | None] = field(default_factory=dict)
@@ -555,8 +559,9 @@ async def _input_needs_person(facts: CallFacts) -> bool:
 async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
     """A live standing grant or run approval that covers a waiting service call.
 
-    A run approval's cover asks the approve rule at the level in force and
-    with the policy files of this decision (*inputs*).
+    Both covers ask the approve rule at the level in force and with the
+    policy files of this decision (*inputs*): for the person who made the
+    grant, and for the person who approved the run approval.
     """
     from meho_backplane.operations._validate import _grant_or_run_approval
     from meho_backplane.operations.grant_cover_check import grant_cover_refusal
@@ -584,7 +589,7 @@ async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
         decide_only=facts.decide_only or scope_refuses,
         level=inputs.level.level,
         policy=inputs.approve_policy,
-        refused=inputs.refused_run_approvals,
+        refused=inputs.refused_covers,
     )
     return cleared
 
@@ -774,8 +779,8 @@ async def _wait(
         )
         if hint is not None:
             reason = f"{reason}; {hint}"
-        if inputs.refused_run_approvals:
-            reason = f"{reason}; {inputs.refused_run_approvals[0]}"
+        if inputs.refused_covers:
+            reason = f"{reason}; {inputs.refused_covers[0]}"
     _stamp(answer.rule, "wait", level, text, inputs.restrictions)
     return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 

@@ -261,6 +261,7 @@ async def test_change_on_scoped_target_keeps_grants_and_approval() -> None:
                 target_id=target_a.id,
                 reason="unattended build",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await s.commit()

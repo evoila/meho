@@ -740,6 +740,7 @@ async def _seed_grant(op_id: str, target_id: uuid.UUID) -> None:
                 target_id=target_id,
                 reason="fixture: a standing grant for the write",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
 

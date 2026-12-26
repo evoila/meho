@@ -321,6 +321,7 @@ async def _grant(caller: Operator, op_id: str, target: str = _LOGIN_REALM_TARGET
                     target_id=target_id,
                     reason="unattended upkeep",
                     created_by_sub="kc-own-login-admin",
+                    creator_role="Admin",
                 )
             )
         await session.commit()

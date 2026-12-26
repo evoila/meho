@@ -114,6 +114,7 @@ async def _caller_with_a_grant(kind: PrincipalKind) -> Operator:
                     target_id=None,
                     reason="test: the credential step",
                     created_by_sub="admin",
+                    creator_role="Admin",
                 )
             )
     return caller

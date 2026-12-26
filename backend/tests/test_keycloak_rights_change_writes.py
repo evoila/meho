@@ -381,6 +381,7 @@ async def _add_grant_rows(*op_ids: str) -> None:
                     target_id=None,
                     reason="fixture: stored before the mark",
                     created_by_sub="person-admin",
+                    creator_role="Admin",
                 )
             )
         await session.commit()

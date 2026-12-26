@@ -59,6 +59,7 @@ async def give_service_a_known_person(
                 connector_id="people-behind-1.0",
                 reason="a known person behind the login",
                 created_by_sub=giver,
+                creator_role="Admin",
             )
         )
         await session.commit()

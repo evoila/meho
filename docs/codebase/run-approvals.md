@@ -705,7 +705,7 @@ tenant, or every tenant for a platform admin's block
   cannot be read at the approve gives 503
   `principal_block_check_unavailable` and stores nothing. Every path takes
   its locks in one order: the sign-in lock, the block rows, the lock of
-  the person, the run approval rows. The turn-taking uses a PostgreSQL
+  the person, the run approval rows, the standing grant rows. The turn-taking uses a PostgreSQL
   lock. An install runs on PostgreSQL; SQLite is the database of
   development and tests, and takes no such lock.
 - An unblock does not bring a revoked run approval back. The add-on asks

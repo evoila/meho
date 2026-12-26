@@ -521,13 +521,13 @@ def _grant_payload(op_id: str) -> ServiceGrantCreate:
 async def test_grant_create_takes_a_dangerous_credential_operation(
     box: tuple[dict[str, EndpointDescriptor], Target],
 ) -> None:
-    model = await ServicePrincipalGrantService._review(
+    maker = await ServicePrincipalGrantService._review(
         TENANT,
         _grant_payload(_CREDENTIAL_READ),
         from_console=False,
         creator_role=TenantRole.OPERATOR,
     )
-    assert model is ServicePrincipalGrant
+    assert maker == "Operator"
 
 
 @pytest.mark.asyncio

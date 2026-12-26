@@ -249,6 +249,7 @@ async def _grants(_registered_ops: None) -> AsyncIterator[dict[str, uuid.UUID]]:
                     target_id=None,
                     reason="fixture: standing grant",
                     created_by_sub="fixture-admin",
+                    creator_role="Admin",
                 )
             )
     yield grants

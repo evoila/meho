@@ -599,6 +599,7 @@ async def _service_with_grant(op_id: str) -> Any:
                 target_id=None,
                 reason="test: a standing grant made earlier",
                 created_by_sub="admin-person",
+                creator_role="Admin",
             )
         )
     return await _call(_service(), op_id)

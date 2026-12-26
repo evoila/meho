@@ -176,7 +176,9 @@ BLOCKED_APPROVER_REASON = "The person who approved it was blocked."
 #: The lock that an approve and a block of the same person take in turn
 #: (:func:`_approve_if_still_pending`, :func:`end_for_blocked_approver`).
 #: Its key is the person's login id, in every tenant.
-# Lock order of every path: sign-in lock, block rows, this lock, run approval rows.
+#: The create of a standing grant takes it too (``operations/grant_creator.py``).
+# Lock order of every path: sign-in lock, block rows, this lock, run approval rows,
+# standing grant rows.
 APPROVER_LOCK_SCOPE = "run-approval-approver"
 
 #: How long a run approval lasts when the request names no ``expires_at``.

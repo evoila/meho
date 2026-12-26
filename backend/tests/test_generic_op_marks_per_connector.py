@@ -39,6 +39,7 @@ from meho_backplane.op_classes import (
 )
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._lookup import lookup_descriptor
+from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.operations.ingest import (
     ReviewService,
     connector_op_classes,
@@ -553,6 +554,8 @@ async def _grant_covers(product: str, op_id: str) -> bool:
         descriptor=descriptor,
         target=None,
         connector_id=f"{product}-rest-1.0",
+        level="dangerous",
+        policy=await load_approve_policy(_TENANT),
         record=False,
     )
     return granted is not None

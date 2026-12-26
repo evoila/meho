@@ -470,6 +470,7 @@ async def test_a_service_login_counts_the_giver_of_its_standing_grant() -> None:
             connector_id="x-1.0",
             reason="build",
             created_by_sub="grant-giver",
+            creator_role="Admin",
         )
     )
     request_id = await _park(_login("svc-sub", kind=PrincipalKind.SERVICE))

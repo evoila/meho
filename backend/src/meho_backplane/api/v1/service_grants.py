@@ -78,6 +78,7 @@ from meho_backplane.operations.service_grant_schemas import (
 )
 from meho_backplane.operations.service_grants import (
     GrantApproveRuleError,
+    GrantCreatorBlockedError,
     GrantRoleFloorError,
     GrantValidationError,
     ServicePrincipalGrantService,
@@ -225,6 +226,11 @@ async def create_grant(
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=f"role_floor_required: {exc.message}",
+        ) from exc
+    except GrantCreatorBlockedError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"principal_blocked: {exc.message}",
         ) from exc
     except GrantValidationError as exc:
         raise HTTPException(

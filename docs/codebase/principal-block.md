@@ -56,6 +56,15 @@ What a block does to run approvals:
   block did not revoke it. See
   [run-approvals.md](run-approvals.md#a-block-of-the-person-who-approved).
 
+What a block does to standing grants:
+
+- The block revokes every live standing grant that the blocked person made,
+  in the block's scope, in the same transaction. Each revoke gets one
+  `service_grant.revoke` audit row.
+- A grant whose maker is blocked covers no call, also when the block did not
+  revoke it. See
+  [service-principal-grants.md](service-principal-grants.md#the-person-who-made-the-grant-checked-at-every-call).
+
 What a block does to approved requests:
 
 - The block ends every approved request of the login that has not run, in

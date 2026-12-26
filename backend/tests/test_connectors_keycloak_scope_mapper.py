@@ -919,6 +919,7 @@ async def test_a_standing_grant_does_not_clear_the_wait(kc: KeycloakConnector) -
                 target_id=None,
                 reason="fixture: made before the per-call mark",
                 created_by_sub="kc-mapper-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

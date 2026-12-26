@@ -29,8 +29,9 @@ each of these two requests names the connector and the op id
 (:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 Each route asks for what the "enabled / disabled" button of an operation
-row asks for: a console session, the CSRF token, and the Admin role of the
-tenant (:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`).
+row asks for: a console session, the CSRF token, and a person with the Admin
+role of the tenant
+(:func:`~meho_backplane.ui.routes.connectors.operator.resolve_human_admin_or_403`).
 The write it calls checks the rest and writes its own audit row: a tenant
 setting only for an install-wide connector the tenant has no copy of, and
 an edit of an install-wide operation only by a platform admin. The console
@@ -112,7 +113,7 @@ from meho_backplane.operations.tenant_operation_settings import (
     TenantSettingChangedError,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import resolve_human_admin_or_403
 from meho_backplane.ui.routes.connectors.review_attributes import confirm_panel
 from meho_backplane.ui.routes.connectors.review_bulk import (
     SwitchedInNoGroup,
@@ -165,7 +166,7 @@ _SETTING_REFUSALS: Final = (
 )
 
 _require_operator_dep = Depends(require_ui_operator)
-_require_admin_dep = Depends(resolve_operator_or_403)
+_require_admin_dep = Depends(resolve_human_admin_or_403)
 _prefer_query = Query(default=None)
 
 

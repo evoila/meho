@@ -1330,6 +1330,8 @@ level. Nothing is written before the click.
   `changed_operations` (0). The MCP tool `meho_connector_edit_op` waits too and still
   refuses a looser edit first. `meho connector edit-op` and
   `remove-override` print the request id and who approves it.
+  The review drawer of the console cannot make this edit: its PATCH route
+  answers `403` when a request names one of the two fields.
 - Every check of the edit runs before the request waits
   (`ReviewService.check_op_edit`, `check_override_removal`), except the
   fresh sign-in: the sign-in that counts is the one of the person who

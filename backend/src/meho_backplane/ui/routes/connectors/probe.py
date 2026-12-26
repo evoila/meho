@@ -9,10 +9,10 @@ posts here via HTMX (``hx-post`` + ``hx-target="#fingerprint-card"``
 + ``hx-swap="outerHTML"``). The handler:
 
 1. Lifts the full operator via
-   :func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`,
+   :func:`~meho_backplane.ui.routes.connectors.operator.resolve_human_admin_or_403`,
    which re-validates the access token through the chassis JWT chain
    and gates on :class:`~meho_backplane.auth.operator.TenantRole.TENANT_ADMIN`
-   server-side. A non-admin call raises 403 -- the template's
+   server-side, for a person only. Any other call raises 403 -- the template's
    ``hx-on::after-request`` handler renders the alert.
 
 2. Resolves the target tenant-scoped via
@@ -60,7 +60,7 @@ The handler is **server-side authoritative** on the RBAC gate; the
 template hides the button when the operator isn't admin, but a
 crafted POST hitting this endpoint with a stolen / forged form still
 fails on the 403 from
-:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`.
+:func:`~meho_backplane.ui.routes.connectors.operator.resolve_human_admin_or_403`.
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ from meho_backplane.targets.secret_field_map import check_secret_field_map_sourc
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.detail import _project_target
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import resolve_human_admin_or_403
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_probe_router"]
@@ -145,7 +145,7 @@ class TargetProbeFailedError(RuntimeError):
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_ui_session_dep = Depends(require_ui_session)
 _get_session_dep = Depends(get_session)
-_require_admin_operator_dep = Depends(resolve_operator_or_403)
+_require_admin_operator_dep = Depends(resolve_human_admin_or_403)
 
 
 async def _probe(
@@ -350,9 +350,8 @@ def build_probe_router() -> APIRouter:
         responses={
             403: {
                 "description": (
-                    "Operator is not a tenant_admin. The re-probe verb is "
-                    "tenant_admin-only, mirroring the ``/api/v1/targets/"
-                    "{name}/probe`` REST route's posture."
+                    "The caller is not a tenant_admin, or is not a person "
+                    "(``human_principal_required``)."
                 ),
                 "content": {"text/html": {}},
             },

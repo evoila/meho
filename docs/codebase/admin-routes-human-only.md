@@ -83,7 +83,11 @@ a route to `require_human_admin` removes its line in the same change.
   not seen.
 - The guard reads the REST routes only. The MCP tools have their own
   person-only list (`mcp/human_only.py`) and the console routes check
-  people with `resolve_human_admin_or_403`.
+  people with `resolve_human_admin_or_403`. Every admin route under
+  `/ui/connectors` has that check, also the pages that only read. The test
+  `test_every_admin_route_of_the_connector_pages_checks_for_a_person` in
+  `backend/tests/test_ui_connectors_registry_review.py` fails for a new one
+  without it. No such test covers the other console pages.
 
 ## References
 

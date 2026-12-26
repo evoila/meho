@@ -79,7 +79,7 @@ from meho_backplane.operations.op_policy import OpKey, apply_policy_edit, effect
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import require_ui_session
 from meho_backplane.ui.routes.connectors.ingest_router import build_ingest_router
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import resolve_human_admin_or_403
 from tests.mcp_test_fixtures import build_operator
 
 _CONNECTOR = {"product": "widgets", "version": "1.0", "impl_id": "widgets-rest"}
@@ -844,7 +844,7 @@ def test_the_console_form_sends_the_field_through_its_route(
     monkeypatch.setattr(modal_mod, "ingest_endpoint", _ingest)
     console = FastAPI()
     console.include_router(build_ingest_router())
-    console.dependency_overrides[resolve_operator_or_403] = _operator
+    console.dependency_overrides[resolve_human_admin_or_403] = _operator
     console.dependency_overrides[require_ui_session] = _session
 
     answer = TestClient(console).post(

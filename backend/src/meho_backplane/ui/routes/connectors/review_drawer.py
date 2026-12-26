@@ -58,7 +58,9 @@ Governance footgun
 
 The row shows the risk level and the approval setting read-only, with a
 link to the Policy, which sets them. Its controls edit only the catalog:
-the enabled switch and the custom description. An enable makes the
+the enabled switch and the custom description. A request that sends a risk
+level or approval anyway is refused (:func:`refuse_policy_edit`): that
+change waits for approval as ``policy.op_edit``. An enable makes the
 operation callable, so the row asks first via ``hx-confirm``; a disable
 applies directly. The confirm is markup-only -- the server applies
 whatever legal edit arrives (the REST handler is the authority).
@@ -71,12 +73,15 @@ from typing import Any, Final
 import structlog
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
+from starlette.datastructures import FormData
 
 from meho_backplane.api.v1.connectors_ingest import (
     apply_op_edit,
     get_review_endpoint,
 )
+from meho_backplane.api.v1.policy_op_edit import POLICY_EDIT_WAITS
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors.policy.op_edit import POLICY_FIELDS
 from meho_backplane.operations.ingest.api_schemas import EditOpBody
 from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.payload import (
@@ -87,8 +92,6 @@ from meho_backplane.operations.ingest.payload import (
 from meho_backplane.operations.tenant_operation_settings import tenant_setting_reaches
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
-from meho_backplane.ui.reason import clean_reason
-from meho_backplane.ui.routes.approvals.sign_in import fresh_sign_in_url
 from meho_backplane.ui.routes.connectors.review_attributes import load_group_attributes
 from meho_backplane.ui.routes.connectors.review_copy import (
     COPY_LABELS,
@@ -106,6 +109,7 @@ __all__ = [
     "OP_ID_MAX",
     "REVIEW_EDIT_REFUSED_HEADER",
     "name_op_in_audit_row",
+    "refuse_policy_edit",
     "render_group_body",
     "render_op_row",
     "render_review_drawer",
@@ -275,27 +279,17 @@ def _render_edit_rejected(request: Request, *, message: str, status_code: int) -
     return response
 
 
-def _render_sign_in_again(request: Request) -> HTMLResponse:
-    """The "Sign in again" panel of an edit that needs a newer sign-in; nothing was stored.
+def refuse_policy_edit(request: Request, form: FormData) -> HTMLResponse | None:
+    """The "Edit rejected" panel (403) of a *form* that names a policy field, else ``None``.
 
-    The panel of "Confirm as suggested", in the row's error slot as the
-    "Edit rejected" panel goes there (:func:`_render_edit_rejected`).
+    A change of the risk level or approval waits for approval as
+    ``policy.op_edit``. The row has no control for it, so only a hand-made
+    request sends one. The whole request is refused, also its other fields,
+    and also when the value is empty.
     """
-    response = get_templates().TemplateResponse(
-        request,
-        "connectors/_review_confirm_panel.html",
-        {
-            "title": "Sign in again",
-            "message": (
-                "Turning approval off or lowering a risk level needs a recent sign-in. "
-                "Sign in again, then make the change. Nothing was stored."
-            ),
-            "link": fresh_sign_in_url("/ui/connectors/registry"),
-        },
-        status_code=403,
-    )
-    response.headers[REVIEW_EDIT_REFUSED_HEADER] = "1"
-    return response
+    if not any(name in form for name in POLICY_FIELDS):
+        return None
+    return _render_edit_rejected(request, message=POLICY_EDIT_WAITS, status_code=403)
 
 
 def _panel_from_http_exception(
@@ -311,7 +305,7 @@ def _panel_from_http_exception(
     ``connector_scope_ambiguous`` dict carrying ``candidates`` (a label
     mapping to both a tenant + a built-in row), or ``404`` with a plain
     string; ``apply_op_edit`` raises ``404`` (unknown op / connector)
-    or ``400`` (empty body / out-of-enum) with a plain string. Anything
+    or ``400`` (empty body) with a plain string. Anything
     else re-raises unchanged so an unexpected fault still surfaces as a
     real error rather than a mislabelled panel.
     """
@@ -344,12 +338,7 @@ def _panel_from_http_exception(
             ),
             status_code=404,
         )
-    if exc.status_code == 400 or (
-        exc.status_code == 403 and str(detail).startswith("approval_off_needs_platform_admin")
-    ):
-        # #4711: a refused risk level / approval edit (a level below the
-        # classification, a missing reason, a destructive op, or a tenant
-        # admin turning approval off) is a panel, not an error page.
+    if exc.status_code == 400:
         return _render_edit_rejected(request, message=str(detail), status_code=exc.status_code)
     raise exc
 
@@ -581,18 +570,6 @@ def render_op_row(
     return response
 
 
-def _coerce_safety_level(value: str | None) -> Any:
-    """Map an empty / unchanged form value to ``None`` (no edit to this field).
-
-    The row's ``safety_level`` ``<select>`` always submits a value; the
-    other fields are independent. An empty string means "leave it" so it
-    does not clobber the stored level via an out-of-enum 400. A real value
-    flows to ``EditOpBody`` where Pydantic's ``Literal`` rejects anything
-    outside the enum (surfaced as the friendly 400 panel).
-    """
-    return value or None
-
-
 def _coerce_custom_description(value: str | None) -> str | None:
     """Map an empty ``custom_description`` form value to ``None``.
 
@@ -611,20 +588,15 @@ async def submit_op_edit(
     connector_id: str,
     op_id: str,
     custom_description: str | None,
-    safety_level: str | None,
-    requires_approval: bool | None,
     is_enabled: bool | None,
     session_ctx: UISessionContext,
     operator: Operator,
-    reason: str | None = None,
     prefer: CopyName | None = None,
 ) -> HTMLResponse:
     """Apply one per-op edit, then re-render just that op row.
 
     The console calls the shared edit with the login of its session (#4711).
-    Turning approval off or lowering a risk level needs that session's
-    sign-in to be at most ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` old; else
-    the answer is the "Sign in again" panel and nothing is stored.
+    It never changes the risk level or approval (:func:`refuse_policy_edit`).
 
     Builds an :class:`EditOpBody` from the submitted controls and calls
     :func:`apply_op_edit` in-process (TENANT_ADMIN -- the route gates
@@ -634,7 +606,7 @@ async def submit_op_edit(
     On success the response's ``warnings`` (the ``unreplaced_auto_shim``
     enable-time advisory) ride into the re-rendered row -- the edit landed,
     the advisory is informational. A ``404`` (unknown op / connector),
-    ``409`` (ambiguous scope), or ``400`` (empty body / out-of-enum)
+    ``409`` (ambiguous scope), or ``400`` (empty body)
     renders an inline panel rather than a 5xx.
 
     An empty body (no field submitted with a value) is rejected by the
@@ -649,22 +621,10 @@ async def submit_op_edit(
     """
     _validate_connector_id(connector_id)
     _validate_op_id(op_id)
-    try:
-        body = _build_edit_body(
-            custom_description=custom_description,
-            safety_level=safety_level,
-            requires_approval=requires_approval,
-            is_enabled=is_enabled,
-            reason=reason,
-        )
-    except ValueError as exc:
-        # An out-of-enum safety_level (Pydantic ``Literal`` violation)
-        # surfaces as the friendly 400 panel, not a framework 422.
-        return _render_edit_rejected(
-            request,
-            message=f"The edit to {op_id!r} is invalid: {exc}.",
-            status_code=400,
-        )
+    body = EditOpBody(
+        custom_description=_coerce_custom_description(custom_description),
+        is_enabled=is_enabled,
+    )
 
     try:
         result = await apply_op_edit(
@@ -676,8 +636,6 @@ async def submit_op_edit(
             one_copy_only=True,
         )
     except HTTPException as exc:
-        if isinstance(exc.detail, str) and exc.detail.startswith("needs_fresh_sign_in"):
-            return _render_sign_in_again(request)
         if names_several_copies(exc):
             pick = await render_pick_copy(
                 request, connector_id=connector_id, operator=operator, refused=True
@@ -702,31 +660,6 @@ async def submit_op_edit(
         session_ctx=session_ctx,
         operator=operator,
         prefer=prefer,
-    )
-
-
-def _build_edit_body(
-    *,
-    custom_description: str | None,
-    safety_level: str | None,
-    requires_approval: bool | None,
-    is_enabled: bool | None,
-    reason: str | None = None,
-) -> EditOpBody:
-    """Build an :class:`EditOpBody` from the submitted controls.
-
-    Coerces empty form values to ``None`` (no edit to that field) so an
-    unset control never clobbers the stored value via an empty write /
-    out-of-enum. Raises :class:`ValueError` on an out-of-enum
-    ``safety_level`` (Pydantic ``Literal``), which the caller maps to the
-    friendly 400 panel.
-    """
-    return EditOpBody(
-        custom_description=_coerce_custom_description(custom_description),
-        safety_level=_coerce_safety_level(safety_level),
-        requires_approval=requires_approval,
-        is_enabled=is_enabled,
-        reason=clean_reason(reason),
     )
 
 

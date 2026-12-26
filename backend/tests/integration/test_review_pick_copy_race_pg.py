@@ -241,6 +241,21 @@ async def _state(product: str, tenant_id: uuid.UUID | None) -> tuple[Any, ...]:
         return confirmed_by, effect, overrides
 
 
+async def _enabled(product: str, tenant_id: uuid.UUID | None) -> bool:
+    """Whether the grouped operation is switched on in the copy of *tenant_id*."""
+    async with get_sessionmaker()() as session:
+        row = await session.execute(
+            select(EndpointDescriptor.is_enabled).where(
+                EndpointDescriptor.tenant_id.is_(None)
+                if tenant_id is None
+                else EndpointDescriptor.tenant_id == tenant_id,
+                EndpointDescriptor.product == product,
+                EndpointDescriptor.op_id == _GROUPED,
+            )
+        )
+        return bool(row.scalar_one())
+
+
 def _product(connector_id: str) -> str:
     return connector_id.removesuffix(f"-rest-{_VERSION}")
 
@@ -309,7 +324,7 @@ async def test_an_operation_edit_waits_for_an_import_and_refuses_its_second_copy
         apply_op_edit(
             connector_id,
             _GROUPED,
-            EditOpBody(requires_approval=True),
+            EditOpBody(is_enabled=True),
             _person(platform_admin=True),
             one_copy_only=True,
         ),
@@ -318,6 +333,7 @@ async def test_an_operation_edit_waits_for_an_import_and_refuses_its_second_copy
     assert isinstance(refused, HTTPException)
     assert refused.status_code == 409
     await _assert_both_unchanged(connector_id)
+    assert await _enabled(_product(connector_id), None) is False
 
 
 async def test_an_import_that_starts_during_the_copy_lookup_commits_after_the_edit(
@@ -348,7 +364,7 @@ async def test_an_import_that_starts_during_the_copy_lookup_commits_after_the_ed
     await apply_op_edit(
         connector_id,
         _GROUPED,
-        EditOpBody(requires_approval=True),
+        EditOpBody(is_enabled=True),
         _person(platform_admin=True),
         one_copy_only=True,
     )
@@ -356,5 +372,6 @@ async def test_an_import_that_starts_during_the_copy_lookup_commits_after_the_ed
     await importing[0]
 
     assert seen_by_the_edit == [False, False]
-    assert (await _state(product, None))[2] == 1
+    assert await _enabled(product, None) is True
+    assert await _enabled(product, _TENANT) is False
     assert (await _state(product, _TENANT))[:2] == (None, None)

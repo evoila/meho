@@ -52,6 +52,7 @@ from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the auto
     _edit_headers,
     _seed_connector,
     _seed_tenant,
+    _store_policy_edit,
     get_settings_cache_clear,
 )
 
@@ -155,20 +156,15 @@ def test_fixed_rules_come_from_the_module_not_a_copy(monkeypatch: pytest.MonkeyP
 
 
 def test_page_lists_the_risk_level_edits(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An edit made with today's per-operation edit shows on the page, with reason, who and when."""
+    """An approved edit of one operation shows on the page, with reason, who and when."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
-    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
         empty = client.get("/ui/policy")
-        edit = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
-            data={"op_id": _OP_ID, "safety_level": "dangerous", "reason": "touches shared storage"},
-            headers=_edit_headers(csrf),
-        )
+        _store_policy_edit(safety_level="dangerous", reason="touches shared storage")
         page = client.get("/ui/policy")
     assert empty.status_code == 200, empty.text
     assert "data-policy-risk-edits-empty" in empty.text
-    assert edit.status_code == 200, edit.text
     assert page.status_code == 200, page.text
     assert "data-policy-risk-edits-empty" not in page.text
     row = re.search(r'<tr data-policy-risk-edit data-op-id="([^"]+)">(.*?)</tr>', page.text, re.S)

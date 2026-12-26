@@ -120,7 +120,13 @@ _END_SESSION_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/logout"
 #: work-item #5 enumerates these exact URLs; the chassis smoke test
 #: pins them so a future surface Initiative renaming the path triggers
 #: an explicit test break (not a silent sidebar-vs-route divergence).
-_SURFACE_ROUTES = ("/ui/broadcast", "/ui/kb", "/ui/topology", "/ui/connectors", "/ui/memory")
+_SURFACE_ROUTES = (
+    "/ui/broadcast",
+    "/ui/kb",
+    "/ui/topology/estate",
+    "/ui/connectors",
+    "/ui/memory",
+)
 
 #: Subset of :data:`_SURFACE_ROUTES` that still render the chassis
 #: "Coming soon" stub. ``/ui/topology`` is omitted because Initiative

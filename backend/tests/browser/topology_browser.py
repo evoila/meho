@@ -86,6 +86,9 @@ def base_url(
     else:
         asyncio.run(seed())
         with closing(sqlite3.connect(own)) as source, closing(sqlite3.connect(kept)) as copy:
+            # PostgreSQL does this by itself. Without it SQLite needs half a
+            # minute to open one group of this estate, with it no time at all.
+            source.execute("ANALYZE")
             source.backup(copy)
     with serve_console(build_console_app()) as url:
         yield url

@@ -161,7 +161,7 @@ def test_only_the_listed_fields_leave_meho(two_tenants: None) -> None:
         "next_cursor",
         "items",
     }
-    group = {"id", "name", "removed", "node_count", "asset_count"}
+    group = {"id", "name", "product", "removed", "node_count", "asset_count"}
     link = {"a", "b", "link_count", "same_asset_count", "relations"}
     assert _keys(response.json()) == (
         {"as_of", "totals", "groups", "links"}

@@ -1169,7 +1169,7 @@ the whole estate, and `GET /ui/topology/api/overview` (console sign-in, role
 
 - **`totals`**: targets (without deleted ones), nodes and assets. Exact, and
   the same on every page.
-- **`groups`**: one row per target with its node and asset count, also for a
+- **`groups`**: one row per target with its product, node and asset count, also for a
   target without nodes. A deleted target has a row (`removed: true`) while it
   still has live nodes. Nodes without a target are in the row `unassigned`.
 - **`links`**: one row per pair of groups, whichever way the edges point.

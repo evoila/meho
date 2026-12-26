@@ -72,9 +72,24 @@ _COLLECT = """() => {
     text = text.trim().replace(/\\s+/g, " ").slice(0, 60);
     if (!text || element.closest(":disabled, [aria-disabled=true]")) return;
     if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return;
+    // Clipped away completely: only a screen reader gets this text.
+    for (let e = element; e; e = e.parentElement) {
+      if (getComputedStyle(e).clipPath === "inset(50%)") return;
+    }
     let opacity = 1;
-    for (let e = element; e; e = e.parentElement) opacity *= Number(getComputedStyle(e).opacity);
-    for (const r of rects) {
+    const boxes = [];  // scrolling boxes around the text: it is seen inside them only
+    for (let e = element; e; e = e.parentElement) {
+      const style = getComputedStyle(e);
+      opacity *= Number(style.opacity);
+      if (e !== document.body && /auto|scroll|hidden|clip/.test(style.overflowX + style.overflowY)
+          && e !== document.documentElement) boxes.push(e.getBoundingClientRect());
+    }
+    for (const whole of rects) {
+      const left = Math.max(whole.left, ...boxes.map(b => b.left + 1));
+      const upper = Math.max(whole.top, ...boxes.map(b => b.top + 1));
+      const r = new DOMRect(left, upper,
+        Math.max(0, Math.min(whole.right, ...boxes.map(b => b.right - 1)) - left),
+        Math.max(0, Math.min(whole.bottom, ...boxes.map(b => b.bottom - 1)) - upper));
       if (r.width < 2 || r.height < 2) continue;
       const x = r.x + r.width / 2, y = r.y + r.height / 2;
       // Something else is on top, or a scrolling box cuts the text off.

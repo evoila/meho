@@ -1,0 +1,379 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""``GET /ui/topology/estate`` -- the whole estate as cards, one per target.
+
+The server puts every card and every link into the page as plain, escaped
+HTML, so the page is complete without a script. ``topology-estate.js`` then
+places the cards with the elkjs worker and draws the lines as SVG.
+
+The page only puts together what three services say:
+
+* :mod:`~meho_backplane.topology.overview` -- the targets the caller may see,
+  the exact counts and the links between targets;
+* :mod:`~meho_backplane.topology.estate_status` -- health and last discovery;
+* :mod:`~meho_backplane.topology.drift` -- what changed in the last day.
+
+Only the overview knows what the caller may see. So the other two are asked
+about, or read for, the targets on the page only, and no total of theirs is
+shown.
+
+When the database cannot answer, the page says so with status 503. It never
+shows zero counts.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Annotated, Final
+
+import structlog
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import HTMLResponse
+from sqlalchemy.exc import SQLAlchemyError
+
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.no_store import set_no_store
+from meho_backplane.targets.caller_view import NoTargetViewError
+from meho_backplane.topology.drift import DriftReport, compute_drift
+from meho_backplane.topology.estate_status import (
+    DiscoveryStatus,
+    GroupStatus,
+    HealthCounts,
+    read_topology_status,
+)
+from meho_backplane.topology.overview import (
+    GROUPS_CURSOR_PATTERN,
+    UNASSIGNED,
+    OverviewGroup,
+    OverviewLink,
+    TopologyOverview,
+    read_topology_overview,
+)
+from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.references import humanize_relative
+from meho_backplane.ui.roles import lift_ui_operator
+from meho_backplane.ui.templating import get_templates
+
+__all__ = ["build_estate_router"]
+
+_log = structlog.get_logger(__name__)
+
+#: The cards count the changes of this time.
+_DRIFT_WINDOW: Final = timedelta(hours=24)
+
+#: Icon per product. Any other product gets the plug. The product name is
+#: always on the card too, so the icon carries no meaning of its own.
+_PRODUCT_ICONS: Final[Mapping[str, str]] = {
+    **dict.fromkeys(("vmware", "vsphere", "vcenter", "proxmox", "hyperv"), "server"),
+    **dict.fromkeys(("linux", "winsrv", "wsfc", "hetzner"), "server"),
+    **dict.fromkeys(("k8s", "rke2", "harbor", "argocd"), "package"),
+    **dict.fromkeys(("azure", "gcloud"), "cloud"),
+    **dict.fromkeys(("postgres", "mongodb", "mssql", "rabbitmq"), "database"),
+    **dict.fromkeys(("bind9", "windns", "pfsense", "phpipam"), "network"),
+    **dict.fromkeys(("keycloak", "vault", "freeipa", "entra", "msad"), "key-round"),
+    **dict.fromkeys(("prometheus", "loki", "tempo"), "activity"),
+}
+
+#: Words for the relation classes of a link.
+_RELATION_WORDS: Final[Mapping[str, str]] = {
+    "containment": "part of",
+    "placement": "runs on",
+    "dependency": "depends on",
+    "unknown": "other",
+}
+
+#: Module-level :class:`fastapi.Depends` closure -- ruff B008 guard.
+_require_ui_operator_dep = Depends(require_ui_operator)
+
+
+@dataclass(frozen=True, slots=True)
+class _Pill:
+    """A few words on a card. ``state`` picks the colour, never the meaning."""
+
+    state: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Card:
+    id: str
+    name: str
+    product: str
+    icon: str
+    removed: bool
+    node_count: int
+    asset_count: int
+    #: The worst thing the nodes' own sensors say: colours the edge of the card.
+    worst: str
+    #: What the nodes' own sensors say.
+    direct: list[_Pill]
+    #: Failures that only reach a node from something it depends on.
+    propagated: list[_Pill]
+    freshness: _Pill
+    freshness_at: datetime | None
+    drift: _Pill
+
+
+@dataclass(frozen=True, slots=True)
+class _LinkPill:
+    a: str
+    b: str
+    a_name: str
+    b_name: str
+    count: int
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Page:
+    """Everything the template shows."""
+
+    as_of: datetime
+    targets: int
+    nodes: int
+    assets: int
+    cards: list[_Card]
+    links: list[_LinkPill]
+    #: More links exist between the cards than the page holds.
+    links_cut: bool
+    #: Some targets are on another page, and links to them are not drawn.
+    paged: bool
+    total_groups: int
+    next_cursor: str | None
+
+
+@dataclass(slots=True)
+class _Drift:
+    """Changed nodes per card."""
+
+    complete: bool
+    by_group: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+
+
+def _worst(health: HealthCounts | None) -> str:
+    if health is None:
+        return "unknown"
+    for state in ("critical", "warning", "unknown", "healthy"):
+        if getattr(health, state):
+            return state
+    return "unmonitored"
+
+
+def _direct_pills(health: HealthCounts | None) -> list[_Pill]:
+    if health is None:
+        return [_Pill("unknown", "Health not known")]
+    words = {
+        "critical": f"{health.critical:,} critical",
+        "warning": f"{health.warning:,} warning",
+        "unknown": f"{health.unknown:,} unknown",
+        "healthy": f"{health.healthy:,} healthy",
+        "unmonitored": f"{health.unmonitored:,} without a sensor",
+    }
+    return [_Pill(state, text) for state, text in words.items() if getattr(health, state)]
+
+
+def _propagated_pills(health: HealthCounts | None) -> list[_Pill]:
+    if health is None:
+        return []
+    return [
+        _Pill(state, f"{count:,} affected by a {word}")
+        for state, count, word in (
+            ("critical", health.impacted_critical, "critical node"),
+            ("warning", health.impacted_warning, "warning"),
+        )
+        if count
+    ]
+
+
+def _freshness_pill(
+    discovery: DiscoveryStatus | None, health: HealthCounts | None, now: datetime
+) -> _Pill:
+    if discovery is None:
+        return _Pill("unknown", "Last read not known")
+    at = discovery.last_success_at
+    ago = humanize_relative(at, now=now) if at is not None else ""
+    pill = {
+        "fresh": _Pill("healthy", f"Read {ago}"),
+        "stale": _Pill("warning", f"Stale: last read {ago}"),
+        "never": _Pill("warning", "Never read"),
+        "skipped": _Pill("unmonitored", "Not read for the map"),
+        "removed": _Pill("unmonitored", "Not read any more"),
+        "not_applicable": _Pill("unmonitored", "No target to read"),
+    }[discovery.state]
+    if health is not None and health.old_observations:
+        return _Pill("warning", f"{pill.text}, {health.old_observations:,} nodes not seen lately")
+    return pill
+
+
+def _drift_pill(changes: Counter[str], *, complete: bool) -> _Pill:
+    total = changes.total()
+    if not total:
+        if complete:
+            return _Pill("unmonitored", "No change in 24 h")
+        return _Pill("unknown", "Changes in 24 h not known")
+    parts = ", ".join(
+        f"{changes[kind]:,} {word}"
+        for kind, word in (("created", "new"), ("updated", "changed"), ("removed", "gone"))
+        if changes[kind]
+    )
+    at_least = "" if complete else "At least "
+    return _Pill("drift", f"{at_least}{parts} in 24 h")
+
+
+def _count_drift(report: DriftReport, groups: Sequence[OverviewGroup]) -> _Drift:
+    """Changed nodes per group on the page. A change elsewhere is not counted."""
+    shown = {str(group.id) for group in groups}
+    drift = _Drift(complete=report.window_state == "complete")
+    for node in report.nodes:
+        group = UNASSIGNED if node.target_id is None else str(node.target_id)
+        if group in shown:
+            drift.by_group[group][node.change_kind] += 1
+    return drift
+
+
+def _card(group: OverviewGroup, status: GroupStatus | None, drift: _Drift, now: datetime) -> _Card:
+    health = status.health if status is not None else None
+    discovery = status.discovery if status is not None else None
+    key = str(group.id)
+    return _Card(
+        id=key,
+        name=group.name,
+        product=group.product or "No target",
+        icon=_PRODUCT_ICONS.get(group.product or "", "plug"),
+        removed=group.removed,
+        node_count=group.node_count,
+        asset_count=group.asset_count,
+        worst=_worst(health),
+        direct=_direct_pills(health),
+        propagated=_propagated_pills(health),
+        freshness=_freshness_pill(discovery, health, now),
+        freshness_at=discovery.last_success_at if discovery is not None else None,
+        drift=_drift_pill(drift.by_group[key], complete=drift.complete),
+    )
+
+
+def _link_pill(link: OverviewLink, names: Mapping[str, str]) -> _LinkPill:
+    parts = [
+        f"{relation.a_to_b + relation.b_to_a:,} {_RELATION_WORDS[relation.relation_class]}"
+        for relation in link.relations
+    ]
+    if link.same_asset_count:
+        parts.append(f"{link.same_asset_count:,} same asset")
+    a, b = str(link.a), str(link.b)
+    return _LinkPill(
+        a=a, b=b, a_name=names[a], b_name=names[b], count=link.link_count, detail=", ".join(parts)
+    )
+
+
+def _page(
+    overview: TopologyOverview,
+    statuses: Sequence[GroupStatus],
+    report: DriftReport,
+    *,
+    cursor: str | None,
+) -> _Page:
+    groups = overview.groups.items
+    by_id = {status.id: status for status in statuses}
+    drift = _count_drift(report, groups)
+    cards = [_card(group, by_id.get(group.id), drift, overview.as_of) for group in groups]
+    names = {card.id: card.name for card in cards}
+    return _Page(
+        as_of=overview.as_of,
+        targets=overview.totals.targets,
+        nodes=overview.totals.nodes,
+        assets=overview.totals.assets,
+        cards=sorted(cards, key=lambda card: (card.name.casefold(), card.id)),
+        links=[
+            _link_pill(link, names)
+            for link in overview.links.items
+            if str(link.a) in names and str(link.b) in names
+        ],
+        links_cut=not overview.links.complete,
+        paged=cursor is not None or not overview.groups.complete,
+        total_groups=overview.groups.total_count,
+        next_cursor=overview.groups.next_cursor,
+    )
+
+
+async def _read_page(session_ctx: UISessionContext, cursor: str | None) -> _Page:
+    # The full login: a service login may have a read scope.
+    operator = await lift_ui_operator(session_ctx)
+    overview = await read_topology_overview(
+        operator,
+        groups_cursor=cursor,
+        # Links are sorted by their first group. Those before this page
+        # cannot join two groups of this page.
+        links_cursor=f"{cursor}.{UNASSIGNED}" if cursor is not None else None,
+    )
+    status = await read_topology_status(
+        session_ctx.tenant_id,
+        group_ids=[group.id for group in overview.groups.items],
+        now=overview.as_of,
+    )
+    async with get_sessionmaker()() as session:
+        report = await compute_drift(
+            session,
+            tenant_id=session_ctx.tenant_id,
+            since=overview.as_of - _DRIFT_WINDOW,
+            now=overview.as_of,
+        )
+    return _page(overview, status.groups, report, cursor=cursor)
+
+
+def build_estate_router() -> APIRouter:
+    """Construct the router with the one estate page."""
+    router = APIRouter(tags=["ui-topology"])
+
+    async def _handler(
+        request: Request,
+        cursor: Annotated[
+            str | None,
+            Query(pattern=GROUPS_CURSOR_PATTERN, description="The last target of the page before."),
+        ] = None,
+        session_ctx: UISessionContext = _require_ui_operator_dep,
+    ) -> HTMLResponse:
+        """Every target as a card, with its counts, health, last read and links."""
+        page: _Page | None = None
+        try:
+            page = await _read_page(session_ctx, cursor)
+        except (NoTargetViewError, SQLAlchemyError, OSError) as exc:
+            _log.warning(
+                "ui_topology_estate_unavailable",
+                tenant_id=str(session_ctx.tenant_id),
+                error_class=type(exc).__name__,
+            )
+        csrf_token = mint_csrf_token(str(session_ctx.session_id))
+        response = get_templates().TemplateResponse(
+            request,
+            "topology/estate.html",
+            {
+                "page_title": "Topology",
+                "active_surface": "topology",
+                "csrf_token": csrf_token,
+                "page": page,
+            },
+            status_code=200 if page is not None else 503,
+        )
+        set_csrf_cookie(response, csrf_token)
+        set_no_store(response)
+        return response
+
+    router.add_api_route(
+        "/ui/topology/estate",
+        _handler,
+        methods=["GET"],
+        name="ui_topology_estate",
+        response_class=HTMLResponse,
+        responses={
+            503: {
+                "description": "The database cannot answer. The page says so and shows no count.",
+                "content": {"text/html": {}},
+            }
+        },
+    )
+    return router

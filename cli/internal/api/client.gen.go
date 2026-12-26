@@ -10293,6 +10293,9 @@ type OverviewGroup struct {
 	Name       string           `json:"name"`
 	NodeCount  int              `json:"node_count"`
 
+	// Product Product of the target; null without a target.
+	Product *string `json:"product"`
+
 	// Removed The target was deleted, but its nodes are still there.
 	Removed bool `json:"removed"`
 }
@@ -17581,6 +17584,12 @@ type DiffUiTopologyDiffGetParams struct {
 	Kind *string   `form:"kind,omitempty" json:"kind,omitempty"`
 }
 
+// UiTopologyEstateUiTopologyEstateGetParams defines parameters for UiTopologyEstateUiTopologyEstateGet.
+type UiTopologyEstateUiTopologyEstateGetParams struct {
+	// Cursor The last target of the page before.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
 // HistoryUiTopologyHistoryNameGetParams defines parameters for HistoryUiTopologyHistoryNameGet.
 type HistoryUiTopologyHistoryNameGetParams struct {
 	Kind *string `form:"kind,omitempty" json:"kind,omitempty"`
@@ -23119,6 +23128,9 @@ type ClientInterface interface {
 
 	// UnannotateUiTopologyEdgesEdgeIdDelete request
 	UnannotateUiTopologyEdgesEdgeIdDelete(ctx context.Context, edgeId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyEstateUiTopologyEstateGet request
+	UiTopologyEstateUiTopologyEstateGet(ctx context.Context, params *UiTopologyEstateUiTopologyEstateGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// HistoryUiTopologyHistoryNameGet request
 	HistoryUiTopologyHistoryNameGet(ctx context.Context, name string, params *HistoryUiTopologyHistoryNameGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -32098,6 +32110,18 @@ func (c *Client) BulkImportUiTopologyEdgesBulkPostWithBody(ctx context.Context, 
 
 func (c *Client) UnannotateUiTopologyEdgesEdgeIdDelete(ctx context.Context, edgeId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUnannotateUiTopologyEdgesEdgeIdDeleteRequest(c.Server, edgeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyEstateUiTopologyEstateGet(ctx context.Context, params *UiTopologyEstateUiTopologyEstateGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyEstateUiTopologyEstateGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -62600,6 +62624,55 @@ func NewUnannotateUiTopologyEdgesEdgeIdDeleteRequest(server string, edgeId opena
 	return req, nil
 }
 
+// NewUiTopologyEstateUiTopologyEstateGetRequest generates requests for UiTopologyEstateUiTopologyEstateGet
+func NewUiTopologyEstateUiTopologyEstateGetRequest(server string, params *UiTopologyEstateUiTopologyEstateGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/estate")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewHistoryUiTopologyHistoryNameGetRequest generates requests for HistoryUiTopologyHistoryNameGet
 func NewHistoryUiTopologyHistoryNameGetRequest(server string, name string, params *HistoryUiTopologyHistoryNameGetParams) (*http.Request, error) {
 	var err error
@@ -65611,6 +65684,9 @@ type ClientWithResponsesInterface interface {
 
 	// UnannotateUiTopologyEdgesEdgeIdDeleteWithResponse request
 	UnannotateUiTopologyEdgesEdgeIdDeleteWithResponse(ctx context.Context, edgeId openapi_types.UUID, reqEditors ...RequestEditorFn) (*UnannotateUiTopologyEdgesEdgeIdDeleteResponse, error)
+
+	// UiTopologyEstateUiTopologyEstateGetWithResponse request
+	UiTopologyEstateUiTopologyEstateGetWithResponse(ctx context.Context, params *UiTopologyEstateUiTopologyEstateGetParams, reqEditors ...RequestEditorFn) (*UiTopologyEstateUiTopologyEstateGetResponse, error)
 
 	// HistoryUiTopologyHistoryNameGetWithResponse request
 	HistoryUiTopologyHistoryNameGetWithResponse(ctx context.Context, name string, params *HistoryUiTopologyHistoryNameGetParams, reqEditors ...RequestEditorFn) (*HistoryUiTopologyHistoryNameGetResponse, error)
@@ -77397,6 +77473,28 @@ func (r UnannotateUiTopologyEdgesEdgeIdDeleteResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyEstateUiTopologyEstateGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyEstateUiTopologyEstateGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyEstateUiTopologyEstateGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type HistoryUiTopologyHistoryNameGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -84235,6 +84333,15 @@ func (c *ClientWithResponses) UnannotateUiTopologyEdgesEdgeIdDeleteWithResponse(
 		return nil, err
 	}
 	return ParseUnannotateUiTopologyEdgesEdgeIdDeleteResponse(rsp)
+}
+
+// UiTopologyEstateUiTopologyEstateGetWithResponse request returning *UiTopologyEstateUiTopologyEstateGetResponse
+func (c *ClientWithResponses) UiTopologyEstateUiTopologyEstateGetWithResponse(ctx context.Context, params *UiTopologyEstateUiTopologyEstateGetParams, reqEditors ...RequestEditorFn) (*UiTopologyEstateUiTopologyEstateGetResponse, error) {
+	rsp, err := c.UiTopologyEstateUiTopologyEstateGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyEstateUiTopologyEstateGetResponse(rsp)
 }
 
 // HistoryUiTopologyHistoryNameGetWithResponse request returning *HistoryUiTopologyHistoryNameGetResponse
@@ -99491,6 +99598,32 @@ func ParseUnannotateUiTopologyEdgesEdgeIdDeleteResponse(rsp *http.Response) (*Un
 	}
 
 	response := &UnannotateUiTopologyEdgesEdgeIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyEstateUiTopologyEstateGetResponse parses an HTTP response from a UiTopologyEstateUiTopologyEstateGetWithResponse call
+func ParseUiTopologyEstateUiTopologyEstateGetResponse(rsp *http.Response) (*UiTopologyEstateUiTopologyEstateGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyEstateUiTopologyEstateGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

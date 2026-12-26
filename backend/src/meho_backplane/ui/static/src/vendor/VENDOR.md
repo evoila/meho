@@ -95,8 +95,8 @@ LF-ending blob (same convention as the other entries in this table).
 ## elkjs layout worker (EPL-2.0)
 
 `elk-worker.min.js` works out where the nodes and links of the topology map
-go. It runs in a Web Worker, so the page does not freeze. No page uses it
-yet: the new map comes later
+go. It runs in a Web Worker, so the page does not freeze. The estate
+overview (`app/topology-estate.js`) uses it
 ([decision](../../../../../../../docs/decisions/2026-12-22-topology-canvas-island.md)).
 Only the worker is here. We do not ship `elk-api.js`, React or React Flow.
 

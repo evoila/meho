@@ -295,7 +295,7 @@ async def _require_safe_read(
         raise SensorOperationNotFoundError(merged.connector_id, merged.op_id)
     _require_read(merged, descriptor)
     if runner_name is not None:
-        require_runner_can_run(descriptor, merged.op_id, merged.params)
+        await require_runner_can_run(tenant_id, descriptor, merged.op_id, merged.params)
 
 
 def _apply(row: Sensor, merged: SensorCreate, now: datetime) -> None:

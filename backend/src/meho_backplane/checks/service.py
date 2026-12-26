@@ -520,7 +520,7 @@ async def _precheck_create(
         raise SensorOperationNotFoundError(payload.connector_id, payload.op_id)
     _require_read(payload, descriptor)
     if payload.runner_name is not None:
-        require_runner_can_run(descriptor, payload.op_id, payload.params)
+        await require_runner_can_run(tenant_id, descriptor, payload.op_id, payload.params)
     fit = await connector_fit_for_target(tenant_id, payload.connector_id, payload.target)
     if payload.force:
         return fit

@@ -65,6 +65,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.gateway import assignment_service
 from meho_backplane.gateway.deadman import clear_runner_stale
 from meho_backplane.gateway.errors import (
+    AssignmentOpNeedsApprovalError,
     AssignmentOpNotSafeError,
     AssignmentOpUnknownError,
     AssignmentTargetUnknownError,
@@ -130,6 +131,12 @@ register_error(
     type_tag="assignment_op_not_safe",
     loc=("body", "items"),
 )
+register_error(
+    AssignmentOpNeedsApprovalError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag="assignment_op_requires_approval",
+    loc=("body", "items"),
+)
 
 
 @router.put("/assignment/{runner}", response_model=AssignmentDocumentResponse)
@@ -142,7 +149,8 @@ async def put_assignment(
 
     Validates every authored item before storing; a failing item is a
     structured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``
-    / ``assignment_op_not_safe``) and nothing is written.
+    / ``assignment_op_not_safe`` / ``assignment_op_requires_approval``) and
+    nothing is written.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_CHECKS_OP_IDS["put_assignment"],

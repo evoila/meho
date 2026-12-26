@@ -62,16 +62,20 @@ async def bind_sensor_to_runner(
     await ensure_assignment_row(session, tenant_id=tenant_id, runner_name=runner_name)
 
 
-def require_runner_can_run(
-    descriptor: EndpointDescriptor, op_id: str, params: dict[str, Any]
+async def require_runner_can_run(
+    tenant_id: uuid.UUID, descriptor: EndpointDescriptor, op_id: str, params: dict[str, Any]
 ) -> None:
     """Refuse an operation a runner cannot run unattended.
 
     A runner runs only an op with a handler it can import, that is ``safe``,
     needs no approval, is not a write and does not wait for a person
     (:func:`~meho_backplane.gateway.assignment_service.runner_op_refusal`).
+    The stored policy files of the install and of *tenant_id* count too.
     """
-    refusal = runner_op_refusal(descriptor, op_id, params)
+    from meho_backplane.operations.approval_queue import load_approve_policy
+
+    policy = await load_approve_policy(tenant_id)
+    refusal = runner_op_refusal(descriptor, op_id, params, policy=policy)
     if refusal is not None:
         raise SensorRunnerBindingError(
             "sensor_runner_op_unsupported",

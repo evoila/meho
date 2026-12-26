@@ -82,7 +82,10 @@ whose ``mimeType`` is the template's ``application/json`` and whose
 
 * each hit's ``body`` is stored text a person or an agent wrote, so it is
   wrapped in the untrusted-text envelope
-  (:func:`~meho_backplane.untrusted_text.wrap_untrusted_text`), and the
+  (:func:`~meho_backplane.untrusted_text.wrap_untrusted_text`). Every text
+  value in ``doc_metadata`` (title, tags, heading path, ...) gets the same
+  envelope, and a forged marker in a metadata key is neutralised
+  (:func:`~meho_backplane.untrusted_text.wrap_untrusted_strings`). The
   answer carries ``data_notice``;
 * the answer stays under ``answer_limits.COMPLETE_ANSWER_WIRE_BYTES`` on
   the wire. When the hits do not all fit, the lowest-ranked hits are left
@@ -108,7 +111,11 @@ from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.wire_trim import keep_first_rows_that_fit
 from meho_backplane.memory.rbac import MemoryRbacResolver
 from meho_backplane.retrieval.retriever import RetrievalHit, retrieve
-from meho_backplane.untrusted_text import with_data_notice, wrap_untrusted_text
+from meho_backplane.untrusted_text import (
+    with_data_notice,
+    wrap_untrusted_strings,
+    wrap_untrusted_text,
+)
 
 #: Default hit ceiling for the resource read. The URI template carries no
 #: ``limit`` variable (a resource read is a fixed-shape fetch, not a
@@ -126,9 +133,11 @@ _PARTIAL_REMEDIATION: Final[str] = (
 
 
 def _hit_payload(hit: RetrievalHit) -> dict[str, Any]:
-    """Dump one hit with its stored text wrapped as untrusted."""
+    """Dump one hit with its stored text and its metadata wrapped as untrusted."""
     data = hit.model_dump(mode="json")
     data["body"] = wrap_untrusted_text(data["body"])
+    # Metadata (title, tags, heading path, ...) is written by the same hand.
+    data["doc_metadata"] = wrap_untrusted_strings(data["doc_metadata"])
     return data
 
 
@@ -235,9 +244,10 @@ register_mcp_resource(
             "free-form query into the {query} segment; the result is the "
             "same ranked RetrievalHit list `POST /api/v1/retrieve` returns "
             "(per-signal scores + ranks carried for observability). Each "
-            "hit's `body` is stored text, wrapped as untrusted data. When "
-            "the hits are too large to send, the lowest-ranked are left "
-            "out and `delivery` is `partial`. The "
+            "hit's `body` and each text value in its `doc_metadata` are "
+            "stored text, wrapped as untrusted data. When the hits are too "
+            "large to send, the lowest-ranked are left out and `delivery` is "
+            "`partial`. The "
             "tenant is taken from the JWT — there is no cross-tenant "
             "retrieval surface. Requires the `operator` role."
         ),

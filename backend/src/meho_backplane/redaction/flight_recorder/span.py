@@ -28,6 +28,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from meho_backplane.redaction.flight_recorder._content import all_call_secrets_known
 from meho_backplane.redaction.flight_recorder.bodies import redact_body
 from meho_backplane.redaction.flight_recorder.families import classify_body_exclusion
 from meho_backplane.redaction.flight_recorder.headers import redact_headers
@@ -55,6 +56,8 @@ class SpanRedaction(BaseModel):
       redaction for some artefact. The caller MUST degrade this trace to
       operator-only (F5). ``False`` means every artefact is safe for the
       agent surface.
+    * ``text_cut`` -- ``True`` when a part of a text was replaced in some
+      artefact (see :class:`~.verdict.RedactionOutcome`).
     * ``reasons`` -- the concatenated rationale strings from every
       artefact, for operator display.
     """
@@ -67,6 +70,7 @@ class SpanRedaction(BaseModel):
     response_body: Any = None
     body_recorded: bool = True
     uncertain: bool = False
+    text_cut: bool = False
     reasons: tuple[str, ...] = ()
 
 
@@ -129,7 +133,8 @@ def redact_span(
         )
         body_recorded = True
 
-    uncertain, reasons = merge_uncertainty(req_headers, resp_headers, req_body, resp_body)
+    outcomes = (req_headers, resp_headers, req_body, resp_body)
+    uncertain, reasons = merge_uncertainty(*outcomes)
 
     return SpanRedaction(
         request_headers=req_headers.value,
@@ -137,6 +142,8 @@ def redact_span(
         request_body=req_body.value,
         response_body=resp_body.value,
         body_recorded=body_recorded,
-        uncertain=uncertain,
+        # A span with no body and no header still has a name and an address.
+        uncertain=uncertain or not all_call_secrets_known(),
+        text_cut=any(outcome.text_cut for outcome in outcomes),
         reasons=reasons,
     )

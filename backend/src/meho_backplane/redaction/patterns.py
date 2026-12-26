@@ -55,6 +55,7 @@ from typing import Final, Protocol
 
 from meho_backplane.redaction.bind_secret import BIND_KEY_SECRET
 from meho_backplane.redaction.command_secret import COMMAND_SECRET, MASK_CHARS
+from meho_backplane.redaction.kubeconfig_key import client_key_spans
 from meho_backplane.redaction.url_secret import URL_SECRET
 
 __all__ = [
@@ -548,28 +549,6 @@ _KUBECONFIG_BLOB = re.compile(
     re.IGNORECASE,
 )
 
-# The private key of a kubeconfig, ``client-key-data``, is also hidden on its
-# own: in JSON (escaped too), in a cut part of the file, in a file with a
-# blank line or another key order, and in a sentence. The value is base64.
-# After the ``:`` may stand comments, a tag (``!!binary``), an anchor and a
-# block sign (``|``, ``>-``); the value may start on a later line and go on
-# over the lines after it. A next line that is a ``key:`` is not a part of it.
-# A line break may also be written as ``\\n``. Only the value is replaced.
-# Repeats are possessive, and a comment or a tag has a length limit, so the
-# scan time grows in line with the text.
-_BREAK: Final[str] = r"(?:\r?\n|\\r\\n|\\n)"
-_CLIENT_KEY_DATA = re.compile(
-    r"client[_-]?key[_-]?data(?:\\*+['\"])?"
-    r"(?:[ \t]|" + _BREAK + r")*+[:=]"
-    r"(?:[ \t]|" + _BREAK + r"|\#[^\r\n]{0,200}+|[!&][^\s,{}\[\]]{0,100}+|[|>][0-9+\-]*+)*+"
-    r"(?:\\*+['\"])?(?:[ \t]|" + _BREAK + r")*+"
-    r"(?P<value>[A-Za-z0-9+/=]{16,}+"
-    r"(?:(?:[ \t]*+\\?"
-    + _BREAK
-    + r")++[ \t]*+[A-Za-z0-9+/=]++(?![A-Za-z0-9_.\-]*+['\"]?[ \t]*+:))*+)",
-    re.IGNORECASE,
-)
-
 
 class _Kubeconfig:
     """Rule ``kubeconfig``: a whole kubeconfig file, and each ``client-key-data`` value."""
@@ -577,9 +556,8 @@ class _Kubeconfig:
     def secret_spans(self, text: str) -> list[tuple[int, int]]:
         """Return the file spans and the key values outside them, left to right."""
         files = [match.span() for match in _KUBECONFIG_BLOB.finditer(text)]
-        values = [match.span("value") for match in _CLIENT_KEY_DATA.finditer(text)]
         spans: list[tuple[int, int]] = []
-        for start, end in sorted(files + values):
+        for start, end in sorted(files + client_key_spans(text)):
             if spans and start < spans[-1][1]:
                 spans[-1] = (spans[-1][0], max(spans[-1][1], end))
             else:

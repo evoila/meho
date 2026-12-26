@@ -30,8 +30,11 @@ from meho_backplane.connectors._shared.vault_creds import (
     load_vault_secret_data,
 )
 from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import DispatchTrace, DispatchTraceSpan, Tenant
+from meho_backplane.flight_recorder import capture
+from meho_backplane.flight_recorder.agent_read import AGENT_TRACE_HANDLE_EXTRA_KEY
 from meho_backplane.flight_recorder.capture import (
     record_vendor_call,
     record_vendor_call_error,
@@ -45,7 +48,12 @@ from meho_backplane.operations import (
     reset_dispatcher_caches,
 )
 from meho_backplane.redaction.call_secrets import call_secrets_scope
-from meho_backplane.redaction.flight_recorder import redact_body
+from meho_backplane.redaction.flight_recorder import (
+    redact_body,
+    redact_headers,
+    redact_query,
+    redact_span,
+)
 from meho_backplane.redaction.target_secrets import LOGIN_SECRET_MARK as MARK
 from meho_backplane.redaction.target_secrets import (
     forget_all_login_secrets,
@@ -61,6 +69,7 @@ from tests.test_dispatcher_target_login_secrets import (
     _StubConnector,
     _Target,
 )
+from tests.test_flight_recorder_agent_read_dispatch import _FakeRedis
 
 _BASE = "https://demo-system.example.test"
 _OP = "stub.echo.show"
@@ -84,6 +93,8 @@ def _record_echo() -> None:
 
 async def _handler(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
     mode = params["mode"]
+    if mode == "no_span":
+        return {"done": True}
     if mode == "login_after":
         _record_echo()
     if mode == "raw_load":
@@ -160,7 +171,9 @@ async def _tenant() -> uuid.UUID:
     return tenant_id
 
 
-async def _call(target: _Target, mode: str, op_id: str = _OP) -> OperationResult:
+async def _call(
+    target: _Target, mode: str, op_id: str = _OP, extra: dict[str, Any] | None = None
+) -> OperationResult:
     operator = Operator(
         sub="op-test",
         name="Test Operator",
@@ -174,7 +187,7 @@ async def _call(target: _Target, mode: str, op_id: str = _OP) -> OperationResult
         connector_id="stub-http-1.x",
         op_id=op_id,
         target=target,
-        params={"mode": mode},
+        params={"mode": mode, **(extra or {})},
     )
 
 
@@ -320,6 +333,163 @@ def test_an_empty_or_non_text_body_stays(body: Any) -> None:
         outcome = redact_body(body, content_type="application/json")
     assert outcome.value == (None if body == "" else body)
     assert outcome.uncertain is False
+
+
+#: A password that a shape rule would cut: it hides ``password=...`` and leaves the start.
+_CUT_WORD = "Made-Up-Start password=made-up-end"
+#: Python refuses to write a number this long as text, so its secret is not known.
+_UNREADABLE = {"pin": 10**5000}
+
+
+def _too_deep() -> dict[str, Any]:
+    """Parameters with more levels than the search for secret parameters reads."""
+    node: dict[str, Any] = {"password": "made-up-deep-word"}
+    for _ in range(40):
+        node = {"inner": node}
+    return node
+
+
+def test_a_login_secret_in_a_header_or_a_query_is_hidden_whole() -> None:
+    with call_secrets_scope():
+        note_login_secrets(_Target(uuid.uuid4()), {"password": _CUT_WORD})
+        span = redact_span(
+            op_id=_OP,
+            method="GET",
+            request_headers={"user-agent": f"client {_CUT_WORD}"},
+            response_headers={"warning": f"199 - {_CUT_WORD}"},
+        )
+        query = redact_query([("dryRun", _CUT_WORD), ("other", _CUT_WORD)], ["dryRun"])
+    assert span.request_headers == {"user-agent": f"client {MARK}"}
+    assert span.response_headers == {"warning": f"199 - {MARK}"}
+    assert query.value == f"dryRun={MARK}&other=[redacted]"
+    assert not span.uncertain
+    assert not query.uncertain
+
+
+def test_nothing_is_recorded_when_a_secret_of_the_call_is_not_known() -> None:
+    """Also when only a parameter could not be read, and for an empty body."""
+    with call_secrets_scope(_UNREADABLE):
+        headers = redact_headers({"server": "demo"})
+        query = redact_query({"dryRun": "All"}, ["dryRun"])
+        body = redact_body({"note": "demo note"}, content_type="application/json")
+        empty = redact_body(None)
+        span = redact_span(op_id=_OP, method="GET")
+    assert (headers.value, headers.uncertain) == ({}, True)
+    assert (query.value, query.uncertain) == (None, True)
+    assert "demo note" not in repr(body)
+    assert body.uncertain
+    assert (empty.value, empty.uncertain) == (None, True)
+    assert span.uncertain
+
+
+def test_a_header_that_cannot_be_cleaned_is_dropped_without_its_error_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_: Any, **__: Any) -> Any:
+        raise RuntimeError(f"cannot read {_WORD}")
+
+    monkeypatch.setattr("meho_backplane.redaction.flight_recorder.headers.scrub_recorded", fail)
+    outcome = redact_headers({"server": _WORD})
+    assert outcome.value == {}
+    assert outcome.uncertain
+    assert _WORD not in repr(outcome)
+
+
+@pytest.fixture
+def _agent_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = ResultHandleStore(_FakeRedis())  # type: ignore[arg-type]
+    monkeypatch.setattr(
+        "meho_backplane.flight_recorder.agent_read.get_result_handle_store", lambda: store
+    )
+
+
+@pytest.mark.usefixtures("_agent_store")
+@pytest.mark.parametrize("mode", ["login_first", "no_span"])
+async def test_an_agent_gets_no_trace_when_a_secret_parameter_is_not_known(mode: str) -> None:
+    target = _Target(await _tenant())
+    known = await _call(target, "login_first")
+    assert AGENT_TRACE_HANDLE_EXTRA_KEY in known.extras
+
+    result = await _call(target, mode, extra=_too_deep())
+    # The operation ran and its answer holds no login secret, so it is not refused.
+    assert result.status == "ok", result.error
+    assert AGENT_TRACE_HANDLE_EXTRA_KEY not in result.extras
+    header, spans = await _last_trace(target.tenant_id)
+    assert header.redaction_uncertain is True
+    assert all(set(span.attributes) == {"withheld"} for span in spans)
+
+
+@pytest.mark.usefixtures("_agent_store")
+async def test_text_cut_before_the_login_was_read_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shape rule hid the end of the password, so its start can no longer be found."""
+    install_fake_client(monkeypatch, secret={"username": _USER, "password": _CUT_WORD})
+    monkeypatch.setitem(_record_echo.__globals__, "_WORD", _CUT_WORD)
+    target = _Target(await _tenant())
+    result = await _call(target, "login_after")
+    assert result.status == "ok", result.error
+    assert AGENT_TRACE_HANDLE_EXTRA_KEY not in result.extras
+
+    header, spans = await _last_trace(target.tenant_id)
+    assert header.redaction_uncertain is True
+    assert "Made-Up-Start" not in _text(spans)
+    answer = next(span for span in spans if span.attributes.get("body_recorded"))
+    assert "withheld" in answer.attributes
+    assert answer.attributes["op_id"] == _OP
+    assert "response_body" not in answer.attributes
+    assert "request_headers" not in answer.attributes
+
+
+@pytest.mark.usefixtures("_agent_store")
+async def test_text_cut_after_the_login_was_read_stays_readable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_client(monkeypatch, secret={"username": _USER, "password": _CUT_WORD})
+    monkeypatch.setitem(_record_echo.__globals__, "_WORD", _CUT_WORD)
+    target = _Target(await _tenant())
+    result = await _call(target, "login_first")
+    assert AGENT_TRACE_HANDLE_EXTRA_KEY in result.extras
+    header, spans = await _last_trace(target.tenant_id)
+    assert header.redaction_uncertain is False
+    assert "Made-Up-Start" not in _text(spans)
+    assert '"kept"' in _text(spans)
+
+
+async def test_a_trace_that_grows_by_the_marks_stays_under_its_size_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored: list[Any] = []
+
+    async def store(**kwargs: Any) -> None:
+        stored.append(kwargs)
+
+    def span(text: str) -> capture.SpanInput:
+        return capture.SpanInput(
+            span_kind="vendor_call",
+            name="call",
+            started_at=capture.now_utc(),
+            attributes={"response_body": text},
+        )
+
+    monkeypatch.setattr(capture, "record_trace", store)
+    scope = capture._CaptureScope(audit_id=uuid.uuid4(), tenant_id=uuid.uuid4(), target_id=None)
+    with call_secrets_scope():
+        note_login_secrets(_Target(scope.tenant_id), {"password": "zq7x"})
+        for text in ("zq7x " * 60_000, "zq7x " * 30_000, "zq7x " * 30_000, "small"):
+            scope.add(span(text))
+        assert len(scope.spans) == 4
+        await capture._persist(scope)
+
+    [trace] = stored
+    sizes = [capture.approx_span_bytes(item) for item in trace["spans"]]
+    assert sum(sizes) <= capture._MAX_TRACE_BYTES
+    first, second, small, collapsed = trace["spans"]
+    assert set(first.attributes) == {"withheld"}  # too large on its own now
+    assert MARK in second.attributes["response_body"]
+    assert small.attributes == {"response_body": "small"}
+    assert collapsed.attributes == {"collapsed": True, "collapsed_count": 1}
+    assert "zq7x" not in repr(trace["spans"])
 
 
 def test_the_trace_redaction_can_be_imported_on_its_own() -> None:

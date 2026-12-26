@@ -3,8 +3,8 @@
 
 """The private key of a kubeconfig (``client-key-data``) is hidden in every form it is written in.
 
-Each form is checked in a stored trace (``scrub_content``), in the text step
-of a normal answer (``hide_secret_text``) and in an error text
+Each form is checked in a stored trace (``scrub_content``), in a normal answer
+(``apply_connector_boundary_redaction``) and in an error text
 (``_sanitize_free_text``). The key is made up.
 """
 
@@ -19,6 +19,7 @@ import pytest
 from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.operations._errors.common import _sanitize_free_text
 from meho_backplane.redaction.flight_recorder._content import scrub_content
+from meho_backplane.redaction.middleware import apply_connector_boundary_redaction
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.secret_text import hide_secret_text
 from tests._time_limits import check_time_limit
@@ -45,6 +46,13 @@ _FORMS: dict[str, str] = {
     "yaml-folded-block": _user(f": >-\n      {_HEAD}\n      {_TAIL}"),
     "yaml-block-with-indent-and-blank-line": _user(f": |2-\n      {_HEAD}\n\n      {_TAIL}"),
     "yaml-block-comment": _user(f": | # the key\n      {_HEAD}\n      {_TAIL}"),
+    "yaml-long-comment": _user(f": | # {'the key ' * 60}\n      {_HEAD}\n      {_TAIL}"),
+    "yaml-comment-with-backslash-n": _user(
+        f": | # from C:\\new\\keys\n      {_HEAD}\n      {_TAIL}"
+    ),
+    "yaml-comment-with-the-name": _user(f": # client-key-data: below\n      {_KEY}"),
+    "yaml-key-in-a-comment-after-the-name": f"client-key-data: # client-key-data: {_KEY}\n",
+    "yaml-long-anchor": _user(f": &{'k' * 150} {_KEY}"),
     "yaml-next-line": _user(f":\n      {_KEY}"),
     "yaml-plain-over-two-lines": _user(f": {_HEAD}\n      {_TAIL}"),
     "yaml-quoted-over-two-lines": _user(f': "{_HEAD}\\\n      {_TAIL}"'),
@@ -70,6 +78,20 @@ _FORMS: dict[str, str] = {
     "json-in-a-sentence": f"bad file: {json.dumps(_JSON)} (line 1)",
     "json-escaped-name": f'{{"client\\u002dkey\\u002ddata": "{_KEY}"}}',
     "yaml-in-json-text": json.dumps({"file": _user(f": |\n      {_HEAD}\n      {_TAIL}")}),
+    "yaml-comment-in-json-text": json.dumps(
+        {"file": _user(f": | # the key\n      {_HEAD}\n      {_TAIL}")}
+    ),
+    "yaml-windows-comment-in-json-text": json.dumps(
+        {"file": _user(f": | # the key\r\n      {_HEAD}\r\n      {_TAIL}")}
+    ),
+    "yaml-long-comment-in-json-text": json.dumps(
+        {"file": _user(f": | # {'the key ' * 60}\n      {_HEAD}\n      {_TAIL}")}
+    ),
+    "yaml-in-json-in-json": json.dumps(
+        json.dumps({"file": _user(f": | # the key\n      {_HEAD}\n      {_TAIL}")})
+    ),
+    "yaml-tab-in-cut-json-text": json.dumps({"file": _user(f":\t{_KEY}")})[:-10],
+    "sentence-key-then-colon": f"bad client-key-data: {_KEY}: illegal base64 data",
     "sentence": f"cannot read client-key-data: {_KEY} at line 3",
     "sentence-equals": f"cannot read client-key-data={_KEY} at line 3",
     "camel-case": f"clientKeyData: {_KEY}\n",
@@ -93,11 +115,13 @@ def test_the_key_is_hidden_in_a_trace_and_in_an_error_text(text: str) -> None:
     _assert_hidden(_sanitize_free_text(text, cap=10_000))
 
 
-@pytest.mark.parametrize(
-    "text", [text for name, text in _FORMS.items() if not name.startswith("sentence")]
-)
+@pytest.mark.parametrize("text", _FORMS.values(), ids=_FORMS)
 def test_the_key_is_hidden_in_the_text_of_an_answer(text: str) -> None:
-    _assert_hidden(hide_secret_text(text))
+    answer = apply_connector_boundary_redaction(
+        {"config": text}, connector_id="demo", tenant="t1", op="demo.read"
+    )
+    # The default view of an answer reads each text once more, after the policy.
+    _assert_hidden(hide_secret_text(answer.redacted["config"]))
 
 
 def test_the_key_is_hidden_in_a_parsed_kubeconfig() -> None:
@@ -130,6 +154,11 @@ def test_the_lines_after_the_key_stay_readable(name: str) -> None:
         "client-key-data: ''\nnote: kept\n",
         "client-key-data: null\nnote: kept\n",
         "client-key-data:\nnote: kept\n",
+        "client-key-data:\nclientCertificateData: UHVibGlj\n",
+        "client-key-data: # none\nclientCertificateData: UHVibGlj\n",
+        'client-key-data:\n"clientCertificateData": UHVibGlj\n',
+        "client-key-data: |\nclientCertificateData: UHVibGlj\n",
+        '{"file": "client-key-data:\\nclientCertificateData: UHVibGlj\\n"}',
         "client-key: /etc/kubernetes/admin.key\n",
         "client-certificate-data: UHVibGljUGFydE9mVGhlTG9naW4=\n",
         "certificate-authority-data: UHVibGljUGFydE9mVGhlTG9naW4=\n",
@@ -162,6 +191,14 @@ def test_any_other_value_under_the_field_is_hidden(value: Any) -> None:
         "client-key-data:\n",
         "client-key-data: | ! & # ",
         "!client-key-data:",
+        "#client-key-data:\n",
+        "#client-key-data:\\n",
+        "#client-key-data:",
+        "!client-key-data: ",
+        "&client-key-data: ",
+        "&client-key-data:",
+        "clientkeydata=",
+        "\\",
         f"client-key-data: {_KEY}\n",
         f"{_KEY}\n",
     ],

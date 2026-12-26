@@ -91,6 +91,9 @@ class RedactionOutcome(BaseModel):
       visibility (the F5 degrade). ``False`` means the engine applied
       every applicable rule and the artefact is safe for the agent
       surface.
+    * ``text_cut`` -- ``True`` when a part of a text was replaced. A login
+      secret that is read only later may then have lost a part here, so it
+      can no longer be found whole.
     * ``reasons`` -- human-readable rationale strings, one per condition
       that fired. Carried into the trace so an operator sees *why* a
       datum was dropped or flagged without reading the engine's source.
@@ -100,6 +103,7 @@ class RedactionOutcome(BaseModel):
 
     value: Any = None
     uncertain: bool = False
+    text_cut: bool = False
     reasons: tuple[str, ...] = ()
 
 

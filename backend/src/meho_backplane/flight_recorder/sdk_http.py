@@ -49,6 +49,7 @@ from meho_backplane.flight_recorder.capture import (
 )
 from meho_backplane.flight_recorder.store import SpanInput
 from meho_backplane.redaction.flight_recorder import BODY_OMITTED_MARKER, redact_query
+from meho_backplane.redaction.target_secrets import known_login_secrets
 
 __all__ = ["record_sdk_vendor_call"]
 
@@ -116,6 +117,7 @@ def record_sdk_vendor_call(
             request=_RequestView(url=url),
         )
         content_type = _header(request_headers, "content-type")
+        known = known_login_secrets()
         redaction, safe_url, truncated = _redact_vendor_call(
             method=method,
             request_headers=request_headers,
@@ -150,7 +152,8 @@ def record_sdk_vendor_call(
                 duration_ms=elapsed_ms(start.monotonic),
                 status=status,
                 attributes=attributes,
-            )
+            ),
+            cut_with=known if redaction.text_cut or redacted_query.text_cut else None,
         )
         if redaction.uncertain or redacted_query.uncertain:
             scope.redaction_uncertain = True

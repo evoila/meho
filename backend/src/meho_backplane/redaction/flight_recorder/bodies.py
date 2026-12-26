@@ -90,7 +90,10 @@ from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from meho_backplane.redaction.flight_recorder._content import scrub_content
+from meho_backplane.redaction.flight_recorder._content import (
+    all_call_secrets_known,
+    scrub_recorded,
+)
 from meho_backplane.redaction.flight_recorder._xml_digest import xml_fault_digest
 from meho_backplane.redaction.flight_recorder.verdict import (
     BODY_OMITTED_MARKER,
@@ -211,11 +214,10 @@ def redact_body(
     Returns a :class:`RedactionOutcome`. ``uncertain=True`` means the
     caller must degrade this trace to operator-only.
     """
-    # Imported here: that module imports the connectors, which import this one.
-    from meho_backplane.redaction.target_secrets import scrub_login_secrets
-
     if _is_empty_body(body):
-        return RedactionOutcome(value=None, reasons=("empty body",))
+        return RedactionOutcome(
+            value=None, uncertain=not all_call_secrets_known(), reasons=("empty body",)
+        )
 
     if isinstance(body, (str, bytes, bytearray)) and _is_xml_content_type(content_type):
         return _xml_digest_outcome(body, content_type, truncated=truncated)
@@ -231,11 +233,9 @@ def redact_body(
     try:
         path_redacted = _apply_path_redaction(parsed, paths)
         prop_redacted = _redact_ovf_property_values(path_redacted)
-        # The target's own login secret goes first, while the text is whole: a
-        # later step could hide only a part of it. Raises when the secrets of
-        # the call are not all known, so the body is dropped below.
-        login_scrubbed = scrub_login_secrets(prop_redacted)
-        scrubbed, _fired = scrub_content(login_scrubbed, op=op_id)
+        # Raises when the secrets of the call are not all known, so the body
+        # is dropped below.
+        scrubbed, text_cut = scrub_recorded(prop_redacted, op=op_id)
     except Exception as exc:  # any walk/glob/scrub fault fails closed (F2 uncertainty)
         # Covers a RecursionError from an adversarially deep pre-parsed
         # body handed straight in (bypassing the guarded JSON parse), so
@@ -250,9 +250,10 @@ def redact_body(
         return RedactionOutcome(
             value=scrubbed,
             uncertain=True,
+            text_cut=text_cut,
             reasons=("body was truncated: tail unverifiable (fail-closed uncertain)",),
         )
-    return RedactionOutcome(value=scrubbed)
+    return RedactionOutcome(value=scrubbed, text_cut=text_cut)
 
 
 # ---------------------------------------------------------------------------

@@ -33,8 +33,8 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. Six named patterns, ``api_key``, ``bind_key_secret``,
-``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
+operator-facing signal. Seven named patterns, ``api_key``, ``bind_key_secret``,
+``kubeconfig``, ``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
 ``command_line_secret``, are not a regex: each is a :class:`SecretFinder`.
 ``bind_key_secret`` (see :mod:`.bind_secret`)
 reads BIND config text the way BIND does and reports only the value
@@ -55,6 +55,7 @@ from typing import Final, Protocol
 
 from meho_backplane.redaction.bind_secret import BIND_KEY_SECRET
 from meho_backplane.redaction.command_secret import COMMAND_SECRET, MASK_CHARS
+from meho_backplane.redaction.kubeconfig_key import client_key_spans
 from meho_backplane.redaction.url_secret import URL_SECRET
 
 __all__ = [
@@ -542,11 +543,29 @@ _PEM_PRIVATE_KEY_TAIL = _PemPrivateKeyTail()
 # of string (whichever comes first). Operators paste these into ticket
 # bodies wholesale; redacting the file shell + leaving the structure is
 # pointless, so we redact the full match.
-_KUBECONFIG = re.compile(
+_KUBECONFIG_BLOB = re.compile(
     r"apiVersion\s*:\s*v1[ \t]*\r?\n(?:.*\n){0,80}?kind\s*:\s*Config[ \t]*(?=\r?\n|$)"
     r"(?:\r?\n(?:.*\n){0,200}?(?:\r?\n|$))?",
     re.IGNORECASE,
 )
+
+
+class _Kubeconfig:
+    """Rule ``kubeconfig``: a whole kubeconfig file, and each ``client-key-data`` value."""
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the file spans and the key values outside them, left to right."""
+        files = [match.span() for match in _KUBECONFIG_BLOB.finditer(text)]
+        spans: list[tuple[int, int]] = []
+        for start, end in sorted(files + client_key_spans(text)):
+            if spans and start < spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(spans[-1][1], end))
+            else:
+                spans.append((start, end))
+        return spans
+
+
+_KUBECONFIG = _Kubeconfig()
 
 # crypt(3) password hashes as in ``/etc/shadow``: ``$<id>$`` then one to
 # four ``$``-ended fields (salt, cost, parameters) then the hash itself.
@@ -687,7 +706,8 @@ def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tup
 
     A regex reports its whole matches. ``api_key`` reports its whole
     matches too, each to the end of its line when the label is the key of
-    the line. A :class:`SecretFinder`
+    the line. ``kubeconfig`` reports a whole file, or only the value of a
+    ``client-key-data`` outside such a file. Any other :class:`SecretFinder`
     (``bind_key_secret``, ``url_secret``, ``pem_private_key``,
     ``pem_private_key_tail``, ``command_line_secret``) reports only the
     secret part, so the text around it stays readable.

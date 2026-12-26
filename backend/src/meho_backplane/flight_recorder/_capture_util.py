@@ -378,7 +378,7 @@ def approx_bytes(payload: Any) -> int:
 
 def approx_span_bytes(span: SpanInput) -> int:
     """Cheap upper-ish estimate of a span's persisted size for the trace cap."""
-    return len(span.name) + approx_bytes(span.attributes)
+    return len(span.name.encode("utf-8", "replace")) + approx_bytes(span.attributes)
 
 
 def transport_fault_phase(exc: BaseException) -> str:

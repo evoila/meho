@@ -96,6 +96,7 @@ _SECRET_NAMES = [
     "preshared",
     "pre_shared",
     "psk",
+    "client_key_data",
 ]
 
 #: Names as programs and products write them, checked as they are.
@@ -114,6 +115,7 @@ _SECRET_NAMES_AS_WRITTEN = [
     "SQLCMDPASSWORD",
     "REDISCLI_AUTH",
     "MYSQL_PWD",
+    "users.0.user.client-key-data",
 ]
 
 #: Names that end in ``ref`` and are hidden, in snake case. Main hides the
@@ -163,6 +165,10 @@ _PLAIN_NAMES = [
     "spki_pin",
     "public_key_pin",
     "pubkey_pin",
+    "client_key",
+    "client_certificate_data",
+    "certificate_authority_data",
+    "public_key_data",
 ]
 
 

@@ -78,6 +78,9 @@ var (
 	plainNameWordEndings = []string{"nopasswd"}
 	// Whole names that hold a password with no secret word in them.
 	nameWhole = wordSet("rediscli_auth")
+	// Endings that make a name secret once its words are written as one:
+	// client-key-data is the private key inside a kubeconfig.
+	nameJoinedEndings = []string{"clientkeydata"}
 	// A pin after one of these words is a certificate pin, not a secret.
 	certificatePinWords = wordSet("ca", "cert", "certificate", "tls", "spki", "pubkey")
 	publicKeyWords      = wordSet("public", "pub")
@@ -200,7 +203,7 @@ func tokensAreSecret(normalised string) bool {
 	if (nameWordsFinal[last] || endsInSecretWord(last)) && !isCertificatePin(tokens) {
 		return true
 	}
-	if nameWhole[normalised] || nameFinalPairsAsWord[last] {
+	if nameWhole[normalised] || hasAnySuffix(strings.Join(tokens, ""), nameJoinedEndings) || nameFinalPairsAsWord[last] {
 		return true
 	}
 	if pair, ok := lastPair(tokens); ok && nameFinalPairs[pair] {

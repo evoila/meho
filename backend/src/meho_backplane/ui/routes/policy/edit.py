@@ -11,9 +11,10 @@
   does. A file can loosen the policy, so the request needs a fresh sign-in
   (:func:`~meho_backplane.ui.routes.approvals.sign_in.console_run_auth`);
   without one the answer links to a new sign-in and nothing is asked. The
-  form sends back the tenant and the stored policy of the preview. When one
-  of them is not the one of now, nothing is asked: the person looked at
-  other changes.
+  form sends back what the preview showed, signed for the session
+  (:mod:`~meho_backplane.ui.routes.policy.preview_form`). When the file, the
+  tenant or the changes are not the ones of the preview, nothing is asked:
+  the person looked at other changes.
 * ``POST /ui/policy/explain`` -- why one call runs, waits or is denied,
   with the stored policy (:func:`~meho_backplane.policy.explain.explain_call`):
   for yourself, for a made-up login with login groups, or for a login of
@@ -37,7 +38,7 @@ from typing import Any, Final, Literal
 import structlog
 from fastapi import Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData, UploadFile
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
@@ -49,12 +50,20 @@ from meho_backplane.policy.document import MAX_POLICY_BYTES
 from meho_backplane.policy.explain import CallQuestion, explain_call
 from meho_backplane.policy.explain_asker import ExplainInputError, Principal, what_if_operator
 from meho_backplane.policy.explain_logins import list_logins, login_operator
-from meho_backplane.policy.service import NO_CHANGE, PolicyPlan, build_plan
+from meho_backplane.policy.service import PolicyPlan, build_plan
 from meho_backplane.policy.store import InvalidStoredPolicyError
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.routes.approvals.sign_in import console_run_auth, fresh_sign_in_url
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.policy.preview_form import (
+    NO_PREVIEW,
+    STALE,
+    PreviewError,
+    changed_since,
+    check_preview,
+    preview_fields,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -74,18 +83,6 @@ POLICY_NEEDS_ADMIN = "The policy page needs the tenant_admin role."
 _require_operator_dep = Depends(require_ui_operator)
 _MAX_FORM_PART_BYTES: Final[int] = MAX_POLICY_BYTES * 4 // 3 + 1024
 _NO_FILE: Final[str] = "Choose a policy file first."
-#: Why an import was not asked: the form does not belong to a preview of now.
-_NO_PREVIEW: Final[str] = (
-    "Nothing was asked. Look at what the file changes first, then ask to import it."
-)
-_OTHER_TENANT: Final[str] = (
-    "Nothing was asked. The preview was made in another tenant than the one you work in now. "
-    "Look at what the file changes in this tenant first."
-)
-_STALE: Final[str] = (
-    "Nothing was asked. The stored policy changed after the preview, so the file would now "
-    "change something else. Look at what the file changes again."
-)
 _TOO_LARGE: Final[str] = f"The file is larger than {MAX_POLICY_BYTES // 1024} KiB."
 
 
@@ -109,35 +106,35 @@ def _bind(op_id: str, op_class: str) -> None:
     )
 
 
-async def _read_file(request: Request) -> bytes | str:
-    """The bytes of the upload field or of the import form's base64 field, or a refusal."""
-    form = await request.form(max_files=1, max_fields=4, max_part_size=_MAX_FORM_PART_BYTES)
-    upload = form.get("file")
-    content: bytes = b""
-    if isinstance(upload, UploadFile) and upload.filename:
-        content = await upload.read(MAX_POLICY_BYTES + 1)
-    elif isinstance(encoded := form.get("file_b64"), str) and encoded:
-        try:
-            content = base64.b64decode(encoded, validate=True)
-        except ValueError:
-            return _NO_FILE
+def _sized(content: bytes) -> bytes | str:
     if not content:
         return _NO_FILE
     return _TOO_LARGE if len(content) > MAX_POLICY_BYTES else content
 
 
-async def _previewed(request: Request, operator: Operator) -> str:
-    """The stored policy the previewed changes were worked out against, or raise ``ValueError``.
+async def _read_upload(request: Request) -> bytes | str:
+    """The bytes of the upload field, or a refusal."""
+    form = await request.form(max_files=1, max_fields=4, max_part_size=_MAX_FORM_PART_BYTES)
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile) or not upload.filename:
+        return _NO_FILE
+    return _sized(await upload.read(MAX_POLICY_BYTES + 1))
 
-    The preview puts it in the import form, with its tenant.
+
+def _previewed_file(form: FormData) -> bytes | str:
+    """The bytes the import form sends back, or a refusal.
+
+    The form never holds an upload: a chosen file is a file nobody looked at.
     """
-    form = await request.form()
-    based_on, tenant = form.get("based_on"), form.get("tenant_id")
-    if not isinstance(based_on, str) or not isinstance(tenant, str) or not (based_on and tenant):
-        raise ValueError(_NO_PREVIEW)
-    if tenant != str(operator.tenant_id):
-        raise ValueError(_OTHER_TENANT)
-    return based_on
+    encoded = form.get("file_b64")
+    if "file" in form:
+        return NO_PREVIEW
+    if not isinstance(encoded, str):
+        return _NO_FILE
+    try:
+        return _sized(base64.b64decode(encoded, validate=True))
+    except ValueError:
+        return _NO_FILE
 
 
 async def _plan(operator: Operator, content: bytes, *, runs_at_once: bool = True) -> PolicyPlan:
@@ -157,7 +154,7 @@ def _refused(request: Request, error: str, **more: Any) -> HTMLResponse:
 
 
 def _result(request: Request, context: dict[str, Any]) -> HTMLResponse:
-    empty = dict.fromkeys(("error", "requested", "plan", "file_b64", "message", "sign_in_url"))
+    empty = dict.fromkeys(("error", "requested", "plan", "form_fields", "sign_in_url"))
     return get_templates().TemplateResponse(
         request, "policy/_file_result.html", {**empty, **context}
     )
@@ -170,14 +167,14 @@ async def preview_file(
     operator = await resolve_policy_admin(request, session_ctx)
     ensure_ui_human(operator)
     _bind("policy.file.preview", "read")
-    content = await _read_file(request)
+    content = await _read_upload(request)
     if isinstance(content, str):
         return _result(request, {"error": content})
     plan = await _plan(operator, content)
-    return _result(
-        request,
-        {"plan": plan, "file_b64": base64.b64encode(content).decode("ascii")},
-    )
+    fields = None
+    if plan.diff and not plan.mistakes and not plan.no_change:
+        fields = preview_fields(session_ctx, operator, content, plan)
+    return _result(request, {"plan": plan, "form_fields": fields})
 
 
 async def import_file(
@@ -185,18 +182,20 @@ async def import_file(
 ) -> HTMLResponse:
     """Ask to import the previewed file; the request waits for approval.
 
-    It is refused when the preview was made in another tenant, or against
-    a stored policy that is not the one of now.
+    It is refused when the form is not the one of a preview by this session
+    in this tenant, when it holds another file, or when the file would now
+    change something else than the preview showed.
     """
     operator = await resolve_policy_admin(request, session_ctx)
     ensure_ui_human(operator)
     _bind("policy.file.import", "write")
-    content = await _read_file(request)
+    form = await request.form(max_files=1, max_fields=8, max_part_size=_MAX_FORM_PART_BYTES)
+    content = _previewed_file(form)
     if isinstance(content, str):
-        return _result(request, {"error": content})
+        return _refused(request, content)
     try:
-        based_on = await _previewed(request, operator)
-    except ValueError as exc:
+        seen = check_preview(form, session_ctx, operator, content)
+    except PreviewError as exc:
         return _refused(request, str(exc))
     if await console_run_auth(operator) is None:
         return _refused(
@@ -205,12 +204,10 @@ async def import_file(
             sign_in_url=fresh_sign_in_url("/ui/policy"),
         )
     plan = await _plan(operator, content)
-    if plan.based_on != based_on:
-        return _refused(request, _STALE)
-    if plan.mistakes or plan.no_change:
-        if plan.mistakes:
-            structlog.contextvars.bind_contextvars(audit_outcome="refused")
-        return _result(request, {"plan": plan, "message": NO_CHANGE if plan.no_change else None})
+    # Only a file with no mistake and with a change gets the form, so the same
+    # changes now also mean: no mistake, and not "No change.".
+    if changed_since(seen, plan):
+        return _refused(request, STALE)
     result = await dispatch(
         operator=operator,
         connector_id=POLICY_REGISTRY_CONNECTOR_ID,
@@ -245,7 +242,7 @@ async def _explain_file(request: Request, operator: Operator) -> PolicyPlan | st
     upload = (await request.form()).get("file")
     if not isinstance(upload, UploadFile) or not upload.filename:
         return None
-    content = await _read_file(request)
+    content = await _read_upload(request)
     if isinstance(content, str):
         return content
     return await _plan(operator, content, runs_at_once=False)

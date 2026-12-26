@@ -11,9 +11,11 @@ command line show the list first:
 
 * ``policy_readable_again``: a stored part cannot be read, so every call
   waits today; after the import the rules of the file count.
-* ``approval_requirement_removed``: an operation no longer waits on every call.
-* ``approver_role_lowered``: a lower role may approve a level or an operation.
-* ``approval_preview_removed``: the card of an operation needs no preview.
+* ``approval_requirement_removed``: the rule that makes every call of an
+  operation wait goes.
+* ``approver_role_lowered``: a lower role may approve a level, or the rule of
+  an operation asks for a lower role.
+* ``approval_preview_removed``: the rule of an operation asks for no preview.
 * ``restriction_removed``: a stricter agent rule goes, and a broader rule
   that is there today counts in its place.
 * ``agent_rule_loosened``: an agent rule lets a kind of agent run more.
@@ -22,13 +24,18 @@ command line show the list first:
   start to run at once for a role. The operations are in the diff parts
   with the same names.
 * ``standing_grant_exposed``: a standing grant that covers no call today can
-  cover calls after the import.
+  cover calls after the import, with the role its maker had at the create or
+  with a lower role that they can have now.
 * ``tenants_not_listed``: an install's file loosens something for every
   tenant, and the plan does not work out what that does in each one.
 
 The list is a part of the plan's ``diff``. So an approval holds only for
 the list the approver saw: the click and the run plan again and compare the
 whole diff (:func:`~meho_backplane.connectors.policy.apply.plan_as_text`).
+
+The line of an operation says what its rule asks for, not who may approve in
+the end: the risk level of a call, which depends on the target and the
+values, can need a higher role or make every call wait by itself.
 
 The entries of ``classifications``, ``routing`` and ``bindings`` decide no
 call, so a change of them loosens nothing.
@@ -58,11 +65,12 @@ from meho_backplane.policy.approvals_part import (
     DEFAULT_APPROVER,
     ROLES,
     OperationRule,
+    Role,
     not_readable_in,
     operation_rules,
     stricter_approvals,
 )
-from meho_backplane.policy.approve_rule import role_with_article
+from meho_backplane.policy.approve_rule import role_with_article, roles_in_words
 from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.limits import LIMIT_LEVELS, agent_limit
 from meho_backplane.policy.model import AgentLimits, PolicyCells, decide
@@ -111,16 +119,19 @@ def _role_first(role: str) -> str:
 def _level_items(before: PolicyDocuments, after: PolicyDocuments) -> list[dict[str, Any]]:
     """Each risk level that a lower role may approve after the import."""
     old, new = stricter_approvals(*before).levels, stricter_approvals(*after).levels
+    rules = operation_rules(*after).values()
     items: list[dict[str, Any]] = []
     for level in LEVELS:
         was = old.get(level, DEFAULT_APPROVER[level])
         now = new.get(level, DEFAULT_APPROVER[level])
         if ROLES.index(now) < ROLES.index(was):
+            higher = any(ROLES.index(rule.approver) > ROLES.index(now) for rule in rules)
             items.append(
                 _item(
                     "approver_role_lowered",
                     f"{_role_first(now)} may approve a {level} call. "
-                    f"Today it needs {role_with_article(was)}.",
+                    f"Today it needs {role_with_article(was)}."
+                    + (" The rule of one operation can still need a higher role." * higher),
                     level=level,
                     before=was,
                     after=now,
@@ -130,13 +141,18 @@ def _level_items(before: PolicyDocuments, after: PolicyDocuments) -> list[dict[s
 
 
 def _operation_item(was: OperationRule, now: OperationRule | None) -> list[dict[str, Any]]:
-    """What *now* loosens in the rule *was* of one operation."""
+    """What *now* loosens in the rule *was* of one operation.
+
+    The text names only what the rule asks for. The level of a call is not
+    known here, and it can need a higher role or make the call wait by itself.
+    """
     if now is None:
         return [
             _item(
                 "approval_requirement_removed",
-                f"{was.op_id} no longer waits for approval on every call. Today every call "
-                f"waits, and {role_with_article(was.approver)} approves it.",
+                f"The approval rule of {was.op_id} goes. Today it makes every call wait and "
+                f"asks for at least {role_with_article(was.approver)}. After the import only "
+                "the risk level and the other rules decide. They can still make a call wait.",
                 op_id=was.op_id,
                 before=was.approver,
             )
@@ -146,8 +162,10 @@ def _operation_item(was: OperationRule, now: OperationRule | None) -> list[dict[
         items.append(
             _item(
                 "approver_role_lowered",
-                f"{_role_first(now.approver)} may approve {was.op_id}. "
-                f"Today it needs {role_with_article(was.approver)}.",
+                f"The approval rule of {was.op_id} asks for at least "
+                f"{role_with_article(now.approver)}, today for at least "
+                f"{role_with_article(was.approver)}. The risk level of a call can still need "
+                "a higher role.",
                 op_id=was.op_id,
                 before=was.approver,
                 after=now.approver,
@@ -157,7 +175,7 @@ def _operation_item(was: OperationRule, now: OperationRule | None) -> list[dict[
         items.append(
             _item(
                 "approval_preview_removed",
-                f"The approval card of {was.op_id} no longer needs a preview.",
+                f"The approval rule of {was.op_id} no longer asks for a preview on the card.",
                 op_id=was.op_id,
             )
         )
@@ -368,17 +386,16 @@ def _covers(
     level: LevelInForce,
     documents: PolicyDocuments,
     rules: Mapping[str, OperationRule],
+    role: Role,
 ) -> bool:
     """True when *grant* covers a call at *level* under *documents*, by the checks of a call.
 
-    The maker counts with the role stored on the grant: the highest role a
-    call can count for them. MEHO does not read the role of today here, so
-    the plan does not depend on the sign-in realm.
+    *role* is the role that the person who made the grant has at the call.
     """
     from meho_backplane.operations.approval_queue import ApprovePolicy
     from meho_backplane.operations.grant_creator import may_approve_call
 
-    if grant.creator_role is None or not_readable_in(*documents):
+    if not_readable_in(*documents):
         return False
     answer = decide(
         level.level,
@@ -391,7 +408,54 @@ def _covers(
         always_waits=level.always_waits,
     )
     return answer.rule == "model:standing_grant_runs" and may_approve_call(
-        grant.creator_role, level.level, grant.op_id, ApprovePolicy(*documents)
+        role, level.level, grant.op_id, ApprovePolicy(*documents)
+    )
+
+
+def _exposed_roles(
+    grant: ServicePrincipalGrant,
+    level: LevelInForce,
+    before: tuple[PolicyDocuments, Mapping[str, OperationRule]],
+    after: tuple[PolicyDocuments, Mapping[str, OperationRule]],
+) -> list[Role]:
+    """The roles of the maker with which *grant* covers calls after the import and not before.
+
+    A call counts the maker with their role of now, never above the role
+    stored at the create. So each role up to the stored one can be the one
+    that counts. MEHO does not read the role of now here: the approve click
+    and the run compare the plan, and a sign-in realm that does not answer
+    must not change it. A grant with no known stored role covers no call.
+    """
+    if grant.creator_role not in ROLES:
+        return []
+    return [
+        role
+        for role in ROLES[: ROLES.index(grant.creator_role) + 1]
+        if _covers(grant, level, *after, role) and not _covers(grant, level, *before, role)
+    ]
+
+
+def _grant_item(
+    grant: ServicePrincipalGrant, target: Target | None, roles: list[Role]
+) -> dict[str, Any]:
+    place = "on one target" if target is not None else "with no target"
+    text = f"The standing grant of {grant.principal_sub} for {grant.op_id} {place} can let calls "
+    if grant.creator_role in roles:
+        text += "run at once. Today it covers no call."
+    else:
+        text += (
+            f"run at once if the person who made it is now only {roles_in_words(roles)}. "
+            "Today that role is too low."
+        )
+    return _item(
+        "standing_grant_exposed",
+        text,
+        grant_id=str(grant.id),
+        op_id=grant.op_id,
+        connector_id=grant.connector_id,
+        principal_sub=grant.principal_sub,
+        target=target.name if target is not None else None,
+        maker_roles=roles,
     )
 
 
@@ -415,26 +479,18 @@ async def exposed_grants(
     if not grants:
         return []
     by_name = {(connector_id_of(row), row.op_id): row for row in rows}
-    old_rules, new_rules = operation_rules(*before), operation_rules(*after)
+    old, new = (before, operation_rules(*before)), (after, operation_rules(*after))
+    # Many grants share one answer, and each answer reads the whole policy.
+    known: dict[tuple[Any, ...], list[Role]] = {}
     items: list[dict[str, Any]] = []
     for grant, target in grants:
         row = by_name.get((grant.connector_id, grant.op_id))
         if row is None or _never_covered(await with_stored_facts(tenant_id, row, session=session)):
             continue
         level = await call_level(tenant_id, row, target, machine=True, session=session)
-        if not _covers(grant, level, after, new_rules) or _covers(grant, level, before, old_rules):
-            continue
-        place = "on one target" if target is not None else "with no target"
-        items.append(
-            _item(
-                "standing_grant_exposed",
-                f"The standing grant of {grant.principal_sub} for {grant.op_id} {place} can let "
-                "calls run at once. Today it covers no call.",
-                grant_id=str(grant.id),
-                op_id=grant.op_id,
-                connector_id=grant.connector_id,
-                principal_sub=grant.principal_sub,
-                target=target.name if target is not None else None,
-            )
-        )
+        key = (grant.creator_role, grant.op_id, level.level, level.always_waits)
+        if key not in known:
+            known[key] = _exposed_roles(grant, level, old, new)
+        if known[key]:
+            items.append(_grant_item(grant, target, known[key]))
     return items

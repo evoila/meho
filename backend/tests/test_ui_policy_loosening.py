@@ -4,13 +4,17 @@
 """The policy page: what a file loosens, the import of the previewed file only, and explain.
 
 * The preview and the approval window show what a file loosens before the rest.
-* An import is refused, and asks nothing, when the stored policy changed after
-  the preview, when the preview was made in another tenant, or with no preview.
+* An import is refused, and asks nothing, when the plan changed after the
+  preview (the stored policy, the install's policy or a standing grant), when
+  the file is not the one of the preview, when the preview was made in another
+  tenant or session, or with no preview.
 * The explain form asks for a real login, and shows the answer now and with a file.
 """
 
 from __future__ import annotations
 
+import base64
+import logging
 import re
 import uuid
 from collections.abc import Iterator
@@ -21,15 +25,24 @@ from unittest.mock import AsyncMock
 import pytest
 import respx
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
 from meho_backplane.connectors.policy.classify import POLICY_REGISTRY_CONNECTOR_ID
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import MachineLogin, TenantPolicy
+from meho_backplane.db.models import (
+    AgentPrincipal,
+    AuditLog,
+    MachineLogin,
+    ServicePrincipalGrant,
+    TenantPolicy,
+)
+from meho_backplane.ui.csrf import session_mac
 from tests import _agent_rules_helpers as a
 from tests import _install_limits_helpers as h
+from tests._grant_rows import seed_grant_row
 from tests._oidc_jwt_helpers import ISSUER as _DEFAULT_ISSUER
 from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the autouse fixture applies by import
     _OP_OPERATOR,
@@ -42,6 +55,7 @@ from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the auto
 from tests.test_ui_policy_editor import (
     _TENANT_B,
     _approval_requests,
+    _hidden,
     _register_policy_apply,
     _run,
     _store_tenant_policy,
@@ -49,6 +63,10 @@ from tests.test_ui_policy_editor import (
 )
 from tests.test_ui_policy_page import _signed_in
 
+_ADMIN_SECRET = "made-up-admin-secret"
+_ADMIN_TOKEN = "made-up-token"
+_REALM_SECRET = "made-up-realm-value"
+_FILE_SECRET = "made-up-file-value"
 _KC_ADMIN = "https://keycloak-admin.test/admin/realms/meho"
 _STRICT = {"approvals": {"levels": {"dangerous": "Admin"}}}
 _LOOSE_FILE = "policy: v1\ndescription: <b>looser</b>\n"
@@ -56,6 +74,7 @@ _STRICT_FILE = (
     f"policy: v1\napprovals: {{operations: [{{op_id: {POLICY_APPLY_OP_ID}, "
     "approver: Platform Admin}]}\n"
 )
+_STALE = "changed after the preview, so the file would now change something else"
 _ASK = {"connector_id": POLICY_REGISTRY_CONNECTOR_ID, "op_id": POLICY_APPLY_OP_ID}
 
 
@@ -64,11 +83,6 @@ def _embedding() -> AsyncMock:
     service.encode_one.return_value = [0.25] * 384
     service.encode.return_value = [[0.25] * 384]
     return service
-
-
-def _hidden(html: str) -> dict[str, str]:
-    """The hidden fields of the import form."""
-    return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', html))
 
 
 def _preview(client: TestClient, csrf: str, content: str) -> str:
@@ -163,7 +177,7 @@ def test_an_import_after_the_stored_policy_changed_is_refused(
         fields = _hidden(_preview(client, csrf, _LOOSE_FILE))
         _change_policy(_TENANT_A, {"approvals": {"levels": {"caution": "Admin"}}})
         answer = _import(client, csrf, fields)
-        assert "The stored policy changed after the preview" in answer
+        assert _STALE in answer
         assert _approval_requests() == []
         # A new preview of the same file can be imported.
         again = _import(client, csrf, _hidden(_preview(client, csrf, _LOOSE_FILE)))
@@ -185,7 +199,7 @@ def test_a_preview_of_another_tenant_is_refused(monkeypatch: pytest.MonkeyPatch)
             assert _approval_requests() == []
 
 
-@pytest.mark.parametrize("missing", ["based_on", "tenant_id"])
+@pytest.mark.parametrize("missing", ["based_on", "tenant_id", "plan_sha256", "preview_mac"])
 @pytest.mark.parametrize("value", [None, ""])
 def test_an_import_with_no_preview_is_refused(
     monkeypatch: pytest.MonkeyPatch, missing: str, value: str | None
@@ -200,6 +214,104 @@ def test_an_import_with_no_preview_is_refused(
     assert _approval_requests() == []
 
 
+def test_an_import_after_the_installs_policy_changed_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tenant's own policy is the same, but the file now loosens something else."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register_policy_apply()
+    _store_tenant_policy(_TENANT_A, _STRICT)
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
+        fields = _hidden(_preview(client, csrf, _LOOSE_FILE))
+        _run(h.store_install(_STRICT))
+        assert _STALE in _import(client, csrf, fields)
+        again = _hidden(_preview(client, csrf, _LOOSE_FILE))
+    assert again["based_on"] == fields["based_on"]
+    assert again["plan_sha256"] != fields["plan_sha256"]
+    assert _approval_requests() == []
+
+
+def test_an_import_after_a_new_standing_grant_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _run(h.setup_ops(_embedding()))
+    _register_policy_apply()
+    _store_tenant_policy(_TENANT_A, {"approvals": {"levels": {"caution": "Platform Admin"}}})
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
+        fields = _hidden(_preview(client, csrf, _LOOSE_FILE))
+        _run(
+            seed_grant_row(
+                model=ServicePrincipalGrant,
+                tenant_id=_TENANT_A,
+                principal_sub="svc-new",
+                op_id="inslim.vm.restart",
+                connector_id="inslim-1.x",
+            )
+        )
+        answer = _import(client, csrf, fields)
+        again = _preview(client, csrf, _LOOSE_FILE)
+    assert _STALE in answer
+    assert "The standing grant of svc-new" in again and "svc-new" not in answer
+    assert _approval_requests() == []
+
+
+def test_only_the_file_of_the_preview_can_be_imported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A swapped file, an upload, and changed fields are all refused with the preview's fields."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register_policy_apply()
+    swapped = base64.b64encode(_STRICT_FILE.encode()).decode()
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
+        fields = _hidden(_preview(client, csrf, _LOOSE_FILE))
+        other = _hidden(_preview(client, csrf, _STRICT_FILE))
+        for change in (
+            {"file_b64": swapped},
+            {"plan_sha256": other["plan_sha256"]},
+            {"based_on": "0" * 64},
+            {"preview_mac": "0" * 64},
+            {"preview_mac": "\u00e4"},
+            {"preview_mac": other["preview_mac"]},
+        ):
+            answer = _import(client, csrf, {**fields, **change})
+            assert "This is not the file of the preview" in answer, change
+        kept = {name: value for name, value in fields.items() if name != "file_b64"}
+        for sent in (kept, fields, {}):
+            upload = client.post(
+                "/ui/policy/file/import",
+                headers=_edit_headers(csrf),
+                data=sent,
+                **_upload(_LOOSE_FILE),
+            )
+            assert "Look at what the file changes first" in upload.text
+        assert _approval_requests() == []
+        assert "data-policy-file-requested" in _import(client, csrf, fields)
+
+
+def test_a_preview_of_another_session_is_refused() -> None:
+    """The same person in the same tenant, signed in a second time."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register_policy_apply()
+    fields: dict[str, str] = {}
+    for session in ("first", "second"):
+        with (
+            pytest.MonkeyPatch.context() as patch,
+            _signed_in(patch, TenantRole.TENANT_ADMIN) as (client, csrf),
+        ):
+            if session == "first":
+                fields = _hidden(_preview(client, csrf, _LOOSE_FILE))
+            else:
+                assert "This is not the file of the preview" in _import(client, csrf, fields)
+    assert _approval_requests() == []
+
+
+def test_the_mac_differs_for_each_session_purpose_and_split_of_the_parts() -> None:
+    macs = {
+        session_mac("s", "a", ("ab", "c")),
+        session_mac("s", "a", ("a", "bc")),
+        session_mac("s", "b", ("ab", "c")),
+        session_mac("t", "a", ("ab", "c")),
+    }
+    assert len(macs) == 4
+
+
 # --- Explain ----------------------------------------------------------------------------
 
 
@@ -208,7 +320,7 @@ def _realm(monkeypatch: pytest.MonkeyPatch, *, status: int = 200) -> Iterator[No
     """A sign-in realm with one Admin in each of two tenants."""
     monkeypatch.setenv("KEYCLOAK_ADMIN_URL", _KC_ADMIN)
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_ID", "meho-admin")
-    monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "made-up-admin-secret")
+    monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", _ADMIN_SECRET)
     get_settings_cache_clear()
     groups = [
         {
@@ -222,7 +334,10 @@ def _realm(monkeypatch: pytest.MonkeyPatch, *, status: int = 200) -> Iterator[No
     ]
     with respx.mock(assert_all_called=False) as mock:
         mock.post(f"{_DEFAULT_ISSUER}/protocol/openid-connect/token").respond(
-            200, json={"access_token": "made-up-token"}
+            200, json={"access_token": _ADMIN_TOKEN}
+        )
+        mock.get(f"{_KC_ADMIN}/clients/kc-a/service-account-user").respond(
+            status, json={"id": "sa-a", "note": _REALM_SECRET}
         )
         mock.get(f"{_KC_ADMIN}/groups").respond(status, json=groups)
         for group, user in (("a-admins", "adam"), ("b-admins", "ben")):
@@ -338,3 +453,75 @@ def test_an_operator_does_not_get_the_logins(monkeypatch: pytest.MonkeyPatch) ->
     _seed_tenant(_TENANT_A, "tenant-a")
     with _signed_in(monkeypatch, TenantRole.OPERATOR, sub=_OP_OPERATOR) as (client, _csrf):
         assert client.get("/ui/policy/explain/logins").status_code == 403
+
+
+# --- No secret in a refusal ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"policy: v1\nzzunknown: {_FILE_SECRET}\n",
+        f"policy: v1\nagents: {_FILE_SECRET}\n",
+        f"policy: v1\nagents: [{{name: r, caller: {_FILE_SECRET}, connectors: 7}}]\n",
+        f"policy: v1\nagents: [{_FILE_SECRET}\n",
+        f"policy: {_FILE_SECRET}\n",
+        f"{_FILE_SECRET}",
+    ],
+)
+def test_a_secret_of_a_refused_request_is_in_no_answer_log_or_audit_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, content: str
+) -> None:
+    """A broken file with a made-up secret, and a realm that fails with one in its answer."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register_policy_apply()
+
+    async def _agent() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                AgentPrincipal(
+                    tenant_id=_TENANT_A,
+                    name="a",
+                    keycloak_client_id="agent:a",
+                    keycloak_internal_id="kc-a",
+                    owner_sub="admin-a",
+                    created_by_sub="admin-a",
+                )
+            )
+
+    _run(_agent())
+    caplog.set_level(logging.DEBUG)
+    with (
+        _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf),
+        _realm(monkeypatch, status=500),
+        capture_logs() as logs,
+    ):
+        preview = _preview(client, csrf, content)
+        forced = _import(client, csrf, {"file_b64": base64.b64encode(content.encode()).decode()})
+        with_file = _explain(client, csrf, content)
+        person = _explain(client, csrf, login="u-adam")
+        agent = _explain(client, csrf, login="agent:a")
+    assert "data-policy-file-mistake" in preview
+    assert "data-policy-file-error" in forced
+    assert "data-policy-explain-mistake" in with_file
+    assert "cannot read the people of this tenant" in person
+    assert "cannot read the login id of this agent" in agent
+    assert "data-policy-explain-answer" not in with_file + person + agent
+
+    async def _audit() -> list[Any]:
+        async with get_sessionmaker()() as session:
+            return [
+                {column.name: getattr(row, column.name) for column in AuditLog.__table__.columns}
+                for row in await session.scalars(select(AuditLog))
+            ]
+
+    audit = _run(_audit())
+    assert {"policy.file.preview", "policy.file.import", "policy.explain"} <= {
+        row["payload"].get("op_id") for row in audit
+    }
+    assert any(entry["event"] == "explain_agent_login_not_read" for entry in logs)
+    seen = "".join(
+        (preview, forced, with_file, person, agent, repr(logs), caplog.text, repr(audit))
+    )
+    for secret in (_FILE_SECRET, _ADMIN_SECRET, _ADMIN_TOKEN, _REALM_SECRET):
+        assert secret not in seen

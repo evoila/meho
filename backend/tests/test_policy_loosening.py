@@ -10,13 +10,15 @@ policy, grants and connectors never show.
 
 from __future__ import annotations
 
+import difflib
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy import update
 
 from meho_backplane.connectors.policy.apply import plan_as_text
 from meho_backplane.connectors.policy.apply_card import (
@@ -26,6 +28,12 @@ from meho_backplane.connectors.policy.apply_card import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, ServicePrincipalGrant, Target, TenantPolicy
+from meho_backplane.operations import grant_creator
+from meho_backplane.operations.approval_queue import ApprovePolicy
+from meho_backplane.operations.approver_role_now import RoleAtCall
+from meho_backplane.operations.grant_creator import may_approve_call
+from meho_backplane.policy import validate
+from meho_backplane.policy.agent_rules import AGENTS_IN_INSTALL_FILE
 from meho_backplane.policy.service import PolicyPlan, build_plan
 
 from . import _agent_rules_helpers as a
@@ -124,7 +132,8 @@ async def test_a_removed_requirement_shows_with_every_call_it_lets_run() -> None
     assert [i["kind"] for i in items].count("approval_requirement_removed") == 1
     removed = items[0]
     assert (removed["kind"], removed["op_id"]) == ("approval_requirement_removed", READ)
-    assert "a Platform Admin approves it" in removed["text"]
+    assert "asks for at least a Platform Admin" in removed["text"]
+    assert "They can still make a call wait." in removed["text"]
     for section in ("runs_at_once", "service_agent_runs_at_once"):
         assert [i["role"] for i in items if i["kind"] == section], items
 
@@ -166,6 +175,50 @@ async def test_the_installs_requirement_still_holds_so_nothing_is_loosened() -> 
     await h.store_install({"approvals": {"operations": [_wait(WRITE, "Admin")]}})
     await _store({"approvals": {"operations": [_wait(WRITE, "Admin")]}})
     assert await _loosening(_EMPTY) == []
+
+
+@pytest.mark.parametrize("after", ["Operator", None])
+async def test_the_line_of_an_operation_claims_no_role_that_the_level_refuses(
+    after: str | None,
+) -> None:
+    """The level still needs a Platform Admin, so an Operator may not approve the call."""
+    levels = {"caution": "Platform Admin"}
+    await _store({"approvals": {"levels": levels, "operations": [_wait(WRITE, "Admin")]}})
+    operations = [_wait(WRITE, after)] if after else []
+    (item,) = await _loosening(_file(approvals={"levels": levels, "operations": operations}))
+    policy = ApprovePolicy(None, {"approvals": {"levels": levels}})
+    assert not may_approve_call("Operator", "caution", WRITE, policy)
+    assert "may approve" not in item["text"] and "no longer waits" not in item["text"]
+    if after:
+        assert item["kind"] == "approver_role_lowered"
+        assert "The risk level of a call can still need a higher role." in item["text"]
+    else:
+        assert item["kind"] == "approval_requirement_removed"
+
+
+async def test_a_removed_rule_of_a_call_that_always_waits_does_not_say_it_runs() -> None:
+    """The operation waits on every call by itself: no run list, and the line says it can wait."""
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.op_id == WRITE)
+            .values(safety_level="destructive")
+        )
+    await _store({"approvals": {"operations": [_wait(WRITE, "Platform Admin")]}})
+    (item,) = await _loosening(_EMPTY)
+    assert item["kind"] == "approval_requirement_removed"
+    assert "no longer waits" not in item["text"]
+    assert "They can still make a call wait." in item["text"]
+
+
+async def test_a_lower_level_says_that_the_rule_of_an_operation_can_need_more() -> None:
+    rules = {"operations": [_wait(WRITE, "Platform Admin")]}
+    await _store({"approvals": {"levels": {"caution": "Admin"}, **rules}})
+    (item,) = await _loosening(_file(approvals=rules))
+    assert item["text"] == (
+        "An Operator may approve a caution call. Today it needs an Admin. "
+        "The rule of one operation can still need a higher role."
+    )
 
 
 async def test_a_stored_part_that_cannot_be_read_says_every_call_waits_today() -> None:
@@ -241,20 +294,60 @@ async def test_a_grant_that_starts_to_cover_calls_shows() -> None:
 
 
 @pytest.mark.parametrize(
-    ("role", "shows"), [("Operator", True), ("Admin", False), (None, False), ("nobody", False)]
+    ("role", "text"),
+    [
+        ("Operator", "can let calls run at once. Today it covers no call."),
+        ("Admin", "if the person who made it is now only an Operator. Today that role is too low."),
+        ("Platform Admin", "if the person who made it is now only an Operator. Today"),
+        ("Reader", None),
+        (None, None),
+        ("nobody", None),
+    ],
 )
 async def test_a_lower_approver_exposes_the_grant_its_maker_could_not_approve(
-    role: str | None, shows: bool
+    role: str | None, text: str | None
 ) -> None:
-    """An Admin's grant covered the call before; a grant with no known role never covers one."""
+    """A former Admin who is an Operator now counts too: a call reads the role of now.
+
+    A grant with no known role never covers a call.
+    """
     await _store({"approvals": {"levels": {"caution": "Admin"}}})
     grant_id = await _grant("svc-a")
     async with get_sessionmaker()() as session, session.begin():
         grant = await session.get(ServicePrincipalGrant, grant_id)
         assert grant is not None
         grant.creator_role = role
+    items = [i for i in await _loosening(_EMPTY) if i["kind"] == "standing_grant_exposed"]
+    if text is None:
+        assert items == []
+        return
+    (item,) = items
+    assert text in item["text"]
+    assert item["maker_roles"] == ["Operator"]
+
+
+async def test_the_preview_and_the_call_agree_on_a_demoted_maker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check of a call refuses the grant before the import and takes it after."""
+    strict = {"approvals": {"levels": {"caution": "Admin"}}}
+    await _store(strict)
+    grant_id = await _grant("svc-a")
+    now = AsyncMock(return_value=RoleAtCall("Operator", "realm"))
+    monkeypatch.setattr(grant_creator, "approver_role_now", now)
+    async with get_sessionmaker()() as session:
+        grant = await session.get(ServicePrincipalGrant, grant_id)
+        assert grant is not None and grant.creator_role == "Admin"
+        covers = [
+            await grant_creator.creator_at_call(
+                grant, level="caution", policy=ApprovePolicy(None, document), refused=[]
+            )
+            is not None
+            for document in (strict, {})
+        ]
+    assert covers == [False, True]
     kinds = [i["kind"] for i in await _loosening(_EMPTY)]
-    assert ("standing_grant_exposed" in kinds) is shows
+    assert "standing_grant_exposed" in kinds
 
 
 # --- The approval holds for the list the approver saw ----------------------------------
@@ -333,3 +426,53 @@ async def test_stored_rules_of_a_wrong_shape_name_no_connector(stored: Any) -> N
     await _store({"agents": stored})
     (mistake,) = (await _plan(_file(agents=[_rule("r", "safe", "x")]))).mistakes
     assert "no such connector" in mistake
+
+
+@pytest.fixture
+def close_matches(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Counts the slow searches for the closest name."""
+    counted = Mock(wraps=difflib.get_close_matches)
+    monkeypatch.setattr(validate.difflib, "get_close_matches", counted)
+    return counted
+
+
+@pytest.mark.parametrize(
+    "connectors",
+    [
+        [f"huge-{n}" for n in range(20_000)],
+        ["x" * 100_000],
+        [7, None, {"a": 1}],
+        "x" * 100_000,
+        [],
+    ],
+)
+async def test_connectors_of_a_wrong_shape_are_one_mistake_and_never_searched(
+    connectors: Any, close_matches: Mock
+) -> None:
+    rule = {**_rule("r", "safe"), "connectors": connectors}
+    plan = await _plan(_file(agents=[_rule("ok", "safe", "inslm-1.x"), rule]))
+    assert plan.mistakes
+    assert all("`agents[1].connectors" in mistake for mistake in plan.mistakes)
+    assert max(map(len, plan.mistakes)) < 500
+    close_matches.assert_not_called()
+
+
+async def test_the_search_for_the_closest_name_stops_at_the_last_listed_mistake(
+    close_matches: Mock,
+) -> None:
+    names = [f"inslm-{n}.x" for n in range(200)]
+    rules = [_rule(f"r{n}", "safe", *names) for n in range(3)]
+    plan = await _plan(_file(agents=rules))
+    assert len(plan.mistakes) == validate.MAX_MISTAKES + 1
+    assert plan.mistakes[-1] == f"And {600 - validate.MAX_MISTAKES} more like these."
+    assert close_matches.call_count == validate.MAX_MISTAKES
+
+
+async def test_an_install_file_with_agent_rules_gets_no_connector_hint(
+    close_matches: Mock,
+) -> None:
+    """The install's plan knows the operations of every tenant, so a hint could name one."""
+    plan = await _plan(_file(agents=[_rule("r", "safe", "inslm-1.x")]), scope="install")
+    assert plan.mistakes == [AGENTS_IN_INSTALL_FILE]
+    assert plan.warnings == []
+    close_matches.assert_not_called()

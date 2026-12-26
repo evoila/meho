@@ -135,6 +135,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from collections.abc import Sequence
 from typing import Final
 from urllib.parse import parse_qs, urlsplit
 
@@ -159,6 +160,7 @@ __all__ = [
     "CSRF_HEADER_NAME",
     "CSRFMiddleware",
     "mint_csrf_token",
+    "session_mac",
     "set_csrf_cookie",
     "verify_csrf_token",
 ]
@@ -316,6 +318,19 @@ def mint_csrf_token(session_id: str) -> str:
     payload = session_id.encode("ascii") + nonce
     mac = hmac.new(_csrf_secret(), payload, _HMAC_ALG).hexdigest()
     return f"{mac}.{nonce.hex()}"
+
+
+def session_mac(session_id: str, purpose: str, parts: Sequence[str]) -> str:
+    """The HMAC (hex) over *parts* for one session and one *purpose*, with the CSRF key.
+
+    A form can carry it to prove that MEHO made its hidden fields for this
+    session. *purpose* comes first in the message, so it is never the MAC of
+    a CSRF token or of another purpose. The parts are written as JSON, so
+    ``("ab", "c")`` and ``("a", "bc")`` differ. Compare with
+    :func:`hmac.compare_digest`.
+    """
+    message = f"meho-{purpose}\x00{json.dumps([session_id, *parts])}"
+    return hmac.new(_csrf_secret(), message.encode("utf-8"), _HMAC_ALG).hexdigest()
 
 
 def set_csrf_cookie(response: Response, csrf_token: str) -> None:

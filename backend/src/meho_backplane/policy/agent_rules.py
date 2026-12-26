@@ -70,6 +70,7 @@ __all__ = [
     "rule_ref",
     "rules_above_limit",
     "rules_above_limits",
+    "rules_are_readable",
     "rules_from_document",
     "stored_agents",
 ]
@@ -228,6 +229,14 @@ def _parse(raw: Any) -> tuple[list[PolicyAgentRule], list[str]]:
         else:
             seen[rule.name] = index
     return ([], mistakes) if mistakes else (rules, [])
+
+
+def rules_are_readable(document: Mapping[str, Any]) -> bool:
+    """True when each rule of the ``agents`` part of *document* has a valid shape.
+
+    A part with no rule is readable. It says nothing about the outer limit.
+    """
+    return not _parse(document.get("agents"))[1]
 
 
 def stored_agents(raw: Any) -> Any:

@@ -528,7 +528,7 @@ async def _build_plan_now(
     except ValueError as exc:
         plan.mistakes = [f"The install's stored policy is not valid: {exc} Import it again first."]
     plan.mistakes += new_risk_or_wait_mistakes(document, before)
-    unknown, plan.warnings = rule_connector_findings(document, before, ops)
+    unknown, plan.warnings = rule_connector_findings(document, before, ops, scope=scope)
     plan.mistakes += unknown
     plan.mistakes += part_mistakes
     if plan.mistakes:

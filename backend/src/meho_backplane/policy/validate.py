@@ -52,7 +52,11 @@ from sqlalchemy.orm import aliased
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.credential_read import has_credential_read_floor
-from meho_backplane.policy.agent_rules import RULE_CALLERS, agent_rules_mistakes
+from meho_backplane.policy.agent_rules import (
+    RULE_CALLERS,
+    agent_rules_mistakes,
+    rules_are_readable,
+)
 from meho_backplane.policy.approvals_part import approvals_mistakes
 from meho_backplane.policy.bindings import binding_mistakes
 from meho_backplane.policy.classification import (
@@ -215,7 +219,11 @@ def _rule_connectors(document: Mapping[str, Any] | None) -> list[tuple[int, str,
 
 
 def rule_connector_findings(
-    document: Mapping[str, Any], stored: Mapping[str, Any] | None, ops: Sequence[KnownOp]
+    document: Mapping[str, Any],
+    stored: Mapping[str, Any] | None,
+    ops: Sequence[KnownOp],
+    *,
+    scope: Scope,
 ) -> tuple[list[str], list[str]]:
     """The unknown connectors that the agent rules of *document* name: (mistakes, warnings).
 
@@ -224,11 +232,22 @@ def rule_connector_findings(
     of one of *ops*, the operations the tenant can see. A name that the rule
     of the same name in *stored* already has gets a warning only: the
     connector can be gone since, and that must not stop another change.
+
+    It finds nothing for the install's file, which holds no agent rule: *ops*
+    are then the operations of every tenant, and a hint would name another
+    tenant's connector. It also finds nothing when a rule has a wrong shape:
+    that is a mistake of its own, and only a valid part has a bounded number
+    of names. The search for the closest name is slow, so it stops at
+    :data:`MAX_MISTAKES`; the other names are only counted.
     """
+    if scope != "tenant" or not rules_are_readable(document):
+        return [], []
     known = {op.coords.connector_id for op in ops}
+    known_sorted = sorted(known)
     old = {(rule, name) for _, rule, name in _rule_connectors(stored)}
     mistakes: list[str] = []
     warnings: list[str] = []
+    not_listed = 0
     for index, rule, name in _rule_connectors(document):
         if name in known:
             continue
@@ -236,10 +255,13 @@ def rule_connector_findings(
         if (rule, name) in old:
             warnings.append(f"{text}such connector, so the rule does not count for it.")
             continue
-        close = difflib.get_close_matches(name, sorted(known), n=1)
+        if len(mistakes) >= MAX_MISTAKES:
+            not_listed += 1
+            continue
+        close = difflib.get_close_matches(name, known_sorted, n=1)
         hint = f" Did you mean `{close[0]}`?" if close else ""
         mistakes.append(f"{text}such connector.{hint}")
-    return _capped(mistakes), _capped(warnings)
+    return _capped(mistakes, not_listed=not_listed), _capped(warnings)
 
 
 def _match_key(raw: Mapping[str, Any]) -> str:
@@ -301,10 +323,11 @@ def _install_floor_mistakes(
     return mistakes
 
 
-def _capped(mistakes: list[str]) -> list[str]:
-    if len(mistakes) <= MAX_MISTAKES:
+def _capped(mistakes: list[str], *, not_listed: int = 0) -> list[str]:
+    """The first :data:`MAX_MISTAKES`, and how many more there are with *not_listed*."""
+    left_out = max(len(mistakes) - MAX_MISTAKES, 0) + not_listed
+    if not left_out:
         return mistakes
-    left_out = len(mistakes) - MAX_MISTAKES
     return [*mistakes[:MAX_MISTAKES], f"And {left_out} more like these."]
 
 

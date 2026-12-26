@@ -10,12 +10,13 @@ real console app, like :mod:`tests.test_ui_policy_page`.
 from __future__ import annotations
 
 import asyncio
-import base64
+import re
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import TenantRole
@@ -26,7 +27,6 @@ from meho_backplane.connectors.policy.apply import (
 from meho_backplane.connectors.policy.classify import POLICY_REGISTRY_CONNECTOR_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
-from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.ui.routes.policy import POLICY_NEEDS_ADMIN
 from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the autouse fixture applies by import
     _CONNECTOR_ID,
@@ -80,13 +80,18 @@ def _upload(content: str) -> dict[str, Any]:
     return {"files": {"file": ("policy.yaml", content.encode(), "application/yaml")}}
 
 
-def _previewed(content: str) -> dict[str, Any]:
-    """The fields of the import form after a preview in tenant A, which stores no policy."""
-    fields = {
-        "file_b64": base64.b64encode(content.encode()).decode(),
-        "based_on": canonical_sha256(None),
-        "tenant_id": str(_TENANT_A),
-    }
+def _hidden(html: str) -> dict[str, str]:
+    """The hidden fields of the import form."""
+    return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', html))
+
+
+def _previewed(client: TestClient, csrf: str, content: str) -> dict[str, Any]:
+    """The fields of the import form after a preview."""
+    preview = client.post(
+        "/ui/policy/file/preview", headers=_edit_headers(csrf), **_upload(content)
+    )
+    fields = _hidden(preview.text)
+    assert fields, preview.text
     return {name: (None, value) for name, value in fields.items()}
 
 
@@ -192,7 +197,7 @@ def test_import_asks_and_waits_for_approval(monkeypatch: pytest.MonkeyPatch) -> 
         answer = client.post(
             "/ui/policy/file/import",
             headers=_edit_headers(csrf),
-            files=_previewed(_RULE_FILE),
+            files=_previewed(client, csrf, _RULE_FILE),
         )
         page = client.get("/ui/policy")
     assert answer.status_code == 200, answer.text
@@ -208,7 +213,9 @@ def test_import_without_a_fresh_sign_in_asks_nothing(monkeypatch: pytest.MonkeyP
     _register_policy_apply()
     with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, fresh_sign_in=False) as (client, csrf):
         answer = client.post(
-            "/ui/policy/file/import", headers=_edit_headers(csrf), files=_previewed(_RULE_FILE)
+            "/ui/policy/file/import",
+            headers=_edit_headers(csrf),
+            files=_previewed(client, csrf, _RULE_FILE),
         )
     assert answer.status_code == 200, answer.text
     assert "data-policy-file-sign-in" in answer.text

@@ -9,13 +9,14 @@
   <option value="">no login: yourself, or the login groups</option>
   {% if logins.people %}
     <optgroup label="People">
-      {% for login in logins.people %}<option value="{{ login.sub }}">{{ login.label }}{% if login.refusal %} (cannot be asked for){% endif %}</option>{% endfor %}
+      {% for login in logins.people %}<option value="{{ login.id }}">{{ login.label }}{% if login.refusal %} (cannot be asked for){% endif %}</option>{% endfor %}
     </optgroup>
   {% endif %}
   {% if logins.machines %}
     <optgroup label="Agents and services">
-      {% for login in logins.machines %}<option value="{{ login.sub }}">{{ login.label }} ({{ login.kind.value }}{% if login.role is none %}, name its login groups too{% endif %})</option>{% endfor %}
+      {% for login in logins.machines %}<option value="{{ login.id }}">{{ login.label }} ({{ login.kind.value }}{% if login.role is none %}, name its login groups too{% endif %})</option>{% endfor %}
     </optgroup>
   {% endif %}
 </select>
 {% if logins.people_not_read %}<p class="alert alert-warning text-sm" data-policy-explain-people-not-read>{{ logins.people_not_read }}</p>{% endif %}
+{% if logins.more_machines %}<p class="alert alert-warning text-sm" data-policy-explain-more-machines>There are more agents, add-ons or service logins than this list shows.</p>{% endif %}

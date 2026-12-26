@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from meho_backplane.auth.keycloak_admin import KeycloakAdminError
 from meho_backplane.auth.operator import Operator, PrincipalKind, RoleGroup, TenantRole
 from meho_backplane.auth.tenant_people import GroupPeople, Person, TenantPeople
 from meho_backplane.db.engine import get_sessionmaker
@@ -84,6 +85,17 @@ def _agent(name: str, *, revoked: bool = False, tenant_id: uuid.UUID = TENANT) -
     )
 
 
+def _permission(principal: str, op_pattern: str, verdict: str) -> AgentPermission:
+    return AgentPermission(
+        tenant_id=TENANT,
+        principal_sub=principal,
+        op_pattern=op_pattern,
+        target_scope="*",
+        verdict=verdict,
+        created_by_sub="admin-a",
+    )
+
+
 def _people(monkeypatch: pytest.MonkeyPatch, *people: Person, group: RoleGroup) -> AsyncMock:
     found = TenantPeople(
         by_role={kind: (GroupPeople("/g", people),) if kind is group else () for kind in RoleGroup},
@@ -93,6 +105,28 @@ def _people(monkeypatch: pytest.MonkeyPatch, *people: Person, group: RoleGroup) 
     reader = AsyncMock(return_value=found)
     monkeypatch.setattr(explain_logins, "read_tenant_people", reader)
     return reader
+
+
+class _Realm:
+    """The Keycloak admin client: the service account of client ``x`` has the id ``sa-x``."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    @classmethod
+    def from_settings(cls) -> _Realm:
+        return cls()
+
+    async def __aenter__(self) -> _Realm:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def get_service_account_user_id(self, keycloak_internal_id: str) -> str:
+        if self.error is not None:
+            raise self.error
+        return f"sa-{keycloak_internal_id}"
 
 
 async def _add(*rows: Any) -> None:
@@ -111,6 +145,7 @@ async def _seeded(
         for tenant_id, slug in ((TENANT, "t-504-a"), (OTHER, "t-504-b")):
             await session.merge(Tenant(id=tenant_id, slug=slug, name=slug))
     _people(monkeypatch, _PERSON, group=RoleGroup.OPERATORS)
+    monkeypatch.setattr(explain_logins, "KeycloakAdminClient", _Realm)
 
 
 async def _answer(asker: Operator, op_id: str) -> tuple[Any, ...]:
@@ -136,22 +171,24 @@ def _token_login(sub: str, kind: PrincipalKind, client_id: str | None = None) ->
 
 
 @pytest.mark.parametrize("op_id", [READ, WRITE])
-@pytest.mark.parametrize("who", ["person", "agent", "agent-refused", "addon", "service", "plain"])
+@pytest.mark.parametrize(
+    "who",
+    ["person", "agent", "agent-refused", "agent-allowed", "agent-sub", "addon", "service", "plain"],
+)
 async def test_the_answer_is_the_one_of_the_real_login(who: str, op_id: str) -> None:
     await _add(
         _agent("a"),
         _agent("denied"),
+        _agent("allowed"),
+        _agent("sub"),
         _addon("x", access=True),
         MachineLogin(tenant_id=TENANT, sub="svc-1", kind="service"),
         MachineLogin(tenant_id=TENANT, sub="svc-2", kind="service"),
-        AgentPermission(
-            tenant_id=TENANT,
-            principal_sub="agent:denied",
-            op_pattern="inslim.*",
-            target_scope="*",
-            verdict="deny",
-            created_by_sub="admin-a",
-        ),
+        _permission("agent:denied", "inslim.*", "deny"),
+        _permission("agent:allowed", "inslim.*", "auto-execute"),
+        # Both ids of one agent count: the client is allowed, its token's id is not.
+        _permission("agent:sub", "inslim.*", "auto-execute"),
+        _permission("sa-sub", WRITE, "deny"),
     )
     for sub in ("sub-x", "svc-1"):
         await seed_grant_row(
@@ -164,13 +201,20 @@ async def test_the_answer_is_the_one_of_the_real_login(who: str, op_id: str) -> 
     service, agent = PrincipalKind.SERVICE, PrincipalKind.AGENT
     login, groups, real, writes = {
         "person": ("u-olga", [], _token_login("u-olga", PrincipalKind.USER), "wait"),
-        "agent": ("agent:a", [], _token_login("agent:a", agent, "agent:a"), "deny"),
+        "agent": ("agent:a", [], _token_login("sa-a", agent, "agent:a"), "deny"),
         "agent-refused": (
             "agent:denied",
             [],
-            _token_login("agent:denied", agent, "agent:denied"),
+            _token_login("sa-denied", agent, "agent:denied"),
             "deny",
         ),
+        "agent-allowed": (
+            "agent:allowed",
+            [],
+            _token_login("sa-allowed", agent, "agent:allowed"),
+            "wait",
+        ),
+        "agent-sub": ("agent:sub", [], _token_login("sa-sub", agent, "agent:sub"), "deny"),
         "addon": ("sub-x", [], _token_login("sub-x", service, "addon:x"), "run"),
         "service": ("svc-1", ["Operators"], _token_login("svc-1", service), "run"),
         "plain": ("svc-2", ["Operators"], _token_login("svc-2", service), "wait"),
@@ -202,8 +246,9 @@ async def test_the_list_holds_only_logins_of_the_tenant() -> None:
         MachineLogin(tenant_id=OTHER, sub="svc-2", kind="service"),
     )
     logins = await list_logins(_ADMIN)
-    assert [m.sub for m in logins.machines] == ["agent:a", "sub-x", "svc-1"]
-    assert [p.sub for p in logins.people] == ["u-olga"]
+    assert [m.id for m in logins.machines] == ["agent:a", "sub-x", "svc-1"]
+    assert [p.id for p in logins.people] == ["u-olga"]
+    assert logins.more_machines is False
     for login in ("agent:gone", "agent:b", "sub-y", "svc-2", "runner-1"):
         with pytest.raises(ExplainInputError, match="no such login in this tenant"):
             await login_operator(_ADMIN, login=login)
@@ -254,6 +299,61 @@ async def test_a_blocked_login_is_refused_only_in_the_tenant_of_the_block() -> N
     assert "made-up reason" not in str(refused.value)
 
 
+async def test_a_block_of_the_agents_own_token_id_counts() -> None:
+    await _add(_agent("a"), _agent("b"))
+    login = await login_operator(_ADMIN, login="agent:a")
+    assert (login.sub, login.client_id) == ("sa-a", "agent:a")
+    for blocked in ("sa-a", "agent:b"):
+        await _add(
+            PrincipalBlock(
+                sub=blocked,
+                scope=str(TENANT),
+                tenant_id=TENANT,
+                reason="made-up reason",
+                blocked_by_sub="admin-b",
+            )
+        )
+    for name in ("agent:a", "agent:b"):
+        with pytest.raises(ExplainInputError, match="blocked"):
+            await login_operator(_ADMIN, login=name)
+
+
+@pytest.mark.parametrize(
+    "error", [KeycloakAdminError("HTTP 403"), TimeoutError(), ValueError("not JSON")]
+)
+async def test_an_agent_whose_token_id_cannot_be_read_gets_no_answer(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """The client id in place of the real id could miss a denial, so the question is refused."""
+    await _add(_agent("a"))
+    monkeypatch.setattr(_Realm, "from_settings", lambda: _Realm(error))
+    with pytest.raises(ExplainInputError, match="cannot read the login id of this agent"):
+        await login_operator(_ADMIN, login="agent:a")
+    # The list needs no such read.
+    assert [m.id for m in (await list_logins(_ADMIN)).machines] == ["agent:a"]
+
+
+async def test_a_long_list_is_cut_and_says_so_and_a_cut_login_can_be_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(explain_logins, "_MOST_LISTED", 2)
+    await _add(*(_agent(name) for name in "abc"), _addon("x", access=True))
+    logins = await list_logins(_ADMIN)
+    assert [m.id for m in logins.machines] == ["agent:a", "agent:b", "sub-x"]
+    assert logins.more_machines is True
+    assert (await login_operator(_ADMIN, login="agent:c")).client_id == "agent:c"
+
+
+async def test_one_question_reads_the_machines_and_the_people_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _people(monkeypatch, _PERSON, group=RoleGroup.OPERATORS)
+    machines = AsyncMock(wraps=explain_logins._machines)
+    monkeypatch.setattr(explain_logins, "_machines", machines)
+    await login_operator(_ADMIN, login="u-olga")
+    assert (machines.await_count, reader.await_count) == (1, 1)
+
+
 async def test_a_service_login_needs_groups_and_a_known_role_takes_none() -> None:
     await _add(MachineLogin(tenant_id=TENANT, sub="svc-1", kind="service"))
     with pytest.raises(ExplainInputError, match="Name its login groups too"):
@@ -286,7 +386,7 @@ async def test_a_service_login_in_the_platform_group_gets_no_platform_admin_fact
         reader.return_value, platform_admins=(GroupPeople("/p", (machine,)),)
     )
     platform_admin = h.person("admin-p")
-    assert [p.sub for p in (await list_logins(platform_admin)).people] == ["u-olga"]
+    assert [p.id for p in (await list_logins(platform_admin)).people] == ["u-olga"]
     await _add(MachineLogin(tenant_id=TENANT, sub="svc-1", kind="service"))
     login = await login_operator(platform_admin, login="svc-1", groups=["Admins"])
     assert (login.platform_admin, login.principal_kind) == (False, PrincipalKind.SERVICE)

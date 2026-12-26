@@ -161,7 +161,7 @@ def person_token(
         tenant_role=role.value,
         platform_admin=platform_admin,
         fresh_sign_in=True,
-        extra_claims=extra,
+        extra_claims={"azp": "meho-cli", **(extra or {})},
     )
 
 

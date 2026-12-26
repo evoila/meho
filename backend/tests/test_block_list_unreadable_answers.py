@@ -527,8 +527,10 @@ async def test_no_answer_and_no_audit_row_says_that_a_login_is_blocked(op_id: st
         assert all(words not in row for row in rows), rows
 
 
-def _signed(sub: str = "operator-person", role: str = "operator") -> dict[str, str]:
-    token = mint_token(_KEY, sub=sub, tenant_id=str(_TENANT), tenant_role=role, fresh_sign_in=True)
+def _signed(
+    sub: str = "operator-person", role: str = "operator", *, fresh: bool = False
+) -> dict[str, str]:
+    token = mint_token(_KEY, sub=sub, tenant_id=str(_TENANT), tenant_role=role, fresh_sign_in=fresh)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -646,7 +648,7 @@ async def test_a_rest_approve_that_cannot_read_the_list_answers_503_and_stores_n
     response = await rest.post(
         f"/api/v1/approvals/{request_id}/{door}",
         json=body,
-        headers=_signed(_REVIEWER, "tenant_admin"),
+        headers=_signed(_REVIEWER, "tenant_admin", fresh=True),
     )
 
     assert response.status_code == 503, response.text

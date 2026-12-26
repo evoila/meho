@@ -50,6 +50,13 @@ tokens carry one issuer, whichever port the browser used.
     token carries ``meho-approve``; through the company login it comes
     back without the level. Both are tokens of the console's second
     sign-in (#6282).
+12. A person whom the company login created sets a Keycloak password on their
+    own. MEHO refuses the token of a login with it, and still takes
+    their company login. They then remove the company login from their
+    account. ``company-login off`` still takes them out of their group and
+    ends their logins, also an offline one from the same second. A local
+    account that linked itself to the company login keeps its password login
+    and its group.
 
 Set ``MEHO_TEST_CORE_KEYCLOAK_IMAGE`` to use a mirror of the subchart's
 image. Skips when Docker is missing or the container cannot start.
@@ -78,8 +85,10 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 import httpx
 import pytest
 import yaml
+from fastapi import HTTPException
 
 from meho_backplane.auth.approval_sign_in import approval_sign_in_auth
+from meho_backplane.auth.company_login_claim import COMPANY_LOGIN_REQUIRED
 from meho_backplane.auth.jwt import clear_jwks_cache, verify_jwt_for_audience
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.auth.web_approval_sign_in import is_web_approval_sign_in
@@ -92,11 +101,13 @@ from meho_backplane.core.company_login import (
     set_company_redirect,
     turn_off_company_login,
 )
+from meho_backplane.core.company_login_people import MARK_MAPPER
 from meho_backplane.core.keycloak import (
     ADMIN_SECRET_ENV,
     HttpAdmin,
     Plan,
     RealmStageError,
+    Reply,
     finish_realm,
     group_lookup,
 )
@@ -351,6 +362,21 @@ def keycloak() -> Iterator[_Keycloak]:
         container.stop()
 
 
+@pytest.fixture(autouse=True)
+def _plain_http_inside_the_container(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Realm ``company`` answers on ``http://localhost`` inside the container.
+
+    MEHO refuses such an address (``tests/test_core_company_login_people.py``
+    proves it), so only this check is off here.
+    """
+
+    async def allow(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("meho_backplane.core.company_login.check_https", allow)
+    monkeypatch.setattr("meho_backplane.core.company_login.check_discovered", allow)
+
+
 @pytest.fixture(scope="module")
 def store() -> _FakeStore:
     return _FakeStore()
@@ -596,7 +622,11 @@ async def test_first_run_sets_up_the_company_login(
     assert (config["validateSignature"], config["useJwksUrl"]) == ("true", "true")
     assert config["syncMode"] == "FORCE"
     assert state["provider"]["trustEmail"] is False
-    assert set(state["mappers"]) == {f"{MAPPER_PREFIX}acme-ops", f"{MAPPER_PREFIX}acme-readers"}
+    assert set(state["mappers"]) == {
+        MARK_MAPPER,
+        f"{MAPPER_PREFIX}acme-ops",
+        f"{MAPPER_PREFIX}acme-readers",
+    }
     assert state["redirect"]["config"]["defaultProvider"] == "company"
 
 
@@ -695,7 +725,7 @@ async def test_a_removed_line_removes_its_mapper_and_takes_its_group_away(
     output = capfd.readouterr().out
     assert f"mapper {MAPPER_PREFIX}acme-readers: removed" in output
     assert "group /MEHO-Readers: 1 company login member(s) removed" in output
-    assert set(_mappers(keycloak)) == {f"{MAPPER_PREFIX}acme-ops"}
+    assert set(_mappers(keycloak)) == {MARK_MAPPER, f"{MAPPER_PREFIX}acme-ops"}
     assert _meho_groups(keycloak) == []
     claims = _company_login(keycloak)
     assert "tenant_id" not in claims
@@ -1303,3 +1333,170 @@ async def test_a_company_login_from_the_console_approval_page_gets_no_approval_l
     approval = await _console_operator(claims, monkeypatch, keycloak)
     assert is_web_approval_sign_in(approval, get_settings())
     assert approval.acr == claims["acr"]
+
+
+def _tokens(
+    browser: _Browser, person: str, forms: dict[str, dict[str, str]], **params: str
+) -> dict[str, Any]:
+    """Sign in at realm ``meho`` and return the token endpoint's answer.
+
+    The person's company password goes into the company login's page. *forms*
+    holds what goes into each of Keycloak's own pages, by form id.
+    """
+    kc = browser.kc
+    verifier, challenge = _pkce()
+    query = {
+        "client_id": "meho-mcp",
+        "response_type": "code",
+        "redirect_uri": _CALLBACK,
+        "scope": "openid",
+        "state": secrets.token_hex(8),
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        **params,
+    }
+    realm = f"{kc.base_url}/realms/meho/protocol/openid-connect"
+    response = browser.send("GET", f"{realm}/auth", params=query)
+    for _ in range(25):
+        if response.is_redirect:
+            location = urljoin(str(response.url), response.headers["location"])
+            if not location.startswith(_CALLBACK):
+                response = browser.send("GET", location)
+                continue
+            answer = httpx.post(
+                f"{realm}/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "client_id": "meho-mcp",
+                    "code": parse_qs(urlsplit(location).query)["code"][0],
+                    "redirect_uri": _CALLBACK,
+                    "code_verifier": verifier,
+                },
+            )
+            assert answer.status_code == 200, answer.text
+            tokens: dict[str, Any] = answer.json()
+            return tokens
+        if "/realms/company/" in str(response.url):
+            company = {"username": person, "password": kc.password, "credentialId": ""}
+            response = browser.send("POST", _form(response.text, "kc-form-login"), data=company)
+            continue
+        form_id = next((name for name in forms if f'id="{name}"' in response.text), None)
+        if form_id is None:
+            pytest.fail(f"unexpected page: {_page_text(response.text)}")
+        response = browser.send("POST", _form(response.text, form_id), data=forms[form_id])
+    raise AssertionError("the sign-in does not end")
+
+
+async def _tenant_role(access_token: str) -> TenantRole:
+    operator = await verify_jwt_for_audience(
+        f"Bearer {access_token}", expected_audience="meho-backplane"
+    )
+    return operator.tenant_role
+
+
+class _RenewsAtLogout(HttpAdmin):
+    """Renews an offline login right before each sign-out, so in the same second.
+
+    Keycloak still takes such a token after its ``logout``: only the removal of
+    the offline login ends it.
+    """
+
+    def __init__(
+        self, http: httpx.AsyncClient, token_url: str, renew: dict[str, str], newest: str
+    ) -> None:
+        super().__init__(http)
+        self.token_url, self.renew, self.newest = token_url, renew, newest
+
+    async def call(self, method: str, path: str, **kwargs: Any) -> Reply:
+        if path.endswith("/logout"):
+            answer = httpx.post(self.token_url, data={**self.renew, "refresh_token": self.newest})
+            self.newest = answer.json().get("refresh_token", self.newest)
+        return await super().call(method, path, **kwargs)
+
+
+async def test_a_company_persons_own_password_does_not_open_meho(
+    keycloak: _Keycloak,
+    store: _FakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    kc = keycloak
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", f"{kc.base_url}/realms/meho")
+    get_settings.cache_clear()
+    clear_jwks_cache()
+    await _run_stage(kc, store, group_map={"acme-ops": "MEHO-Operators"}, auto_redirect=False)
+    _company_groups(kc, ["acme-ops"])
+    own = {"username": _PERSON, "password": secrets.token_urlsafe(18), "credentialId": ""}
+    company = {"kc_idp_hint": "company"}
+
+    # Jane signs in with the company login and sets a password on her own.
+    browser = _Browser(kc)
+    _tokens(browser, _PERSON, {}, **company)
+    new_password = {"password-new": own["password"], "password-confirm": own["password"]}
+    _tokens(browser, _PERSON, {"kc-passwd-update-form": new_password}, kc_action="UPDATE_PASSWORD")
+    browser.close()
+
+    # Keycloak lets her in with it. MEHO does not.
+    by_password = _tokens(_Browser(kc), _PERSON, {"kc-form-login": own})
+    with pytest.raises(HTTPException) as refused:
+        await _tenant_role(by_password["access_token"])
+    assert (refused.value.status_code, refused.value.detail) == (403, COMPANY_LOGIN_REQUIRED)
+
+    # The company login still works, also for an offline login that is renewed.
+    offline = _tokens(_Browser(kc), _PERSON, {}, scope="openid offline_access", **company)
+    renew = {
+        "grant_type": "refresh_token",
+        "client_id": "meho-mcp",
+        "refresh_token": offline["refresh_token"],
+    }
+    token_url = f"{kc.base_url}/realms/meho/protocol/openid-connect/token"
+    renewed = httpx.post(token_url, data=renew)
+    assert renewed.status_code == 200, renewed.text
+    assert await _tenant_role(renewed.json()["access_token"]) is TenantRole.OPERATOR
+
+    # Linda is a local account. She links herself to the company login.
+    linda = {"username": "linda", "email": "linda@example.com", "enabled": True}
+    names = {"firstName": "Linda", "lastName": "Doe", "emailVerified": True}
+    local = {"username": "linda", "password": secrets.token_urlsafe(18), "credentialId": ""}
+    for realm, password, group in (
+        ("company", kc.password, "/acme-ops"),
+        ("meho", local["password"], "/MEHO-Operators"),
+    ):
+        credentials = [{"type": "password", "value": password, "temporary": False}]
+        httpx.post(
+            f"{kc.base_url}/admin/realms/{realm}/users",
+            headers=_master_headers(kc),
+            json={**linda, **names, "credentials": credentials, "groups": [group]},
+        ).raise_for_status()
+    link = {"kc-register-form": {"submitAction": "linkAccount"}, "kc-form-login": local}
+    _tokens(_Browser(kc), "linda", link, **company)
+    by_password = _tokens(_Browser(kc), "linda", {"kc-form-login": local})
+    assert await _tenant_role(by_password["access_token"]) is TenantRole.OPERATOR
+
+    # An update names Linda, not Jane: Jane's password opens nothing.
+    capfd.readouterr()
+    await _run_stage(kc, store, group_map={"acme-ops": "MEHO-Operators"}, auto_redirect=False)
+    assert "check these people: linda." in capfd.readouterr().out
+
+    # Jane removes the company login from her account. The mark stays.
+    users = f"{kc.base_url}/admin/realms/meho/users"
+    (jane,) = httpx.get(
+        users, headers=_master_headers(kc), params={"username": _PERSON, "exact": "true"}
+    ).json()
+    jane_url = f"{users}/{jane['id']}"
+    httpx.delete(
+        f"{jane_url}/federated-identity/company", headers=_master_headers(kc)
+    ).raise_for_status()
+
+    async with httpx.AsyncClient(base_url=kc.base_url, timeout=30) as http:
+        admin = _RenewsAtLogout(http, token_url, renew, renewed.json()["refresh_token"])
+        assert await admin.login("meho", "meho-admin", kc.env[ADMIN_SECRET_ENV])
+        assert await turn_off_company_login(admin, "company", group_lookup(admin))
+
+    assert _meho_groups(kc) == []
+    consents = httpx.get(f"{jane_url}/consents", headers=_master_headers(kc))
+    assert (consents.status_code, consents.json()) == (200, [])
+    ended = httpx.post(token_url, data={**renew, "refresh_token": admin.newest})
+    assert (ended.status_code, ended.json()["error"]) == (400, "invalid_grant")
+    by_password = _tokens(_Browser(kc), "linda", {"kc-form-login": local})
+    assert await _tenant_role(by_password["access_token"]) is TenantRole.OPERATOR

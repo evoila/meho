@@ -124,7 +124,7 @@ async def test_a_rerun_of_a_credential_call_by_its_params_runs(
     response = await ac.post(
         f"/api/v1/approvals/{request_id}/rerun",
         json={"params": dict(_SECRET)},
-        headers=_headers(key, "person-1"),
+        headers=_headers(key, "person-1", fresh=False),
     )
 
     assert response.status_code == 200, response.text

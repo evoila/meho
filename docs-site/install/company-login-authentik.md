@@ -503,6 +503,14 @@ difference: `iss` is `https://<keycloak-host>/realms/<realm>`.
   (for example `admin`), Keycloak does not link the two by itself. It
   asks the person to prove that they own the local account first, for
   example with its password.
+- **A password that a company person sets in Keycloak.** With the built-in
+  Keycloak, MEHO refuses a login with it (`company_login_required`). They
+  get in only through authentik. A local account that is linked to authentik
+  keeps its password.
+- **authentik in a private network.** The bootstrap Job refuses a private
+  address that is not on the list `config.targetSsrfAllowlist`. Add the
+  network of authentik there. It also stops when it cannot look up the host
+  name of authentik in DNS.
 - **Group changes:** to move a person to another role, move them to
   another group in authentik. The next company login gives the new
   role.

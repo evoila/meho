@@ -435,9 +435,22 @@ def test_company_login_off_adds_nothing_to_the_job() -> None:
     assert job is not None
     env = _env(job)
     assert "MEHO_COMPANY_LOGIN_CLIENT_SECRET" not in env
+    assert not any(name.startswith("MEHO_TARGET_SSRF") for name in env)
     raw = env["MEHO_CORE_KEYCLOAK_PLAN"]["value"]
     assert "company_login" not in raw
     assert Plan.model_validate_json(raw).company_login.enabled is False
+
+
+def test_company_login_job_gets_the_trusted_networks_of_the_install() -> None:
+    lists = [
+        "config.targetSsrfAllowlist=10.20.0.0/16",
+        "config.targetSsrfProtectedRanges=10.42.0.1",
+    ]
+    job = _job(_render(*_CORE_ON, *_COMPANY_ON, "--set", lists[0], "--set", lists[1]))
+    assert job is not None
+    env = _env(job)
+    assert env["MEHO_TARGET_SSRF_ALLOWLIST"]["value"] == "10.20.0.0/16"
+    assert env["MEHO_TARGET_SSRF_PROTECTED_RANGES"]["value"] == "10.42.0.1"
 
 
 def test_company_login_plan_and_secret_by_reference() -> None:

@@ -92,6 +92,12 @@ spec:
                 secretKeyRef:
                   name: {{ .clientSecret.secretName }}
                   key: {{ .clientSecret.secretKey }}
+            # The company login's addresses are HTTPS and not private, unless
+            # these lists allow it (core/company_login_address.py).
+            - name: MEHO_TARGET_SSRF_ALLOWLIST
+              value: {{ $.Values.config.targetSsrfAllowlist | quote }}
+            - name: MEHO_TARGET_SSRF_PROTECTED_RANGES
+              value: {{ $.Values.config.targetSsrfProtectedRanges | quote }}
             {{- end }}
             {{- end }}
             # The first-start account. Optional: once it is removed, the

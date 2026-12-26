@@ -101,6 +101,7 @@ from meho_backplane.auth.claim_names import (
     TENANT_ROLE_CLAIM,
     TENANTS_CLAIM,
 )
+from meho_backplane.auth.company_login_claim import refuse_company_person_without_company_login
 from meho_backplane.auth.current_tenant import (
     TENANT_HEADER,
     reject_duplicate_tenants,
@@ -2071,6 +2072,11 @@ async def verify_jwt_for_audience(
     same for a chosen tenant: only the console's tenant picker and switch
     set it, because they do not work in the session's tenant.
 
+    Company login: a person whom the company login created and who
+    signed in with a Keycloak password or passkey instead gets 403
+    ``company_login_required``
+    (:mod:`meho_backplane.auth.company_login_claim`).
+
     Way back: *platform_admin_own_way_back* is for the unblock route only.
     A login whose own token says platform admin is then not refused for a
     block in the current tenant, so that person can remove it. A block in
@@ -2090,6 +2096,7 @@ async def verify_jwt_for_audience(
         settings,
         expected_audience=expected_audience,
     )
+    refuse_company_person_without_company_login(claims)
     operator = _operator_from_claims(claims, token, settings)
     if not allow_mcp_profile:
         refuse_profile_token(operator)

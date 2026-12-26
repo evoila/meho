@@ -808,17 +808,18 @@ async def test_blocked_platform_admin_removes_own_block_and_works_again(
     await _seed_tenants()
     assert (await _block(ac, _admin(key), sub=_PA)).status_code == 201
     token = _pa_token(key, role=TenantRole.READ_ONLY)
+    login = _pa_token(key, role=TenantRole.READ_ONLY, fresh_sign_in=False)
 
     # Every other route of the tenant still refuses the person.
-    assert (await ac.get(_WORK_ROUTE, headers=_auth(token))).status_code == 403
-    assert (await ac.get(_ROUTE, headers=_auth(token))).status_code == 403
+    for route in (_WORK_ROUTE, _ROUTE):
+        assert "principal_blocked" in (await ac.get(route, headers=_auth(login))).text
 
     removed = await _unblock(ac, token, _PA, tenant=_TENANT_A)
     assert removed.status_code == 200, removed.text
     assert removed.json() == {"sub": _PA, "removed": 1}
     assert await _rows(_PA) == []
-    after = await ac.get(_WORK_ROUTE, headers=_auth(token))
-    assert "principal_blocked" not in after.text
+    after = await ac.get(_WORK_ROUTE, headers=_auth(login))
+    assert after.status_code != 403, after.text
     # The audit row names the person who removed the block, the reason and the sign-in.
     async with get_sessionmaker()() as session:
         rows = list((await session.execute(select(AuditLog))).scalars())
@@ -841,11 +842,11 @@ async def test_way_back_works_on_an_install_with_one_tenant(
         session.add(Tenant(id=_TENANT_A, slug="block-a", name="Block A"))
         await session.commit()
     assert (await _block(ac, _admin(key), sub=_PA)).status_code == 201
-    token = _pa_token(key)
-    assert (await ac.get(_WORK_ROUTE, headers=_auth(token))).status_code == 403
+    login = _pa_token(key, fresh_sign_in=False)
+    assert (await ac.get(_WORK_ROUTE, headers=_auth(login))).status_code == 403
 
-    assert (await _unblock(ac, token, _PA)).status_code == 200
-    assert (await ac.get(_WORK_ROUTE, headers=_auth(token))).status_code != 403
+    assert (await _unblock(ac, _pa_token(key), _PA)).status_code == 200
+    assert (await ac.get(_WORK_ROUTE, headers=_auth(login))).status_code != 403
 
 
 @pytest.mark.asyncio
@@ -934,12 +935,10 @@ async def test_platform_admin_from_a_realm_role_has_the_same_way_back(
     monkeypatch.setenv("JWT_PLATFORM_ADMIN_ROLE_NAME", _PA_ROLE)
     get_settings.cache_clear()
     assert (await _block(ac, _admin(key), sub=_PA)).status_code == 201
-    token = _pa_token(
-        key,
-        platform_admin=None,
-        extra_claims={"realm_access": {"roles": [_PA_ROLE]}},
-    )
-    assert (await ac.get(_WORK_ROUTE, headers=_auth(token))).status_code == 403
+    claims = {"realm_access": {"roles": [_PA_ROLE]}}
+    login = _pa_token(key, platform_admin=None, extra_claims=claims, fresh_sign_in=False)
+    assert "principal_blocked" in (await ac.get(_WORK_ROUTE, headers=_auth(login))).text
+    token = _pa_token(key, platform_admin=None, extra_claims=claims)
     assert (await _unblock(ac, token, _PA)).status_code == 200
     assert await _rows(_PA) == []
 

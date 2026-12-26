@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import respx
 
 from meho_backplane.auth.keycloak_admin import KeycloakAdminError
 from meho_backplane.auth.operator import Operator, PrincipalKind, RoleGroup, TenantRole
@@ -36,6 +37,7 @@ from meho_backplane.policy.explain_asker import ExplainInputError
 from meho_backplane.policy.explain_logins import list_logins, login_operator
 
 from . import _install_limits_helpers as h
+from . import test_keycloak_admin as kc
 from ._grant_rows import seed_grant_row
 from ._install_limits_helpers import embedding_fixture  # noqa: F401
 from ._targets_helpers import _settings_env  # noqa: F401
@@ -331,6 +333,23 @@ async def test_an_agent_whose_token_id_cannot_be_read_gets_no_answer(
         await login_operator(_ADMIN, login="agent:a")
     # The list needs no such read.
     assert [m.id for m in (await list_logins(_ADMIN)).machines] == ["agent:a"]
+
+
+@pytest.mark.parametrize("raw_id", [None, 123, True, {}, ["sa-a"], "", "  "])
+async def test_an_agent_whose_token_id_is_no_text_gets_no_answer(
+    monkeypatch: pytest.MonkeyPatch, raw_id: object
+) -> None:
+    """The real Keycloak client: a broken id is never asked about as ``"None"`` or ``"123"``."""
+    await _add(_agent("a"))
+    monkeypatch.setattr(_Realm, "from_settings", kc._client)
+    with respx.mock as realm:
+        kc._mock_token(realm)
+        account = realm.get(f"{kc._ADMIN_URL}/clients/a/service-account-user")
+        account.respond(200, json={"id": raw_id})
+        with pytest.raises(ExplainInputError, match="cannot read the login id of this agent"):
+            await login_operator(_ADMIN, login="agent:a")
+        account.respond(200, json={"id": "sa-a"})
+        assert (await login_operator(_ADMIN, login="agent:a")).sub == "sa-a"
 
 
 async def test_a_long_list_is_cut_and_says_so_and_a_cut_login_can_be_asked(

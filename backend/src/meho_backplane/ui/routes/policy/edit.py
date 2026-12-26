@@ -218,6 +218,8 @@ async def import_file(
             "file": content.decode("utf-8"),
             "file_sha256": plan.file_sha256,
             "based_on": plan.based_on,
+            # The operation plans again: a change until then is refused there.
+            "plan_sha256": seen.plan_sha256,
         },
     )
     if result.status != "awaiting_approval":

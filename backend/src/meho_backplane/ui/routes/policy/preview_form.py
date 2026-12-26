@@ -13,19 +13,19 @@ compares the plan of now with the one of the preview.
 ``based_on`` holds only the tenant's own file. The plan also depends on the
 install's policy, the standing grants, the risk levels and the operations of
 the tenant, so its hash covers the text that the approval compares
-(:func:`~meho_backplane.connectors.policy.apply.plan_as_text`).
+(:func:`~meho_backplane.connectors.policy.apply.plan_as_text`). The request
+carries the hash too, so ``policy.apply`` refuses a change after the check here.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
 import hmac
 from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors.policy.apply import plan_as_text
+from meho_backplane.connectors.policy.apply import PLAN_NOT_THE_PREVIEW, plan_sha256
 from meho_backplane.policy.document import file_sha256
 from meho_backplane.policy.service import PolicyPlan
 from meho_backplane.ui.auth.middleware import UISessionContext
@@ -52,10 +52,7 @@ _NOT_THIS_PREVIEW: Final[str] = (
     "Nothing was asked. This is not the file of the preview, or you signed in again after it. "
     "Look at what the file changes again."
 )
-STALE: Final[str] = (
-    "Nothing was asked. The policy, a standing grant or an operation changed after the preview, "
-    "so the file would now change something else. Look at what the file changes again."
-)
+STALE: Final[str] = f"Nothing was asked. {PLAN_NOT_THE_PREVIEW}"
 
 #: What the HMAC is for, so it is never one of another form.
 _PURPOSE: Final[str] = "policy-preview-v1"
@@ -73,7 +70,7 @@ class Seen(NamedTuple):
 
 
 def _seen(plan: PolicyPlan) -> Seen:
-    return Seen(plan.based_on, hashlib.sha256(plan_as_text(vars(plan)).encode()).hexdigest())
+    return Seen(plan.based_on, plan_sha256(vars(plan)))
 
 
 def _mac(session: UISessionContext, operator: Operator, content: bytes, seen: Seen) -> str:

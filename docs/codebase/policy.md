@@ -1238,7 +1238,10 @@ text as the import refusal. The entries are data: no call reads them
   web console, and may be the importer ([approvals.md](approvals.md)). An
   admin's own call in the web console waits like every other call, and so
   does the REST import route. The params are the
-  scope, the file, its SHA-256 and `based_on`. The approval card shows the
+  scope, the file, its SHA-256 and `based_on`, and optionally `plan_sha256`,
+  the SHA-256 of the whole plan the caller looked at. When a call gives it
+  and the operation's own plan is another one, the call is refused and does
+  not wait. The approval card shows the
   plan (a preview builder) and who asked (a permission preflight).
 - Only a person asks for an import, and only a platform admin asks for
   `scope: install`. The import route checks this at the door. For every
@@ -1334,7 +1337,9 @@ token, like every console form:
   field is missing or the HMAC does not match (another file, tenant or
   session). It plans the file again and asks nothing when `based_on` or
   `plan_sha256` is not the one of the preview: the install's policy, a
-  standing grant or a risk level can change too. Else it works like
+  standing grant or a risk level can change too. The request carries the
+  `plan_sha256`, so `policy.apply` refuses a change that happens after this
+  check. Else it works like
   the REST import: it needs a person, and the request waits for approval.
   A file can loosen the policy, so the console asks for
   a fresh sign-in before it makes the request (`console_run_auth`, at most

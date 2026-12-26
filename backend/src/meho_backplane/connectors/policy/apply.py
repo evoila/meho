@@ -43,6 +43,7 @@ The operation is registered on every install, like ``policy.classify``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import TYPE_CHECKING, Any, Final
 
@@ -76,12 +77,14 @@ if TYPE_CHECKING:
 __all__ = [
     "IMPORT_NEEDS_APPROVAL",
     "INSTALL_POLICY_CHANGED",
+    "PLAN_NOT_THE_PREVIEW",
     "POLICY_APPLY_OP_ID",
     "build_policy_apply_preview",
     "import_named_refusal",
     "import_refusal",
     "import_refusal_with",
     "install_import_approver_refusal",
+    "plan_sha256",
     "policy_apply",
     "policy_apply_requester_refusal",
     "record_policy_apply_requester",
@@ -119,6 +122,13 @@ FILE_HASH_DIFFERS: Final[str] = (
 PLAN_NOT_THE_SAME: Final[str] = (
     "The import would do something else now than the card shows, so nobody can approve "
     "it. Make a new request."
+)
+
+#: Why an import does not wait, and does not run: the plan of now is not the one
+#: the caller looked at (``plan_sha256``).
+PLAN_NOT_THE_PREVIEW: Final[str] = (
+    "The policy, a standing grant or an operation changed after the preview, "
+    "so the file would now change something else. Look at what the file changes again."
 )
 
 #: Why nobody approves an import and it does not wait: its plan has mistakes.
@@ -173,6 +183,13 @@ PARAMETER_SCHEMA: Final[dict[str, Any]] = {
             "description": (
                 "The SHA-256 of the stored policy the import was planned against, from "
                 "the preview (POST /api/v1/policy/import?preview=true)."
+            ),
+        },
+        "plan_sha256": {
+            **_SHA256,
+            "description": (
+                "Optional. The SHA-256 of the whole plan that the policy page showed. "
+                "MEHO refuses the import when the file would now change something else."
             ),
         },
     },
@@ -277,6 +294,11 @@ def plan_as_text(plan: dict[str, Any]) -> str:
     return json.dumps(_sorted(parts), sort_keys=True)
 
 
+def plan_sha256(plan: dict[str, Any]) -> str:
+    """The SHA-256 of what a plan does (:func:`plan_as_text`)."""
+    return hashlib.sha256(plan_as_text(plan).encode()).hexdigest()
+
+
 async def import_refusal(
     card: dict[str, Any], params: dict[str, Any], tenant_id: uuid.UUID, stored: bool
 ) -> str | None:
@@ -340,6 +362,9 @@ def import_refusal_with(
         install
     ):
         return INSTALL_POLICY_CHANGED
+    # The hash the card recorded: ``preview_operation`` cuts the lists of its card.
+    if "plan_sha256" in params and card.get("plan_sha256") != params["plan_sha256"]:
+        return PLAN_NOT_THE_PREVIEW
     return None
 
 
@@ -416,8 +441,19 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
             based_on=params["based_on"],
             imported_by=importer,
             approved_by=operator.sub,
-            check_plan=None if card is None else lambda now: _not_the_card(now, card),
+            check_plan=lambda now: _plan_refusal(now, card, params),
         )
+
+
+def _plan_refusal(
+    plan: dict[str, Any], card: dict[str, Any] | None, params: dict[str, Any]
+) -> str | None:
+    """Why the run does not save *plan*: it is not the card's, or not the previewed one."""
+    if card is not None:
+        return _not_the_card(plan, card)
+    if "plan_sha256" in params and plan_sha256(plan) != params["plan_sha256"]:
+        return PLAN_NOT_THE_PREVIEW
+    return None
 
 
 def _not_the_card(plan: dict[str, Any], card: dict[str, Any]) -> str | None:
@@ -432,6 +468,9 @@ async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | No
     (:data:`~meho_backplane.connectors.policy.apply_card.PLANNED_WITH_INSTALL_KEY`);
     the run compares it with the install's stored policy. ``preview_operation``
     gives no such hash, and no view of the stored card shows it.
+    When the call names the plan its caller looked at (``plan_sha256``), the
+    card holds the hash of the plan made here, and :func:`import_refusal`
+    refuses the call when the two differ.
     ``preview_operation`` gives each role's list of
     ``runs_at_once`` in the short form
     (:func:`~meho_backplane.connectors.policy.apply_card.with_short_lists`),
@@ -461,6 +500,8 @@ async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | No
         "no_change": plan.no_change,
         "diff": plan.diff,
     }
+    if "plan_sha256" in params:
+        card["plan_sha256"] = plan_sha256(vars(plan))
     if record_install:
         card[PLANNED_WITH_INSTALL_KEY] = install_sha
     return with_short_lists(card) if ctx.agent_preview else card

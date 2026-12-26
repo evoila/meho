@@ -5,7 +5,8 @@
 
 * The preview and the approval window show what a file loosens before the rest.
 * An import is refused, and asks nothing, when the plan changed after the
-  preview (the stored policy, the install's policy or a standing grant), when
+  preview (the stored policy, the install's policy or a standing grant), also
+  while the request is handed to ``policy.apply``, when
   the file is not the one of the preview, when the preview was made in another
   tenant or session, or with no preview.
 * The explain form asks for a real login, and shows the answer now and with a file.
@@ -17,7 +18,7 @@ import base64
 import logging
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock
@@ -39,7 +40,9 @@ from meho_backplane.db.models import (
     ServicePrincipalGrant,
     TenantPolicy,
 )
+from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.ui.csrf import session_mac
+from meho_backplane.ui.routes.policy import edit
 from tests import _agent_rules_helpers as a
 from tests import _install_limits_helpers as h
 from tests._grant_rows import seed_grant_row
@@ -252,6 +255,53 @@ def test_an_import_after_a_new_standing_grant_is_refused(monkeypatch: pytest.Mon
     assert _STALE in answer
     assert "The standing grant of svc-new" in again and "svc-new" not in answer
     assert _approval_requests() == []
+
+
+async def _new_grant(tenant_id: uuid.UUID) -> None:
+    await seed_grant_row(
+        model=ServicePrincipalGrant,
+        tenant_id=tenant_id,
+        principal_sub="svc-new",
+        op_id="inslim.vm.restart",
+        connector_id="inslim-1.x",
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "refused"),
+    [
+        (lambda: _new_grant(_TENANT_A), True),
+        (lambda: h.store_install({"approvals": {"levels": {"caution": "Admin"}}}), True),
+        # A grant of another tenant changes nothing in this one.
+        (lambda: _new_grant(_TENANT_B), False),
+    ],
+    ids=["grant", "install", "other-tenant"],
+)
+def test_a_change_between_the_check_and_the_request_is_refused(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], Awaitable[None]], refused: bool
+) -> None:
+    """The form is still right at its own check; ``policy.apply`` plans again."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _run(h.setup_ops(_embedding()))
+    _register_policy_apply()
+    _store_tenant_policy(_TENANT_A, {"approvals": {"levels": {"caution": "Platform Admin"}}})
+    handed_over: list[dict[str, Any]] = []
+
+    async def _changed_first(**call: Any) -> Any:
+        handed_over.append(call["params"])
+        await change()
+        return await dispatch(**call)
+
+    monkeypatch.setattr(edit, "dispatch", _changed_first)
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
+        fields = _hidden(_preview(client, csrf, _LOOSE_FILE))
+        answer = _import(client, csrf, fields)
+    assert [params["plan_sha256"] for params in handed_over] == [fields["plan_sha256"]]
+    assert (_STALE in answer) is refused
+    assert ("data-policy-file-requested" in answer) is not refused
+    assert "svc-new" not in answer
+    assert len(_approval_requests()) == (0 if refused else 1)
 
 
 def test_only_the_file_of_the_preview_can_be_imported(monkeypatch: pytest.MonkeyPatch) -> None:

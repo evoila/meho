@@ -355,14 +355,30 @@ async def test_get_service_account_user_id_not_found_raises() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_service_account_user_id_empty_id_raises() -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"id": ""},
+        {"id": "  "},
+        {"id": None},
+        {"id": 123},
+        {"id": True},
+        {"id": {}},
+        {"id": {"a": "b"}},
+        {"id": ["sa-user-uuid"]},
+        [{"id": "sa-user-uuid"}],
+    ],
+)
+async def test_get_service_account_user_id_without_a_text_id_raises(body: object) -> None:
+    """An id that is not a text is refused, never turned into the id of nobody."""
     with respx.mock as r:
         _mock_token(r)
         r.get(f"{_ADMIN_URL}/clients/{_INTERNAL_ID}/service-account-user").mock(
-            return_value=httpx.Response(200, json={"id": ""})
+            return_value=httpx.Response(200, json=body)
         )
         async with _client() as kc:
-            with pytest.raises(KeycloakAdminError):
+            with pytest.raises(KeycloakAdminError, match="returned no user id"):
                 await kc.get_service_account_user_id(_INTERNAL_ID)
 
 

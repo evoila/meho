@@ -5,7 +5,9 @@
 
 A standing grant is a person's approval given ahead of time. So it covers a
 call only while that person could approve the call now. The checks are the
-ones of a run approval (:mod:`~meho_backplane.operations.run_approval_gate`):
+ones of a run approval (:mod:`~meho_backplane.operations.run_approval_gate`),
+but stricter when the role cannot be read, because a standing grant can last
+for ever:
 
 * **At the call** (:func:`creator_at_call`): the person is not blocked, still
   has a role in the tenant, has the role the operation needs, and may approve
@@ -24,16 +26,20 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
 import structlog
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import is_principal_blocked
 from meho_backplane.db.models import ServicePrincipalGrant
-from meho_backplane.operations.approver_role_now import RoleAtCall, approver_role_now
+from meho_backplane.operations.approver_role_now import (
+    RoleAtCall,
+    admin_client_set_up,
+    approver_role_now,
+)
 from meho_backplane.operations.role_floors import role_floor_denial
-from meho_backplane.policy.approvals_part import ROLES
 from meho_backplane.session_store.audit import add_audit_row
+from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.operations.approval_queue import ApprovePolicy
@@ -77,14 +83,21 @@ def no_cover_wait_note(grant_id: uuid.UUID) -> str:
 async def _role_at_call(grant: ServicePrincipalGrant) -> RoleAtCall:
     """The maker's role now, never higher than the role stored at the create.
 
-    A grant made before migration ``0223`` has no stored role. For it only a
-    role read from the sign-in realm counts, and with no such answer the maker
-    has no role.
+    The maker has no role here, so the grant covers nothing:
+
+    * when the grant has no stored role (made before migration ``0223``).
+      Nobody knows how high the role was, so no role of now can be held to it;
+    * when MEHO has a Keycloak admin client and the read failed. An older
+      answer and the stored role do not count.
+
+    With no admin client MEHO reads no role at all, and the stored role counts.
     """
-    if grant.creator_role is not None:
-        return await approver_role_now(grant.created_by_sub, grant.tenant_id, grant.creator_role)
-    at_call = await approver_role_now(grant.created_by_sub, grant.tenant_id, ROLES[-1])
-    return RoleAtCall(None, "stored") if at_call.source == "stored" else at_call
+    if grant.creator_role is None:
+        return RoleAtCall(None, "stored")
+    at_call = await approver_role_now(grant.created_by_sub, grant.tenant_id, grant.creator_role)
+    if at_call.source == "realm" or not admin_client_set_up(get_settings()):
+        return at_call
+    return RoleAtCall(None, at_call.source)
 
 
 def _may_approve(role: str, level: str, op_id: str, policy: ApprovePolicy) -> bool:
@@ -119,7 +132,13 @@ async def creator_at_call(
     at_call = await _role_at_call(grant)
     if at_call.role is None:
         refused.append(no_cover_wait_note(grant.id))
-        _log.info("service_grant_creator_has_no_role", grant_id=str(grant.id), op_id=grant.op_id)
+        _log.info(
+            "service_grant_creator_has_no_role",
+            grant_id=str(grant.id),
+            op_id=grant.op_id,
+            role_source=at_call.source,
+            role_stored=grant.creator_role is not None,
+        )
         return None
     if not _may_approve(at_call.role, level, grant.op_id, policy):
         refused.append(creator_wait_note(grant.id, level))
@@ -183,18 +202,25 @@ async def end_for_blocked_creator(
     )
     if tenant_id is not None:
         statement = statement.where(model.tenant_id == tenant_id)
-    ids = (
-        await session.scalars(
+    # The update gives back what the audit rows need. A second query with the ids
+    # of all grants could pass the database's limit of values, and stop the block.
+    revoked = (
+        await session.execute(
             statement.values(
                 revoked_at=now, revoked_by_sub=operator.sub, revoked_reason=BLOCKED_CREATOR_REASON
             )
-            .returning(model.id)
+            .returning(
+                model.id,
+                model.tenant_id,
+                model.principal_sub,
+                model.op_id,
+                model.connector_id,
+                model.target_id,
+            )
             .execution_options(synchronize_session=False)
         )
     ).all()
-    if not ids:
-        return 0
-    for row in (await session.scalars(select(model).where(model.id.in_(ids)))).all():
+    for row in revoked:
         add_audit_row(
             session,
             # The row goes into the grant's tenant; the admin who blocked acted.
@@ -220,4 +246,4 @@ async def end_for_blocked_creator(
             revoked_by_sub=operator.sub,
             creator_blocked=True,
         )
-    return len(ids)
+    return len(revoked)

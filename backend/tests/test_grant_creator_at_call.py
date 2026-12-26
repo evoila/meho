@@ -10,15 +10,15 @@ At each call MEHO asks again, for the person who made the grant:
   read runs nothing);
 * which role does the person have now, read from a fake Keycloak (respx): a
   lower group, no group, gone or turned off; never higher than the role
-  stored at the create; the stored role when the read fails;
+  stored at the create; no cover when the read fails;
 * may that role approve a call at the level in force now, under the policy
   files stored now, and does it reach the role the operation needs.
 
 A block of the person revokes the grants they made, in the scope of the block
-and in the transaction of the block. A blocked person makes no grant.
+and in the transaction of the block, however many there are. A blocked person
+makes no grant, and nobody does when the block list cannot be read.
 
-A grant from before migration ``0223`` has no stored role: only a role read
-from the sign-in realm counts for it.
+A grant from before migration ``0223`` has no stored role: it covers nothing.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from typing import Any
 import httpx
 import pytest
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import event, func, select, update
 
 from meho_backplane.auth import principal_block
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -42,14 +42,14 @@ from meho_backplane.auth.principal_block import (
     reset_block_cache,
     unblock_principal,
 )
-from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.engine import get_engine, get_sessionmaker
 from meho_backplane.db.models import (
     AuditLog,
     PermissionVerdict,
     PrincipalBlock,
     ServicePrincipalGrant,
 )
-from meho_backplane.operations import grant_creator, role_floors
+from meho_backplane.operations import approver_role_now, grant_creator, role_floors
 from meho_backplane.operations.grant_creator import (
     BLOCKED_CREATOR_REASON,
     creator_wait_note,
@@ -269,11 +269,48 @@ async def test_a_role_that_went_up_after_the_create_does_not_count(
     assert creator_wait_note(grant_id, "dangerous") in (reason or "")
 
 
-async def test_a_failed_read_keeps_the_stored_role(monkeypatch: pytest.MonkeyPatch) -> None:
-    await _make_grant()
+_FAILED_READS = [
+    pytest.param({"return_value": httpx.Response(500)}, id="error"),
+    pytest.param({"return_value": httpx.Response(403)}, id="refused"),
+    pytest.param({"side_effect": httpx.ReadTimeout("too slow")}, id="too-slow"),
+    pytest.param({"return_value": httpx.Response(200, text="<html>")}, id="not-json"),
+    pytest.param({"return_value": httpx.Response(200, json={"a": 1})}, id="wrong-shape"),
+]
+
+
+@pytest.mark.parametrize("answer", _FAILED_READS)
+async def test_a_failed_read_covers_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]
+) -> None:
+    """The stored role does not count while Keycloak gives no good answer."""
+    grant_id = await _make_grant()
     _keycloak_on(monkeypatch)
     with _keycloak() as router:
-        _person(router, []).mock(return_value=httpx.Response(500))
+        _person(router, []).mock(**answer)
+        verdict, reason = await _verdict(None)
+    assert verdict is _WAITS
+    assert no_cover_wait_note(grant_id) in (reason or "")
+    assert await _audit(grant_id=str(grant_id), decision="auto-approved") == []
+
+
+async def test_an_older_answer_does_not_count_after_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    grant_id = await _make_grant()
+    _keycloak_on(monkeypatch)
+    with _keycloak() as router:
+        groups = _person(router, [_role_group("Admins")])
+        assert (await _verdict(None))[0] is _RUNS
+
+        monkeypatch.setattr(approver_role_now, "_KEEP_S", 0.0)
+        monkeypatch.setattr(approver_role_now, "_KEEP_FAILED_S", 0.0)
+        groups.mock(return_value=httpx.Response(500))
+        verdict, reason = await _verdict(None)
+        assert verdict is _WAITS
+        assert no_cover_wait_note(grant_id) in (reason or "")
+
+        # Keycloak answers again: the same grant covers the call again.
+        _person(router, [_role_group("Admins")])
         assert (await _verdict(None))[0] is _RUNS
 
 
@@ -283,23 +320,19 @@ async def test_a_stored_role_that_is_not_known_covers_nothing(stored: str) -> No
     assert (await _verdict(None))[0] is _WAITS
 
 
-@pytest.mark.parametrize(
-    ("realm", "expected"),
-    [("off", _WAITS), ("fails", _WAITS), ("Readers", _WAITS), ("Operators", _RUNS)],
-)
-async def test_a_grant_with_no_stored_role_counts_only_a_role_that_was_read(
-    monkeypatch: pytest.MonkeyPatch, realm: str, expected: PermissionVerdict
+@pytest.mark.parametrize("realm", ["off", "Operators", "Admins"])
+async def test_a_grant_with_no_stored_role_covers_nothing(
+    monkeypatch: pytest.MonkeyPatch, realm: str
 ) -> None:
-    await _store_grant(creator_role=None)
-    if realm == "off":
-        assert (await _verdict(None))[0] is expected
-        return
-    _keycloak_on(monkeypatch)
+    """Its maker may have had a lower role then: a role of now does not count."""
+    grant_id = await _store_grant(creator_role=None)
+    if realm != "off":
+        _keycloak_on(monkeypatch)
     with _keycloak() as router:
-        groups = _person(router, [] if realm == "fails" else [_role_group(realm)])
-        if realm == "fails":
-            groups.mock(return_value=httpx.Response(500))
-        assert (await _verdict(None))[0] is expected
+        _person(router, [_role_group("Admins" if realm == "off" else realm)])
+        verdict, reason = await _verdict(None)
+    assert verdict is _WAITS
+    assert no_cover_wait_note(grant_id) in (reason or "")
 
 
 async def test_the_maker_must_still_have_the_role_the_operation_needs(
@@ -435,6 +468,77 @@ async def test_a_block_revokes_the_live_grants_in_its_scope(platform_admin: bool
     assert all("left the team" not in str(row.payload) for row in audit)
 
 
+async def test_a_block_revokes_more_grants_than_one_statement_can_name() -> None:
+    """A person with very many grants can still be blocked.
+
+    PostgreSQL and SQLite limit the values of one statement. So no statement
+    about the grants may have a value for each grant.
+    """
+    many = 1_100
+    now = datetime.now(UTC)
+    async with get_sessionmaker()() as session:
+        session.add_all(
+            ServicePrincipalGrant(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                principal_sub=_PRINCIPAL,
+                op_id=f"POST:/many/{number}",
+                connector_id=_CONNECTOR,
+                reason="unattended build",
+                created_by_sub=_PERSON,
+                creator_role="Admin",
+                created_at=now,
+            )
+            for tenant_id, count in ((_TENANT_A, many), (_TENANT_B, 1))
+            for number in range(count)
+        )
+        await session.commit()
+
+    most_values = 0
+
+    def _count(_conn: Any, _cursor: Any, statement: str, values: Any, *_rest: Any) -> None:
+        nonlocal most_values
+        if "service_principal_grant" in statement:
+            most_values = max(most_values, len(values))
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", _count)
+    try:
+        await block_principal(_blocker(), _PERSON, "left the team")
+    finally:
+        event.remove(engine, "before_cursor_execute", _count)
+
+    assert 0 < most_values < 20
+    async with get_sessionmaker()() as session:
+        live = select(ServicePrincipalGrant.tenant_id).where(
+            ServicePrincipalGrant.revoked_at.is_(None)
+        )
+        assert (await session.scalars(live)).all() == [_TENANT_B]
+        assert await session.scalar(select(func.count()).select_from(PrincipalBlock)) == 1
+    audit = await _audit(op_id="service_grant.revoke")
+    assert len({row.payload["grant_id"] for row in audit}) == len(audit) == many
+    assert {row.tenant_id for row in audit} == {_TENANT_A}
+
+
+async def test_the_audit_row_of_a_revoke_describes_the_grant() -> None:
+    target_id = uuid.uuid4()
+    on_target = await _store_grant(op_id="POST:/on-target", target_id=target_id)
+    everywhere = await _store_grant(op_id="POST:/everywhere")
+
+    await block_principal(_blocker(), _PERSON, "left the team")
+
+    for grant_id, op_id, target in (
+        (on_target, "POST:/on-target", str(target_id)),
+        (everywhere, "POST:/everywhere", None),
+    ):
+        (row,) = await _audit(op_id="service_grant.revoke", grant_id=str(grant_id))
+        assert row.payload["principal_sub"] == _PRINCIPAL
+        assert row.payload["granted_op_id"] == op_id
+        assert row.payload["connector_id"] == _CONNECTOR
+        assert row.payload["target_id"] == target
+        assert row.payload["created_by_sub"] == _PERSON
+
+
 async def test_the_grant_stays_revoked_after_the_unblock() -> None:
     await _make_grant()
     await block_principal(_blocker(), _PERSON, "left the team")
@@ -471,6 +575,20 @@ async def test_a_blocked_person_makes_no_grant() -> None:
     await _store_block(_TENANT_A)
     with pytest.raises(GrantCreatorBlockedError):
         await _make_grant()
+    async with get_sessionmaker()() as session:
+        assert (await session.scalars(select(ServicePrincipalGrant))).all() == []
+
+
+async def test_a_block_list_that_cannot_be_read_makes_no_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _broken(_sessionmaker: Any) -> Any:
+        raise RuntimeError("no database")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(principal_block, "_load_entries", _broken)
+        with pytest.raises(PrincipalBlockUnavailableError):
+            await _make_grant()
     async with get_sessionmaker()() as session:
         assert (await session.scalars(select(ServicePrincipalGrant))).all() == []
 

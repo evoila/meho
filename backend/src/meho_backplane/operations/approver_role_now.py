@@ -14,7 +14,8 @@ the way sign-in gives it. The rules are in ``docs/codebase/run-approvals.md``.
 * When a read fails or is too slow, the last answer MEHO read for that
   person and tenant counts, however old. The role stored at the approve
   counts only when MEHO has read no answer for them since it started, or
-  when no admin client is set up.
+  when no admin client is set up. A standing grant is stricter: after a
+  failed read it covers nothing.
 * The role at the call is never higher than the role stored at the approve.
 * Calls that need the same read wait for one read.
 """
@@ -52,7 +53,7 @@ from meho_backplane.auth.realm_users import (
 from meho_backplane.policy.approvals_part import ROLES
 from meho_backplane.settings import Settings, get_settings
 
-__all__ = ["RoleAtCall", "approver_role_now", "warn_if_role_is_not_read"]
+__all__ = ["RoleAtCall", "admin_client_set_up", "approver_role_now", "warn_if_role_is_not_read"]
 
 _log = structlog.get_logger(__name__)
 
@@ -241,7 +242,8 @@ def _not_above(role: str | None, stored_role: str | None) -> str | None:
     return role if ROLES.index(role) <= ROLES.index(stored_role) else stored_role
 
 
-def _admin_client_set_up(settings: Settings) -> bool:
+def admin_client_set_up(settings: Settings) -> bool:
+    """Whether MEHO has a Keycloak admin client, so it reads roles at a call."""
     try:
         KeycloakAdminClient.from_settings(settings)
     except KeycloakAdminNotConfiguredError:
@@ -256,7 +258,7 @@ def warn_if_role_is_not_read(settings: Settings) -> None:
     approval, or made a standing grant, at the call: the role stored at the
     approve or at the create counts.
     """
-    if not _admin_client_set_up(settings):
+    if not admin_client_set_up(settings):
         _log.warning(
             _NOT_READ,
             reason="no_admin_client",
@@ -276,7 +278,7 @@ async def approver_role_now(
     no call. A read role is never higher than *stored_role*.
     """
     settings = get_settings()
-    if person is None or not _admin_client_set_up(settings):
+    if person is None or not admin_client_set_up(settings):
         return RoleAtCall(stored_role, "stored")
     key = (settings.keycloak_admin_url, tenant_id, person)
     kept = _kept.get(key)

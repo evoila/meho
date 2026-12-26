@@ -420,8 +420,8 @@ class ServicePrincipalGrant(_StandingGrantColumns, Base):
 
     # The role the one approve rule read for the person who made the grant
     # (operations/grant_creator.py). The role that counts at a call is never
-    # higher. NULL on a grant made before migration 0223: then only a role
-    # read from the sign-in realm at the call counts.
+    # higher. NULL on a grant made before migration 0223: such a grant covers
+    # no call, and a person makes it again.
     creator_role: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = _standing_grant_table_args("service_principal_grant")

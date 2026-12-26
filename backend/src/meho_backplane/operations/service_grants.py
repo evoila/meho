@@ -1634,7 +1634,7 @@ async def _record_grant_use(
     that matched (null for a call with no target). The payload also names the
     person who made the grant, their role that counted at the call
     (``creator_role_at_call``) and where it came from
-    (``creator_role_source``: ``realm``, ``last_read`` or ``stored``).
+    (``creator_role_source``: ``realm``, or ``stored`` with no Keycloak admin client).
 
     Lineage (#3695): the row carries the same ids the parked path stamps, so
     an auto-approval links to the call it cleared. ``request_id`` is the

@@ -10,10 +10,10 @@ Create Date: 2026-12-26
 One nullable text column, ``creator_role``: the role that the one approve
 rule read for the person who made the standing grant. When a call asks for
 the cover of the grant, the role that counts is never higher than this one,
-and it is the role that counts when MEHO cannot read the sign-in realm.
+and it is the role that counts when MEHO has no Keycloak admin client.
 
-A grant made before this migration gets NULL. It covers a call only when
-MEHO can read the role of its maker from the sign-in realm.
+A grant made before this migration gets NULL. It covers no call: a person
+revokes it and makes it again.
 ``downgrade()`` drops the column.
 """
 

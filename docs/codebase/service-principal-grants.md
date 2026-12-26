@@ -545,9 +545,12 @@ approval ([run-approvals.md](run-approvals.md)):
 2. **Role now.** MEHO reads the person's role from the sign-in realm
    (`approver_role_now`: kept for one minute). It is never higher than
    `creator_role`, the role stored on the grant at the create (migration
-   `0223`). When the read fails, or with no Keycloak admin client, the last
-   role read counts, and then the stored one. No role (gone, turned off, no
-   group): no cover.
+   `0223`). No role (gone, turned off, no group): no cover. When the read
+   fails (refused, an error, too slow, a bad answer), there is no cover
+   either: the last role read and the stored role do not count. This is
+   stricter than for a run approval, because a standing grant can last for
+   ever. Only an install with no Keycloak admin client uses the stored role;
+   MEHO writes a warning line about that when it starts.
 3. **May approve.** That role may approve a call at the level in force now,
    under the policy files stored now (`may_approve`, relation `own_agent`),
    and it reaches the role the operation needs (`role_floor_denial`). Grant
@@ -558,9 +561,9 @@ grant. It names the level when the role may not approve the call, and else
 says only that the grant "covers no call at this time": only admins see
 blocks and the state of a login.
 
-A grant from before migration `0223` has no `creator_role`. For it only a
-role read from the sign-in realm counts; with no such answer it covers no
-call.
+A grant from before migration `0223` has no `creator_role`. It covers no call:
+nobody knows how high the role of its maker was, so a maker who has a higher
+role now would lift the grant. A person revokes it and makes it again.
 
 **A block revokes the grants.** A block of the person revokes every live
 standing grant they made, in the scope of the block and in the transaction of
@@ -678,7 +681,7 @@ row's `target_id` column and the payload's `target_id` (null for a call with
 no target), with `matched_by="target"`. The payload also names the person who
 made the grant (`created_by_sub`), their role that counted at the call
 (`creator_role_at_call`) and where it came from (`creator_role_source`:
-`realm`, `last_read` or `stored`).
+`realm`, or `stored` with no Keycloak admin client).
 
 The row also carries lineage ids (#3695): `request_id` (the same value the
 call's `DISPATCH` row carries), `agent_session_id` (agent-run or MCP

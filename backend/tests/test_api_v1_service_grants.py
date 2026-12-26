@@ -33,6 +33,7 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
+from meho_backplane.auth import principal_block
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -189,6 +190,35 @@ def test_a_person_blocked_while_the_create_runs_gets_403(
         listed = client.get(_BASE, headers=headers)
     assert response.status_code == 403, response.text
     assert response.json()["detail"].startswith("principal_blocked: ")
+    assert listed.json() == {"grants": []}
+
+
+def test_a_block_list_that_cannot_be_read_at_the_create_gives_503(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token check uses its copy of the list; the create reads the list again."""
+    reads = 0
+
+    async def _broken(_sessionmaker: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        raise RuntimeError("no database")
+
+    key = make_rsa_keypair("kid-unreadable")
+    principal_block.reset_block_cache()
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {"Authorization": f"Bearer {_token(key, role=TenantRole.OPERATOR)}"}
+        assert client.get(_BASE, headers=headers).json() == {"grants": []}
+        with monkeypatch.context() as patched:
+            patched.setattr(principal_block, "_load_entries", _broken)
+            still_signed_in = client.get(_BASE, headers=headers)
+            assert (still_signed_in.status_code, reads) == (200, 0)
+            response = client.post(_BASE, headers=headers, json=_ENDPOINTS[2][2])
+        listed = client.get(_BASE, headers=headers)
+    assert reads == 1
+    assert response.status_code == 503, response.text
+    assert response.json() == {"detail": "principal_block_check_unavailable"}
     assert listed.json() == {"grants": []}
 
 

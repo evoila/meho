@@ -1798,6 +1798,7 @@ async def test_mint_bounds_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_consume_command_refuses_replay() -> None:
     """Of two consume attempts, exactly one wins; the replay is refused + logged."""
     await _seed_tenant()
+    await _seed_runner_principal(revoked=False)
     command_id = await _enqueue()
     await _claim()  # pending -> delivered
 
@@ -1822,6 +1823,7 @@ async def test_consume_command_refuses_replay() -> None:
 async def test_claim_delivery_predicate() -> None:
     """Claim never hands out an expired, already-delivered, or consumed command."""
     await _seed_tenant()
+    await _seed_runner_principal(revoked=False)
     sessionmaker = get_sessionmaker()
 
     # (a) A fresh unexpired pending command is claimable.
@@ -1871,6 +1873,7 @@ async def test_claim_delivery_predicate() -> None:
 async def test_delivery_refuses_params_hash_mismatch() -> None:
     """Delivery re-hashes stored params against params_hash and refuses on mismatch."""
     await _seed_tenant()
+    await _seed_runner_principal(revoked=False)
     command_id = await _enqueue(params={"host": "orig"})
 
     # Tamper the params column post-mint without updating params_hash.
@@ -1905,6 +1908,7 @@ async def test_delivery_refuses_params_hash_mismatch() -> None:
 async def test_result_audit_links_to_mint_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """The accepted result's audit row carries parent_audit_id == mint_audit_id."""
     await _seed_tenant()
+    await _seed_runner_principal(revoked=False)
     _patch_lookup(monkeypatch, _descriptor(safety_level="safe"))
 
     sessionmaker = get_sessionmaker()
@@ -2029,54 +2033,6 @@ async def test_mint_allows_safe_op_for_revoked_runner(monkeypatch: pytest.Monkey
     assert result.minted
     assert command_safety == "safe"
     assert await _count(GatewayCommand) == 1
-
-
-async def test_revoked_runner_delivery_skips_remote_write_keeps_safe() -> None:
-    """A revoked runner's already-minted remote-write is not delivered; its safe is.
-
-    The materialisation (claim) half of the Stage-3 gate: a queued
-    ``remote-write`` command minted before revocation is never handed to a
-    revoked runner (it stays ``pending``, expiring under its TTL), while a
-    queued ``safe`` command still delivers — the read path is unaffected.
-    """
-    await _seed_tenant()
-    # A remote-write command enqueued first (older), a safe command second.
-    write_cmd = await _enqueue(safety_level="caution")
-    safe_cmd = await _enqueue(safety_level="safe")
-
-    sessionmaker = get_sessionmaker()
-
-    # A revoked runner claims the safe command, skipping the older remote-write.
-    async with sessionmaker() as session:
-        row = await claim_next_command(
-            session, tenant_id=_TENANT, runner_id=_RUNNER, runner_revoked=True
-        )
-        await session.commit()
-    assert row is not None and row.id == safe_cmd
-
-    # The remote-write command was never delivered — it stays pending.
-    async with sessionmaker() as session:
-        write_row = await session.get(GatewayCommand, write_cmd)
-        assert write_row is not None
-        assert write_row.status == GatewayCommandStatus.PENDING.value
-
-    # A revoked runner with only remote-write work claims nothing.
-    async with sessionmaker() as session:
-        assert (
-            await claim_next_command(
-                session, tenant_id=_TENANT, runner_id=_RUNNER, runner_revoked=True
-            )
-            is None
-        )
-
-    # A non-revoked runner would deliver that same remote-write row — proving
-    # the exclusion is the revocation flag, not a stuck row.
-    async with sessionmaker() as session:
-        row = await claim_next_command(
-            session, tenant_id=_TENANT, runner_id=_RUNNER, runner_revoked=False
-        )
-        await session.commit()
-    assert row is not None and row.id == write_cmd
 
 
 async def test_a_block_between_the_mints_read_and_its_claim_mints_nothing(

@@ -20,6 +20,7 @@ half-authored document.
 from __future__ import annotations
 
 __all__ = [
+    "AssignmentOpNeedsApprovalError",
     "AssignmentOpNotSafeError",
     "AssignmentOpUnknownError",
     "AssignmentTargetUnknownError",
@@ -83,4 +84,21 @@ class AssignmentOpNotSafeError(AssignmentValidationError):
             f"assignment item {check_ref!r} op {op!r} has safety_level "
             f"{safety_level!r}; the gateway authorizes only safety_level='safe' "
             "workloads in v1"
+        )
+
+
+class AssignmentOpNeedsApprovalError(AssignmentValidationError):
+    """An authored item's op waits for a person's approval on every call.
+
+    The operation's own row says so, or the part ``approvals.operations`` of
+    the install's or the tenant's policy file names it. A runner runs its
+    assignment with no person there to approve.
+    """
+
+    error_code = "assignment_op_requires_approval"
+
+    def __init__(self, *, check_ref: str, op: str) -> None:
+        super().__init__(
+            f"assignment item {check_ref!r} op {op!r} needs a person's approval for "
+            "every call in this tenant, so a runner cannot run it unattended"
         )

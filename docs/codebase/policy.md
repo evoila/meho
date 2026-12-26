@@ -359,6 +359,10 @@ on every install.
   `policy/named_actions.py`: `kb.create`, `kb.delete`, `kb.ingest`,
   `kb.import`, the ids of the knowledge writes). Any other id is refused,
   and the sentence names it. Each operation is listed once.
+- A satellite runner runs its list with no person there, so it never gets a
+  listed operation: `runner_op_refusal` in `gateway/assignment_service.py`
+  takes it off the list at the next poll, and MEHO refuses it in a new list
+  and in a Sensor for a runner (see [satellite-runner.md](satellite-runner.md)).
 - "Waits for every caller" holds for a direct call: a call of the
   operation itself. A named operation that runs as a step of a multi-step
   operation gets the answer "wait" too (`model:operation_waits`). With no

@@ -297,7 +297,7 @@ async def _runner_problem(
     if descriptor is None:
         return None  # _lock_and_require_operation refuses it
     try:
-        require_runner_can_run(descriptor, body.op_id, body.params)
+        await require_runner_can_run(tenant_id, descriptor, body.op_id, body.params)
     except SensorRunnerBindingError as exc:
         return ImportProblem(
             kind="dashboard_import_runner_cannot_run",

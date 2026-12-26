@@ -39,7 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import structlog
@@ -52,6 +52,7 @@ from meho_backplane.db.models import EndpointDescriptor, Sensor, SensorCadenceKi
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.gateway import repository
 from meho_backplane.gateway.errors import (
+    AssignmentOpNeedsApprovalError,
     AssignmentOpNotSafeError,
     AssignmentOpUnknownError,
     AssignmentTargetUnknownError,
@@ -70,6 +71,9 @@ from meho_backplane.targets.resolver import (
     TargetNotFoundError,
     resolve_target,
 )
+
+if TYPE_CHECKING:
+    from meho_backplane.operations.approval_queue import ApprovePolicy
 
 __all__ = [
     "compute_assignment_version",
@@ -164,8 +168,9 @@ async def store_assignment(
     first invalid item — before any write — so a rejected PUT stores
     nothing. Does not commit; the caller owns the transaction.
     """
+    policy = await _approve_policy(session, tenant_id)
     for item in document.items:
-        await _validate_authored_item(session, tenant_id=tenant_id, item=item)
+        await _validate_authored_item(session, tenant_id=tenant_id, item=item, policy=policy)
     items_json: list[dict[str, Any]] = [item.model_dump(mode="json") for item in document.items]
     await repository.upsert_assignment_row(
         session, tenant_id=tenant_id, runner_name=runner_name, items=items_json
@@ -177,6 +182,7 @@ async def _validate_authored_item(
     *,
     tenant_id: UUID,
     item: AuthoredCheckItem,
+    policy: ApprovePolicy,
 ) -> None:
     """Raise the appropriate typed error when an authored item is unauthorable."""
     try:
@@ -212,6 +218,8 @@ async def _validate_authored_item(
         raise AssignmentOpNotSafeError(
             check_ref=item.check_ref, op=item.op, safety_level=descriptor.safety_level
         )
+    if _needs_approval(descriptor, policy):
+        raise AssignmentOpNeedsApprovalError(check_ref=item.check_ref, op=item.op)
 
 
 async def materialize_assignment(
@@ -246,7 +254,8 @@ async def materialize_assignment(
     not in the assignment: the Sensor id and the reason. The caller records
     the reason on the Sensor (:func:`~meho_backplane.gateway.runner_checks.mark_left_off_sensors`).
     """
-    if await _stored_policy_not_readable(session, tenant_id, runner_name, left_off):
+    policy = await _approve_policy(session, tenant_id)
+    if await _stored_policy_not_readable(session, tenant_id, runner_name, left_off, policy):
         return wire.RunnerAssignment(assignment_version=compute_assignment_version([]), items=[])
     row = await repository.get_assignment_row(session, tenant_id=tenant_id, runner_name=runner_name)
     raw_items: list[dict[str, Any]] = list(row.items) if row is not None else []
@@ -255,7 +264,7 @@ async def materialize_assignment(
     for raw in raw_items:
         authored = AuthoredCheckItem.model_validate(raw)
         work_item = await _materialize_item(
-            session, tenant_id=tenant_id, authored=authored, principal=principal
+            session, tenant_id=tenant_id, authored=authored, principal=principal, policy=policy
         )
         if work_item is not None and _package_set_matches(work_item, runner_package_set):
             work_items.append(work_item)
@@ -278,6 +287,7 @@ async def materialize_assignment(
             tenant_id=tenant_id,
             sensor=sensor,
             principal=principal,
+            policy=policy,
             dropped=reasons,
         )
         if sensor_item is not None and _package_set_matches(sensor_item, runner_package_set):
@@ -291,8 +301,19 @@ async def materialize_assignment(
     )
 
 
+async def _approve_policy(session: AsyncSession, tenant_id: UUID) -> ApprovePolicy:
+    """The stored policy files of the install and of *tenant_id*, read on *session*."""
+    from meho_backplane.operations.approval_queue import load_approve_policy
+
+    return await load_approve_policy(tenant_id, session)
+
+
 async def _stored_policy_not_readable(
-    session: AsyncSession, tenant_id: UUID, runner_name: str, left_off: dict[UUID, str] | None
+    session: AsyncSession,
+    tenant_id: UUID,
+    runner_name: str,
+    left_off: dict[UUID, str] | None,
+    policy: ApprovePolicy,
 ) -> bool:
     """True when a stored policy part of *tenant_id* cannot be read: the runner gets no work.
 
@@ -301,9 +322,8 @@ async def _stored_policy_not_readable(
     ``stored_policy_not_readable``.
     """
     from meho_backplane.checks.runner import STORED_POLICY_NOT_READABLE
-    from meho_backplane.operations.approval_queue import load_approve_policy
 
-    if not (await load_approve_policy(tenant_id, session)).not_readable_in():
+    if not policy.not_readable_in():
         return False
     _log.warning("assignment_withheld", reason=STORED_POLICY_NOT_READABLE, runner=runner_name)
     if left_off is not None:
@@ -334,6 +354,7 @@ async def _materialize_item(
     tenant_id: UUID,
     authored: AuthoredCheckItem,
     principal: wire.RunnerPrincipal,
+    policy: ApprovePolicy,
 ) -> wire.RunnerWorkItem | None:
     """Materialise one authored item, or ``None`` (logged) if it no longer resolves."""
     try:
@@ -364,7 +385,7 @@ async def _materialize_item(
         impl_id=cls.impl_id,
         op_id=authored.op,
     )
-    refusal = runner_op_refusal(descriptor, authored.op, authored.params)
+    refusal = runner_op_refusal(descriptor, authored.op, authored.params, policy=policy)
     if refusal is not None:
         _log.warning(
             "assignment_item_dropped",
@@ -421,6 +442,7 @@ async def _materialize_sensor(
     tenant_id: UUID,
     sensor: Sensor,
     principal: wire.RunnerPrincipal,
+    policy: ApprovePolicy,
     dropped: dict[UUID, str],
 ) -> wire.RunnerWorkItem | None:
     """Materialise one Sensor bound to a runner, or ``None`` (logged) if it cannot run.
@@ -469,7 +491,7 @@ async def _materialize_sensor(
         impl_id=impl_id,
         op_id=sensor.op_id,
     )
-    refusal = runner_op_refusal(descriptor, sensor.op_id, sensor.params)
+    refusal = runner_op_refusal(descriptor, sensor.op_id, sensor.params, policy=policy)
     if refusal is not None:
         dropped[sensor.id] = refusal
         _log.warning(
@@ -541,13 +563,19 @@ def _package_set_matches(item: wire.RunnerWorkItem, runner_package_set: str) -> 
 
 
 def runner_op_refusal(
-    descriptor: EndpointDescriptor | None, op_id: str, params: dict[str, Any]
+    descriptor: EndpointDescriptor | None,
+    op_id: str,
+    params: dict[str, Any],
+    *,
+    policy: ApprovePolicy,
 ) -> str | None:
     """Why a runner cannot run *op_id* unattended, or ``None`` when it can.
 
     *descriptor* carries the effective policy of the tenant
     (:func:`~meho_backplane.operations._lookup.lookup_descriptor`), so an
-    operator's rule that makes the op wait for approval counts at once. The
+    operator's rule that makes the op wait for approval counts at once. So
+    does an entry of the op under ``approvals.operations`` in *policy*, the
+    stored policy files of the install and of the tenant. The
     rules are those of the central check loop, plus a handler the runner can
     import: the op is ``safe``, needs no approval, is not a write, and is not
     a call that waits for a person on every call (also one that names its
@@ -556,13 +584,21 @@ def runner_op_refusal(
     if not _is_runnable_safe(descriptor):
         return "op_unresolved_or_unsafe"
     assert descriptor is not None
-    if descriptor.requires_approval:
+    if _needs_approval(descriptor, policy):
         return "op_requires_approval"
     if is_safe_write(op_id):
         return "op_is_write"
     if call_always_waits(op_id, params) or call_sets_secret_ref(descriptor, params):
         return "op_waits_for_person"
     return None
+
+
+def _needs_approval(descriptor: EndpointDescriptor, policy: ApprovePolicy) -> bool:
+    """True when every call of the op waits for a person in the tenant of *policy*.
+
+    A stored policy part that cannot be read counts as a rule for every op.
+    """
+    return descriptor.requires_approval or policy.stricter(descriptor.op_id).operation is not None
 
 
 def _is_runnable_safe(descriptor: EndpointDescriptor | None) -> bool:

@@ -429,6 +429,9 @@ Two times decide how long:
 With the shipped realm, a token issued just before the revoke works for about
 330 seconds.
 
+A revoked runner gets no queued command, even while its token still works. A
+long-poll that is open during the revoke ends with no command.
+
 ## Satellite vs. the in-process check runner
 
 Do not confuse the satellite with the **in-process check runner** that

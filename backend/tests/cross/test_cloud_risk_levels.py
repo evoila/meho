@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The Azure and Entra ID risk-level page, and the rule that public cloud connectors are typed.
+"""The Azure risk-level page, and the rule that public cloud connectors are typed.
 
 The freshness of the page is checked in ``test_reference_docs_drift.py``. Here:
 the page names every operation, it stops on data it has no words for, and no
@@ -26,14 +26,12 @@ from scripts.cloud_risk_levels import (
 
 from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.azure.typed_ops import AZURE_TYPED_OPS
-from meho_backplane.connectors.entra.connector import EntraConnector
-from meho_backplane.connectors.entra.typed_ops import ENTRA_TYPED_OPS
 from meho_backplane.connectors.gcloud import GcloudConnector
 from meho_backplane.operations.ingest.catalog import load_catalog
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _AZURE_ID = "azure-arm-2026.10"
-_CLOUD_CONNECTORS = (AzureConnector, EntraConnector, GcloudConnector)
+_CLOUD_CONNECTORS = (AzureConnector, GcloudConnector)
 
 
 def _approval_table() -> list[dict[str, Any]]:
@@ -62,13 +60,13 @@ def test_the_page_lists_every_operation_once() -> None:
     page = render_cloud_risk_levels(_REPO_ROOT)
     lists = page[page.index("## All Azure operations") :]
     listed = re.findall(r"^\| `[a-z_]+` \| `([a-z0-9_.]+)` \|", lists, flags=re.MULTILINE)
-    assert sorted(listed) == sorted(op.op_id for op in [*AZURE_TYPED_OPS, *ENTRA_TYPED_OPS])
+    assert sorted(listed) == sorted(op.op_id for op in AZURE_TYPED_OPS)
 
 
 def test_the_page_never_shows_a_lower_level_than_the_code() -> None:
     levels = ("safe", "caution", "dangerous", "destructive")
     page = render_cloud_risk_levels(_REPO_ROOT)
-    for op in [*AZURE_TYPED_OPS, *ENTRA_TYPED_OPS]:
+    for op in AZURE_TYPED_OPS:
         match = re.search(
             rf"^\| `[a-z_]+` \| `{re.escape(op.op_id)}` \| `(\w+)` \| (.+) \|$", page, re.M
         )

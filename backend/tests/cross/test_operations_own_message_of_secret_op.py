@@ -239,30 +239,22 @@ _MARKED_TYPES = {
     # secret.move: fixed sentences about a refused merge write; no Vault text.
     "SecretMergeChangedError",
     "SecretMergeRefusedError",
-    # winsrv.forest.create: fixed sentences; no server text and no input.
-    "ForestCreateError",
     "Rke2SnapshotNoSudoError",
     "Rke2WriteOwnMessageError",
     # profiled login: a fixed sentence with the HTTP status only; no address.
     "SessionLoginRedirectError",
     # Keycloak: a fixed sentence about a refused read of the managed realm (HTTP 403).
     "ManagedRealmReadRefusedError",
-    # msad.ldaps.certificate.*: fixed sentences; no server text and no input.
-    "LdapsCertificateError",
     # vault.auth.userpass.write: the login name and the KV place; no value, no Vault text.
     "PasswordStoredNotSetError",
     # bind9.record.add: fixed sentences about a refused zone edit; no zone data, no value.
     "ZoneEditRefusedError",
     # Vault: a fixed sentence about a redirect it did not follow; no address.
     "VaultRedirectError",
-    # wsfc.witness.set: a fixed sentence with a reason code; no cluster text.
-    "WitnessChangeRefusedError",
     # URL path check: a fixed sentence with a reason code; never the refused value.
     "UnsafePathSegmentError",
     # connector kit TLS check: fixed sentences; no host, CA pin or other target value.
     "InsecureTransportError",
-    # winsrv storage reads: fixed sentence naming cmdlet and error category; no host text.
-    "WinsrvReadError",
     # path allow-list check: fixed sentence naming allowed folders; no caller path value.
     "ConnectorPathNotAllowedError",
     "PathOutsideFoldersError",

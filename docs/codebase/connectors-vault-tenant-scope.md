@@ -76,7 +76,7 @@ error's `reason` says which rule refused the path, without the path.
 
 Some operations take a secret ref as a parameter, not only the target's
 own `secret_ref`. Examples: `secret_env` of `linux.script.run`,
-`password_ref` of `msad.user.set-password`, `password_secret_ref` (and
+`password_secret_ref` (and
 `password_secret_mount`) of the Keycloak, VCF Automation, VCF Installer
 and vCenter appliance operations, `data_secret_ref` /
 `string_data_secret_ref` of `k8s.secret.create` / `k8s.secret.update`,
@@ -104,8 +104,7 @@ A refused ref raises `SecretRefScopeError`, a `SecretRefReadError`. The
 dispatcher turns it into the `vault_credentials_read_error` result, which
 names the param and the first path segment only. The operation does not
 run. `load_param_secret_data` calls the check itself; the operations that
-read through another seam (`linux.script.run`, `msad.user.set-password`,
-the Kubernetes secret writes, the VCF Automation user writes) call it
+read through another seam (`linux.script.run`, the Kubernetes secret writes, the VCF Automation user writes) call it
 right before their read.
 
 ## Check-runner reads

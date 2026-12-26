@@ -43,26 +43,6 @@ REVIEWED_PLAIN_FIELDS: Final[dict[str, tuple[frozenset[str], str]]] = {
         frozenset({"image_pull_secrets"}),
         "The names of the pull secrets, not their content.",
     ),
-    "msad.domain.machine-account-quota.set": (
-        frozenset({"password_policy"}),
-        "The domain's password rules (lengths, ages, lockout), not a password.",
-    ),
-    "msad.domain.password-policy.set": (
-        frozenset({"password_policy"}),
-        "The domain's password rules (lengths, ages, lockout), not a password.",
-    ),
-    "msad.domain.settings": (
-        frozenset({"password_policy"}),
-        "The domain's password rules (lengths, ages, lockout), not a password.",
-    ),
-    "msad.user.password-expiry": (
-        frozenset({"password_age_days", "password_last_set"}),
-        "A number of days and a date.",
-    ),
-    "msad.user.set-password": (
-        frozenset({"password_last_set"}),
-        "A date.",
-    ),
     "rke2.posture.show": (
         frozenset({"token"}),
         "The mode and owner of the token file, not the token.",
@@ -78,10 +58,6 @@ REVIEWED_PLAIN_FIELDS: Final[dict[str, tuple[frozenset[str], str]]] = {
     "vault.auth.approle.read": (
         frozenset({"secret_id_bound_cidrs", "secret_id_num_uses", "secret_id_ttl"}),
         "Settings of the role: address ranges, a count and seconds.",
-    ),
-    "winsrv.localuser.list": (
-        frozenset({"PasswordExpires", "PasswordLastSet"}),
-        "Two dates.",
     ),
 }
 

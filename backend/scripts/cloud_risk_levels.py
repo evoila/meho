@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Render the reference page with the risk level of every Azure and Entra ID operation.
+"""Render the reference page with the risk level of every Azure operation.
 
 ``backend/scripts/generate_reference_docs.py`` writes the page. Two sources:
 
-* the operation tables of the two connectors, for the operations and groups;
+* the operation table of the connector, for the operations and groups;
 * ``backend/tests/snapshots/approval_table.json``, for the level in force and
   for what happens to a call. ``tests/cross/test_approval_table_snapshot.py``
   keeps that file equal to the code, so this module has no level rule of its
@@ -22,8 +22,6 @@ from typing import Any
 from meho_backplane.connectors._shared.typed_ops import TypedOpSpec
 from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.azure.typed_ops import AZURE_TYPED_OPS
-from meho_backplane.connectors.entra.connector import EntraConnector
-from meho_backplane.connectors.entra.typed_ops import ENTRA_TYPED_OPS
 
 #: Where the rendered page lands, relative to the repo root.
 CLOUD_RISK_RELPATH = "docs-site/reference/azure-risk-levels.md"
@@ -104,11 +102,9 @@ def render_cloud_risk_levels(repo_root: Path) -> str:
     """Render the page from the operation tables and the approval table."""
     table = json.loads((repo_root / APPROVAL_TABLE_RELPATH).read_text(encoding="utf-8"))
     azure_id = f"{AzureConnector.impl_id}-{AzureConnector.version}"
-    entra_id = f"{EntraConnector.impl_id}-{EntraConnector.version}"
     azure = join_rows(azure_id, AZURE_TYPED_OPS, table)
-    entra = join_rows(entra_id, ENTRA_TYPED_OPS, table)
-    changes = [item for item in [*azure, *entra] if item[1]["effect"] != "read"]
-    total = len(azure) + len(entra)
+    changes = [item for item in azure if item[1]["effect"] != "read"]
+    total = len(azure)
     lines = [
         "<!--",
         "  GENERATED FILE — do not edit by hand.",
@@ -117,10 +113,9 @@ def render_cloud_risk_levels(repo_root: Path) -> str:
         "when this page and the code disagree.",
         "-->",
         "",
-        "# Azure and Entra ID risk levels",
+        "# Azure risk levels",
         "",
-        f"MEHO has {total} operations for the Microsoft cloud: {len(azure)} for Azure "
-        f"(`{azure_id}`) and {len(entra)} for Entra ID (`{entra_id}`). "
+        f"MEHO has {total} operations for Azure (`{azure_id}`). "
         f"{total - len(changes)} of them only read. The other {len(changes)} change something.",
         "",
         "## How to read the tables",
@@ -152,9 +147,5 @@ def render_cloud_risk_levels(repo_root: Path) -> str:
         "## All Azure operations",
         "",
         *_table(azure),
-        "",
-        "## All Entra ID operations",
-        "",
-        *_table(entra),
     ]
     return "\n".join(lines) + "\n"

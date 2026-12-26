@@ -3,8 +3,8 @@
 
 """No public module imports a connector folder that left in the split (#5272).
 
-The VMware connector folders and ``salt`` moved out of this repository into
-their own package (#3345). The public code must import and run without
+The VMware connector folders and ``salt`` (#3345), and the seven Microsoft
+estate connector folders, moved out of this repository. The public code must import and run without
 them. So no module may import one of them, and none of the folders may
 come back by accident.
 
@@ -12,9 +12,9 @@ The test reads every module under ``meho_backplane`` with :mod:`ast`. It
 does not import them. It checks plain imports, ``from`` imports and
 relative imports, also the ones inside a function body.
 
-A second check covers the Microsoft and Azure connectors, which are in this
-repository. No module of another product may import them, so a change in one
-of them cannot break that product. Code that others need too lives in a
+A second check covers the Azure connector, which is in this repository. No
+module of another product may import it, so a change in it cannot break that
+product. Code that others need too lives in a
 shared module, for example in ``connectors/_shared/``.
 """
 
@@ -50,6 +50,13 @@ LEAVING_FOLDERS: frozenset[str] = frozenset(
         "vro",
         "salt",
         "idb",
+        "winsrv",
+        "msad",
+        "entra",
+        "windows_dns",
+        "wsfc",
+        "mssql",
+        "hyperv",
     }
 )
 
@@ -62,25 +69,8 @@ _ALL_LEAVING: frozenset[str] = LEAVING_FOLDERS | LEAVING_SHARED_FOLDERS
 #: ``meho_backplane/``. Empty since the removal; keep it empty.
 KNOWN_EXCEPTIONS: frozenset[str] = frozenset()
 
-#: The Microsoft and Azure connectors: their folders, and the Hyper-V source
-#: of the inventory. Paths under ``connectors/``. They may import each other.
-MICROSOFT_PARTS: frozenset[str] = frozenset(
-    {
-        "azure",
-        "entra",
-        "hyperv",
-        "msad",
-        "mssql",
-        "windows_dns",
-        "winsrv",
-        "wsfc",
-        "inventory/source_hyperv",
-    }
-)
-
-#: The only other module that imports one of them: it registers every
-#: inventory source, the Hyper-V one included.
-MICROSOFT_IMPORTERS: frozenset[str] = frozenset({"connectors/inventory/source_register.py"})
+#: The Microsoft connector that is still public. Path under ``connectors/``.
+MICROSOFT_PARTS: frozenset[str] = frozenset({"azure"})
 
 _PACKAGE_ROOT = Path(meho_backplane.__file__).parent
 _PACKAGE_NAME = "meho_backplane"
@@ -254,23 +244,19 @@ def test_guard_resolves_relative_imports_from_a_package() -> None:
 
 
 def test_no_other_product_imports_a_microsoft_connector() -> None:
-    """Only the inventory registrar imports one; it must stay the only one."""
     importers = _microsoft_importers()
-    extra = {path: found for path, found in importers.items() if path not in MICROSOFT_IMPORTERS}
-    assert extra == {}, (
-        "These modules import a Microsoft or Azure connector. Move the code they "
-        f"need into a shared module, for example connectors/_shared/: {extra}"
+    assert importers == {}, (
+        "These modules import the Azure connector. Move the code they need into a "
+        f"shared module, for example connectors/_shared/: {importers}"
     )
-    assert sorted(importers) == sorted(MICROSOFT_IMPORTERS), "Remove the unused exception."
 
 
 def test_microsoft_check_knows_its_own_parts() -> None:
-    """A folder, a module in it and the Hyper-V source count; a similar name does not."""
+    """A folder and a module in it count; a similar name does not."""
     base = "meho_backplane.connectors"
     cases = {
         f"{base}.azure": "azure",
         f"{base}.azure._http.NoRedirectClient": "azure",
-        f"{base}.inventory.source_hyperv.os_family": "inventory/source_hyperv",
         f"{base}.azure_like.x": None,
         f"{base}.inventory.azure_migrate_csv": None,
         f"{base}._shared.microsoft_login": None,

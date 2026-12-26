@@ -23,7 +23,7 @@
 - `accepts_ingested_operations` is `False` on the three connector classes. MEHO then refuses the import, and refuses a call of an imported operation that would run on such a class ([spec-ingestion.md](../codebase/spec-ingestion.md), "Which connector class ingested operations run on").
 - `backend/tests/cross/test_cloud_risk_levels.py` fails when one of the three classes takes imported operations, or when the catalog offers an API file for one of them. A new public cloud connector is added to that test.
 - The vendor's API files still have a use: a test compares the path and API version of each hand-written Azure call with them.
-- [Azure and Entra ID risk levels](../../docs-site/reference/azure-risk-levels.md) lists every operation with its level. It is generated from the code.
+- [Azure risk levels](../../docs-site/reference/azure-risk-levels.md) lists every operation with its level. It is generated from the code.
 
 ## What it costs
 

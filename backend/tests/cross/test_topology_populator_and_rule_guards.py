@@ -67,7 +67,6 @@ _PRE_SWITCH_POPULATORS: frozenset[str] = frozenset(
         "meho_backplane.connectors.hetzner_robot.connector.HetznerRobotConnector",
         "meho_backplane.connectors.kubernetes.connector.KubernetesConnector",
         "meho_backplane.connectors.pfsense.connector.PfSenseConnector",
-        "meho_backplane.connectors.windows_dns.connector.WindowsDnsConnector",
     }
 )
 

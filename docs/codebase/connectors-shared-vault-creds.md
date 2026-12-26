@@ -191,9 +191,8 @@ dispatcher's `connector_error` branch.
      (`k8s.secret.create` / `k8s.secret.update` `*_secret_ref` maps)
      raise `SecretRefReadError`, with `InvalidPath` as its `cause_class`.
      The dispatcher answers it with `vault_credentials_read_error`.
-   - The linux `secret_env` refs and the msad `password_ref` raise their
-     own param error (`LinuxWriteError` / `ValueError`), which says Vault
-     has no secret at that path.
+   - The linux `secret_env` refs raise their own param error
+     (`LinuxWriteError`), which says Vault has no secret at that path.
 6. **Structural unwrap.** KV-v2's GET returns `{"data": {"data":
    {<secret kv>}, "metadata": {...}}}`; the secret content is the nested
    `data["data"]` (the same double-unwrap the `vault.kv.read` handler in
@@ -403,7 +402,7 @@ per-target vendor credentials where it previously failed closed:
 - the topology-refresh scheduler's `_system_operator`
   (`topology/scheduler.py`);
 - the legacy `execute()` shims in ~15 connectors (`postgres`, `keycloak`,
-  `rabbitmq`, `loki`, `mongodb`, `mssql`, …), whose own docstrings still assert they
+  `rabbitmq`, `loki`, `mongodb`, …), whose own docstrings still assert they
   "fail closed in the credential loader" — untrue on GSM since #2642.
 
 The `/api/v1/health` and `/ready` probes are **not** on that list. They

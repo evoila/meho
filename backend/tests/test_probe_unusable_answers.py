@@ -71,7 +71,6 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.adapters.ssh import SshConnector
 from meho_backplane.connectors.base import Connector
-from meho_backplane.connectors.mssql import session as mssql_session
 from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.settings import get_settings
@@ -287,7 +286,7 @@ def _port(cls: type[Connector], systems: _StandIns) -> int:
         return systems.ssh
     if issubclass(cls, HttpConnector):
         return systems.http
-    if cls.product in ("postgres", "mssql", "mongodb"):
+    if cls.product in ("postgres", "mongodb"):
         return systems.raw
     return systems.https  # Kubernetes: its own aiohttp client over TLS.
 
@@ -302,12 +301,6 @@ _TARGET_SETTINGS: dict[str, dict[str, Any]] = {
         "port": None,
         "verify_tls": True,
         "extras": {"subscription_id": _GUID_SUBSCRIPTION, "tenant_id": _GUID_TENANT},
-    },
-    "entra": {
-        "host": "graph.microsoft.com",
-        "port": None,
-        "verify_tls": True,
-        "extras": {"tenant_id": _GUID_TENANT},
     },
     "gcloud": {
         "extras": {
@@ -334,7 +327,6 @@ def _prepare(
     monkeypatch.setenv("MEHO_TARGET_SSRF_ALLOWLIST", "127.0.0.0/8")
     loopback = [ipaddress.ip_address("127.0.0.1")]
     monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda _h: loopback)
-    monkeypatch.setattr(mssql_session, "DEFAULT_LOGIN_TIMEOUT_S", 2)
     monkeypatch.setattr(
         "meho_backplane.connectors.vault.connector.get_settings",
         lambda: SimpleNamespace(

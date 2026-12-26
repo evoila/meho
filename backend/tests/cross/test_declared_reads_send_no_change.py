@@ -201,7 +201,7 @@ NON_GET_READS: Final[Mapping[ReadKey, tuple[str, str]]] = {
 #: Login requests that the client does not mark as a login, and why.
 UNMARKED_LOGINS: Final[Mapping[str, str]] = {
     r"POST login\.microsoftonline\.com /[^/]+/oauth2/v2\.0/token": (
-        "the Microsoft sign-in of Azure and Entra ID gets a token with its own client"
+        "the Microsoft sign-in of Azure gets a token with its own client"
     ),
 }
 
@@ -290,18 +290,13 @@ CHANGE_CHILDREN: Final[Mapping[tuple[str, str, str], str]] = {}
 #: reads are counted, not run.
 OUT_OF_REACH: Final[Mapping[str, str]] = {
     "vault": "the hvac library",
-    **dict.fromkeys(("mongodb-wire", "mssql-tds", "postgres-wire"), "a database driver"),
+    **dict.fromkeys(("mongodb-wire", "postgres-wire"), "a database driver"),
     **dict.fromkeys(
         (
             "bind9-ssh",
-            "hyperv-ssh",
             "linux-ssh",
-            "msad-ssh",
             "pfsense-ssh",
             "rke2-ssh",
-            "windns-ssh",
-            "winsrv-ssh",
-            "wsfc-ssh",
         ),
         "commands over SSH or WinRM",
     ),
@@ -310,7 +305,6 @@ OUT_OF_REACH: Final[Mapping[str, str]] = {
 #: Settings of the test target that a connector checks before it sends.
 TARGET_SETTINGS: Final[Mapping[str, Mapping[str, Any]]] = {
     "azure-arm": {"host": "management.azure.com", "extras": {"subscription_id": _ZERO_GUID}},
-    "entra-graph": {"host": "graph.microsoft.com"},
     "gcloud-rest": {
         "auth_model": "impersonation",
         "extras": {
@@ -325,7 +319,6 @@ TARGET_SETTINGS: Final[Mapping[str, Mapping[str, Any]]] = {
 #: Fake secrets of connectors that check the shape of the secret.
 SECRETS: Final[Mapping[str, Mapping[str, str]]] = {
     "azure-arm": {"tenant_id": _ZERO_GUID, "client_id": _ZERO_GUID, "client_secret": "fake"},
-    "entra-graph": {"tenant_id": _ZERO_GUID, "client_id": _ZERO_GUID, "client_secret": "fake"},
     "gh-rest": {"token": "fake-token"},
     "keycloak-admin": {"username": "fake-user", "password": "fake-password"},
 }

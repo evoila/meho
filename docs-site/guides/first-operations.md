@@ -376,4 +376,4 @@ a one-VM drill becomes a cluster-wide incident.
 
 **Next:** [Watch your estate with sensors](sensors-quickstart.md).
 
-**See also:** [Govern the Windows estate and run programs in a guest](windows-and-guest-execution.md) — the same ladder against Windows, SQL, and in-guest execution.
+**See also:** [Govern the Windows estate and run programs in a guest](windows-and-guest-execution.md) — the same ladder against Windows, SQL Server and guest programs, with evoila's enterprise pack.

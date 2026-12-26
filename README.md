@@ -78,9 +78,8 @@ The public repository ships the backplane and the connectors for common
 products under
 [`backend/src/meho_backplane/connectors/`](./backend/src/meho_backplane/connectors/):
 Kubernetes, Vault, Keycloak, Harbor, GitHub, Argo CD, Google Cloud, Azure,
-Hetzner Robot, Proxmox, Linux and Windows over SSH, Active Directory,
-DNS, SQL Server, PostgreSQL, MongoDB, RabbitMQ, Loki, Tempo, Prometheus,
-pfSense, phpIPAM and more. Each one is a governed operation surface, not a
+Hetzner Robot, Proxmox, Linux over SSH, BIND 9 DNS, PostgreSQL,
+MongoDB, RabbitMQ, Loki, Tempo, Prometheus, pfSense, phpIPAM and more. Each one is a governed operation surface, not a
 thin API wrapper: curated operation groups, risk levels, approval gates,
 and results reduced to what an agent can use.
 
@@ -88,7 +87,8 @@ The connectors for the VMware and Broadcom estate (vSphere, NSX, VCF
 Operations, VCF Automation, SDDC Manager, VCF Installer, Cloud Director,
 HCX, Site Recovery Manager, vSphere Replication, Orchestrator, Aria
 Automation Config, VMware Holodeck and the VCF Identity Broker), the
-Fortinet connectors (FortiGate, FortiManager, FortiAnalyzer, FortiMail
+Microsoft estate (Windows Server, Active Directory, Entra ID, Windows
+DNS, failover clusters, SQL Server and Hyper-V), the Fortinet connectors (FortiGate, FortiManager, FortiAnalyzer, FortiMail
 and FortiSIEM) and the CrowdStrike Falcon connector are evoila's own.
 They ship as a commercial enterprise pack: an overlay image built on
 this public image, with these connectors installed as packages. The
@@ -109,7 +109,7 @@ against the connector kit and install it into your own build of MEHO
 | **Per-action policy gate + immutable audit** | Yes — every `tools/call` authorised + audited per principal | Session-level audit, not per-agent-action semantics | No — you build it | No structured audit by default |
 | **Just-in-time backend credentials** | Yes — Keycloak→Vault token exchange, agent never holds a secret | Yes (its own broker) | No — you wire your own secret handling | No — long-lived admin creds |
 | **Bring-your-own agent runtime** | Yes — governs any MCP client, runs no model | N/A | Yes | N/A |
-| **Extensible with connector packages** | Yes — open connector kit; evoila's enterprise pack adds the VMware estate | No | N/A | N/A |
+| **Extensible with connector packages** | Yes — open connector kit; evoila's enterprise pack adds the VMware and Microsoft estate | No | N/A | N/A |
 
 ## See it work
 

@@ -111,7 +111,7 @@ _COMPOSITE_PREVIEW_METHOD: Final[str] = "COMPOSITE"
 #: Plain note set when the synthetic preview carries no ``proposed_effect``
 #: (#4028). With ``K8S_APPLY_PREVIEW_DRY_RUN`` off the preview never contacts
 #: the target, so a plan builder that must read the target first (DRS rule
-#: create/delete, Keycloak deletes, ``windns.record.remove``) declines here.
+#: create/delete, Keycloak deletes, ``bind9.record.remove``) declines here.
 #: With it on, only the preview of ``k8s.apply`` sends a dry run to the
 #: cluster; this note is then used only when it sent nothing. Without this
 #: note the caller saw ``status="ok"`` + a hash and could not tell that the

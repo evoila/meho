@@ -438,15 +438,8 @@ async def test_print_the_review_list() -> None:
 #: The key is the connector id and the op id: two connector versions may
 #: register the same op id.
 _ABOVE_THE_TABLE = {
-    ("mssql-tds-2022.x", "mssql.databases.create"): (
-        "creates a database on a shared server; set on purpose, a move down needs the owner's word"
-    ),
     ("vault-1.x", "vault.sys.mounts.enable"): (
         "turns on a new store for secrets; set on purpose, a move down needs the owner's word"
-    ),
-    ("wsfc-ssh-2022.x", "wsfc.groups.online"): (
-        "forcing a clustered role online can make two nodes run the same role; "
-        "the rule table has no fact for this"
     ),
 }
 

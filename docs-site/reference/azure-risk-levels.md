@@ -4,9 +4,9 @@
   The freshness gate in backend/tests/cross/test_reference_docs_drift.py fails CI when this page and the code disagree.
 -->
 
-# Azure and Entra ID risk levels
+# Azure risk levels
 
-MEHO has 98 operations for the Microsoft cloud: 92 for Azure (`azure-arm-2026.10`) and 6 for Entra ID (`entra-graph-1.0`). 84 of them only read. The other 14 change something.
+MEHO has 92 operations for Azure (`azure-arm-2026.10`). 78 of them only read. The other 14 change something.
 
 ## How to read the tables
 
@@ -136,14 +136,3 @@ On a target that is [marked as high risk](../guides/targets-and-secrets.md#mark-
 | `storage` | `azure.storage.blob.list` | `safe` | no |
 | `storage` | `azure.storage.blob.read` | `safe` | no |
 | `storage` | `azure.storage.container.list` | `safe` | no |
-
-## All Entra ID operations
-
-| Group | Operation | Risk level | Needs approval |
-| --- | --- | --- | --- |
-| `directory` | `entra.about` | `safe` | no |
-| `directory` | `entra.app.list` | `safe` | no |
-| `directory` | `entra.group.list` | `safe` | no |
-| `directory` | `entra.role.assignment.list` | `safe` | no |
-| `directory` | `entra.service_principal.list` | `safe` | no |
-| `directory` | `entra.user.list` | `safe` | no |

@@ -166,7 +166,6 @@ _DOCUMENTED_NOTHING_THERE: dict[_NothingThere, str] = {
 _NOT_YET_COVERED: dict[str, str] = {
     "bind9": "reads over SSH; needs an SSH stand-in",
     "pfsense": "reads over SSH; needs an SSH stand-in",
-    "windows_dns": "reads over PowerShell remoting; needs a PowerShell stand-in",
     "kubernetes": "reads with the Kubernetes SDK client; needs an SDK stand-in",
 }
 

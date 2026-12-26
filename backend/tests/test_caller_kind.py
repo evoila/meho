@@ -253,7 +253,6 @@ def _shim(module: str, cls: str) -> _Build:
 _SHIMS: tuple[tuple[str, str], ...] = (
     ("argocd", "ArgoCdConnector"),
     ("azure", "AzureConnector"),
-    ("entra", "EntraConnector"),
     ("freeipa", "FreeipaConnector"),
     ("gcloud", "GcloudConnector"),
     ("harbor", "HarborConnector"),
@@ -261,7 +260,6 @@ _SHIMS: tuple[tuple[str, str], ...] = (
     ("keycloak", "KeycloakConnector"),
     ("loki", "LokiConnector"),
     ("mongodb", "MongoDbConnector"),
-    ("mssql", "MssqlConnector"),
     ("phpipam", "PhpipamConnector"),
     ("postgres", "PostgresConnector"),
     ("prometheus", "PrometheusConnector"),

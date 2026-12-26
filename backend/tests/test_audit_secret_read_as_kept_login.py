@@ -18,9 +18,9 @@ audit row still names the login under which the secret was read:
   read the secret when the connection was opened;
 * a call that read a secret and then uses a kept entry with no known reader
   keeps the login of its read (every kind of kept login);
-* Entra and Azure: a refused read of a changed secret reference names no
+* Azure: a refused read of a changed secret reference names no
   login, because the call used no kept entry;
-* Entra and Azure: a read of the first secret reference that ends after the
+* Azure: a read of the first secret reference that ends after the
   reference changed does not count for the new one.
 """
 
@@ -55,7 +55,6 @@ from meho_backplane.connectors._shared.microsoft_login import (
 from meho_backplane.connectors._shared.vcf_auth import CredentialsCache
 from meho_backplane.connectors.adapters import ssh as ssh_module
 from meho_backplane.connectors.azure import connector as azure_module
-from meho_backplane.connectors.entra import connector as entra_module
 from meho_backplane.connectors.freeipa.connector import FreeipaConnector, _FreeipaSession
 from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.github.session import GitHubPATCredentials
@@ -386,7 +385,7 @@ async def test_ssh_reuse_of_an_open_connection_names_the_reader(
 
 _READ_THEN_KEPT_OP = "vault.demo.read_then_kept_login"
 _GUID = "00000000-0000-0000-0000-00000000aaaa"
-_MICROSOFT_HOSTS = {"entra": "graph.microsoft.com", "azure": "management.azure.com"}
+_MICROSOFT_HOSTS = {"azure": "management.azure.com"}
 
 
 async def _use_login(operator: Operator, target: Any) -> None:
@@ -418,7 +417,7 @@ def _kept_login_connector(
 ) -> tuple[Any, _Store, _Target]:
     """A connector of kind *name*, its store and a target; it logs in nowhere."""
     if name in _MICROSOFT_HOSTS:
-        module = {"entra": entra_module, "azure": azure_module}[name]
+        module = {"azure": azure_module}[name]
         cls: Any = getattr(module, f"{name.capitalize()}Connector")
         token = MicrosoftAccessToken(
             value="made-up-token", expires_in=3600, app_id=None, object_id=None, tenant_id=None
@@ -452,7 +451,7 @@ async def _call(op_id: str, target: _Target, sub: str = "alice") -> str:
     return result.status
 
 
-@pytest.mark.parametrize("name", ["proxmox", "github", "entra", "azure", "ssh"])
+@pytest.mark.parametrize("name", ["proxmox", "github", "azure", "ssh"])
 @pytest.mark.asyncio
 async def test_a_known_login_stays_when_a_kept_entry_has_no_known_reader(
     name: str, monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
@@ -566,7 +565,7 @@ async def test_a_read_that_ends_after_the_reference_changed_does_not_count_for_t
 ) -> None:
     connector, store, target = _kept_login_connector(name, monkeypatch, _SlowFirstReference)
     assert isinstance(store, _SlowFirstReference)
-    login = {"entra": entra_module, "azure": azure_module}[name].fetch_client_credentials_token
+    login = {"azure": azure_module}[name].fetch_client_credentials_token
     assert isinstance(login, AsyncMock)
     _CONNECTOR["connector"] = connector
     await _register(_OP, _use_login_handler, embedding)

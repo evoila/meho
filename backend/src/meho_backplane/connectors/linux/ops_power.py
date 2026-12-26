@@ -6,9 +6,8 @@
 ``dangerous``, waits for a person. It schedules the reboot with
 ``shutdown -r +<minutes>`` under sudo instead of rebooting at once: the
 command returns before the host goes down, so the SSH answer is not cut off
-and a reboot that was scheduled is never reported as a failure (the
-``winsrv.power.reboot`` way). A ``shutdown`` that exits non-zero is an error:
-no reboot is scheduled.
+and a reboot that was scheduled is never reported as a failure. A
+``shutdown`` that exits non-zero is an error: no reboot is scheduled.
 
 The delay is a whole number of minutes in a range, and the reason a small
 character set with no quote, ``$`` or backquote; the reason is also

@@ -468,11 +468,9 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "audit-integrity",
         "azure-arm",
         "bind9-ssh",
-        "entra-graph",
         "freeipa-jsonrpc",
         "gcloud-rest",
         "harbor-rest",
-        "hyperv-ssh",
         "inventory",
         "k8s",
         "keycloak-admin",
@@ -480,8 +478,6 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "loki-api",
         "mail-smtp",
         "mongodb-wire",
-        "msad-ssh",
-        "mssql-tds",
         "net-probe",
         "pfsense-ssh",
         "phpipam-rest",
@@ -497,9 +493,6 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "tools-admin",
         "topology-graph",
         "vault",
-        "windns-ssh",
-        "winsrv-ssh",
-        "wsfc-ssh",
     }
 )
 

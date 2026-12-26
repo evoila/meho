@@ -21,7 +21,7 @@ import pytest
 import respx
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from meho_backplane.connectors._shared.microsoft_login import (
@@ -35,16 +35,12 @@ from meho_backplane.connectors._shared.microsoft_login import (
     fetch_client_credentials_token,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
-from meho_backplane.connectors.entra.connector import EntraConnector
-from meho_backplane.connectors.entra.session import EntraSecretShapeError, parse_credentials
-from tests._entra_fixtures import ENTRA_SECRET_REF, EntraTargetStub
 from tests.conftest import MehoLogs
 from tests.connectors.azure._azure_fixtures import (
     CLIENT_A,
     SECRET_A,
     TENANT_A,
     fake_jwt,
-    operator,
     token_url,
 )
 
@@ -134,8 +130,8 @@ async def test_token_request_holds_the_assertion_and_no_client_secret(pair: _Pai
             pair.credentials(),
             login_host=LOGIN_HOSTS["AzureCloud"],
             scope=_SCOPE,
-            target_name="entra-a",
-            secret_ref="tenants/example/entra-login-a",
+            target_name="target-a",
+            secret_ref="tenants/example/microsoft-login-a",
         )
 
     form = parse_qs(route.calls[0].request.content.decode())
@@ -157,8 +153,8 @@ async def test_client_secret_request_is_unchanged() -> None:
             ClientSecretCredentials(TENANT_A, CLIENT_A, SECRET_A),
             login_host=LOGIN_HOSTS["AzureCloud"],
             scope=_SCOPE,
-            target_name="entra-a",
-            secret_ref="tenants/example/entra-login-a",
+            target_name="target-a",
+            secret_ref="tenants/example/microsoft-login-a",
         )
 
     assert parse_qs(route.calls[0].request.content.decode()) == {
@@ -198,8 +194,8 @@ async def test_stand_in_accepts_the_proof_made_with_the_right_key(pair: _Pair) -
             pair.credentials(),
             login_host=LOGIN_HOSTS["AzureCloud"],
             scope=_SCOPE,
-            target_name="entra-a",
-            secret_ref="tenants/example/entra-login-a",
+            target_name="target-a",
+            secret_ref="tenants/example/microsoft-login-a",
         )
     assert token.expires_in == 3599.0
 
@@ -215,8 +211,8 @@ async def test_stand_in_refuses_a_proof_that_the_uploaded_certificate_cannot_che
                 pair.credentials(),
                 login_host=LOGIN_HOSTS["AzureCloud"],
                 scope=_SCOPE,
-                target_name="entra-a",
-                secret_ref="tenants/example/entra-login-a",
+                target_name="target-a",
+                secret_ref="tenants/example/microsoft-login-a",
             )
     text = str(raised.value)
     assert "with the certificate" in text
@@ -236,8 +232,8 @@ async def test_a_refused_client_secret_login_names_the_client_secret() -> None:
                 ClientSecretCredentials(TENANT_A, CLIENT_A, SECRET_A),
                 login_host=LOGIN_HOSTS["AzureCloud"],
                 scope=_SCOPE,
-                target_name="entra-a",
-                secret_ref="tenants/example/entra-login-a",
+                target_name="target-a",
+                secret_ref="tenants/example/microsoft-login-a",
             )
     assert "with the client secret" in str(raised.value)
     assert SECRET_A not in str(raised.value)
@@ -278,12 +274,12 @@ async def test_a_bad_pair_at_the_token_request_names_the_target_and_the_secret(
                 credentials,
                 login_host=LOGIN_HOSTS["AzureCloud"],
                 scope=_SCOPE,
-                target_name="entra-a",
-                secret_ref="tenants/example/entra-login-a",
+                target_name="target-a",
+                secret_ref="tenants/example/microsoft-login-a",
             )
     text = str(raised.value)
-    assert "'entra-a'" in text
-    assert "'tenants/example/entra-login-a'" in text
+    assert "'target-a'" in text
+    assert "'tenants/example/microsoft-login-a'" in text
     assert "does not belong" in text
     assert other_pair.private_key not in text
     assert not route.called
@@ -308,142 +304,3 @@ def test_a_certificate_field_that_also_holds_the_key_is_in_no_repr(pair: _Pair) 
     key_line = pair.private_key.splitlines()[1]
     assert key_line not in repr(credentials)
     assert key_line not in str(credentials)
-
-
-_BASE = {"tenant_id": TENANT_A, "client_id": CLIENT_A}
-
-
-def _parse(extra: dict[str, object]) -> Any:
-    return parse_credentials(
-        {**_BASE, **extra}, target_name="entra-a", secret_ref="tenants/example/entra-login-a"
-    )
-
-
-def test_the_secret_with_a_certificate_gives_a_certificate_login(pair: _Pair) -> None:
-    credentials = _parse(
-        {"private_key": pair.private_key + "\n", "certificate": pair.certificate + "\n"}
-    )
-    assert isinstance(credentials, CertificateCredentials)
-    assert credentials.private_key == pair.private_key.strip()
-    assert credentials.client_id == CLIENT_A
-    assert jwt.get_unverified_header(build_client_assertion(credentials, audience=_TOKEN_URL))
-
-
-def test_the_secret_with_a_client_secret_still_gives_a_client_secret_login() -> None:
-    credentials = _parse({"client_secret": SECRET_A})
-    assert isinstance(credentials, ClientSecretCredentials)
-
-
-def test_both_ways_in_one_secret_are_refused_without_a_value(pair: _Pair) -> None:
-    with pytest.raises(EntraSecretShapeError) as raised:
-        _parse(
-            {
-                "client_secret": SECRET_A,
-                "private_key": pair.private_key,
-                "certificate": pair.certificate,
-            }
-        )
-    text = str(raised.value)
-    assert "both" in text
-    assert "private_key and certificate" in text
-    assert SECRET_A not in text
-    assert pair.private_key not in text
-
-
-def test_neither_way_is_refused() -> None:
-    with pytest.raises(EntraSecretShapeError) as raised:
-        _parse({})
-    assert "client_secret, or private_key and certificate" in str(raised.value)
-
-
-def test_a_certificate_without_its_key_is_refused(pair: _Pair) -> None:
-    with pytest.raises(EntraSecretShapeError) as raised:
-        _parse({"certificate": pair.certificate})
-    assert "'private_key'" in str(raised.value)
-    assert pair.certificate not in str(raised.value)
-
-
-def _encrypted_key(pair: _Pair) -> str:
-    key = serialization.load_pem_private_key(pair.private_key.encode(), password=None)
-    return key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.BestAvailableEncryption(b"made-up-password"),
-    ).decode()
-
-
-def _ec_key() -> str:
-    return (
-        ec.generate_private_key(ec.SECP256R1())
-        .private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-        .decode()
-    )
-
-
-@pytest.mark.parametrize(
-    ("kind", "words"),
-    [
-        ("other-pair", "does not belong to the certificate"),
-        ("unreadable", "not a readable PEM"),
-        ("password", "not a readable PEM"),
-        ("not-rsa", "must be RSA"),
-    ],
-)
-def test_a_bad_pair_is_refused_when_the_secret_is_read(
-    pair: _Pair, other_pair: _Pair, kind: str, words: str
-) -> None:
-    key = {
-        "other-pair": other_pair.private_key,
-        "unreadable": "MARKER-NOT-A-KEY-9f3a",
-        "password": _encrypted_key(pair),
-        "not-rsa": _ec_key(),
-    }[kind]
-    with pytest.raises(EntraSecretShapeError) as raised:
-        _parse({"private_key": key, "certificate": pair.certificate})
-    text = str(raised.value)
-    assert words in text
-    assert "'entra-a'" in text
-    assert "'tenants/example/entra-login-a'" in text
-    assert key.strip() not in text
-    assert raised.value.__cause__ is None
-
-
-class _SecretStore:
-    """A secret loader that parses a secret a person can change between calls."""
-
-    def __init__(self, secret: dict[str, object]) -> None:
-        self.secret = secret
-        self.calls = 0
-
-    async def __call__(self, target: Any, operator: Any) -> Any:
-        self.calls += 1
-        return parse_credentials(self.secret, target_name=target.name, secret_ref=target.secret_ref)
-
-
-@pytest.mark.asyncio
-async def test_a_corrected_key_is_read_on_the_next_call_without_a_restart(
-    pair: _Pair, other_pair: _Pair
-) -> None:
-    store = _SecretStore(
-        {**_BASE, "private_key": other_pair.private_key, "certificate": pair.certificate}
-    )
-    connector = EntraConnector(credentials_loader=store)
-    target = EntraTargetStub()
-    assert target.secret_ref == ENTRA_SECRET_REF
-
-    with respx.mock(assert_all_called=False) as mock:
-        route = mock.post(_TOKEN_URL).mock(side_effect=_stand_in(pair.certificate_obj))
-        with pytest.raises(EntraSecretShapeError):
-            await connector.auth_headers(target, operator())
-        assert not route.called
-
-        store.secret = {**_BASE, "private_key": pair.private_key, "certificate": pair.certificate}
-        headers = await connector.auth_headers(target, operator())
-
-    assert store.calls == 2
-    assert route.call_count == 1
-    assert headers["Authorization"].startswith("Bearer ")

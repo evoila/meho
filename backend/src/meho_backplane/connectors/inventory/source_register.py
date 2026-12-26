@@ -20,9 +20,9 @@ from meho_backplane.connectors.inventory.source_hosts import (
     linux_migration_inventory,
     winsrv_migration_inventory,
 )
-from meho_backplane.connectors.inventory.source_hyperv import hyperv_migration_inventory
 from meho_backplane.connectors.inventory.source_k8s import k8s_migration_inventory
 from meho_backplane.connectors.inventory.source_proxmox import proxmox_migration_inventory
+from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.typed_register import register_composite_operation
@@ -140,6 +140,9 @@ class SourceAdapter(NamedTuple):
     when_to_call: str
     #: The operations of the same connector that the handler calls with ``read_child``.
     steps: tuple[str, ...] = ()
+    #: The connector comes from a connector package. The adapter is registered
+    #: only when that package is loaded.
+    from_a_package: bool = False
     # What a call does. None means "not declared"; every adapter declares all six.
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
@@ -153,42 +156,6 @@ class SourceAdapter(NamedTuple):
 
 
 SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
-    SourceAdapter(
-        product="hyperv",
-        version="2022.x",
-        impl_id="hyperv-ssh",
-        op_id="hyperv.migration.inventory",
-        handler=hyperv_migration_inventory,
-        summary="Collect every VM of this Hyper-V host as a migration inventory.",
-        description=(
-            "Reads the host's VMs, their configuration, disks, checkpoints and guest "
-            "OS, and stores one server record per VM in MEHO's common inventory "
-            "shape. Returns the inventory handle, counts that are checked against "
-            "Hyper-V's own VM count, and omissions. Read-only."
-        ),
-        when_to_call=(
-            "Call to collect a Hyper-V host's VMs for a migration assessment. For a "
-            "cluster, call it once per node; the VM id keeps each VM to one record "
-            "when the inventories are merged."
-        ),
-        steps=(
-            "hyperv.vms.list",
-            "hyperv.vms.guest.list",
-            "hyperv.vms.config",
-            "hyperv.disks.vm.list",
-            "hyperv.disks.vhd.get",
-            "hyperv.checkpoints.list",
-        ),
-        effect="read",
-        deletes=False,
-        cannot_be_undone=False,
-        runs_caller_code=False,
-        turns_off_safeguard=False,
-        interrupts_service=False,
-        credential="none",
-        changes_rights=False,
-        caller_address=False,
-    ),
     SourceAdapter(
         product="proxmox",
         version="8.x",
@@ -269,6 +236,7 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
             "winsrv.system.hardware",
             "winsrv.storage.disk.list",
         ),
+        from_a_package=True,
         effect="read",
         deletes=False,
         cannot_be_undone=False,
@@ -338,14 +306,21 @@ async def register_source_adapters(
     *,
     embedding_service: EmbeddingService | None = None,
 ) -> None:
-    """Upsert the five source adapters into ``endpoint_descriptor``. Safe to run twice.
+    """Upsert the source adapters into ``endpoint_descriptor``. Safe to run twice.
+
+    An adapter whose connector comes from a package that is not loaded is left
+    out, so nobody finds an operation that cannot run.
 
     Each adapter also declares the steps its handler calls
     (:func:`~meho_backplane.operations.governed_subops.register_governed_subops`),
     here and not at import, so a run of the registrars declares them again
     after a test cleared the step lists.
     """
+    loaded = all_connectors_v2()
     for adapter in SOURCE_ADAPTERS:
+        key = (adapter.product, adapter.version, adapter.impl_id)
+        if adapter.from_a_package and key not in loaded:
+            continue
         await register_composite_operation(
             product=adapter.product,
             version=adapter.version,

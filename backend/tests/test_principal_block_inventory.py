@@ -9,7 +9,7 @@ unreadable) while the inventory runs. The operation then answers with the
 refusal and stores no inventory. Covered:
 
 * ``linux.migration.inventory``: the change comes after its first step;
-* ``hyperv.migration.inventory``: the change comes while it reads several
+* ``proxmox.migration.inventory``: the change comes while it reads several
   virtual machines at the same time.
 """
 
@@ -32,9 +32,9 @@ from meho_backplane.connectors.inventory.source_hosts import (
     LINUX_CONNECTOR_ID,
     LINUX_INVENTORY_OP_ID,
 )
-from meho_backplane.connectors.inventory.source_hyperv import (
-    HYPERV_CONNECTOR_ID,
-    HYPERV_INVENTORY_OP_ID,
+from meho_backplane.connectors.inventory.source_proxmox import (
+    PROXMOX_CONNECTOR_ID,
+    PROXMOX_INVENTORY_OP_ID,
 )
 from meho_backplane.connectors.inventory.source_register import (
     SOURCE_ADAPTERS,
@@ -56,24 +56,22 @@ pytestmark = pytest.mark.asyncio
 
 _FIRST_STEP = {
     LINUX_INVENTORY_OP_ID: "linux.about",
-    HYPERV_INVENTORY_OP_ID: "hyperv.vms.config",
+    PROXMOX_INVENTORY_OP_ID: "proxmox config",
 }
 _STEPS = {
     LINUX_INVENTORY_OP_ID: ("linux.about", "linux.file.read"),
-    HYPERV_INVENTORY_OP_ID: (
-        "hyperv.vms.list",
-        "hyperv.vms.guest.list",
-        "hyperv.vms.config",
-        "hyperv.disks.vm.list",
-        "hyperv.disks.vhd.get",
-        "hyperv.checkpoints.list",
+    PROXMOX_INVENTORY_OP_ID: (
+        "proxmox nodes",
+        "proxmox qemu",
+        "proxmox config",
+        "proxmox snapshot",
     ),
 }
 _CONNECTOR_IDS = {
     LINUX_INVENTORY_OP_ID: LINUX_CONNECTOR_ID,
-    HYPERV_INVENTORY_OP_ID: HYPERV_CONNECTOR_ID,
+    PROXMOX_INVENTORY_OP_ID: PROXMOX_CONNECTOR_ID,
 }
-_VM_ROWS = [{"Name": f"vm-{n}", "Id": f"00000000-0000-4000-8000-00000000000{n}"} for n in range(6)]
+_VM_ROWS = [{"vmid": n, "name": f"vm-{n}", "status": "stopped"} for n in range(6)]
 
 #: The steps that reached the target, in order.
 sent: list[str] = []
@@ -115,45 +113,23 @@ async def linux_file_read(target: Any, params: dict[str, Any]) -> dict[str, Any]
     return {"content": "", "exists": True, "truncated": False}
 
 
-async def hyperv_vms_list(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    await _note("hyperv.vms.list")
-    return {"rows": _VM_ROWS, "total": len(_VM_ROWS)}
-
-
-async def hyperv_vms_guest_list(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    await _note("hyperv.vms.guest.list")
-    return {"rows": [], "total": 0}
-
-
-async def hyperv_vms_config(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    await _note("hyperv.vms.config")
-    return {"ProcessorCount": 1}
-
-
-async def hyperv_disks_vm_list(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    await _note("hyperv.disks.vm.list")
-    return {"rows": [], "total": 0}
-
-
-async def hyperv_disks_vhd_get(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    await _note("hyperv.disks.vhd.get")
-    return {}
-
-
-async def hyperv_checkpoints_list(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    await _note("hyperv.checkpoints.list")
-    return {"rows": [], "total": 0}
+async def proxmox_api_get(target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """Every read of the inventory is this one operation; the end of the path names the step."""
+    kind = params["path"].rsplit("/", 1)[-1]
+    await _note(f"proxmox {kind}")
+    answers: dict[str, Any] = {
+        "nodes": [{"node": "pve1", "status": "online"}],
+        "qemu": _VM_ROWS,
+        "config": {"cores": 1, "memory": "1024"},
+        "snapshot": [{"name": "current"}],
+    }
+    return {"data": answers[kind]}
 
 
 _HANDLERS = {
     "linux.about": linux_about,
     "linux.file.read": linux_file_read,
-    "hyperv.vms.list": hyperv_vms_list,
-    "hyperv.vms.guest.list": hyperv_vms_guest_list,
-    "hyperv.vms.config": hyperv_vms_config,
-    "hyperv.disks.vm.list": hyperv_disks_vm_list,
-    "hyperv.disks.vhd.get": hyperv_disks_vhd_get,
-    "hyperv.checkpoints.list": hyperv_checkpoints_list,
+    "proxmox.api.get": proxmox_api_get,
 }
 
 
@@ -208,7 +184,7 @@ async def _register(op_id: str, embedding: AsyncMock) -> None:
     key = {"product": adapter.product, "version": adapter.version, "impl_id": adapter.impl_id}
     cls = type("_Connector", (h.NoOpVaultConnector,), key)
     register_connector_v2(**key, cls=cls)
-    for step in _STEPS[op_id]:
+    for step in adapter.steps:
         await register_typed_operation(
             **key,
             op_id=step,
@@ -295,7 +271,7 @@ def _make_unreadable(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[
     return _break_now
 
 
-@pytest.mark.parametrize("op_id", [LINUX_INVENTORY_OP_ID, HYPERV_INVENTORY_OP_ID])
+@pytest.mark.parametrize("op_id", [LINUX_INVENTORY_OP_ID, PROXMOX_INVENTORY_OP_ID])
 async def test_inventory_is_stored_for_a_person_who_is_not_blocked(
     session: AsyncSession, embedding: AsyncMock, op_id: str
 ) -> None:
@@ -307,7 +283,7 @@ async def test_inventory_is_stored_for_a_person_who_is_not_blocked(
     assert len(stored) == 1
 
 
-@pytest.mark.parametrize("op_id", [LINUX_INVENTORY_OP_ID, HYPERV_INVENTORY_OP_ID])
+@pytest.mark.parametrize("op_id", [LINUX_INVENTORY_OP_ID, PROXMOX_INVENTORY_OP_ID])
 @pytest.mark.parametrize("case", ["blocked", "unreadable"])
 async def test_inventory_stops_and_stores_nothing_when_a_step_is_refused(
     session: AsyncSession,
@@ -332,7 +308,7 @@ async def test_inventory_stops_and_stores_nothing_when_a_step_is_refused(
     assert result.extras["execution_outcome"] == "uncertain"
     assert stored == []
     assert "linux.file.read" not in sent
-    assert "hyperv.checkpoints.list" not in sent
+    assert "proxmox snapshot" not in sent
     steps = _STEPS[op_id]
     assert set(sent) <= set(steps[: steps.index(_FIRST_STEP[op_id]) + 1]), sent
     assert sent_after_save == [], sent

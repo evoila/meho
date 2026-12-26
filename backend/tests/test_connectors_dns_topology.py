@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""bind9 and Windows DNS put their A, AAAA and CNAME records on the topology map.
+"""bind9 puts its A, AAAA and CNAME records on the topology map.
 
 Covers the shared snapshot builder
-(:mod:`meho_backplane.connectors._shared.dns_topology`) and both readers
-(:mod:`meho_backplane.connectors.bind9.topology`,
-:mod:`meho_backplane.connectors.windows_dns.topology`) against a mocked
+(:mod:`meho_backplane.connectors._shared.dns_topology`) and the reader
+(:mod:`meho_backplane.connectors.bind9.topology`) against a mocked
 ``_run_command``: the facts and their source, the links, the zones that
 are skipped (not allowed, missing, not text), and the failures that must
 stop the refresh instead of looking like an empty zone.
@@ -14,8 +13,6 @@ stop the refresh instead of looking like an empty zone.
 
 from __future__ import annotations
 
-import base64
-import json
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -30,7 +27,6 @@ from meho_backplane.connectors._shared.dns_topology import (
     DnsZoneSkip,
     build_dns_topology_hints,
 )
-from meho_backplane.connectors._shared.pwsh import PwshRunError
 from meho_backplane.connectors.bind9 import Bind9Connector
 from meho_backplane.connectors.bind9.topology import (
     Bind9TopologyReadError,
@@ -38,14 +34,6 @@ from meho_backplane.connectors.bind9.topology import (
     zones_to_read,
 )
 from meho_backplane.connectors.schemas import TopologyHints
-from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
-from meho_backplane.connectors.windows_dns.topology import (
-    WindowsDnsTopologyReadError,
-    build_zone_records_script,
-)
-from meho_backplane.connectors.windows_dns.topology import (
-    zones_to_read as windows_zones_to_read,
-)
 from meho_backplane.settings import get_settings
 
 
@@ -407,10 +395,6 @@ async def test_bind9_without_operator_uses_system_operator() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _script(cmd: str) -> str:
-    return base64.b64decode(cmd.rsplit(" ", 1)[1]).decode("utf-16-le")
-
-
 _ZONES = {
     "rows": [
         {"ZoneName": "example.com", "ZoneType": "Primary", "IsReverseLookupZone": False},
@@ -422,102 +406,3 @@ _ZONES = {
     ],
     "total": 6,
 }
-
-
-def _windows_runner(per_zone: dict[str, Any]) -> AsyncMock:
-    async def run(target: Any, cmd: str, **kwargs: Any) -> Any:
-        del target, kwargs
-        script = _script(cmd)
-        if "Get-DnsServerZone" in script:
-            return _proc(json.dumps(_ZONES))
-        for zone, response in per_zone.items():
-            if f"-ZoneName '{zone}'" in script:
-                return _proc(json.dumps(response))
-        raise AssertionError("unexpected script")
-
-    return AsyncMock(side_effect=run)
-
-
-def test_windows_zones_to_read_keeps_forward_primary_and_secondary() -> None:
-    assert windows_zones_to_read(_ZONES["rows"]) == ["example.com", "secret.example.com"]
-
-
-def test_windows_zone_script_quotes_the_zone_and_stops_on_error() -> None:
-    script = build_zone_records_script("o'brien.example.com")
-    assert "-ZoneName 'o''brien.example.com'" in script
-    assert "$ErrorActionPreference = 'Stop'" in script
-    assert "PermissionDenied" in script
-    assert "Remove-" not in script and "Add-" not in script and "Set-" not in script
-
-
-async def test_windows_discover_reads_zones_and_skips_not_allowed() -> None:
-    connector = WindowsDnsConnector()
-    run = _windows_runner(
-        {
-            "example.com": {
-                "ok": True,
-                "rows": [
-                    {"name": "@", "type": "A", "value": "192.0.2.5"},
-                    {"name": "web01", "type": "A", "value": "192.0.2.10"},
-                    {"name": "www", "type": "CNAME", "value": "web01.example.com."},
-                ],
-            },
-            "secret.example.com": {"ok": False, "denied": True, "category": "PermissionDenied"},
-        }
-    )
-    with patch.object(connector, "_run_command", run):
-        hints = await connector.discover_topology(_TARGET, operator=_operator())
-
-    assert _names(hints, "dns-record") == ["example.com", "web01.example.com", "www.example.com"]
-    assert _node(hints, "dns-record", "www.example.com").properties == {
-        "source": "windows-dns",
-        "records": [{"type": "CNAME", "value": "web01.example.com", "zone": "example.com"}],
-    }
-    target = _node(hints, "target", "dns-test")
-    assert target.properties["zones_read"] == [{"zone": "example.com"}]
-    assert target.properties["zones_skipped"] == [
-        {"zone": "secret.example.com", "reason": "not_allowed"}
-    ]
-    assert ("www.example.com", "web01.example.com", "resolves-to") in {
-        (e.from_name, e.to_name, e.kind) for e in hints.edges
-    }
-
-
-async def test_windows_single_record_zone_is_read() -> None:
-    """ConvertTo-Json renders a one-element list as a bare object."""
-    connector = WindowsDnsConnector()
-    run = _windows_runner(
-        {
-            "example.com": {
-                "ok": True,
-                "rows": {"name": "web01", "type": "A", "value": "192.0.2.10"},
-            },
-            "secret.example.com": {"ok": True, "rows": None},
-        }
-    )
-    with patch.object(connector, "_run_command", run):
-        hints = await connector.discover_topology(_TARGET, operator=_operator())
-    assert _names(hints, "dns-record") == ["web01.example.com"]
-    assert _node(hints, "target", "dns-test").properties["zones_skipped"] == []
-
-
-async def test_windows_other_zone_error_raises_instead_of_empty_zone() -> None:
-    connector = WindowsDnsConnector()
-    run = _windows_runner(
-        {
-            "example.com": {"ok": False, "denied": False, "category": "ObjectNotFound"},
-            "secret.example.com": {"ok": True, "rows": []},
-        }
-    )
-    with (
-        patch.object(connector, "_run_command", run),
-        pytest.raises(WindowsDnsTopologyReadError, match="ObjectNotFound"),
-    ):
-        await connector.discover_topology(_TARGET, operator=_operator())
-
-
-async def test_windows_failed_zone_list_raises() -> None:
-    connector = WindowsDnsConnector()
-    run = AsyncMock(return_value=_proc("", "denied", 1))
-    with patch.object(connector, "_run_command", run), pytest.raises(PwshRunError):
-        await connector.discover_topology(_TARGET, operator=_operator())

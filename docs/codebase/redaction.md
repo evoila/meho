@@ -983,9 +983,7 @@ redaction (`_dispatch.redact_answer._protect_secret_values`), for **every** oper
   declared field with its whole value, at every depth of the answer. A
   field that is not declared stays hidden, so a forgotten declaration never
   shows a secret.
-  Declared in this repo today: the Active Directory password and domain
-  operations, the Windows local user list (`winsrv.localuser.list`),
-  `vault.auth.approle.read` (the SecretID settings), `k8s.pod.info`,
+  Declared in this repo today: `vault.auth.approle.read` (the SecretID settings), `k8s.pod.info`,
   `k8s.deployment.info` and `rke2.posture.show`. Connector packages
   outside this repo declare their own fields through the same registrar. A generic (ingested)
   operation cannot declare fields: a plain field with a secret-shaped name

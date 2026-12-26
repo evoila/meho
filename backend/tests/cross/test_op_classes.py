@@ -154,13 +154,6 @@ def test_per_call_approval_mark_is_separate_from_the_op_class(fresh_registry: No
     assert not op_classes.needs_per_call_approval("example.group.list")
 
 
-def test_msad_marks_its_member_writes_at_import() -> None:
-    _eager_import_connectors()
-    assert op_classes.needs_per_call_approval("msad.group.add-member")
-    assert op_classes.needs_per_call_approval("msad.group.remove-member")
-    assert not op_classes.needs_per_call_approval("msad.group.create")
-
-
 def test_ssh_connectors_mark_their_root_writes_at_import() -> None:
     # #6092 -- every write that runs a command as root on the host is marked.
     _eager_import_connectors()

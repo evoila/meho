@@ -19,8 +19,8 @@ the committed page disagree. Two pages are written by hand:
   registry.
 - [MCP tools](mcp-tools.md) — the three-tier MCP tool surface (working,
   operator, human-only) with per-tool maturity, from the tool registry.
-- [Azure and Entra ID risk levels](azure-risk-levels.md) — the risk level of
-  every Azure and Entra ID operation, and whether it waits for approval.
+- [Azure risk levels](azure-risk-levels.md) — the risk level of every Azure
+  operation, and whether it waits for approval.
 - [CLI](cli.md) — the `meho` command tree: every verb, its usage, and its
   flags, from the cobra command tree.
 - [Feature maturity index](maturity.md) — every feature's tier, the

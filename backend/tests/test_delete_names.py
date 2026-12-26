@@ -161,9 +161,9 @@ def test_delete_shaped_patterns_are_the_grant_check_list() -> None:
     ("op_id", "word"),
     [
         ("rke2.etcd-snapshot.save", "save"),
-        ("msad.user.create", "create"),
+        ("freeipa.user.create", "create"),
         ("topology.delete_node", "delete"),
-        ("hyperv.power.start", "power"),
+        ("example.power.start", "power"),
         ("vmware.composite.vm.Power.Off", "Power"),
         ("gh.composite.project_item_set_field", "set"),
     ],
@@ -174,7 +174,7 @@ def test_write_word_in_op_id(op_id: str, word: str) -> None:
 
 @pytest.mark.parametrize(
     "op_id",
-    ["vm.settings.get", "node.runtime.show", "mssql.ha.health", "rabbitmq.overview", ""],
+    ["vm.settings.get", "node.runtime.show", "example.ha.health", "rabbitmq.overview", ""],
 )
 def test_op_ids_without_a_write_word(op_id: str) -> None:
     assert write_word_in_op_id(op_id) is None

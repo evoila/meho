@@ -40,7 +40,7 @@ page describes every operation.
 Most operations are reads (`safe`) and need no approval. The operations
 below change something in Azure and need approval. The risk level of each one,
 and when it waits, is on
-[Azure and Entra ID risk levels](../../docs-site/reference/azure-risk-levels.md).
+[Azure risk levels](../../docs-site/reference/azure-risk-levels.md).
 
 | Operation | What it does | What a repeated call does |
 | --- | --- | --- |

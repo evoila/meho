@@ -48,7 +48,6 @@ from meho_backplane.connectors._shared.system_operator import synthesise_system_
 from meho_backplane.connectors._shared.vcf_auth import CredentialsCache
 from meho_backplane.connectors.argocd.connector import ArgoCdConnector
 from meho_backplane.connectors.azure.connector import AzureConnector
-from meho_backplane.connectors.entra.connector import EntraConnector
 from meho_backplane.connectors.freeipa.connector import FreeipaConnector, _FreeipaSession
 from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.github.session import GitHubPATCredentials
@@ -283,7 +282,6 @@ CASES: list[_Case] = [
         cached=lambda c, t: credential_cache_key(t) in c._sessions,
     ),
     _microsoft_case("azure", AzureConnector),
-    _microsoft_case("entra", EntraConnector),
 ]
 
 

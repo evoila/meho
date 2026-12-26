@@ -5,7 +5,7 @@
 corrected on 2 November 2026 with the removal pull request (22 connector
 folders, `idb` included)
 **Shipped:** the first wave left the public tree in 0.44.0. `azure` is still in the public tree.
-**Superseded in part by:** [the connector kit](2026-11-01-connector-kit.md). The connector kit became its own package, `meho-connector-kit` (`backend/connector-kit/`).
+**Superseded in part by:** [the Microsoft estate connectors leave the public tree](2026-11-06-microsoft-estate-connectors-leave-the-public-tree.md) (`hyperv`, `msad`, `mssql`, `windows_dns`, `winsrv`, `wsfc` and `entra`) and [the connector kit](2026-11-01-connector-kit.md). The connector kit became its own package, `meho-connector-kit` (`backend/connector-kit/`).
 **Date:** 2026-10-28
 **Applies to:** the removal Task [#3345](https://github.com/evoila/meho/issues/3345)
 and the connector packages Initiative [#5060](https://github.com/evoila/meho/issues/5060)

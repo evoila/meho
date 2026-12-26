@@ -48,7 +48,7 @@ Why typed only: see the decision
 [Public cloud connectors have typed and multi-step operations only](../decisions/2026-12-24-public-cloud-connectors-typed-only.md).
 
 The risk level of every operation, and whether it needs approval, is on
-[Azure and Entra ID risk levels](../../docs-site/reference/azure-risk-levels.md).
+[Azure risk levels](../../docs-site/reference/azure-risk-levels.md).
 That page is generated from the code.
 
 ## Key types

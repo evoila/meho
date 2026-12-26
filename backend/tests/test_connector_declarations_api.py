@@ -45,7 +45,6 @@ from meho_backplane.settings import get_settings
 _FOLDERS = (
     "argocd",
     "azure",
-    "entra",
     "gcloud",
     "github",
     "hetzner_robot",
@@ -67,15 +66,6 @@ _EXPECTED: dict[str, tuple[int | None, tuple[str, ...], dict[str, tuple[str, ...
         ("subscription_id", "tenant_id", "cloud"),
         {"client_secret": ("tenant_id", "client_id", "client_secret")},
         "azure.about",
-    ),
-    "EntraConnector": (
-        443,
-        ("tenant_id", "cloud"),
-        {
-            "client_secret": ("tenant_id", "client_id", "client_secret"),
-            "certificate": ("tenant_id", "client_id", "private_key", "certificate"),
-        },
-        "entra.about",
     ),
     "GcloudConnector": (None, ("gcp_project", "gcp_impersonate_sa"), {}, "gcloud.about"),
     "GitHubRestConnector": (
@@ -168,7 +158,6 @@ def test_the_declarations_match_the_table() -> None:
 def test_the_declared_names_are_the_names_the_code_reads() -> None:
     from meho_backplane.connectors.argocd.session import ARGOCD_TOKEN_FIELD
     from meho_backplane.connectors.azure import session as azure_session
-    from meho_backplane.connectors.entra import session as entra_session
     from meho_backplane.connectors.github.session import _GH_APP_FIELDS, _GH_PAT_FIELD
     from meho_backplane.connectors.keycloak import session as keycloak_session
     from meho_backplane.connectors.prometheus.connector import _VALID_FLAVOURS
@@ -189,15 +178,6 @@ def test_the_declared_names_are_the_names_the_code_reads() -> None:
     assert way_fields("AzureConnector", "client_secret") == azure_session._SECRET_KEYS
     assert target_field("AzureConnector", "cloud").choices == tuple(azure_session.AZURE_CLOUDS)
     assert target_field("AzureConnector", "cloud").default == azure_session.DEFAULT_CLOUD
-    assert target_field("EntraConnector", "cloud").choices == tuple(entra_session.ENTRA_CLOUDS)
-    assert way_fields("EntraConnector", "client_secret") == (
-        *entra_session._SECRET_KEYS,
-        *entra_session._SECRET_WAY,
-    )
-    assert way_fields("EntraConnector", "certificate") == (
-        *entra_session._SECRET_KEYS,
-        *entra_session._CERTIFICATE_WAY,
-    )
     assert way_fields("GitHubRestConnector", "app") == _GH_APP_FIELDS
     assert way_fields("GitHubRestConnector", "token") == (_GH_PAT_FIELD,)
     assert way_fields("KeycloakConnector", "client") == keycloak_session._CLIENT_FIELDS

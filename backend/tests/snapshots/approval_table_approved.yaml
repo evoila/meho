@@ -701,3 +701,547 @@ approved:
     connector_id: spaces-records-1.x
     change: removed
     reason: the project owner decided that Spaces leaves the MEHO core
+  - op_id: entra.about
+    connector_id: entra-graph-1.0
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: entra.app.list
+    connector_id: entra-graph-1.0
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: entra.group.list
+    connector_id: entra-graph-1.0
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: entra.role.assignment.list
+    connector_id: entra-graph-1.0
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: entra.service_principal.list
+    connector_id: entra-graph-1.0
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: entra.user.list
+    connector_id: entra-graph-1.0
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.about
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.checkpoints.create
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.checkpoints.delete
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.checkpoints.list
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.checkpoints.revert
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.disks.vhd.chain
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.disks.vhd.get
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.disks.vm.list
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.export.vm
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.host.info
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.host.numa
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.host.vswitch.list
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.migration.inventory
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.power.start
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.power.stop
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.vms.config
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.vms.get
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.vms.guest.list
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.vms.list
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: hyperv.vms.state
+    connector_id: hyperv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.about
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.computer.delete
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.computer.get
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.computer.join-prestage
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.computer.list
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.computer.unjoin
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.domain.controllers
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.domain.forest
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.domain.info
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.domain.machine-account-quota.set
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.domain.password-policy.set
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.domain.replication
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.domain.settings
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.group.add-member
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.group.create
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.group.delete
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.group.get
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.group.list
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.group.members
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.group.remove-member
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ldaps.certificate.get
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ldaps.certificate.set
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ou.create
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ou.delete
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ou.grant-create-child
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ou.list
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ou.move
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.ou.revoke-create-child
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.create
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.delete
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.disable
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.enable
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.get
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.list
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.password-expiry
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.search
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.set
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: msad.user.set-password
+    connector_id: msad-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.backup.database
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.backup.history
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.backup.restore
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.databases.create
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.databases.drop
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.databases.files
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.databases.list
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.ha.availability-groups
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.ha.fci
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.ha.sync-health
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.instance.about
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.instance.config
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.instance.logins
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: mssql.instance.version
+    connector_id: mssql-tds-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.about
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.forwarder.list
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.forwarder.set
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.record.add
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.record.get
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.record.remove
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.zone.get
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.zone.list
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: windns.zone.set
+    connector_id: windns-ssh-2016.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.about
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.feature.install
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.feature.list
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.feature.remove
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.forest.create
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.forest.status
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.localuser.create
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.localuser.delete
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.localuser.list
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.localuser.set
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.migration.inventory
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.power.reboot
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.power.shutdown
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.service.get
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.service.list
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.service.restart
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.service.start
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.service.stop
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.storage.disk.format
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.storage.disk.list
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.storage.iscsi.connect
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.storage.iscsi.list
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.storage.volume.list
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.system.hardware
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.system.license
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.system.os-info
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.system.pending-reboot
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.system.uptime
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.time.get
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: winsrv.time.set
+    connector_id: winsrv-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.about
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.cluster.get
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.cluster.quorum
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.cluster.test
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.cluster.validation-report
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.groups.list
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.groups.move
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.groups.offline
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.groups.online
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.groups.state
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.nodes.evict
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.nodes.list
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.nodes.pause
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.nodes.resume
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.nodes.state
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.resources.dependency-report
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.resources.list
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.witness.get
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: wsfc.witness.set
+    connector_id: wsfc-ssh-2022.x
+    change: removed
+    reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack

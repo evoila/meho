@@ -47,6 +47,8 @@ from meho_backplane.operations._secret_values import hide_secret_values
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.agent_rules import (
+    RULE_CALLERS,
+    RULE_ROLE_LIMITS,
     RULE_ROLES,
     AgentRule,
     read_rules_from_document,
@@ -55,7 +57,6 @@ from meho_backplane.policy.agent_rules import (
 from meho_backplane.policy.approvals_part import stricter_approvals
 from meho_backplane.policy.document import parse_policy_file
 from meho_backplane.policy.limits import LIMIT_LEVELS, agent_limit
-from meho_backplane.policy.model import AGENT_COLUMNS, ROLE_LIMITS
 from meho_backplane.policy.risk_levels import stored_risk_levels
 from meho_backplane.policy.service import (
     builtin_install_document,
@@ -118,7 +119,7 @@ _LEVEL_BY_ROLE: Final[dict[str, Any]] = {
 }
 _BY_AGENT: Final[dict[str, Any]] = {
     "type": "object",
-    "required": list(AGENT_COLUMNS),
+    "required": list(RULE_CALLERS),
 }
 
 _SUMMARY_SCHEMA: Final[dict[str, Any]] = {
@@ -127,7 +128,7 @@ _SUMMARY_SCHEMA: Final[dict[str, Any]] = {
     "properties": {
         "agents_run_at_once_up_to": {
             **_BY_AGENT,
-            "properties": dict.fromkeys(AGENT_COLUMNS, _LEVEL_BY_ROLE),
+            "properties": dict.fromkeys(RULE_CALLERS, _LEVEL_BY_ROLE),
             "description": (
                 "For each kind of agent and each role: the highest risk level that runs "
                 "without a person, on a connector that no rule names. It is inside the "
@@ -137,7 +138,7 @@ _SUMMARY_SCHEMA: Final[dict[str, Any]] = {
         "outer_limits": {
             **_BY_AGENT,
             "properties": {
-                column: {"type": "string", "enum": list(LIMIT_LEVELS)} for column in AGENT_COLUMNS
+                caller: {"type": "string", "enum": list(LIMIT_LEVELS)} for caller in RULE_CALLERS
             },
             "description": (
                 "The highest level a tenant's agent rule may allow. Read-only: only a "
@@ -242,7 +243,7 @@ def _runs_up_to(rules: Sequence[AgentRule], role: str, caller: str, limit: str) 
     rule = rule_for(general, role, "any", caller=caller)
     if rule is None:
         return LIMIT_LEVELS[0]
-    return min((rule.up_to, limit, ROLE_LIMITS[role]), key=LIMIT_LEVELS.index)  # type: ignore[index]
+    return min((rule.up_to, limit, RULE_ROLE_LIMITS[role]), key=LIMIT_LEVELS.index)
 
 
 def _summary(
@@ -257,11 +258,11 @@ def _summary(
     if mistakes or stricter.not_readable:
         raise ValueError(STORED_POLICY_NOT_READABLE)
     document = tenant or {}
-    limits = {column: agent_limit(install, column) for column in AGENT_COLUMNS}
+    limits = {caller: agent_limit(install, caller) for caller in RULE_CALLERS}
     return {
         "agents_run_at_once_up_to": {
-            column: {role: _runs_up_to(rules, role, column, limits[column]) for role in RULE_ROLES}
-            for column in AGENT_COLUMNS
+            caller: {role: _runs_up_to(rules, role, caller, limits[caller]) for role in RULE_ROLES}
+            for caller in RULE_CALLERS
         },
         "outer_limits": limits,
         "stricter_approvers": dict(stricter.levels),

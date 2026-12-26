@@ -1215,12 +1215,14 @@ text as the import refusal. The entries are data: no call reads them
   so a service login with the Admin role, an agent login, a runner, a
   hosted agent run and a login of MEHO's own code are refused before the
   call waits. A person also needs the `tenant_admin` role (the role floor).
-  The handler checks both again. The answer has the file of
+  The handler checks both again, and so does each `result_query` read of a
+  stored answer (`policy_read_denial`). The answer has the file of
   `export_policy`, `based_on` for `policy.apply`, and a summary: how far
   each kind of agent runs without a person by role, the outer limits, the
   stricter approvers by level, and counts. `based_on` is read before the
   file, so a draft made from an answer that is out of date is refused. A
-  stored policy that cannot be read is an error. A secret in the file is
+  stored policy that cannot be read is an error, also a broken `limits`
+  part of the install's policy. A secret in the file is
   hidden, and `has_hidden_values` says so.
   `tests/test_policy_read_operation.py` checks all of this.
 - An import is a change of rights. `POST /api/v1/policy/import` calls the

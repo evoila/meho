@@ -58,6 +58,11 @@ An operation can also register a requester check
 params at all, for example only a person. The policy gate runs it first,
 for every kind of login, so a refused call is denied before an approval
 request or its preview is built.
+
+A large answer is stored, and ``result_query`` reads it back later with
+only the tenant and the ``sub`` of the caller. An operation whose answer
+only some callers may see registers a stored result check
+(:func:`register_stored_result_check`), which runs on every such read.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ __all__ = [
     "READER_CHANGE_CODE",
     "READER_CHANGE_SENTENCE",
     "RequesterCheck",
+    "StoredResultCheck",
     "asker_floor_denial",
     "asks_for_change",
     "has_requester_check",
@@ -82,10 +88,12 @@ __all__ = [
     "reader_change_refusal",
     "register_requester_check",
     "register_role_floor",
+    "register_stored_result_check",
     "requester_change_denial",
     "requester_check_denial",
     "role_floor_denial",
     "role_floor_for",
+    "stored_result_denial",
 ]
 
 #: The code of the answer to a Reader who asks for a change. REST sends
@@ -101,11 +109,17 @@ READER_CHANGE_SENTENCE: Final[str] = (
 #: Why the caller may not ask for a call with these params, or ``None``.
 RequesterCheck = Callable[["Operator", dict[str, Any]], str | None]
 
+#: Why the caller may not read a stored answer of the op, or ``None``.
+StoredResultCheck = Callable[["Operator"], str | None]
+
 #: op_id -> the lowest role a person needs. Absent means no floor.
 _FLOORS: dict[str, TenantRole] = {}
 
 #: op_id -> who may ask for a call of it. Absent means no check.
 _REQUESTER_CHECKS: dict[str, RequesterCheck] = {}
+
+#: op_id -> who may read a stored answer of it. Absent means its owner.
+_STORED_RESULT_CHECKS: dict[str, StoredResultCheck] = {}
 
 #: The role ladder, lowest first. The same order as ``auth/rbac.py``
 #: (REST) and ``mcp/registry.py`` (MCP); those modules are not imported
@@ -171,6 +185,27 @@ def requester_check_denial(op_id: str, operator: Operator, params: dict[str, Any
     """Why *operator* may not ask for this call of *op_id*, or ``None`` when it may."""
     check = _REQUESTER_CHECKS.get(op_id)
     return None if check is None else check(operator, params)
+
+
+def register_stored_result_check(op_id: str, check: StoredResultCheck) -> None:
+    """Record *check*: who may read a stored answer of *op_id* back.
+
+    It is not derived from the requester check and the role floor: the
+    first may need the params of the call, and the second holds for a
+    person only, while an agent may own the answer of an approved call.
+    """
+    _STORED_RESULT_CHECKS[op_id] = check
+
+
+def stored_result_denial(op_id: str | None, operator: Operator) -> str | None:
+    """Why *operator* may not read a stored answer of *op_id* now, or ``None``.
+
+    The owner check of the store compares the ``sub`` only. A hosted agent
+    run keeps the ``sub`` of the person who started it, and a person can
+    lose a role after the answer was stored, so the check runs at each read.
+    """
+    check = None if op_id is None else _STORED_RESULT_CHECKS.get(op_id)
+    return None if check is None else check(operator)
 
 
 def reader_change_refusal(role: TenantRole, *, is_change: bool) -> str | None:

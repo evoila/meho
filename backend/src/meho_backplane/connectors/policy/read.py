@@ -18,7 +18,8 @@ Who may call it (:func:`policy_read_refusal`):
   They never get an empty policy instead;
 * the person needs the ``tenant_admin`` role; a platform admin counts as
   one. The policy gate checks both before the call runs or waits, and the
-  handler checks both again.
+  handler checks both again. A large answer is stored, and each read of it
+  with ``result_query`` checks both once more (:func:`policy_read_denial`).
 
 The tenant comes from the caller's login. The operation takes no
 parameters, so nobody can name another tenant or the install. The answer
@@ -38,6 +39,8 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
+from pydantic import ValidationError
+
 from meho_backplane.auth.caller_kind import caller_kind
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.connectors.policy.apply import GROUP_KEY, GROUP_WHEN_TO_USE
@@ -55,14 +58,10 @@ from meho_backplane.policy.agent_rules import (
     rule_for,
 )
 from meho_backplane.policy.approvals_part import stricter_approvals
-from meho_backplane.policy.document import parse_policy_file
-from meho_backplane.policy.limits import LIMIT_LEVELS, agent_limit
+from meho_backplane.policy.document import canonical_sha256, parse_policy_file
+from meho_backplane.policy.limits import LIMIT_LEVELS, PolicyLimits, agent_limit
 from meho_backplane.policy.risk_levels import stored_risk_levels
-from meho_backplane.policy.service import (
-    builtin_install_document,
-    export_policy,
-    stored_policy_sha256,
-)
+from meho_backplane.policy.service import builtin_install_document, export_policy
 from meho_backplane.policy.store import _documents
 from meho_backplane.redaction import apply_connector_boundary_redaction
 
@@ -74,8 +73,10 @@ __all__ = [
     "HIDDEN_VALUES_NOTE",
     "POLICY_READ_OP_ID",
     "READ_NEEDS_PERSON",
+    "READ_NEEDS_TENANT",
     "STORED_POLICY_NOT_READABLE",
     "policy_read",
+    "policy_read_denial",
     "policy_read_refusal",
     "register_policy_read_operation",
 ]
@@ -89,6 +90,9 @@ READ_NEEDS_PERSON: Final[str] = (
     "or a tool that uses the Admin's own login. An agent login, a service login and a "
     "hosted agent run cannot."
 )
+
+#: Why a read was refused: the person has not chosen a tenant yet.
+READ_NEEDS_TENANT: Final[str] = "Choose a tenant first. Then you can read its policy."
 
 #: Why a read failed: a stored policy (the tenant's or the install's) cannot be read.
 STORED_POLICY_NOT_READABLE: Final[str] = (
@@ -230,7 +234,20 @@ def policy_read_refusal(operator: Operator, params: dict[str, Any]) -> str | Non
     del params  # the operation takes none
     if caller_kind(operator, resolve_actor_sub()) not in _READERS:
         return READ_NEEDS_PERSON
+    if not operator.tenant_chosen:
+        return READ_NEEDS_TENANT
     return None
+
+
+def policy_read_denial(operator: Operator) -> str | None:
+    """Why *operator* may not see the policy now, or ``None``: the kind of caller and the role.
+
+    The handler runs it, and every read of a stored answer runs it again
+    (``register_stored_result_check``).
+    """
+    return policy_read_refusal(operator, {}) or role_floor_denial(
+        POLICY_READ_OP_ID, operator.effective_tenant_role
+    )
 
 
 def _count(value: Any) -> int:
@@ -246,6 +263,23 @@ def _runs_up_to(rules: Sequence[AgentRule], role: str, caller: str, limit: str) 
     return min((rule.up_to, limit, ROLE_LIMITS[role]), key=LIMIT_LEVELS.index)
 
 
+def _check_limits(install: Any) -> None:
+    """Raise ``ValueError`` when the install's policy or its ``limits`` part cannot be read.
+
+    :func:`~meho_backplane.policy.limits.agent_limit` answers ``safe`` for
+    such a part, which is right for a decision. Here it would show a limit
+    that nobody set.
+    """
+    if not isinstance(install, Mapping):
+        raise ValueError(STORED_POLICY_NOT_READABLE)
+    if install.get("limits") is None:
+        return
+    try:
+        PolicyLimits.model_validate(install["limits"])
+    except ValidationError:
+        raise ValueError(STORED_POLICY_NOT_READABLE) from None
+
+
 def _summary(
     install: Mapping[str, Any], tenant: Mapping[str, Any] | None, risk_level_edits: int
 ) -> dict[str, Any]:
@@ -253,6 +287,7 @@ def _summary(
 
     Raises ``ValueError`` when a stored part cannot be read.
     """
+    _check_limits(install)
     rules, mistakes = read_rules_from_document(tenant)
     stricter = stricter_approvals(install, tenant)
     if mistakes or stricter.not_readable:
@@ -298,24 +333,30 @@ async def policy_read(operator: Operator, target: Any, params: dict[str, Any]) -
     """Return the stored policy of the operator's tenant and what it does.
 
     Op-id: ``policy.read``. Targetless and read-only. The tenant comes from
-    *operator*, never from *params*. ``based_on`` is read before the file:
-    when an import lands in between, the hash is the older one, and an
-    import of a draft made from this answer is refused.
+    *operator*, never from *params*. ``based_on`` is the hash of the policy
+    that is read before the file: when an import lands in between, the hash
+    is the older one, and an import of a draft made from this answer is
+    refused.
     """
-    refusal = policy_read_refusal(operator, params) or role_floor_denial(
-        POLICY_READ_OP_ID, operator.effective_tenant_role
-    )
+    del params  # the operation takes none
+    refusal = policy_read_denial(operator)
     if refusal is not None:
         raise PermissionError(refusal)
     tenant_id = operator.tenant_id
     async with get_sessionmaker()() as session:
-        based_on = await stored_policy_sha256(session, "tenant", tenant_id)
         install_row, tenant_row = await _documents(session, tenant_id)
         install = builtin_install_document() if install_row is None else install_row.document
         tenant = None if tenant_row is None else tenant_row.document
+        if tenant_row is not None and not isinstance(tenant, Mapping):
+            raise ValueError(STORED_POLICY_NOT_READABLE)
         edits = await stored_risk_levels(session, scope="tenant", tenant_id=tenant_id)
         summary = _summary(install, tenant, len(edits))
-        text = await export_policy(session, scope="tenant", tenant_id=tenant_id)
+        try:
+            based_on = canonical_sha256(tenant)
+            text = await export_policy(session, scope="tenant", tenant_id=tenant_id)
+        except (TypeError, AttributeError):
+            # A part with a wrong shape, for example a number in place of a list.
+            raise ValueError(STORED_POLICY_NOT_READABLE) from None
     shown = await asyncio.to_thread(_checked_and_hidden, text, str(tenant_id))
     hidden = shown != text
     return {

@@ -383,6 +383,16 @@ sizes the pool from settings at startup and stops it at shutdown; until
 then (unit tests that call the cores directly) the `Settings` field
 defaults apply.
 
+**Who may read a stored answer.** The owner check compares the tenant and
+the `sub`. An operation whose answer only some callers may see also
+registers a stored result check (`register_stored_result_check` in
+`operations/role_floors.py`; today `policy.read`). It runs at every read of
+that operation's answer, before any row leaves the worker, and it sees the
+login and the hosted agent run of that read. So a hosted agent run with the
+`sub` of an Admin, and a person who is no Admin any more, get the same miss
+as a stranger (`handle_not_found`; the log line is
+`result_query_reader_refused`).
+
 **A worker that outlives its request.** A running thread cannot be
 cancelled. When the deadline passes or the caller goes away, the core
 interrupts DuckDB and returns, but the slot and the tenant lease stay held

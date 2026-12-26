@@ -70,6 +70,7 @@ from meho_backplane.connectors.policy.preview import (
 )
 from meho_backplane.connectors.policy.read import (
     POLICY_READ_OP_ID,
+    policy_read_denial,
     policy_read_refusal,
     register_policy_read_operation,
 )
@@ -89,7 +90,11 @@ from meho_backplane.operations.platform_admin_card import (
     register_card_view,
     register_platform_admin_card_filter,
 )
-from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
+from meho_backplane.operations.role_floors import (
+    register_requester_check,
+    register_role_floor,
+    register_stored_result_check,
+)
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
 register_typed_op_registrar(register_policy_classify_operation)
@@ -118,6 +123,7 @@ register_platform_admin_card_filter(POLICY_APPLY_OP_ID, card_without_tenant_part
 register_typed_op_registrar(register_policy_read_operation)
 register_role_floor(POLICY_READ_OP_ID, TenantRole.TENANT_ADMIN)
 register_requester_check(POLICY_READ_OP_ID, policy_read_refusal)
+register_stored_result_check(POLICY_READ_OP_ID, policy_read_denial)
 
 register_typed_op_registrar(register_policy_op_edit_operations)
 for _op_id, _card, _park_check in (

@@ -6,7 +6,8 @@
 * Who may read: an Admin or a platform admin, in the web console or with
   their own token. Agent, service and runner logins, a hosted agent run, a
   login MEHO's own code builds, a Reader and an Operator are refused, and
-  the refusal holds no part of a policy.
+  the refusal holds no part of a policy. The same holds for a large answer
+  that was stored and is read back with ``result_query``.
 * The answer holds the caller's tenant only. A second tenant and the
   install's own texts never show.
 * A stored policy that MEHO cannot read is an error.
@@ -34,6 +35,7 @@ from meho_backplane.connectors.policy.read import (
     HIDDEN_VALUES_NOTE,
     POLICY_READ_OP_ID,
     READ_NEEDS_PERSON,
+    READ_NEEDS_TENANT,
     STORED_POLICY_NOT_READABLE,
     policy_read,
     policy_read_refusal,
@@ -44,8 +46,9 @@ from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant, TenantPo
 from meho_backplane.operations import dispatcher, result_query
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
+from meho_backplane.policy import service as policy_service
 from meho_backplane.policy.document import file_sha256
-from meho_backplane.policy.service import stored_policy_sha256
+from meho_backplane.policy.service import PolicyExportError, stored_policy_sha256
 
 from . import _install_limits_helpers as h
 from ._agent_grants import give_read_everything
@@ -219,6 +222,17 @@ async def test_a_person_below_the_admin_role_is_refused(role: TenantRole, web: b
         await policy_read(operator, None, {})
 
 
+async def test_a_person_without_a_chosen_tenant_is_refused() -> None:
+    await _store(h.TENANT, _DOCUMENT)
+    operator = _operator(tenant_chosen=False)
+    assert policy_read_refusal(operator, {}) == READ_NEEDS_TENANT
+    result = await _read(operator)
+    assert result.status == "denied", result
+    assert not result.result
+    with pytest.raises(PermissionError, match="Choose a tenant first"):
+        await policy_read(operator, None, {})
+
+
 # ---------------------------------------------------------------------------
 # One tenant only
 # ---------------------------------------------------------------------------
@@ -311,8 +325,19 @@ async def test_the_summary_says_what_runs_inside_the_limits() -> None:
     "document",
     [
         ["not", "a", "mapping"],
+        [],
+        "text",
+        123,
         {"classifications": "not a list"},
+        {"classifications": 123},
+        {"classifications": True},
         {"classifications": [None]},
+        {"classifications": [123]},
+        {"classifications": [], "routing": 123},
+        {"routing": 123},
+        {"routing": True},
+        {"classifications": [], "bindings": 123},
+        {"classifications": [], "taxonomy": {"categories": 123}},
         {"classifications": [], "agents": [{"name": ["x"]}]},
         {"classifications": [], "agents": "all"},
         {"classifications": [], "approvals": "none"},
@@ -323,33 +348,85 @@ async def test_a_stored_policy_that_cannot_be_read_is_an_error(document: Any) ->
     """The console Admin asks: a broken approvals part makes a token's call wait."""
     await _store(h.TENANT, document)
     operator = _operator(web_session=True)
-    with pytest.raises((ValueError, TypeError, AttributeError)):
+    with pytest.raises(ValueError, match="cannot read the stored policy") as caught:
         await policy_read(operator, None, {})
+    assert str(caught.value) == STORED_POLICY_NOT_READABLE
     result = await _read(operator)
     assert result.status != "ok", result
     assert not (result.result or {}).get("policy_file")
     assert _SECRET not in str(result)
 
 
-async def test_an_install_policy_that_cannot_be_read_is_an_error() -> None:
-    await _store(None, {"classifications": [], "approvals": "none"})
+@pytest.mark.parametrize(
+    "document",
+    [
+        ["not", "a", "mapping"],
+        [],
+        "text",
+        {"classifications": [], "approvals": "none"},
+        {"classifications": [], "limits": "broken"},
+        {"classifications": [], "limits": []},
+        {"classifications": [], "limits": False},
+        {"classifications": [], "limits": {"personal_agent": _SECRET}},
+        {"classifications": [], "limits": {"personal_agent": "destructive"}},
+        {"classifications": [], "limits": {"service_agent": 1}},
+        {"classifications": [], "limits": {"unknown_agent": "safe"}},
+        {
+            "classifications": [],
+            "limits": {"personal_agent": "safe", "personal_agent_up_to": "safe"},
+        },
+    ],
+)
+async def test_an_install_policy_that_cannot_be_read_is_an_error(document: Any) -> None:
+    """Never the limit ``safe`` that a decision falls back to."""
+    await _store(None, document)
     await _store(h.TENANT, _DOCUMENT)
+    operator = _operator(web_session=True)
     with pytest.raises(ValueError, match="cannot read the stored policy") as caught:
-        await policy_read(_operator(web_session=True), None, {})
+        await policy_read(operator, None, {})
     assert str(caught.value) == STORED_POLICY_NOT_READABLE
+    result = await _read(operator)
+    assert result.status != "ok", result
+    assert not (result.result or {}).get("policy_file")
+    assert _SECRET not in str(result)
 
 
-async def test_a_large_policy_is_read_whole_by_its_reader_only(
+@pytest.mark.parametrize("limits", [{}, {"limits": None}, {"limits": {}}])
+async def test_an_install_policy_without_limits_shows_the_default(limits: dict[str, Any]) -> None:
+    await _store(None, {"classifications": [], **limits})
+    answer = await policy_read(_operator(), None, {})
+    assert answer["summary"]["outer_limits"] == {"personal_agent": "safe", "service_agent": "safe"}
+
+
+async def test_a_policy_too_large_for_an_export_keeps_its_own_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The file is too large for the answer: it is behind a link to the stored result."""
-    entries = [
-        {"match": {"connector": f"made-up-{n:03d}-1.x"}, "category": "network"} for n in range(200)
-    ]
-    await _store(h.TENANT, {"classifications": entries})
+    await _store(h.TENANT, _DOCUMENT)
+    monkeypatch.setattr(policy_service, "MAX_POLICY_BYTES", 10)
+    with pytest.raises(PolicyExportError) as caught:
+        await policy_read(_operator(), None, {})
+    assert str(caught.value) == policy_service.POLICY_TOO_LARGE_TO_EXPORT
+
+
+_LARGE = [
+    {"match": {"connector": f"made-up-{n:03d}-1.x"}, "category": "network"} for n in range(200)
+]
+
+
+@pytest.fixture
+def result_store(monkeypatch: pytest.MonkeyPatch) -> MemoryResultStore:
     store = MemoryResultStore()
     monkeypatch.setattr(dispatcher, "_DEFAULT_REDUCER", JsonFluxReducer(store=store))
     monkeypatch.setattr(result_query, "get_result_handle_store", lambda: store)
+    return store
+
+
+async def test_a_large_policy_is_read_whole_by_its_reader_only(
+    result_store: MemoryResultStore,
+) -> None:
+    """The file is too large for the answer: it is behind a link to the stored result."""
+    entries = _LARGE
+    await _store(h.TENANT, {"classifications": entries})
     result = await _read(_operator())
     assert result.status == "ok", result
     assert "made-up-199" not in str(result.result)
@@ -367,6 +444,68 @@ async def test_a_large_policy_is_read_whole_by_its_reader_only(
     for other in (_operator(sub="tenant-admin-b"), _operator(tenant_id=_OTHER_TENANT)):
         with pytest.raises(result_query.ResultHandleNotFoundError):
             await result_query.run_result_query(other, result.handle.handle_id, spec)
+
+
+async def _refused_read_back(operator: Operator, handle_id: uuid.UUID) -> None:
+    """Every way to read the stored answer is a miss, and the miss shows nothing."""
+    path = result_query.ResultQuerySpec(path="/policy_file")
+    rows = result_query.ResultQuerySpec(select=["policy_file"])
+    for read in (
+        lambda: result_query.run_result_query(operator, handle_id, path),
+        lambda: result_query.run_result_query(operator, handle_id, path, for_agent=True),
+        lambda: result_query.run_result_query(operator, handle_id, rows),
+        lambda: result_query.read_result_window(operator, handle_id),
+    ):
+        with pytest.raises(result_query.ResultHandleNotFoundError) as caught:
+            await read()
+        assert "made-up-" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"tenant_role": TenantRole.OPERATOR},
+        {"tenant_role": TenantRole.READ_ONLY, "web_session": True},
+        {"principal_kind": PrincipalKind.SERVICE, "client_id": "pipeline"},
+        {"principal_kind": PrincipalKind.AGENT, "client_id": _AGENT},
+        {"token_checked": False},
+        {"tenant_chosen": False},
+    ],
+    ids=["now-operator", "now-reader", "service", "agent", "built-in-code", "no-chosen-tenant"],
+)
+async def test_a_stored_policy_answer_checks_its_reader_again(
+    result_store: MemoryResultStore, changes: dict[str, Any]
+) -> None:
+    """The ``sub`` is the one of the Admin who read the policy, and still there is no answer."""
+    await _store(h.TENANT, {"classifications": _LARGE})
+    result = await _read(_operator())
+    await _refused_read_back(_operator(**changes), result.handle.handle_id)
+
+
+@pytest.mark.parametrize("changes", [{}, {"web_session": True}, {"platform_admin": True}])
+async def test_a_hosted_run_cannot_read_the_stored_answer_of_its_admin(
+    result_store: MemoryResultStore, changes: dict[str, Any]
+) -> None:
+    await _store(h.TENANT, {"classifications": _LARGE})
+    operator = _operator(**changes)
+    handle_id = (await _read(operator)).handle.handle_id
+    with actor_delegation(_AGENT):
+        await _refused_read_back(operator, handle_id)
+        # The answer of an operation without this check stays readable in the run.
+        other = uuid.uuid4()
+        assert await result_store.spill_document(
+            tenant_id=h.TENANT,
+            operator_sub=operator.sub,
+            handle_id=other,
+            op_id="test.op",
+            document={"policy_file": "plain"},
+            ttl_seconds=60,
+        )
+        spec = result_query.ResultQuerySpec(path="/policy_file")
+        assert (await result_query.run_result_query(operator, other, spec))["value"] == "plain"
+    # After the run the Admin reads it as before.
+    part = await result_query.run_result_query(operator, handle_id, spec)
+    assert "made-up-000" in part["value"]
 
 
 # ---------------------------------------------------------------------------

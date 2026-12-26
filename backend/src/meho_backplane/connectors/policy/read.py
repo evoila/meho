@@ -58,7 +58,12 @@ from meho_backplane.policy.agent_rules import (
     rule_for,
 )
 from meho_backplane.policy.approvals_part import stricter_approvals
-from meho_backplane.policy.document import canonical_sha256, parse_policy_file
+from meho_backplane.policy.document import (
+    POLICY_VERSION,
+    PolicyFile,
+    canonical_sha256,
+    parse_policy_file,
+)
 from meho_backplane.policy.limits import LIMIT_LEVELS, PolicyLimits, agent_limit
 from meho_backplane.policy.risk_levels import stored_risk_levels
 from meho_backplane.policy.service import builtin_install_document, export_policy
@@ -280,6 +285,21 @@ def _check_limits(install: Any) -> None:
         raise ValueError(STORED_POLICY_NOT_READABLE) from None
 
 
+def _check_stored_parts(tenant: Mapping[str, Any]) -> None:
+    """Raise ``ValueError`` when a part of the tenant's stored policy has a wrong shape.
+
+    The export leaves out each empty value, so ``classifications: false`` or
+    ``bindings: ""`` would look like a policy without that part. This checks
+    the parts as stored, before the export. A part that is ``None`` is not
+    set.
+    """
+    parts = {key: part for key, part in tenant.items() if part is not None}
+    try:
+        PolicyFile.model_validate({"policy": POLICY_VERSION, **parts})
+    except ValidationError:
+        raise ValueError(STORED_POLICY_NOT_READABLE) from None
+
+
 def _summary(
     install: Mapping[str, Any], tenant: Mapping[str, Any] | None, risk_level_edits: int
 ) -> dict[str, Any]:
@@ -347,8 +367,10 @@ async def policy_read(operator: Operator, target: Any, params: dict[str, Any]) -
         install_row, tenant_row = await _documents(session, tenant_id)
         install = builtin_install_document() if install_row is None else install_row.document
         tenant = None if tenant_row is None else tenant_row.document
-        if tenant_row is not None and not isinstance(tenant, Mapping):
-            raise ValueError(STORED_POLICY_NOT_READABLE)
+        if tenant_row is not None:
+            if not isinstance(tenant, Mapping):
+                raise ValueError(STORED_POLICY_NOT_READABLE)
+            _check_stored_parts(tenant)
         edits = await stored_risk_levels(session, scope="tenant", tenant_id=tenant_id)
         summary = _summary(install, tenant, len(edits))
         try:

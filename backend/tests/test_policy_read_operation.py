@@ -342,6 +342,29 @@ async def test_the_summary_says_what_runs_inside_the_limits() -> None:
         {"classifications": [], "agents": "all"},
         {"classifications": [], "approvals": "none"},
         {"classifications": [], "approvals": {"levels": {"caution": _SECRET}}},
+        # The export leaves out an empty value, so these must fail before it.
+        {"classifications": False},
+        {"classifications": 0},
+        {"classifications": ""},
+        {"classifications": {}},
+        {"routing": False},
+        {"routing": 0},
+        {"routing": ""},
+        {"routing": {}},
+        {"bindings": False},
+        {"bindings": 0},
+        {"bindings": ""},
+        {"bindings": {}},
+        {"taxonomy": False},
+        {"taxonomy": ""},
+        {"taxonomy": []},
+        {"taxonomy": {"categories": ""}},
+        {"agents": False},
+        {"agents": ""},
+        {"approvals": False},
+        {"approvals": []},
+        {"limits": ""},
+        {"limits": []},
     ],
 )
 async def test_a_stored_policy_that_cannot_be_read_is_an_error(document: Any) -> None:
@@ -355,6 +378,29 @@ async def test_a_stored_policy_that_cannot_be_read_is_an_error(document: Any) ->
     assert result.status != "ok", result
     assert not (result.result or {}).get("policy_file")
     assert _SECRET not in str(result)
+
+
+_BINDING = {"match": {"group": "/Made-Up/Network"}, "kind": "Operators", "categories": ["network"]}
+
+
+@pytest.mark.parametrize(
+    ("document", "bindings"),
+    [
+        ({}, 0),
+        ({"classifications": [], "routing": [], "bindings": [], "agents": []}, 0),
+        (dict.fromkeys(("classifications", "routing", "bindings", "taxonomy", "agents")), 0),
+        ({"classifications": [], "bindings": [_BINDING]}, 1),
+    ],
+    ids=["no-parts", "empty-lists", "null-parts", "a-binding"],
+)
+async def test_an_empty_part_and_a_list_of_bindings_are_readable(
+    document: dict[str, Any], bindings: int
+) -> None:
+    await _store(h.TENANT, document)
+    answer = await policy_read(_operator(), None, {})
+    assert answer["stored"] is True
+    assert answer["summary"]["counts"]["bindings"] == bindings
+    assert yaml.safe_load(answer["policy_file"]).get("bindings", []) == [_BINDING][:bindings]
 
 
 @pytest.mark.parametrize(

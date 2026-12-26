@@ -148,14 +148,13 @@ def _lazy_types() -> tuple[tuple[type[BaseException], ...], tuple[type[BaseExcep
     """The not-sent and lost-after-send types that are imported when first needed.
 
     The database drivers are imported here, so the dispatcher does not load
-    three database drivers at start. An error of a driver can only exist
+    the database drivers at start. An error of a driver can only exist
     once the driver is loaded. The credential errors of MEHO are here too:
     they are raised before the call to the target, also when their cause is
     a timeout.
     """
     import asyncpg
     import pymongo.errors
-    import pytds
 
     from meho_backplane.auth.vault import VaultClientError
     from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
@@ -174,10 +173,21 @@ def _lazy_types() -> tuple[tuple[type[BaseException], ...], tuple[type[BaseExcep
     lost: tuple[type[BaseException], ...] = (
         pymongo.errors.AutoReconnect,
         asyncpg.exceptions.ConnectionDoesNotExistError,
-        pytds.TimeoutError,
-        pytds.ClosedConnectionError,
+        *_sql_server_lost_types(),
     )
     return not_sent, lost
+
+
+def _sql_server_lost_types() -> tuple[type[BaseException], ...]:
+    """The lost-after-send types of the SQL Server driver, when it is installed.
+
+    MEHO itself does not bring this driver. A connector package may.
+    """
+    try:
+        import pytds
+    except ModuleNotFoundError:
+        return ()
+    return (pytds.TimeoutError, pytds.ClosedConnectionError)
 
 
 def changes_target(safety_level: str | None) -> bool:

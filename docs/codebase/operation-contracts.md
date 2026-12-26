@@ -48,7 +48,7 @@ The fourteen rules (the rule name is in brackets):
     `backend/tests/test_delete_names.py` proves that every delete sign
     (`backend/src/meho_backplane/delete_names.py`) is also a write word. The rule matches whole words between `.`, `_` and
     `-`, so "set" inside "settings" does not count. A real read whose id
-    holds a write word (for example `mssql.ha.sync-health`) goes into
+    holds a write word goes into
     `READS_WITH_A_WRITE_WORD` at the top of the test, with a one-line
     reason. The rule has no exception for a write: the test reads the
     row and nothing else. A `safe` row with another effect than `read`

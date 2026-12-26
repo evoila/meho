@@ -193,7 +193,6 @@ def test_the_guard_sees_the_registered_operations(registered_ops: list[_Op]) -> 
         "k8s.secret.update",
         "keycloak.user.create",
         "keycloak.user.reset_password",
-        "msad.user.set-password",
         "secret.handoff.import",
         "vault.auth.userpass.update_password",
         "vault.auth.userpass.write",

@@ -28,7 +28,6 @@ from meho_backplane.connectors.schemas import OperationResult
 _SHIMS = [
     ("argocd", "ArgoCdConnector", "system:argocd-api-connector-shim", "argocd-api-3.x"),
     ("azure", "AzureConnector", "system:azure-arm-connector-shim", "azure-arm-2026.10"),
-    ("entra", "EntraConnector", "system:entra-graph-connector-shim", "entra-graph-1.0"),
     ("freeipa", "FreeipaConnector", "system:freeipa-jsonrpc-connector-shim", "freeipa-jsonrpc-4.x"),
     ("gcloud", "GcloudConnector", "system:gcloud-rest-connector-shim", "gcloud-rest-1.0"),
     ("harbor", "HarborConnector", "system:harbor-rest-connector-shim", "harbor-rest-2.x"),
@@ -46,7 +45,6 @@ _SHIMS = [
     ),
     ("loki", "LokiConnector", "system:loki-api-connector-shim", "loki-api-3.x"),
     ("mongodb", "MongoDbConnector", "system:mongodb-wire-connector-shim", "mongodb-wire-7"),
-    ("mssql", "MssqlConnector", "system:mssql-tds-connector-shim", "mssql-tds-2022.x"),
     ("phpipam", "PhpipamConnector", "system:phpipam-rest-connector-shim", "phpipam-rest-1.x"),
     ("postgres", "PostgresConnector", "system:postgres-wire-connector-shim", "postgres-wire-16"),
     (

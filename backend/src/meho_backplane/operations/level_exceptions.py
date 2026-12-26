@@ -111,12 +111,6 @@ _NO_PREVIEW: Final[dict[str, frozenset[str]]] = {
             "harbor.robot.create",
         }
     ),
-    "hyperv-ssh-2022.x": frozenset(
-        {
-            "hyperv.checkpoints.delete",
-            "hyperv.checkpoints.revert",
-        }
-    ),
     "k8s-1.x": frozenset(
         {
             "k8s.apply",
@@ -147,25 +141,6 @@ _NO_PREVIEW: Final[dict[str, frozenset[str]]] = {
             "linux.script.run",
             "linux.service.control",
             "linux.sysctl.write",
-        }
-    ),
-    "msad-ssh-2022.x": frozenset(
-        {
-            "msad.computer.delete",
-            "msad.computer.unjoin",
-            "msad.domain.password-policy.set",
-            "msad.group.delete",
-            "msad.group.remove-member",
-            "msad.user.delete",
-            "msad.user.disable",
-            "msad.user.set-password",
-        }
-    ),
-    "mssql-tds-2022.x": frozenset(
-        {
-            "mssql.backup.database",
-            "mssql.backup.restore",
-            "mssql.databases.drop",
         }
     ),
     "pfsense-ssh-2.7": frozenset(
@@ -241,22 +216,6 @@ _NO_PREVIEW: Final[dict[str, frozenset[str]]] = {
             "vault.token.create_and_store",
             "vault.token.revoke_accessor",
             "vault.token.role.write",
-        }
-    ),
-    "winsrv-ssh-2022.x": frozenset(
-        {
-            "winsrv.feature.remove",
-            "winsrv.localuser.delete",
-            "winsrv.localuser.set",
-            "winsrv.power.shutdown",
-            "winsrv.service.stop",
-            "winsrv.storage.disk.format",
-            "winsrv.time.set",
-        }
-    ),
-    "wsfc-ssh-2022.x": frozenset(
-        {
-            "wsfc.nodes.evict",
         }
     ),
 }

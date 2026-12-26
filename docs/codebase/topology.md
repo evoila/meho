@@ -769,7 +769,7 @@ The bind9 and Windows DNS connectors are the users today
 name, with its A / AAAA / CNAME records and the source, linked to `vm`,
 `host` and `node` rows by full name, else by address, else by first
 label (edge property `matched_on`: `name`, `address`, `short-name`). See
-`connectors-bind9.md` and `connectors-windows-dns.md`, "Topology map".
+`connectors-bind9.md`, "Topology map".
 Tests: `tests/test_topology_refresh_links.py`.
 
 ### Scheduler

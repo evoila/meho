@@ -88,7 +88,6 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
             "When #88 is a pull request",
         ),
     ),
-    "hyperv.power.stop": ({"vm_name": "vm-a"}, ("runs Stop-VM -Name 'vm-a' -Force",)),
     "k8s.secret.read_to_ref": (
         {"name": "c1-kubeconfig", "namespace": "ns-a", "register_as": "c1"},
         (
@@ -100,12 +99,6 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "linux.service.control": (
         {"action": "stop", "unit": "nginx.service"},
         ("runs systemctl stop nginx.service", "MEHO checks the action and the unit name"),
-    ),
-    "msad.computer.unjoin": ({"identity": "PC-01"}, ("Runs Disable-ADAccount -Identity 'PC-01'",)),
-    "msad.user.disable": ({"identity": "jdoe"}, ("Runs Disable-ADAccount -Identity 'jdoe'",)),
-    "mssql.backup.database": (
-        {"database": "sales", "path": "D:\\backup\\sales.bak"},
-        ("BACKUP DATABASE [sales]", "WITH INIT"),
     ),
     "pfsense.config.history": (
         {"revision": 1763200000, "section": "filter"},
@@ -164,21 +157,6 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "vault.kv.read": (
         {"path": "team/db"},
         ("reads the KV secret 'team/db' on the Vault mount 'secret'", "changes nothing"),
-    ),
-    "winsrv.localuser.set": (
-        {"name": "svc-backup", "enabled": False},
-        ("runs Disable-LocalUser -Name 'svc-backup'",),
-    ),
-    "winsrv.service.stop": ({"name": "Spooler"}, ("Runs Stop-Service -Name 'Spooler'",)),
-    "winsrv.storage.disk.format": (
-        {"disk_number": 2},
-        (
-            "for disk 2",
-            "stops when the disk is not RAW",
-            "Initialize-Disk -PartitionStyle GPT",
-            "New-Partition -UseMaximumSize -AssignDriveLetter",
-            "Format-Volume -FileSystem 'NTFS'",
-        ),
     ),
 }
 
@@ -345,7 +323,7 @@ async def test_the_agent_preview_says_it_sends_nothing_and_shows_no_secret(
 
 @pytest.mark.asyncio
 async def test_a_secret_shaped_value_is_hidden_in_the_sentence_and_the_echo() -> None:
-    row = (await _rows())["winsrv.localuser.set"]
+    row = (await _rows())["pfsense.route.static.add"]
     # A made-up token, put together here so a secret scan of the file sees no token.
     token = "Bearer " + ".".join(("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiI3ODM0In0", "c2lnLTc4MzQ"))
     effect = await _build_proposed_effect(
@@ -354,29 +332,22 @@ async def test_a_secret_shaped_value_is_hidden_in_the_sentence_and_the_echo() ->
         descriptor=row,
         operator=_operator(PrincipalKind.USER),
         target=_target(row),
-        params={"name": "svc-backup", "description": token},
+        params={"network": "10.9.0.0/24", "gateway": "WAN_GW", "descr": token},
     )
     assert effect is not None
     assert "eyJzdWIiOiI3ODM0In0" not in json.dumps(effect)
-    assert "Set-LocalUser -Name 'svc-backup' -Description" in effect["preview"][SENTENCE_KEY]
+    assert "adds the route to 10.9.0.0/24" in effect["preview"][SENTENCE_KEY]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("op_id", "params", "default", "words"),
     [
-        ("hyperv.power.stop", {"vm_name": "vm-a"}, {"mode": "shutdown"}, "(mode shutdown)"),
         (
             "pfsense.route.static.add",
             {"network": "10.9.0.5/24", "gateway": "WAN_GW"},
             {"descr": "meho: static route 10.9.0.0/24"},
             "'meho: static route 10.9.0.0/24'",
-        ),
-        (
-            "winsrv.storage.disk.format",
-            {"disk_number": 2},
-            {"filesystem": "NTFS", "force": False},
-            "Format-Volume -FileSystem 'NTFS'",
         ),
         (
             "linux.service.control",
@@ -407,18 +378,18 @@ async def test_a_default_the_call_uses_is_in_the_request(
 
 @pytest.mark.asyncio
 async def test_a_sent_value_wins_over_the_default() -> None:
-    row = (await _rows())["hyperv.power.stop"]
+    row = (await _rows())["linux.service.control"]
     effect = await _build_proposed_effect(
         op_id=row.op_id,
         connector_id=connector_id_of(row),
         descriptor=row,
         operator=_operator(PrincipalKind.USER),
         target=_target(row),
-        params={"vm_name": "vm-a", "mode": "turnoff"},
+        params={"action": "restart", "unit": "nginx.service", "daemon_reload": True},
     )
     assert effect is not None
-    assert effect["preview"]["params_echo"]["mode"] == "turnoff"
-    assert "Stop-VM -Name 'vm-a' -TurnOff -Force" in effect["preview"][SENTENCE_KEY]
+    assert effect["preview"]["params_echo"]["daemon_reload"] is True
+    assert "systemctl daemon-reload" in effect["preview"][SENTENCE_KEY]
 
 
 @pytest.mark.asyncio
@@ -494,46 +465,13 @@ async def test_a_call_with_no_params_gets_the_whole_card() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_local_user_call_with_only_a_name_says_meho_refuses_it() -> None:
-    card = await _card("winsrv.localuser.set", {"name": "svc-backup"})
-    assert card[SENTENCE_KEY] == (
-        "MEHO refuses this call and sends nothing: it needs at least one of full_name, "
-        "description, password_never_expires or enabled."
-    )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("op_id", "params", "shown"),
     [
         (
-            "hyperv.power.stop",
-            {"vm_name": "Build -TurnOff"},
-            "Stop-VM -Name 'Build -TurnOff' -Force",
-        ),
-        (
             "linux.service.control",
             {"action": "stop", "unit": "web -x.service"},
             "systemctl stop 'web -x.service' on",
-        ),
-        ("msad.computer.unjoin", {"identity": "PC -01"}, "-Identity 'PC -01' on"),
-        ("msad.user.disable", {"identity": "j doe -x"}, "-Identity 'j doe -x' on"),
-        (
-            "mssql.backup.database",
-            {"database": "sales -x]y", "path": "D:\\b k\\it's.bak"},
-            "BACKUP DATABASE [sales -x]]y] TO DISK = @P1 WITH INIT",
-        ),
-        (
-            "winsrv.localuser.set",
-            {"name": "svc -x", "description": "it's -Enabled"},
-            "Set-LocalUser -Name 'svc -x' -Description 'it''s -Enabled'",
-        ),
-        ("winsrv.service.stop", {"name": "My -Svc"}, "Stop-Service -Name 'My -Svc' on"),
-        (
-            "winsrv.storage.disk.format",
-            {"disk_number": 2, "drive_letter": "e", "label": "Data -Force"},
-            "-DriveLetter E; and runs Format-Volume -FileSystem 'NTFS' "
-            "-NewFileSystemLabel 'Data -Force'.",
         ),
     ],
 )
@@ -546,12 +484,8 @@ async def test_a_value_in_a_shown_command_looks_the_way_meho_sends_it(
 #: The texts that name a check of MEHO, and the words that say what a failed check does.
 _CHECKED: dict[str, str] = {
     "gh.composite.sub_issue_move": "MEHO refuses the call and sends nothing.",
-    "hyperv.power.stop": "MEHO refuses the call and sends nothing.",
     "linux.service.control": "MEHO refuses the call and sends nothing.",
-    "mssql.backup.database": "MEHO refuses the call and sends nothing.",
     "pfsense.route.static.add": "MEHO refuses the call and sends nothing.",
-    "winsrv.localuser.set": "MEHO refuses the call and sends nothing.",
-    "winsrv.storage.disk.format": "MEHO refuses the call and sends nothing.",
     "topology.annotate": "MEHO refuses the call and changes nothing.",
     "topology.bulk_import": "MEHO refuses the call and changes nothing.",
     "topology.create_node": "MEHO refuses the call and changes nothing.",
@@ -627,19 +561,6 @@ async def test_a_default_is_built_from_the_params_after_the_tenant_rule() -> Non
     assert card["params_echo"]["network"] == "<IP_ADDRESS>"
     assert card["params_echo"]["descr"] == "meho: static route <IP_ADDRESS>"
     assert "'meho: static route <IP_ADDRESS>'" in card[SENTENCE_KEY]
-
-
-@pytest.mark.asyncio
-async def test_the_unjoin_summary_and_description_promise_no_undo() -> None:
-    """The released texts, without "(re-enable to restore trust)"."""
-    row = (await _rows())["msad.computer.unjoin"]
-    assert row.cannot_be_undone is True
-    assert row.summary == "Disable an AD computer account via ``Disable-ADAccount``."
-    assert row.description == (
-        "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
-        "no longer authenticate to the domain, but the account object is "
-        "retained. The object removal is ``msad.computer.delete``."
-    )
 
 
 _DELETE_PARAMS = {"node_id": str(_DELETE_NODE_ID)}

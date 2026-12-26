@@ -654,6 +654,10 @@ no login, and MEHO sends it no token.
 
 ### entra-graph-1.0 — spec exists but is too big for the shelf; check ships skipping (#5097)
 
+The connector and its check file are part of evoila's enterprise pack, see
+[the decision](2026-11-06-microsoft-estate-connectors-leave-the-public-tree.md).
+The text below is the record of how the check was made.
+
 The `entra-graph-1.0` connector (product `entra`) calls Microsoft Graph
 v1.0 with eight hand-written `GET` paths. Microsoft publishes an OpenAPI
 3.0 file for all of Graph v1.0, so a spec exists. It is not on the shelf

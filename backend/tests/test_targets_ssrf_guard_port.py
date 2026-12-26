@@ -32,7 +32,6 @@ from meho_backplane.connectors.adapters.http import (
     _pin_target_addresses,
 )
 from meho_backplane.connectors.mongodb import session as mongodb_session
-from meho_backplane.connectors.mssql import session as mssql_session
 from meho_backplane.connectors.postgres import session as postgres_session
 from meho_backplane.connectors.targets import update as update_module
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
@@ -418,16 +417,12 @@ async def test_databases_without_a_port_check_their_default_port(
 ) -> None:
     pg = _record_port(_guard_live, postgres_session)
     mongo = _record_port(_guard_live, mongodb_session)
-    mssql = _record_port(_guard_live, mssql_session)
     with pytest.raises(_DialedError):
         await postgres_session.connect_read_only(_db_target(None), None)
     with pytest.raises(_DialedError):
         await mongodb_session.connect_client(_db_target(None), None)
-    with pytest.raises(_DialedError):
-        await mssql_session._connect(_db_target(None), {}, database=None, query_timeout=5)
     assert pg == [postgres_session.DEFAULT_PORT]
     assert mongo == [mongodb_session.DEFAULT_PORT]
-    assert mssql == [mssql_session.DEFAULT_PORT]
 
 
 async def test_connect_checked_checks_the_driver_port_not_the_embedded_one(
@@ -476,15 +471,12 @@ async def test_databases_check_their_own_port_not_a_port_in_the_host(
     _allow(_guard_live, "192.168.7.10:443")
     pg = _record_dial(_guard_live, postgres_session.asyncpg, "connect")
     mongo = _record_dial(_guard_live, mongodb_session, "AsyncMongoClient")
-    mssql = _record_dial(_guard_live, mssql_session, "_blocking_connect")
     target = types.SimpleNamespace(name="db", host="192.168.7.10:443", port=port, secret_ref=None)
     with pytest.raises(TargetDestinationBlockedError):
         await postgres_session.connect_read_only(target, None)
     with pytest.raises(TargetDestinationBlockedError):
         await mongodb_session.connect_client(target, None)
-    with pytest.raises(TargetDestinationBlockedError):
-        await mssql_session._connect(target, {}, database=None, query_timeout=5)
-    assert pg == mongo == mssql == []
+    assert pg == mongo == []
 
 
 async def test_driver_port_that_matches_the_entry_is_admitted(
@@ -544,19 +536,6 @@ async def test_postgres_dials_its_own_port_for_an_allowlisted_name_with_a_port(
         await postgres_session.connect_read_only(target, None)
     assert calls[0][1]["host"] == _ADDR
     assert calls[0][1]["port"] == postgres_session.DEFAULT_PORT
-
-
-@pytest.mark.parametrize("port", [None, mssql_session.DEFAULT_PORT])
-async def test_mssql_dials_its_own_port_for_an_allowlisted_name_with_a_port(
-    _guard_live: pytest.MonkeyPatch, port: int | None
-) -> None:
-    _allow(_guard_live, f"{_NAME}:{mssql_session.DEFAULT_PORT}")
-    calls = _record_dial(_guard_live, mssql_session, "_blocking_connect")
-    target = types.SimpleNamespace(name="db", host=f"{_NAME}:9443", port=port, secret_ref=None)
-    with pytest.raises(_DialedError):
-        await mssql_session._connect(target, {}, database=None, query_timeout=5)
-    assert calls[0][1]["host"] == _ADDR
-    assert calls[0][1]["port"] == mssql_session.DEFAULT_PORT
 
 
 @pytest.mark.parametrize("port", [None, 22])

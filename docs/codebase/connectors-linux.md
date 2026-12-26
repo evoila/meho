@@ -47,8 +47,8 @@ operator's unaudited SSH session.
   underscore, so `connector_id="linux-ssh-1.x"` round-trips through
   `parse_connector_id` (product = the first hyphen-segment of `impl_id`)
   and the registry's `_assert_product_impl_id_round_trips` boot guard
-  passes — the `windns` / `winsrv` precedent.
-- **No v1 `register_connector`.** Like rke2 / windows_dns, this connector
+  passes.
+- **No v1 `register_connector`.** Like rke2, this connector
   has no chassis-route history; only the v2 triple advertises the class.
 - **Typed-op upserts** run at lifespan startup via the module-level
   `register_linux_typed_operations(*, embedding_service=None)`
@@ -1335,7 +1335,7 @@ upgrade never reboots the host**; its preview and answer say so
 
 **The reboot** runs `shutdown -r +<minutes> [reason]` under sudo. The
 command returns at once and the host goes down later, so the answer arrives
-before the SSH connection drops (the `winsrv.power.reboot` way). A
+before the SSH connection drops. A
 `shutdown` that exits non-zero is an error: no reboot is scheduled. The
 reason is plain text (a letter or digit first, then letters, digits, spaces
 and `. , : ; _ ( ) / + -`). It is `dangerous`: the host comes back, so it
@@ -1393,7 +1393,7 @@ approval never covers them.
    `operator` when the handler declares it), and runs the returned dict
    through the JSONFlux reducer.
 4. The operator-less `execute` shim exists for chassis parity
-   (windows_dns / rke2 precedent) and has no policy / audit / broadcast.
+   (rke2 precedent) and has no policy / audit / broadcast.
 
 ## Dependencies
 
@@ -1437,8 +1437,7 @@ approval never covers them.
 - Base + shared substrate: #243 / #223 (`SshConnector`), #2155
   (`secret_ref` adapter), #697 (sudo stdio hardening), #1682 (tenant cache
   key), #986 (unreachable-target discipline).
-- Molds: `connectors-bind9.md`, `connectors-rke2.md`,
-  `connectors-windows-dns.md`.
+- Molds: `connectors-bind9.md`, `connectors-rke2.md`.
 - v0.1-spec §3 / §4 / §6 / §7.
 
 ## Day-0 verification recipe

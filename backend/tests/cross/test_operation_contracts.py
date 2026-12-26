@@ -126,10 +126,7 @@ RULES: Final[tuple[str, ...]] = (
 #: Real reads whose id holds a write word, with the reason. The live test
 #: fails when an entry names an operation that no longer exists or is no
 #: longer ``safe``, so this list stays tidy.
-READS_WITH_A_WRITE_WORD: Final[Mapping[str, str]] = {
-    "mssql.ha.sync-health": "reads the health of the availability-group sync",
-    "winsrv.system.pending-reboot": "reads whether a reboot is pending; reboots nothing",
-}
+READS_WITH_A_WRITE_WORD: Final[Mapping[str, str]] = {}
 
 #: Words in backticks that have the shape of an operation id but are none.
 #: The live test fails when an entry becomes a registered operation id, and

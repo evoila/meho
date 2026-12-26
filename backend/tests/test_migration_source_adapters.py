@@ -16,12 +16,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
-from meho_backplane.connectors.inventory import adapter_kit
+from meho_backplane.connectors.inventory import adapter_kit, source_register
 from meho_backplane.connectors.inventory.adapter_kit import os_family, read_child
 from meho_backplane.connectors.inventory.azure_migrate_csv import inventory_to_csv
 from meho_backplane.connectors.inventory.contracts import (
@@ -40,7 +41,6 @@ from meho_backplane.connectors.inventory.source_hosts import (
     whole_disks,
     winsrv_migration_inventory,
 )
-from meho_backplane.connectors.inventory.source_hyperv import hyperv_migration_inventory
 from meho_backplane.connectors.inventory.source_k8s import (
     k8s_migration_inventory,
     parse_quantity,
@@ -53,6 +53,7 @@ from meho_backplane.connectors.inventory.source_proxmox import (
 from meho_backplane.connectors.inventory.source_register import (
     SOURCE_ADAPTERS,
     _llm_instructions,
+    register_source_adapters,
 )
 from meho_backplane.connectors.proxmox import op_classes as proxmox_op_classes
 from meho_backplane.connectors.result_handle_store import ResultHandleStore
@@ -173,7 +174,7 @@ async def test_read_child_returns_the_full_answer_of_a_shortened_result() -> Non
             status="ok", op_id=kwargs["op_id"], result={"row_count": 80}, duration_ms=1.0
         )
 
-    answer = await read_child(child, connector_id="hyperv-ssh-2022.x", op_id="hyperv.vms.list")  # type: ignore[arg-type]
+    answer = await read_child(child, connector_id="proxmox-api-8.x", op_id="proxmox.api.get")  # type: ignore[arg-type]
 
     assert answer == full
     assert full_result_capture_var.get() is None
@@ -230,21 +231,23 @@ async def test_counts_and_left_out_items_survive_a_long_omission_list(
     ``result_objects`` hint keeps ``record_counts``, ``source_totals`` and
     ``left_out_items`` inline and with the rows; without it they are lost.
     """
-    children = _hyperv_children()
-    rows = [
-        {"Name": f"vm-{i:03}", "Id": str(uuid4()), "State": "Off", "Generation": 2}
-        for i in range(120)
-    ]
-    children.answers[_k("hyperv.vms.list")] = {"rows": rows, "total": len(rows)}
+    get = "proxmox.api.get"
+    vms = [{"vmid": n, "name": f"vm-{n}", "status": "stopped"} for n in range(120)]
+    children = FakeChildren(
+        {
+            _k(get, path="nodes"): {"data": [{"node": "pve1", "status": "online"}]},
+            _k(get, path="nodes/pve1/qemu"): {"data": vms},
+        }
+    )
     operator = _operator(uuid4())
-    answer = await hyperv_migration_inventory(
-        operator=operator, target=_Target("hv-1"), params={}, dispatch_child=children
+    answer = await proxmox_migration_inventory(
+        operator=operator, target=_Target("pve-a"), params={}, dispatch_child=children
     )
     assert len(json.dumps(answer)) > 4096 and answer["omission_count"] == 120
-    hyperv = next(a for a in SOURCE_ADAPTERS if a.product == "hyperv")
-    hints = _llm_instructions(hyperv)
+    proxmox = next(a for a in SOURCE_ADAPTERS if a.product == "proxmox")
+    hints = _llm_instructions(proxmox)
     context = {
-        "op_id": hyperv.op_id,
+        "op_id": proxmox.op_id,
         "operator_sub": operator.sub,
         "tenant_id": str(operator.tenant_id),
         "result_scalars": hints["result_scalars"],
@@ -296,177 +299,6 @@ def test_unit_parsers() -> None:
         " 259        0  104857600 nvme0n1\n 259        1  104856576 nvme0n1p1\n"
         "   7        0      65536 loop0\n 253        0   52426752 dm-0\n"
     ) == [("sda", 50.0), ("nvme0n1", 100.0)]
-
-
-# --- Hyper-V -------------------------------------------------------------------
-
-_WIN_ID = "6f9c2d1e-0a4b-4c3d-9e8f-1a2b3c4d5e6f"
-_LNX_ID = "0b1c2d3e-4f50-4617-8283-94a5b6c7d8e9"
-_DUP_IDS = ("aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002")
-_GIB = 1024**3
-
-
-def _hyperv_children() -> FakeChildren:
-    vms = [
-        {
-            "Name": "app-win-01",
-            "Id": _WIN_ID,
-            "State": "Running",
-            "Generation": 2,
-            "ProcessorCount": 4,
-            "MemoryAssigned": 6 * _GIB,
-        },
-        {
-            "Name": "db-lnx-01",
-            "Id": _LNX_ID,
-            "State": "Off",
-            "Generation": 1,
-            "ProcessorCount": 2,
-            "MemoryAssigned": 0,
-        },
-        {"Name": "dup", "Id": _DUP_IDS[0], "State": "Off", "Generation": 2, "ProcessorCount": 1},
-        {"Name": "dup", "Id": _DUP_IDS[1], "State": "Off", "Generation": 2, "ProcessorCount": 1},
-    ]
-    guests = [
-        {
-            "Id": _WIN_ID.upper(),
-            "BIOSGUID": "{1B2C3D4E-5F60-4718-8293-A4B5C6D7E8F9}",
-            "OSName": "Windows Server 2022 Datacenter",
-            "OSVersion": "10.0.20348",
-        },
-        {"Id": _LNX_ID, "BIOSGUID": "{0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9}"},
-    ]
-    win_disks = [
-        {"Path": "C:\\VMs\\app-win-01\\os.vhdx", "SupportPersistentReservations": False},
-        {"Path": "C:\\ClusterStorage\\data.vhdx", "SupportPersistentReservations": True},
-    ]
-    return FakeChildren(
-        {
-            _k("hyperv.vms.list"): {"rows": vms, "total": 4},
-            _k("hyperv.vms.guest.list"): {"rows": guests, "total": 2},
-            _k("hyperv.vms.config", vm_name="app-win-01"): {
-                "ProcessorCount": 4,
-                "MemoryStartup": 4 * _GIB,
-                "DynamicMemoryEnabled": True,
-                "SecureBoot": "On",
-            },
-            _k("hyperv.vms.config", vm_name="db-lnx-01"): {
-                "ProcessorCount": 2,
-                "MemoryStartup": 2 * _GIB,
-                "SecureBoot": None,
-            },
-            _k("hyperv.disks.vm.list", vm_name="app-win-01"): {"rows": win_disks, "total": 2},
-            _k("hyperv.disks.vm.list", vm_name="db-lnx-01"): {
-                "rows": [{"Path": None, "DiskNumber": 3}],
-                "total": 1,
-            },
-            _k("hyperv.disks.vhd.get", path="C:\\VMs\\app-win-01\\os.vhdx"): {
-                "Size": 127 * _GIB,
-                "FileSize": 40 * _GIB,
-                "VhdType": "Dynamic",
-            },
-            _k("hyperv.checkpoints.list", vm_name="app-win-01"): {"rows": [{}, {}], "total": 2},
-            _k("hyperv.checkpoints.list", vm_name="db-lnx-01"): {"rows": [], "total": 0},
-        }
-    )
-
-
-async def test_hyperv_inventory(store: ResultHandleStore) -> None:
-    children = _hyperv_children()
-    answer, envelope = await _run(hyperv_migration_inventory, children, "hv-node-1", store)
-
-    assert answer["source_totals"] == {"server": 4}
-    assert answer["record_counts"]["server"] == 4
-    assert answer["counts_match"] is True
-    assert all(call[0] == "hyperv-ssh-2022.x" for call in children.calls)
-    # A name two VMs share is never used for the per-VM reads.
-    assert not any(c[2].get("vm_name") == "dup" for c in children.calls)
-    whats = [o.what for o in envelope.omissions]
-    assert whats.count("details of VM dup") == 2
-    assert "some details of VM app-win-01" in whats  # the second disk's vhd read failed
-
-    records = {r.source_id: r for r in envelope.records}
-    win = records[f"hyperv:{_WIN_ID}"]
-    assert isinstance(win, ServerRecord)
-    assert (win.cores, win.memory_configured_mb, win.memory_assigned_mb) == (4, 4096, 6144)
-    assert (win.boot_type, win.secure_boot, win.power_state) == ("uefi", True, "on")
-    assert win.identity_hints.bios_uuid == "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"
-    assert win.os is not None and win.os.family == "windows"
-    assert win.snapshot_count == 2
-    assert win.disks is not None
-    assert (win.disks[0].size_gb, win.disks[0].used_gb, win.disks[0].thin) == (127, 40, True)
-    assert win.disks[1].shared is True and win.missing["disks.1"] == "collection_failed"
-    # A checkpoint always takes every virtual hard disk, so no disk is independent.
-    assert [d.independent for d in win.disks] == [False, False]
-
-    lnx = records[f"hyperv:{_LNX_ID}"]
-    assert isinstance(lnx, ServerRecord)
-    assert (lnx.boot_type, lnx.secure_boot, lnx.power_state) == ("bios", False, "off")
-    assert lnx.memory_assigned_mb is None and lnx.missing["memory_assigned_mb"] == "powered_off"
-    assert lnx.os is None and lnx.missing["os"] == "powered_off"
-    assert lnx.disks is not None and lnx.disks[0].raw_mapping is True
-    assert lnx.disks[0].independent is False
-
-    dup = records[f"hyperv:{_DUP_IDS[0]}"]
-    assert isinstance(dup, ServerRecord)
-    assert dup.disks is None and dup.missing["disks"] == "not_supported"
-
-    export = inventory_to_csv(envelope.records, [])
-    assert export.row_count == 1  # only the Windows VM has an OS name
-    assert "app-win-01" in export.lines[1]
-
-
-async def test_hyperv_inventory_does_not_read_a_disk_path_without_a_drive_letter(
-    store: ResultHandleStore,
-) -> None:
-    children = _hyperv_children()
-    share = "\\\\fileserver\\vms\\app-win-01\\data.vhdx"
-    disks = children.answers[_k("hyperv.disks.vm.list", vm_name="app-win-01")]
-    disks["rows"][1] = {"Path": share, "SupportPersistentReservations": False}
-    _answer, envelope = await _run(hyperv_migration_inventory, children, "hv-node-1", store)
-
-    vhd_reads = [c[2]["path"] for c in children.calls if c[1] == "hyperv.disks.vhd.get"]
-    assert vhd_reads == ["C:\\VMs\\app-win-01\\os.vhdx"]
-    win = next(r for r in envelope.records if r.source_id == f"hyperv:{_WIN_ID}")
-    assert isinstance(win, ServerRecord)
-    assert win.disks is not None and win.disks[1].label == "data.vhdx"
-    assert win.disks[1].size_gb is None
-    assert win.missing["disks.1"] == "not_supported"
-
-
-async def test_hyperv_inventory_without_guest_data(store: ResultHandleStore) -> None:
-    children = _hyperv_children()
-    children.answers[_k("hyperv.vms.guest.list")] = "denied"
-    answer, envelope = await _run(hyperv_migration_inventory, children, "hv-node-1", store)
-
-    assert answer["counts_match"] is True
-    assert envelope.omissions[0].reason == "no_permission"
-    win = next(r for r in envelope.records if r.source_id == f"hyperv:{_WIN_ID}")
-    assert isinstance(win, ServerRecord)
-    assert win.os is None and win.identity_hints.bios_uuid is None
-
-
-async def test_hyperv_vms_with_a_placeholder_bios_uuid_stay_separate(
-    store: ResultHandleStore,
-) -> None:
-    children = _hyperv_children()
-    children.answers[_k("hyperv.vms.guest.list")] = {
-        "rows": [
-            {"Id": _WIN_ID, "BIOSGUID": "{" + _PLACEHOLDER_UUID.upper() + "}", "OSName": "W"},
-            {"Id": _LNX_ID, "BIOSGUID": _PLACEHOLDER_UUID, "OSName": "L"},
-        ],
-        "total": 2,
-    }
-    _answer, envelope = await _run(hyperv_migration_inventory, children, "hv-node-1", store)
-
-    records = {r.source_id: r for r in envelope.records}
-    for vm_id in (_WIN_ID, _LNX_ID):
-        record = records[f"hyperv:{vm_id}"]
-        assert isinstance(record, ServerRecord)
-        assert record.identity_hints.bios_uuid is None
-        assert record.missing["identity_hints.bios_uuid"] == "not_reported_by_source"
-    _records, duplicates = merge_inventories([envelope])
-    assert duplicates == []
 
 
 # --- Proxmox ---------------------------------------------------------------------
@@ -740,6 +572,9 @@ async def test_linux_host_when_a_file_other_than_efi_is_a_folder(
     assert ("file /etc/machine-id", "collection_failed") in [
         (o.what, o.reason) for o in envelope.omissions
     ]
+
+
+_GIB = 1024**3
 
 
 def _windows_children() -> FakeChildren:
@@ -1040,12 +875,16 @@ async def test_k8s_node_matches_the_vm_record_of_the_same_machine(
     store: ResultHandleStore,
 ) -> None:
     _answer, k8s = await _run(k8s_migration_inventory, _k8s_children(), "prod-cluster", store)
-    _answer, hyperv = await _run(hyperv_migration_inventory, _hyperv_children(), "hv-1", store)
+    children = _proxmox_children()
+    config = children.answers[_k("proxmox.api.get", path="nodes/pve1/qemu/100/config")]
+    assert isinstance(config, dict)
+    config["data"]["smbios1"] = f"uuid={_NODE_UUID}"
+    _answer, proxmox = await _run(proxmox_migration_inventory, children, "pve-a", store)
 
-    _records, duplicates = merge_inventories([hyperv, k8s])
+    _records, duplicates = merge_inventories([proxmox, k8s])
 
     assert [(d.source_id, d.same_as, d.match) for d in duplicates] == [
-        ("k8s:prod-cluster:node:worker-1", f"hyperv:{_WIN_ID}", "bios_uuid")
+        ("k8s:prod-cluster:node:worker-1", "proxmox:pve-a:100", "bios_uuid")
     ]
 
 
@@ -1220,3 +1059,48 @@ async def test_k8s_nodes_with_placeholder_or_shared_uuids_stay_separate(
 
     _records, duplicates = merge_inventories([envelope])
     assert duplicates == []
+
+
+# --- The connector of a source can come from a package ----------------------------
+
+
+async def _registered_op_ids(
+    monkeypatch: pytest.MonkeyPatch, loaded: set[tuple[str, str, str]]
+) -> list[str]:
+    """What the registrar stores, and gives steps to, when these connectors are loaded."""
+    register, declare = AsyncMock(), Mock()
+    monkeypatch.setattr(source_register, "all_connectors_v2", lambda: dict.fromkeys(loaded))
+    monkeypatch.setattr(source_register, "register_composite_operation", register)
+    monkeypatch.setattr(source_register, "register_governed_subops", declare)
+    await register_source_adapters()
+    stored = [call.kwargs["op_id"] for call in register.await_args_list]
+    assert [call.kwargs["composite_op_id"] for call in declare.call_args_list] == stored
+    return stored
+
+
+_OWN_SOURCES = [
+    "proxmox.migration.inventory",
+    "linux.migration.inventory",
+    "k8s.migration.inventory",
+]
+
+
+@pytest.mark.parametrize(
+    "loaded",
+    [
+        set(),
+        {("winsrv", "", "")},
+        {("winsrv", "2019.x", "winsrv-ssh")},
+        {("linux", "1.x", "linux-ssh")},
+    ],
+    ids=["nothing", "no-version", "another-version", "another-product"],
+)
+async def test_a_source_of_a_package_that_is_not_loaded_is_not_registered(
+    monkeypatch: pytest.MonkeyPatch, loaded: set[tuple[str, str, str]]
+) -> None:
+    assert await _registered_op_ids(monkeypatch, loaded) == _OWN_SOURCES
+
+
+async def test_a_source_of_a_loaded_package_is_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    stored = await _registered_op_ids(monkeypatch, {("winsrv", "2022.x", "winsrv-ssh")})
+    assert sorted(stored) == sorted([*_OWN_SOURCES, "winsrv.migration.inventory"])

@@ -133,20 +133,13 @@ Kubernetes cluster.
       `connectors/linux/`). Reads open the file once, check the path
       the host reports for that open file (symlinks followed), and
       refuse key and password files (`LINUX_READ_DENY`).
-    - PowerShell runs over SSH with `-EncodedCommand`, and values are
-      single-quoted (`connectors/_shared/pwsh.py`). Used by the Windows,
-      Active Directory, DNS, failover cluster and Hyper-V connectors.
-      Writes whose cmdlet reads `-Name` as a pattern refuse `*`, `?`,
-      `[` and `]` (`refuse_ps_wildcard`, used by winsrv and Hyper-V).
     - URL paths: path parameters are percent-encoded, and dot segments
       (`.` or `..` in a path) are refused (`_substitute_path` in
       `operations/_branches.py`). Kubernetes API requests with an encoded
       `/` or a dot segment in the path are refused before they are sent
       (`connectors/kubernetes/_path_parts.py`).
     - SQL and database commands: Postgres sessions are read-only
-      (`connectors/postgres/session.py`); MSSQL checks identifiers and
-      binds parameters (`connectors/mssql/session.py`); MongoDB allows a
-      fixed list of commands (`connectors/mongodb/session.py`).
+      (`connectors/postgres/session.py`); MongoDB allows a fixed list of commands (`connectors/mongodb/session.py`).
     - Network probes (`connectors/net/`) are denied unless an allowlist
       permits the destination.
 12. **MEHO's own agent runtime**: `agent/run.py`, `agent/invocation.py`,

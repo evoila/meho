@@ -3,9 +3,8 @@
 
 """Host, directory and database connectors declare what a target needs.
 
-Covers the folders ``rke2``, ``bind9``, ``pfsense``, ``freeipa``, ``msad``,
-``winsrv``, ``windows_dns``, ``wsfc``, ``hyperv``, ``mongodb``, ``mssql`` and
-``postgres`` (the Linux SSH connector has its own test):
+Covers the folders ``rke2``, ``bind9``, ``pfsense``, ``freeipa``, ``mongodb``
+and ``postgres`` (the Linux SSH connector has its own test):
 
 * every registered connector class in these folders declares its login ways,
   so a new class with no declaration fails here, also one in another module;
@@ -37,7 +36,6 @@ from meho_backplane.connectors.pfsense import PFSENSE_OPS
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 from meho_backplane.connectors.registry import _eager_import_connectors
 from meho_backplane.connectors.rke2.connector import Rke2SshConnector
-from meho_backplane.connectors.winsrv.connector import WinsrvConnector
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import typed_register
 from meho_backplane.operations.connector_declaration_check import registered_connector_classes
@@ -48,13 +46,7 @@ _FOLDERS = (
     "bind9",
     "pfsense",
     "freeipa",
-    "msad",
-    "winsrv",
-    "windows_dns",
-    "wsfc",
-    "hyperv",
     "mongodb",
-    "mssql",
     "postgres",
 )
 
@@ -65,13 +57,7 @@ _EXPECTED: dict[str, tuple[int, str | None, tuple[str, ...]]] = {
     "bind9": (22, None, ("key", "password")),
     "pfsense": (22, "pfsense.user.list", ("key",)),
     "freeipa": (443, "freeipa.about", ("password",)),
-    "msad": (22, "msad.domain.info", ("key", "password")),
-    "winsrv": (22, "winsrv.system.os-info", ("key", "password")),
-    "windows_dns": (22, "windns.zone.list", ("key", "password")),
-    "wsfc": (22, "wsfc.cluster.get", ("key", "password")),
-    "hyperv": (22, "hyperv.host.info", ("key", "password")),
     "mongodb": (27017, "mongodb.databases", ("password",)),
-    "mssql": (1433, "mssql.instance.version", ("password",)),
     "postgres": (5432, "postgres.databases", ("password",)),
 }
 
@@ -137,13 +123,6 @@ def test_two_ssh_ways_with_a_multiline_key(cls: type[SshConnector]) -> None:
     for fields in (key_fields, password_fields):
         assert fields["sudo_password"].required is False
         assert fields["sudo_password"].hidden is True
-
-
-def test_a_windows_password_way_has_no_sudo_password() -> None:
-    assert WinsrvConnector.credential_ways is not None
-    ways = {way.key: way for way in WinsrvConnector.credential_ways}
-    assert [f.name for f in ways["password"].fields] == ["username", "password", "known_hosts"]
-    assert "sudo_password" not in {f.name for f in ways["key"].fields}
 
 
 @pytest.mark.asyncio
@@ -235,13 +214,7 @@ async def test_the_start_check_and_the_route_accept_every_declaration(
         "bind9": "bind9",
         "pfsense": "pfsense",
         "freeipa": "freeipa",
-        "msad": "msad",
-        "winsrv": "winsrv",
-        "windows_dns": "windns",
-        "wsfc": "wsfc",
-        "hyperv": "hyperv",
         "mongodb": "mongodb",
-        "mssql": "mssql",
         "postgres": "postgres",
     }
     for folder, product in products.items():

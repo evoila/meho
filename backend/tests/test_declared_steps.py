@@ -21,12 +21,9 @@
 from __future__ import annotations
 
 import ast
-import base64
 import inspect
-import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -35,7 +32,6 @@ import respx
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
-from meho_backplane.connectors.hyperv import HypervConnector
 from meho_backplane.connectors.inventory import adapter_kit
 from meho_backplane.connectors.inventory.inventory_load import load_inventories
 from meho_backplane.connectors.inventory.source_register import SOURCE_ADAPTERS
@@ -202,7 +198,7 @@ async def test_the_rule_fails_when_one_declaration_is_taken_out() -> None:
 @pytest.mark.asyncio
 async def test_the_rule_fails_when_one_step_is_taken_out() -> None:
     rows = await _built_in_rows()
-    step = "hyperv.disks.vhd.get"
+    step = "k8s.persistentvolumeclaim.list"
     adapter = next(adapter for adapter in SOURCE_ADAPTERS if step in adapter.steps)
     register_governed_subops(
         composite_op_id=adapter.op_id,
@@ -447,6 +443,8 @@ async def test_a_reader_and_a_readers_agent_run_every_migration_inventory(
     # An agent needs a grant for the call and for each step.
     await give_read_everything(_TENANT, "agent:reader-tool")
     for adapter in SOURCE_ADAPTERS:
+        if adapter.from_a_package:
+            continue
         assert governed_subops_for(adapter.op_id), adapter.op_id
         target = await _seed_target(adapter.product)
         result = await dispatch(
@@ -466,7 +464,6 @@ async def test_a_reader_and_a_readers_agent_run_every_migration_inventory(
         assert rules[-1:] == ["model:safe_runs"], (adapter.op_id, rules)
 
 
-_VM_ID = "5f0c7a52-0d6e-4f0b-9a3e-2b1d4c6e8f10"
 _VM_BIOS_UUID = "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"
 
 #: What the Proxmox API answers, by path under ``/api2/json``: one node with one running VM.
@@ -489,65 +486,9 @@ _PROXMOX_ANSWERS: dict[str, Any] = {
     },
 }
 
-#: What the shell of the Hyper-V host prints, by the cmdlet that only that read runs: one VM.
-_HYPERV_ANSWERS: dict[str, Any] = {
-    "Get-VM | Select-Object": {
-        "rows": [
-            {
-                "Name": "app-win-01",
-                "Id": _VM_ID,
-                "State": "Running",
-                "Generation": 2,
-                "ProcessorCount": 4,
-                "MemoryAssigned": 4 * 1024**3,
-            }
-        ],
-        "total": 1,
-    },
-    "Msvm_ComputerSystem": {
-        "rows": [
-            {
-                "Id": _VM_ID.upper(),
-                "Name": "app-win-01",
-                "BIOSGUID": "{" + _VM_BIOS_UUID.upper() + "}",
-                "OSName": "Windows Server 2022 Standard",
-                "OSVersion": "10.0.20348",
-            }
-        ],
-        "total": 1,
-    },
-    "Get-VMFirmware": {
-        "Generation": 2,
-        "ProcessorCount": 4,
-        "MemoryStartup": 4 * 1024**3,
-        "SecureBoot": "On",
-    },
-    "Get-VMHardDiskDrive": {
-        "rows": [
-            {
-                "Path": "C:\\VMs\\app-win-01\\os.vhdx",
-                "ControllerType": "SCSI",
-                "SupportPersistentReservations": False,
-            }
-        ],
-        "total": 1,
-    },
-    "Get-VHD -Path": {"VhdType": "Dynamic", "Size": 64 * 1024**3, "FileSize": 20 * 1024**3},
-    "Get-VMSnapshot": {"rows": [{"Name": "before-patch", "VMName": "app-win-01"}], "total": 1},
-}
-
 
 async def _proxmox_login(_target: object, _operator: Operator) -> ProxmoxCredentials:
     return ProxmoxCredentials(mode="token", token_id="reader@pve!inventory", token_secret="made-up")
-
-
-async def _hyperv_shell(_target: object, cmd: str, **_options: object) -> SimpleNamespace:
-    """Stands in for the remote shell: prints the answer of the read that the script runs."""
-    script = base64.b64decode(cmd.rsplit(" ", 1)[1]).decode("utf-16-le")
-    printed = [json.dumps(answer) for cmdlet, answer in _HYPERV_ANSWERS.items() if cmdlet in script]
-    if len(printed) != 1:
-        return SimpleNamespace(stdout="", stderr="no stand-in answer", exit_status=1)
-    return SimpleNamespace(stdout=printed[0], stderr="", exit_status=0)
 
 
 class _MemoryValkey:
@@ -566,13 +507,10 @@ class _MemoryValkey:
 
 @pytest.fixture
 async def stand_ins(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ResultHandleStore]:
-    """A stand-in for what the two step connectors talk to (HTTP, a remote shell), and a store."""
+    """A stand-in for what the step connector talks to (HTTP), and a store."""
     reset_dispatcher_caches()
     proxmox = ProxmoxConnector(credentials_loader=_proxmox_login)
-    hyperv = HypervConnector()
-    monkeypatch.setattr(hyperv, "_run_command", _hyperv_shell)
     _CONNECTOR_INSTANCE_CACHE[ProxmoxConnector] = proxmox
-    _CONNECTOR_INSTANCE_CACHE[HypervConnector] = hyperv
     store = ResultHandleStore(_MemoryValkey())
     monkeypatch.setattr(adapter_kit, "get_result_handle_store", lambda: store)
     base_url = "https://proxmox.example.invalid/api2/json"
@@ -589,9 +527,8 @@ async def stand_ins(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ResultHand
     ("product", "source_id", "os_name", "cores"),
     [
         ("proxmox", "proxmox:proxmox-source:101", "Debian GNU/Linux 12", 4),
-        ("hyperv", f"hyperv:{_VM_ID}", "Windows Server 2022 Standard", 4),
     ],
-    ids=["proxmox-over-http", "hyperv-over-a-remote-shell"],
+    ids=["proxmox-over-http"],
 )
 async def test_a_readers_migration_inventory_ends_ok_with_a_stored_inventory(
     stand_ins: ResultHandleStore, product: str, source_id: str, os_name: str, cores: int

@@ -28,10 +28,6 @@ unless the sentence names the operations it is about.
 
 Tags are not read: a search answer does not show them.
 
-The released texts of ``winsrv.service.start``, ``winsrv.service.restart``
-and ``msad.group.add-member`` are true for their facts, so a test keeps
-them as they are.
-
 The test also fails when one of the operations in :data:`MUST_BE_READ`
 was not read: its own texts, or the text of its group.
 """
@@ -46,10 +42,6 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
-from meho_backplane.connectors.msad.ops import SSH_TRANSPORT_NOTE as MSAD_TRANSPORT_NOTE
-from meho_backplane.connectors.msad.ops_groups import GROUP_OPS
-from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE as WINSRV_TRANSPORT_NOTE
-from meho_backplane.connectors.winsrv.ops_services import SERVICE_OPS
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.service_grants import descriptor_credential_waits
@@ -117,10 +109,6 @@ ALLOWED_VENDOR_FACTS: tuple[str, ...] = (
 MUST_BE_READ: frozenset[str] = frozenset(
     {
         "linux.service.control",
-        "msad.computer.unjoin",
-        "msad.group.remove-member",
-        "msad.user.disable",
-        "mssql.backup.database",
         "pfsense.route.static.add",
         "pfsense.user.disable",
         "topology.annotate",
@@ -129,8 +117,6 @@ MUST_BE_READ: frozenset[str] = frozenset(
         "topology.delete_node",
         "topology.unannotate",
         "vault.kv.patch",
-        "winsrv.feature.remove",
-        "winsrv.service.stop",
     }
 )
 
@@ -384,63 +370,8 @@ def test_an_operation_that_is_not_read_is_named() -> None:
     assert not_read(*rows(leave_out="vault.kv.patch")) == ["vault.kv.patch"]
     ops, groups = rows()
     assert not_read(ops, []) == sorted(MUST_BE_READ)
-    next(op for op in ops if op.op_id == "winsrv.service.stop").summary = " "
-    assert not_read(ops, groups) == ["winsrv.service.stop"]
-
-
-def test_start_keeps_its_released_texts() -> None:
-    """The v0.49.0 description and guidance: it can be undone, and it is ``caution``."""
-    (op,) = [op for op in SERVICE_OPS if op.op_id == "winsrv.service.start"]
-    assert op.cannot_be_undone is False
-    assert op.safety_level == "caution"
-    assert op.description == (
-        "Runs ``Start-Service -Name <name>`` on the Windows Server host under "
-        "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-        "service status. safety_level=caution (a recoverable service-state "
-        "change; the production-path gate is policy territory keyed on this "
-        "value)."
-    )
-    assert op.llm_instructions["when_to_use"] == (
-        "Start a named Windows service (e.g. restart "
-        "``MSSQLSERVER`` after a config change). Recoverable; "
-        "safety_level=caution. " + WINSRV_TRANSPORT_NOTE
-    )
-
-
-def test_restart_keeps_its_released_texts_with_the_new_level() -> None:
-    """The v0.49.0 texts of ``restart``; only the word of its level changes."""
-    (op,) = [op for op in SERVICE_OPS if op.op_id == "winsrv.service.restart"]
-    assert op.cannot_be_undone is False
-    assert op.safety_level == "dangerous"
-    assert op.description == (
-        "Runs ``Restart-Service -Name <name>`` on the Windows Server host under "
-        "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-        "service status. safety_level=dangerous (a recoverable service-state "
-        "change; the production-path gate is policy territory keyed on this "
-        "value)."
-    )
-    assert op.llm_instructions["when_to_use"] == (
-        "Restart a named Windows service (e.g. restart "
-        "``MSSQLSERVER`` after a config change). Recoverable; "
-        "safety_level=dangerous. " + WINSRV_TRANSPORT_NOTE
-    )
-
-
-def test_add_member_keeps_its_released_texts_without_the_old_level() -> None:
-    """The v0.49.0 texts: the inverse op restores the membership; the old level is out."""
-    (op,) = [op for op in GROUP_OPS if op.op_id == "msad.group.add-member"]
-    assert op.cannot_be_undone is False
-    assert op.safety_level == "dangerous"
-    assert op.description == (
-        "Runs ``Add-ADGroupMember -Identity <group> -Members @(...) -Confirm:$false`` "
-        "on the domain controller. Recoverable (the inverse op restores the "
-        "prior membership). requires_approval=True: a person must approve "
-        "each call first, also in the web interface."
-    )
-    assert op.llm_instructions["when_to_use"] == (
-        "Add member of an AD group (e.g. "
-        "grant a service account into a role group). Recoverable. " + MSAD_TRANSPORT_NOTE
-    )
+    next(op for op in ops if op.op_id == "linux.service.control").summary = " "
+    assert not_read(ops, groups) == ["linux.service.control"]
 
 
 @pytest.mark.asyncio

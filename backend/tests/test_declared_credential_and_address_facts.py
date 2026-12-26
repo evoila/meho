@@ -55,8 +55,6 @@ _CREDENTIAL_WRITES = [
 
 #: (connector id, op id, the input that holds the address).
 _ADDRESSES = [
-    ("windns-ssh-2016.x", "windns.forwarder.set", "ip_addresses"),
-    ("winsrv-ssh-2022.x", "winsrv.time.set", "peers"),
     (
         "gcloud-rest-1.0",
         "gcloud.iam.workload_identity_pools.providers.create",
@@ -118,8 +116,6 @@ async def test_the_registered_row_declares_the_address_from_the_caller(
 #: the SQL Server backup and restore (their ``path``).
 _ADDRESS_OPS = [
     *[(connector_id, op_id) for connector_id, op_id, _ in _ADDRESSES],
-    ("mssql-tds-2022.x", "mssql.backup.database"),
-    ("mssql-tds-2022.x", "mssql.backup.restore"),
 ]
 
 

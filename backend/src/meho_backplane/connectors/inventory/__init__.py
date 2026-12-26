@@ -18,8 +18,8 @@ onto the lifespan registrar list, so the operations are in
 ``inventory-1.x``.
 
 The source adapters (:mod:`.source_register`) are queued the same way. They
-are registered on the connectors they read (``hyperv.migration.inventory``
-on ``hyperv-ssh-2022.x``, and so on), not on ``inventory-1.x``.
+are registered on the connectors they read (``proxmox.migration.inventory``
+on ``proxmox-api-8.x``, and so on), not on ``inventory-1.x``.
 """
 
 from meho_backplane.connectors.inventory.ops import register_inventory_operations

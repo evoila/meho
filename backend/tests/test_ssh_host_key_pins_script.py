@@ -37,6 +37,9 @@ from meho_backplane.connectors.adapters.ssh import SshConnector
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO_ROOT / "scripts" / "acceptance" / "ssh-host-key-pins.sh"
 
+#: SSH products whose connector is a package of the enterprise pack.
+_PACKAGE_SSH_PRODUCTS = frozenset({"hyperv", "msad", "windns", "winsrv", "wsfc"})
+
 _needs_jq = pytest.mark.skipif(
     shutil.which("jq") is None, reason="jq not installed; the script runs jq"
 )
@@ -319,7 +322,10 @@ def _built_in_ssh_products() -> set[str]:
 
 
 def test_product_list_matches_ssh_connectors() -> None:
-    """The script's list names every built-in connector that uses SSH."""
+    """The script names every built-in SSH connector, and those of the enterprise pack.
+
+    An install with the pack runs the same script before its upgrade.
+    """
 
     class _TestOnlySsh(SshConnector):  # a test-only subclass must not count
         product = "test-only-ssh"
@@ -329,4 +335,5 @@ def test_product_list_matches_ssh_connectors() -> None:
 
     match = re.search(r"^SSH_PRODUCTS=\(([^)]*)\)$", _SCRIPT.read_text(), re.MULTILINE)
     assert match is not None
-    assert set(match.group(1).split()) == products
+    assert _PACKAGE_SSH_PRODUCTS.isdisjoint(products)
+    assert set(match.group(1).split()) == products | _PACKAGE_SSH_PRODUCTS

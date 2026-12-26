@@ -427,8 +427,6 @@ def test_the_policy_change_ops_are_the_policy_operations() -> None:
 _PER_CALL_ONLY = frozenset(
     {
         "secret.move",
-        "msad.group.add-member",
-        "msad.group.remove-member",
         "vault.token.revoke_accessor",
     }
 )

@@ -74,7 +74,6 @@ _KNOWN_DESTRUCTIVE_OPS_WITH_BUILDERS: frozenset[str] = frozenset(
         "bind9.record.remove",
         "harbor.robot.delete",
         "vault.kv.metadata.delete",
-        "windns.record.remove",
     }
 )
 
@@ -150,7 +149,7 @@ async def test_every_destructive_op_registers_a_blast_radius_builder(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "victim",
-    ["bind9.record.delete", "windns.record.remove", "harbor.robot.delete"],
+    ["bind9.record.delete", "bind9.record.remove", "harbor.robot.delete"],
 )
 async def test_sweep_flags_a_missing_destructive_builder(
     stub_embedding_service: AsyncMock,

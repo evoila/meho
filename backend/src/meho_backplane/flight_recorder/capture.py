@@ -191,6 +191,10 @@ class _OpContext:
     path_template: str | None = None
 
 
+def _bytes_of(spans: list[SpanInput]) -> int:
+    return sum(approx_span_bytes(span) for span in spans)
+
+
 @dataclass(slots=True)
 class _CaptureScope:
     """The mutable per-trace accumulator, bound once at the root dispatch."""
@@ -240,17 +244,31 @@ class _CaptureScope:
         self.overflow[kind] = self.overflow.get(kind, 0) + 1
 
     def finalize(self, now: datetime) -> None:
-        """Append one counted collapse span per overflowed kind (F3)."""
-        for kind, count in self.overflow.items():
-            self.spans.append(
-                SpanInput(
-                    span_kind=kind,
-                    name=f"{kind} (collapsed x{count})",
-                    started_at=now,
-                    attributes={"collapsed": True, "collapsed_count": count},
-                )
-            )
+        """Append one counted collapse span per overflowed kind (F3).
+
+        These spans count for the trace cap too: when there is no room for
+        them, the last recorded spans collapse as well.
+        """
+        counted = self._collapse_spans(now)
+        while self.spans and self.total_bytes + _bytes_of(counted) > _MAX_TRACE_BYTES:
+            last = self.spans.pop()
+            self.total_bytes -= approx_span_bytes(last)
+            self._collapse(last.span_kind)
+            counted = self._collapse_spans(now)
+        self.spans += counted
+        self.total_bytes += _bytes_of(counted)
         self.overflow.clear()
+
+    def _collapse_spans(self, now: datetime) -> list[SpanInput]:
+        return [
+            SpanInput(
+                span_kind=kind,
+                name=f"{kind} (collapsed x{count})",
+                started_at=now,
+                attributes={"collapsed": True, "collapsed_count": count},
+            )
+            for kind, count in self.overflow.items()
+        ]
 
 
 @dataclass(frozen=True, slots=True)

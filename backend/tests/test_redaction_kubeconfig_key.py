@@ -10,6 +10,7 @@ Each form is checked in a stored trace (``scrub_content``), in a normal answer
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from typing import Any
@@ -99,6 +100,11 @@ _FORMS: dict[str, str] = {
 }
 
 
+# As long as a real key: its text is made up, only the length counts.
+_LONG_TEXT = b"-----made up, not a key-----\n" + b"made-up line of a login key\n" * 12
+_LONG_KEY = base64.b64encode(_LONG_TEXT).decode()
+
+
 def _assert_hidden(shown: Any) -> None:
     text = json.dumps(shown)
     assert _HEAD not in text
@@ -171,6 +177,44 @@ def test_a_text_without_the_key_stays(text: str) -> None:
     assert hide_secret_text(text) == text
 
 
+@pytest.mark.parametrize("length", [128, 129, 132, 400])
+@pytest.mark.parametrize("part", ["a", "Ab9", "long-name.example.test/"])
+@pytest.mark.parametrize("before", ["", " # none", " |", ' ""'])
+def test_the_next_name_stays_at_any_length(before: str, part: str, length: int) -> None:
+    name = (part * length)[:length]
+    for text in (
+        f"client-key-data:{before}\n{name}: kept\n",
+        f'client-key-data:{before}\n"{name}": kept\n',
+        json.dumps({"file": f"client-key-data:{before}\n{name}: kept\n"}),
+    ):
+        assert secret_spans(get_pattern("kubeconfig"), text) == []
+
+
+@pytest.mark.parametrize("length", [128, 129, 132, 400])
+def test_the_next_name_after_a_key_stays_at_any_length(length: int) -> None:
+    name = "a" * length
+    for value in (_KEY, f"|\n  {_HEAD}\n  {_TAIL}"):
+        text = f"client-key-data: {value}\n{name}: kept\n"
+        [(_, end)] = secret_spans(get_pattern("kubeconfig"), text)
+        assert text[end:] == f"\n{name}: kept\n"
+
+
+@pytest.mark.parametrize("cut", [0, 1, 2, 3, 64])
+def test_a_long_key_before_a_colon_is_no_name(cut: int) -> None:
+    """An error text can name the key on its own line and go on after a colon."""
+    head, tail = _LONG_KEY[:cut], _LONG_KEY[cut:]
+    for text in (
+        f"client-key-data:\n  {tail}: illegal base64 data",
+        f"client-key-data: |\n  {_HEAD}{head}\n  {tail}: illegal base64 data",
+        json.dumps(f"client-key-data:\n  {tail}: illegal base64 data"),
+    ):
+        [(start, end)] = secret_spans(get_pattern("kubeconfig"), text)
+        assert text[start:end].endswith(tail)
+    for text in (f"client-key-data:\n  {tail}...: cut", f"client-key-data:\n  see/{tail}: bad"):
+        [(start, end)] = secret_spans(get_pattern("kubeconfig"), text)
+        assert tail in text[start:end]
+
+
 @pytest.mark.parametrize("value", [None, True])
 def test_an_empty_value_of_a_parsed_field_stays(value: Any) -> None:
     assert scrub_content({"client-key-data": value}) == ({"client-key-data": value}, False)
@@ -201,6 +245,10 @@ def test_any_other_value_under_the_field_is_hidden(value: Any) -> None:
         "\\",
         f"client-key-data: {_KEY}\n",
         f"{_KEY}\n",
+        "a\n",
+        "a" * 200,
+        f"\n{'a' * 200}:client-key-data:",
+        f"{_LONG_KEY}:\nclient-key-data:\n",
     ],
 )
 def test_the_scan_time_grows_in_line_with_the_text(part: str) -> None:

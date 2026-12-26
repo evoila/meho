@@ -21,6 +21,7 @@ This is a small scanner and not one regex, for two reasons:
 
 from __future__ import annotations
 
+import binascii
 import re
 from bisect import bisect_left
 from typing import Final
@@ -36,9 +37,9 @@ _BLANK: Final[str] = r"(?:[ \t]|(?<!\\)\\++t)"
 _QUOTE: Final[str] = r"(?:\\*+['\"])?"
 #: One base64 character; ``/``, ``+`` and ``=`` can be escaped in JSON.
 _BASE64: Final[str] = r"(?:[A-Za-z0-9+/=]|\\++(?:/|u00(?:2[bBfF]|3[dD])))"
-#: The start of a line that is the next ``name:`` and not a part of the key. A
-#: name is short, so a long key before a ``:`` still counts as a key.
-_NEXT_NAME: Final[str] = r"[A-Za-z0-9_./+=\-]{1,128}+" + _QUOTE + r"[ \t]*+:"
+#: Up to this length a word before a ``:`` is always a name. The shortest private
+#: key a kubeconfig holds (Ed25519) has about 160 base64 characters. Divides by 4.
+_SURE_NAME: Final[int] = 128
 
 _LABEL = re.compile(
     r"client[_-]?key[_-]?data" + _QUOTE + "(?:" + _BLANK + "|" + _BREAK + ")*+[:=]",
@@ -47,19 +48,11 @@ _LABEL = re.compile(
 #: What may stand before the value, except a comment, a tag and an anchor.
 _GAP = re.compile("(?:" + _BLANK + "|" + _BREAK + r"|[|>][0-9+\-]*+)*+")
 _OPEN_QUOTE = re.compile(_QUOTE + "(?:" + _BLANK + "|" + _BREAK + ")*+")
-_NAME_LINE = re.compile(_NEXT_NAME)
-_VALUE = re.compile(
-    _BASE64
-    + "{16,}+(?:(?:[ \t]*+"
-    + _BREAK
-    + ")++"
-    + _BLANK
-    + "*+(?!"
-    + _NEXT_NAME
-    + ")"
-    + _BASE64
-    + "++)*+"
-)
+#: The start of a line that can be the next ``name:`` (:func:`_is_next_name`).
+_NAME_LINE = re.compile(r"([A-Za-z0-9_./+=\-]++)" + _QUOTE + r"[ \t]*+:")
+_VALUE = re.compile(_BASE64 + "{16,}+")
+_NEXT_LINE = re.compile("(?:[ \t]*+" + _BREAK + ")++" + _BLANK + "*+")
+_MORE = re.compile(_BASE64 + "++")
 
 _ANY_BREAK = re.compile(_BREAK)
 _REAL_BREAK = re.compile(r"[\r\n]")
@@ -122,15 +115,48 @@ def _end_of(pattern: re.Pattern[str], text: str, pos: int) -> int:
     return match.end() if match else pos
 
 
+def _is_next_name(text: str, pos: int) -> bool:
+    """Whether the line read from *pos* is the next ``name:`` and not a part of the key.
+
+    An error text can put a ``:`` after the key too. So a long word is a name
+    only when neither its start nor its end is base64 of plain text, as a PEM
+    key is. Both are read: a cut key can end in ``...``.
+    """
+    match = _NAME_LINE.match(text, pos)
+    if match is None:
+        return False
+    word = match.group(1)
+    if len(word) <= _SURE_NAME:
+        return True
+    ends = (word[:_SURE_NAME], word.rstrip("=")[-_SURE_NAME:])
+    # Where a group of four starts is not known: the key can start on a line before.
+    return not any(
+        _is_base64_of_text(part[shift : shift - 4]) for part in ends for shift in range(4)
+    )
+
+
+def _is_base64_of_text(word: str) -> bool:
+    try:
+        return binascii.a2b_base64(word, strict_mode=True).isascii()
+    except binascii.Error:
+        return False
+
+
 def _values_at(text: str, starts: list[tuple[int, bool]]) -> list[tuple[int, int]]:
     """Read the value at each of *starts*; a start inside a value found before adds nothing."""
     spans: list[tuple[int, int]] = []
     done = 0
     for start, later_line in sorted(starts):
-        if start < done or (later_line and _NAME_LINE.match(text, start)):
+        if start < done or (later_line and _is_next_name(text, start)):
             continue
         value = _VALUE.match(text, start)
-        if value is not None:
-            spans.append(value.span())
-            done = value.end()
+        if value is None:
+            continue
+        done = value.end()
+        while (line := _NEXT_LINE.match(text, done)) and not _is_next_name(text, line.end()):
+            more = _MORE.match(text, line.end())
+            if more is None:
+                break
+            done = more.end()
+        spans.append((start, done))
     return spans

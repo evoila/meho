@@ -492,6 +492,58 @@ async def test_a_trace_that_grows_by_the_marks_stays_under_its_size_limit(
     assert "zq7x" not in repr(trace["spans"])
 
 
+@pytest.mark.parametrize("room", [0, 1, 63, 64, 65, 200])
+@pytest.mark.parametrize("letter", ["a", "\u00e9"])
+def test_the_counted_spans_fit_in_the_size_limit_too(room: int, letter: str) -> None:
+    """The spans that count the dropped ones are added last; they must find room."""
+
+    def span(kind: str, size: int) -> capture.SpanInput:
+        empty = capture.SpanInput(
+            span_kind=kind, name=letter * 10, started_at=capture.now_utc(), attributes={"body": ""}
+        )
+        text = "x" * (size - _stored_size([empty]))
+        return capture.SpanInput(
+            span_kind=kind, name=empty.name, started_at=empty.started_at, attributes={"body": text}
+        )
+
+    limit = capture._MAX_TRACE_BYTES
+    scope = capture._CaptureScope(audit_id=uuid.uuid4(), tenant_id=uuid.uuid4(), target_id=None)
+    scope.add(span("vendor_call", limit // 2))
+    scope.add(span("vendor_call", limit // 2 - 100 - room))
+    scope.add(span("jsonflux", 100))
+    scope.add(span("vendor_call", 300))
+    scope.add(span("composite_step", 300))
+    assert scope.total_bytes == limit - room
+    scope.finalize(capture.now_utc())
+
+    assert _stored_size(scope.spans) == scope.total_bytes <= limit
+    counted = [item for item in scope.spans if "collapsed" in item.attributes]
+    kept = len(scope.spans) - len(counted)
+    assert kept >= 1
+    # No call is lost without a count.
+    assert kept + sum(item.attributes["collapsed_count"] for item in counted) == 5
+
+
+def test_a_trace_that_fits_keeps_each_span() -> None:
+    scope = capture._CaptureScope(audit_id=uuid.uuid4(), tenant_id=uuid.uuid4(), target_id=None)
+    scope.finalize(capture.now_utc())
+    assert scope.spans == []
+    one = capture.SpanInput(
+        span_kind="vendor_call", name="call", started_at=capture.now_utc(), attributes={}
+    )
+    scope.add(one)
+    scope.finalize(capture.now_utc())
+    assert scope.spans == [one]
+
+
+def _stored_size(spans: list[capture.SpanInput]) -> int:
+    """The bytes of each name and of its attributes as JSON."""
+    return sum(
+        len(item.name.encode()) + len(json.dumps(item.attributes, separators=(",", ":")))
+        for item in spans
+    )
+
+
 def test_the_trace_redaction_can_be_imported_on_its_own() -> None:
     """It uses the login secrets module, which imports the connectors: no import loop."""
     run = subprocess.run(

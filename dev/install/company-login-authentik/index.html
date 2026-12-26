@@ -4395,6 +4395,14 @@ takes a few minutes.
   (for example <code>admin</code>), Keycloak does not link the two by itself. It
   asks the person to prove that they own the local account first, for
   example with its password.
+- <strong>A password that a company person sets in Keycloak.</strong> With the built-in
+  Keycloak, MEHO refuses a login with it (<code>company_login_required</code>). They
+  get in only through authentik. A local account that is linked to authentik
+  keeps its password.
+- <strong>authentik in a private network.</strong> The bootstrap Job refuses a private
+  address that is not on the list <code>config.targetSsrfAllowlist</code>. Add the
+  network of authentik there. It also stops when it cannot look up the host
+  name of authentik in DNS.
 - <strong>Group changes:</strong> to move a person to another role, move them to
   another group in authentik. The next company login gives the new
   role.

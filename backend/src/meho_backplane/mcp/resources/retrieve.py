@@ -243,6 +243,7 @@ register_mcp_resource(
         ),
         mimeType="application/json",
         required_role=TenantRole.OPERATOR,
+        profile_tools=("search_knowledge", "search_memory"),
         audit_redact_uri=True,
     ),
     handler=_retrieve_handler,

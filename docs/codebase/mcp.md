@@ -1290,6 +1290,23 @@ How it works:
 - `tools/call` checks the profile again (`handle_tools_call`). A call to
   a tool outside the profile is refused with `reason: not_in_profile`,
   and the handler does not run. The refusal is audited as a 403.
+- The MCP resources follow the profile too. Each resource names the tools
+  that give the same data (`profile_tools` on its
+  `ResourceTemplateDefinition`), and a session lists and reads it only when
+  its profile keeps all of them (`profile_admits_resource`):
+
+  | Resource | Tools | In the profiles |
+  |---|---|---|
+  | tenant info, tenant conventions | none | every known profile |
+  | `meho://kb/...` | `search_knowledge` | every known profile |
+  | `meho://memory/...` | `search_memory` | every known profile |
+  | `meho://retrieve/{query}` | `search_knowledge` and `search_memory` | every known profile |
+  | `meho://tenant/{tenant_id}/feed` | `meho_broadcast_recent` | profiles that start from `operate` |
+  | `meho://docs/...` | `search_docs` | none |
+
+  A read outside the profile is refused with `reason: not_in_profile`, the
+  handler does not run, and the refusal is audited as a 403. A new resource
+  that does not set `profile_tools` is in no profile.
 - No profile, or an empty `profile=`, gives the full list, as before.
 - An unknown name, or two different names, is refused with HTTP 400
   before the body is read. A typo must not quietly give the full list.
@@ -1370,8 +1387,10 @@ What such a profile does (`mcp/profiles.py`):
   is made. The policy gate also refuses such a target for the steps of a
   multi-step operation and the checks of a runbook.
 - `list_targets` shows only the targets whose connector is in the
-  profile, with and without a `connector_id` argument. Such a page can
-  hold fewer targets than `limit` and still have a `next_cursor`.
+  profile, with and without a `connector_id` argument. The read goes on
+  past the hidden targets until the page is full, so `next_cursor` always
+  names a target of the page, never a hidden one (`_read_target_page` in
+  `mcp/tools/topology.py`).
 - `query_topology` refuses every `kind` with `reason:
   topology_outside_connector_limit`
   (`_refuse_when_connectors_are_limited` in `mcp/tools/topology.py`): the
@@ -1434,9 +1453,11 @@ What such a profile does (`mcp/profiles.py`):
   stored without the profile.
 - `/ready` says nothing about these profiles: it needs no login.
 
-Not filtered: the MCP resources (`resources/list`, `resources/read`).
-They hold tenant info, conventions, knowledge and memory, and no
-connector data.
+The MCP resources follow the tool list of the profile (see "Tool
+profiles" above), not its connector list. The text of a knowledge entry,
+a memory or an announcement is not checked for names of other connectors
+or targets. The tools `search_knowledge`, `search_memory` and
+`meho_broadcast_recent` do the same.
 
 ### A login token for one profile
 
@@ -1465,7 +1486,8 @@ It does not stop the same person from signing in again through another
 login client.
 
 Tests: `tests/test_mcp_profile_connectors.py`,
-`tests/test_mcp_profile_targets.py`, `tests/test_mcp_profile_token.py`.
+`tests/test_mcp_profile_targets.py`, `tests/test_mcp_profile_resources.py`,
+`tests/test_mcp_profile_token.py`.
 
 ## Behind a gateway
 

@@ -106,6 +106,7 @@ from meho_backplane.mcp.human_only import human_only_remediation
 from meho_backplane.mcp.profiles import (
     profile_admits,
     profile_admits_connector,
+    profile_admits_resource,
     profile_connectors,
 )
 from meho_backplane.mcp.registry import (
@@ -1154,6 +1155,22 @@ async def handle_resources_read(
             status_code = 403
             raise McpInvalidParamsError(
                 f"forbidden: resource {uri!r} requires an unprovisioned capability",
+            )
+
+        # Tool profile: a resource is another way to read what a tool
+        # gives, so a profile without the tool refuses the resource too.
+        # The template goes to the log, never the URI (it can hold a query).
+        if not profile_admits_resource(operator.mcp_tool_profile, defn.profile_tools):
+            _log.warning(
+                "mcp_resource_read_profile_forbidden",
+                resource=defn.uriTemplate,
+                profile=operator.mcp_tool_profile,
+            )
+            status_code = 403
+            raise McpInvalidParamsError(
+                f"forbidden: resource {defn.uriTemplate!r} is not in the "
+                f"{operator.mcp_tool_profile!r} tool profile.",
+                data={"reason": "not_in_profile", "profile": operator.mcp_tool_profile},
             )
 
         body = await handler(operator, bound_params)

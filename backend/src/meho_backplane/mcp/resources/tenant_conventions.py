@@ -239,6 +239,7 @@ register_mcp_resource(
         ),
         mimeType="text/markdown",
         required_role=TenantRole.READ_ONLY,
+        profile_tools=(),
     ),
     handler=_conventions_resource_handler,
 )
@@ -325,6 +326,7 @@ register_mcp_resource(
         name="Tenant convention index",
         description=_INDEX_DESCRIPTION,
         required_role=TenantRole.READ_ONLY,
+        profile_tools=(),
     ),
     handler=_conventions_index_handler,
     list_uris=lambda _operator: [INDEX_URI],
@@ -339,6 +341,7 @@ register_mcp_resource(
             "returned; the cursor is opaque and only works for your own tenant."
         ),
         required_role=TenantRole.READ_ONLY,
+        profile_tools=(),
     ),
     handler=_conventions_index_handler,
 )

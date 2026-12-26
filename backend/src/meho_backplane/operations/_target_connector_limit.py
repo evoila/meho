@@ -75,6 +75,7 @@ __all__ = [
     "connector_limit",
     "not_allowed_preview_envelope",
     "refuse_target_connector_not_allowed",
+    "restore_saved_ingest_profiles_for",
     "restored_connector_limit",
     "stored_connector_limit",
     "stored_request_outside_limit",
@@ -324,7 +325,7 @@ async def targets_within_limit[T](targets: Iterable[T]) -> list[T]:
         return rows
     # A target may use a connector built from a saved API file, so load
     # those first, as the run step does: one read for all the targets.
-    await _restore_saved_ingest_profiles_for(rows)
+    await restore_saved_ingest_profiles_for(rows)
     kept: list[T] = []
     for target in rows:
         cls = await _picked_connector_class(target, ingested=False)
@@ -333,7 +334,7 @@ async def targets_within_limit[T](targets: Iterable[T]) -> list[T]:
     return kept
 
 
-async def _restore_saved_ingest_profiles_for(targets: list[Any]) -> None:
+async def restore_saved_ingest_profiles_for(targets: list[Any]) -> None:
     """Load the connectors built from saved API files for all *targets* at once.
 
     The same load the run step does for one target, with one read per

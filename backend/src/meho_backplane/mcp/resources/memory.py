@@ -285,6 +285,7 @@ register_mcp_resource(
         ),
         mimeType="text/markdown",
         required_role=TenantRole.OPERATOR,
+        profile_tools=("search_memory",),
     ),
     handler=_memory_by_id_handler,
 )
@@ -313,6 +314,7 @@ register_mcp_resource(
         ),
         mimeType="text/markdown",
         required_role=TenantRole.OPERATOR,
+        profile_tools=("search_memory",),
     ),
     handler=_memory_entry_handler,
 )

@@ -121,7 +121,7 @@ from meho_backplane.connectors.topology.schemas import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdgeKind, Tenant
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.mcp.profiles import profile_connectors, profile_target_denial
+from meho_backplane.mcp.profiles import profile_connectors, targets_within_profile
 from meho_backplane.mcp.registry import (
     MCP_ADMIN_SCOPE,
     READ_ONLY,
@@ -1862,8 +1862,8 @@ async def _list_targets_handler(
     over the JSONFlux threshold comes back as a result handle.
 
     A session whose MCP profile has a connector list sees only the targets
-    whose connector is in the profile (#6099). Such a page can hold fewer
-    targets than ``limit`` and still have a ``next_cursor``.
+    whose connector is in the profile (#6099), and ``next_cursor`` names
+    only such a target.
 
     A hosted agent with a ``connectors`` list sees only the targets whose
     connector is in its list
@@ -1909,7 +1909,7 @@ async def _list_targets_handler(
 
     limit = int(arguments.get("limit", 100))
     rows, next_cursor, read_any = await _read_target_page(
-        stmt, arguments.get("cursor"), limit, whole_rows=limited
+        operator, stmt, arguments.get("cursor"), limit, limited=limited
     )
 
     if not read_any and connector_id:
@@ -1925,7 +1925,6 @@ async def _list_targets_handler(
             **_high_risk_fields(t),
         }
         for t in rows
-        if not limited or await profile_target_denial(operator.mcp_tool_profile, t) is None
     ]
     return await _reduce_target_page(operator, {"targets": targets, "next_cursor": next_cursor})
 
@@ -1958,25 +1957,24 @@ def _list_targets_schema_for_settings(definition: ToolDefinition) -> ToolDefinit
 
 
 async def _read_target_page(
-    stmt: Any, cursor: str | None, limit: int, *, whole_rows: bool
+    operator: Operator, stmt: Any, cursor: str | None, limit: int, *, limited: bool
 ) -> tuple[list[Any], str | None, bool]:
     """Read one page of targets: the rows, the next cursor, and whether any row was read.
 
     A full page implies there *may* be more rows, so the last name is the
-    keyset cursor; a short page is the end. The cursor counts the rows
-    read, so a page that the MCP profile made shorter still points to the
-    next one.
+    keyset cursor; a short page is the end.
 
-    With a hosted agent's ``connectors`` list, the page holds only the
-    targets the list allows, and the cursor is the name of the last of
-    them. The read goes on past the rows the list leaves out until the
-    page is full or the targets end. It reads at least
-    :data:`_AGENT_TARGET_READ_ROWS` rows at a time, so a small ``limit``
+    A *limited* session (:func:`connectors_are_limited`) may use only some
+    connectors: its MCP profile or its hosted agent run has a connector
+    list. Then the page holds only the targets the list allows, and the
+    cursor is the name of the last of them, never the name of a target the
+    session may not see. The read goes on past the rows the list leaves
+    out until the page is full or the targets end. It reads at least
+    :data:`_LIMITED_TARGET_READ_ROWS` rows at a time, so a small ``limit``
     and a list that leaves out most targets do not cost one read per
     target.
     """
-    agent_limited = allowed_connectors_var.get() is not None
-    read_rows = max(limit, _AGENT_TARGET_READ_ROWS) if agent_limited else limit
+    read_rows = max(limit, _LIMITED_TARGET_READ_ROWS) if limited else limit
     kept: list[Any] = []
     read_any = False
     sessionmaker = get_sessionmaker()
@@ -1984,11 +1982,12 @@ async def _read_target_page(
         page_stmt = stmt if cursor is None else stmt.where(TargetORM.name > cursor)
         async with sessionmaker() as session:
             result = await session.execute(page_stmt.order_by(TargetORM.name).limit(read_rows))
-            rows: list[Any] = list(result.scalars().all() if whole_rows else result.all())
+            rows: list[Any] = list(result.scalars().all() if limited else result.all())
         read_any = read_any or bool(rows)
-        if not agent_limited:
+        if not limited:
             return rows, (rows[-1].name if len(rows) == limit else None), read_any
-        kept.extend(await targets_within_limit(rows))
+        allowed = await targets_within_limit(rows)
+        kept.extend(await targets_within_profile(operator.mcp_tool_profile, allowed))
         if len(kept) >= limit:
             kept = kept[:limit]
             return kept, kept[-1].name, read_any
@@ -1997,9 +1996,9 @@ async def _read_target_page(
         cursor = rows[-1].name
 
 
-#: The fewest target rows one read takes for a hosted agent with a
-#: ``connectors`` list (:func:`_read_target_page`).
-_AGENT_TARGET_READ_ROWS = 200
+#: The fewest target rows one read takes for a session that may use only
+#: some connectors (:func:`_read_target_page`).
+_LIMITED_TARGET_READ_ROWS = 200
 
 
 async def _reject_unknown_connector(tenant_id: uuid.UUID, connector_id: str) -> None:

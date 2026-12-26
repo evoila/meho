@@ -16,7 +16,8 @@ dispatcher and real target rows:
 * a call that names a connector outside the profile and a target of the
   profile is refused by the profile; with a target outside the profile it
   gets the answer of a name that no target has;
-* ``list_targets`` shows only the targets of the profile's connectors;
+* ``list_targets`` shows only the targets of the profile's connectors, and
+  its ``next_cursor`` never names another target;
 * a background run is read only under the profile that started it;
 * every tool of a built-in tool list that may change something is in the
   write tool list.
@@ -457,19 +458,108 @@ async def test_list_targets_without_a_profile_shows_every_target(embedding: Asyn
     assert names == ["fence-target", "other-target"]
 
 
-@pytest.mark.asyncio
-async def test_list_targets_cursor_counts_the_rows_read(embedding: AsyncMock) -> None:
-    """A page the profile made shorter still points to the next page."""
-    tenant_id = await _seed(embedding)
+async def _add_targets(tenant_id: uuid.UUID, rows: dict[str, str]) -> None:
+    """Add one target per (name, product) of *rows*."""
+    async with get_sessionmaker()() as session, session.begin():
+        for name, product in rows.items():
+            session.add(
+                TargetORM(
+                    tenant_id=tenant_id,
+                    name=name,
+                    aliases=[],
+                    product=product,
+                    host=f"{name}.example.test",
+                    port=443,
+                    secret_ref="targets/fixture",
+                    auth_model="shared_service_account",
+                )
+            )
+
+
+async def _pages(
+    operator: Operator, limit: int, cursor: str | None = None
+) -> list[tuple[list[str], str | None]]:
+    """Every page of ``list_targets`` from *cursor* on: (names, next_cursor)."""
     entry = get_tool("list_targets")
     assert entry is not None
+    pages: list[tuple[list[str], str | None]] = []
+    while True:
+        page = await entry[1](operator, {"limit": limit, "cursor": cursor})
+        cursor = page["next_cursor"]
+        pages.append(([target["name"] for target in page["targets"]], cursor))
+        if cursor is None:
+            return pages
 
-    first = await entry[1](_operator(tenant_id), {"limit": 1})
-    assert [t["name"] for t in first["targets"]] == ["fence-target"]
-    assert first["next_cursor"] == "fence-target"
-    second = await entry[1](_operator(tenant_id), {"limit": 1, "cursor": "fence-target"})
-    assert second["targets"] == []
-    assert second["next_cursor"] == "other-target"
+
+@pytest.mark.asyncio
+async def test_list_targets_cursor_never_names_a_target_outside_the_profile(
+    embedding: AsyncMock,
+) -> None:
+    """Hidden targets before, between and after the ones of the profile."""
+    tenant_id = await _seed(embedding)
+    await _add_targets(
+        tenant_id, {"a-hidden": "other", "g-hidden": "other", "no-connector": "none", "z": "fence"}
+    )
+    operator = _operator(tenant_id)
+
+    assert await _pages(operator, 1) == [
+        (["fence-target"], "fence-target"),
+        (["z"], "z"),
+        ([], None),
+    ]
+    assert await _pages(operator, 2) == [(["fence-target", "z"], "z"), ([], None)]
+    assert await _pages(operator, 3) == [(["fence-target", "z"], None)]
+    # A cursor the caller makes up, also the name of a hidden target, only
+    # says where to go on.
+    assert await _pages(operator, 5, "g-hidden") == [(["z"], None)]
+
+
+@pytest.mark.asyncio
+async def test_list_targets_reads_past_many_hidden_targets(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More hidden targets than one read takes: the page still finds the last one."""
+    monkeypatch.setattr("meho_backplane.mcp.tools.topology._LIMITED_TARGET_READ_ROWS", 2)
+    tenant_id = await _seed(embedding)
+    await _add_targets(tenant_id, {**{f"h-{n}": "other" for n in range(5)}, "z": "fence"})
+
+    assert await _pages(_operator(tenant_id), 2) == [(["fence-target", "z"], "z"), ([], None)]
+
+
+@pytest.mark.asyncio
+async def test_list_targets_with_only_hidden_targets_has_no_cursor(embedding: AsyncMock) -> None:
+    tenant_id = await _seed(embedding)
+
+    assert await _pages(_operator(tenant_id), 1, "fence-target") == [([], None)]
+    # A profile that MEHO does not know may use no connector.
+    assert await _pages(_operator(tenant_id, "removed"), 1) == [([], None)]
+
+
+@pytest.mark.asyncio
+async def test_list_targets_pages_of_a_profile_stay_in_the_tenant(embedding: AsyncMock) -> None:
+    tenant_id = await _seed(embedding)
+    other_tenant = uuid.uuid4()
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=other_tenant, slug=f"t-{other_tenant.hex[:8]}", name="t"))
+    # The same name in both tenants, and one that only the second has.
+    await _add_targets(other_tenant, {"fence-target": "fence", "fence-foreign": "fence"})
+
+    assert await _pages(_operator(tenant_id), 5) == [(["fence-target"], None)]
+    assert await _pages(_operator(other_tenant), 5) == [(["fence-foreign", "fence-target"], None)]
+
+
+@pytest.mark.parametrize("profile", [None, "operate"])
+@pytest.mark.asyncio
+async def test_list_targets_without_a_connector_list_keeps_the_row_cursor(
+    embedding: AsyncMock, profile: str | None
+) -> None:
+    tenant_id = await _seed(embedding)
+
+    assert await _pages(_operator(tenant_id, profile), 1) == [
+        (["fence-target"], "fence-target"),
+        (["other-target"], "other-target"),
+        ([], None),
+    ]
 
 
 # ---------------------------------------------------------------------------

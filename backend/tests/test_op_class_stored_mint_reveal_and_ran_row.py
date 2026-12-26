@@ -131,6 +131,7 @@ async def test_live_grant_never_runs_an_import_nobody_confirmed(
                 connector_id=CONNECTOR_ID,
                 reason="a live grant that matches the call",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

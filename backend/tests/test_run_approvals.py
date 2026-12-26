@@ -797,6 +797,7 @@ async def test_standing_grant_still_covers_a_safe_root_command(snapshot_op: str)
                 target_id=None,
                 reason="nightly snapshot",
                 created_by_sub="op-admin",
+                creator_role="Admin",
             )
         )
         await s.commit()

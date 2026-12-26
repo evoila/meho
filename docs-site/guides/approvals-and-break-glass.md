@@ -25,7 +25,9 @@ caller. With the default policy:
   one, they wait. `destructive` calls always wait for a person. Only a
   person makes a standing grant. For an operation that needs the
   **tenant_admin** role (registering a target, changing the topology),
-  that person needs the **tenant_admin** role too.
+  that person needs the **tenant_admin** role too. A grant covers a call
+  only while the person who made it is not blocked and could approve the
+  call now. When an admin blocks that person, their grants are revoked.
 
 `destructive` always waits, for every caller. An operation that the
 policy file names in `approvals.operations` waits for every caller. The

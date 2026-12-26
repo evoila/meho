@@ -45,6 +45,9 @@ Where it is checked (all through :func:`is_principal_blocked`):
 * a call under a run approval, which that run approval does not cover
   while the person who approved it is blocked
   (:mod:`~meho_backplane.operations.run_approval_gate`);
+* a call under a standing grant, which the grant does not cover while the
+  person who made it is blocked
+  (:mod:`~meho_backplane.operations.grant_creator`);
 * each step of a multi-step operation;
 * a running call, at fixed points while it runs (:func:`raise_if_send_refused`).
   A call that reaches such a point while its login is blocked ends with
@@ -524,6 +527,8 @@ async def block_principal(
     that *sub* approved in the block's scope commit together, each revoke
     with its own audit row
     (:func:`~meho_backplane.operations.run_approvals.end_for_blocked_approver`).
+    The revoke of every live standing grant that *sub* made commits with them
+    (:func:`~meho_backplane.operations.grant_creator.end_for_blocked_creator`).
     After the write, every approved request of *sub* that has not run is
     ended in the block's scope
     (:func:`~meho_backplane.operations.approval_queue.end_approved_requests_of_blocked_login`).
@@ -580,9 +585,11 @@ async def _write_block(operator: Operator, values: dict[str, Any], route: tuple[
     """Write the block row (insert, or update the row that is there) and its audit row.
 
     In the same transaction it revokes the live run approvals of the
-    blocked person, and returns how many.
+    blocked person, and returns how many. It also revokes the live standing
+    grants that the person made.
     """
     # Imported here: the operations package imports this module.
+    from meho_backplane.operations.grant_creator import end_for_blocked_creator
     from meho_backplane.operations.run_approvals import end_for_blocked_approver
 
     changed = {k: v for k, v in values.items() if k not in ("sub", "scope")}
@@ -612,6 +619,7 @@ async def _write_block(operator: Operator, values: dict[str, Any], route: tuple[
         ended = await end_for_blocked_approver(
             session, operator, values["sub"], values["tenant_id"], route
         )
+        await end_for_blocked_creator(session, operator, values["sub"], values["tenant_id"], route)
         await session.commit()
     return ended
 

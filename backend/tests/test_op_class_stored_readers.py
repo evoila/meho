@@ -46,6 +46,7 @@ from meho_backplane.operations._vendor_text import withhold_vendor_text
 from meho_backplane.operations.approval_context import _preview_subject, _resolve_subject
 from meho_backplane.operations.approval_handoff import ApprovalExecutionPayload
 from meho_backplane.operations.approval_outcome import with_approval_guidance
+from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.operations.approved_reveal import is_write_reveal
 from meho_backplane.operations.ingest.safety_floors import _FLOORS
 from meho_backplane.operations.jsonflux_reducer import _is_credential_class
@@ -316,6 +317,8 @@ async def test_grant_row_never_clears_a_stored_credential_class(
         descriptor=rows[GET_CLIENTS],
         target=None,
         connector_id="storedclass-rest-1.0",
+        level="dangerous",
+        policy=await load_approve_policy(who.tenant_id),
         record=False,
     )
 

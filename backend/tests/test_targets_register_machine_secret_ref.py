@@ -98,6 +98,7 @@ async def _seeded() -> AsyncIterator[None]:
                 target_id=None,
                 reason="fixture: onboarding service registers targets",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
     yield

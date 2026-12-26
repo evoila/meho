@@ -129,6 +129,7 @@ async def _seed_grant(op_id: str = _OP, connector_id: str = _CONNECTOR) -> None:
                 target_id=None,
                 reason="fixture: made before the classification",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

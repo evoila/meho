@@ -243,6 +243,7 @@ async def _seed_grant(tenant_id: uuid.UUID) -> None:
                 target_id=None,
                 reason="fixture: standing grant",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

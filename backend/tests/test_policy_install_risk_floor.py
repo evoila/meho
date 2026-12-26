@@ -433,6 +433,7 @@ async def _seed_grant_and_run_approval() -> None:
                 target_id=None,
                 reason="fixture: standing grant",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
         session.add(

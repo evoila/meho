@@ -201,6 +201,7 @@ async def _name_in_every_grant(rows: list[EndpointDescriptor]) -> None:
                     target_id=None,
                     reason="test: every credential call",
                     created_by_sub="test-admin",
+                    creator_role="Admin",
                 )
             )
         for op_id in sorted({row.op_id for row in rows}):

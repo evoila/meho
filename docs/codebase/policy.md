@@ -906,7 +906,9 @@ a call, its approval and the run after it.
 
 **The two covers.** A live standing grant and a live run approval cover a
 waiting call of a service login by level only: up to `dangerous`, never
-`destructive`. A `dangerous` operation with a credential or an address from
+`destructive`. The person who made the grant or approved the run approval must
+still be allowed to approve the call: not blocked, and with a role now that may
+approve the level in force under the stored policy. A `dangerous` operation with a credential or an address from
 the caller can be covered. This holds for an operation that declares all
 nine facts. For an operation that leaves out a fact, no cover helps a call
 that `never_covered_reason` names (a credential call, the mark "a person

@@ -1054,6 +1054,13 @@ _PLAIN_WORD_ENDINGS: Final[tuple[str, ...]] = ("nopasswd",)
 #: password variable of the Redis command line client.
 _SECRET_WHOLE_NAMES: Final[frozenset[str]] = frozenset({"rediscli_auth"})
 
+#: Endings that make a name secret once its words are written as one:
+#: ``client-key-data`` is the private key inside a kubeconfig. It counts
+#: with words in front too (``users.0.user.client-key-data``,
+#: ``kubeClientKeyData``). ``client-key`` alone is a file path in a
+#: kubeconfig, and ``client-certificate-data`` is public; both stay.
+_SECRET_JOINED_ENDINGS: Final[tuple[str, ...]] = ("clientkeydata",)
+
 #: Adjacent token pairs that mark a key as secret-bearing when the
 #: positional rules above don't (``api_key``, ``private_key``,
 #: ``secret_id`` -- the Vault AppRole SecretID is secret material
@@ -1212,7 +1219,7 @@ def _tokens_are_secret(normalised: str) -> bool:
         )
     ) and not _is_certificate_pin(tokens):
         return True
-    if normalised in _SECRET_WHOLE_NAMES:
+    if normalised in _SECRET_WHOLE_NAMES or "".join(tokens).endswith(_SECRET_JOINED_ENDINGS):
         return True
     if tuple(tokens[-2:]) in _SECRET_NAME_FINAL_TOKEN_PAIRS:
         return True
@@ -1343,7 +1350,7 @@ def is_secret_param_name_lowercased(name: str) -> bool:
     tokens = [token for token in flat.split("_") if token]
     if not tokens:
         return False
-    if flat in _SECRET_WHOLE_NAMES:
+    if flat in _SECRET_WHOLE_NAMES or "".join(tokens).endswith(_SECRET_JOINED_ENDINGS):
         return True
     if any(word in token for token in tokens for word in _SECRET_NAME_TOKENS_ANYWHERE):
         return True

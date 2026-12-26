@@ -151,49 +151,50 @@ async def _execute_and_audit(
     # begin/end never raise, and the trace is persisted in the ``finally`` after
     # the audit row has committed, so a recorder failure can never fail, block,
     # or materially slow the dispatch.
-    capture_handle = await flight_recorder_capture.begin_dispatch_capture(
-        audit_id=audit_id,
-        operator=operator,
-        target=target,
-        descriptor=descriptor,
-        connector_id=connector_id,
-        # An approved call runs under the approver, but the trace belongs to
-        # the requester, the same owner as its result handle.
-        owner_sub=handle_owner_sub_var.get(),
-        params=params,
-    )
-    try:
-        # A multi-step run keeps a log of its steps, so its error result is
-        # stored as uncertain when a step ended uncertain (_composite_steps).
-        with (
-            call_secrets_scope(params),
-            track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"),
-            # What this operation sent, and the step the block list refused.
-            tracking_run(
-                is_step=composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL,
-                login=(operator.sub, operator.tenant_id),
-                op_id=op_id,
-                agent_name=acting_agent_name(operator),
-            ),
-        ):
-            use_kept_login_secrets(target)
-            result = await _execute_and_audit_inner(
-                op_id=op_id,
-                connector_id=connector_id,
-                descriptor=descriptor,
-                connector_instance=connector_instance,
-                operator=operator,
-                target=target,
-                params=params,
-                params_hash=params_hash,
-                audit_id=audit_id,
-                started=started,
-                secret_view=secret_view,
-            )
-    finally:
-        # Persists the trace via record_trace on the recorder's best-effort
-        # path (owning root only); never raises (F7).
-        await flight_recorder_capture.end_dispatch_capture(capture_handle)
+    with call_secrets_scope(params):
+        capture_handle = await flight_recorder_capture.begin_dispatch_capture(
+            audit_id=audit_id,
+            operator=operator,
+            target=target,
+            descriptor=descriptor,
+            connector_id=connector_id,
+            # An approved call runs under the approver, but the trace belongs to
+            # the requester, the same owner as its result handle.
+            owner_sub=handle_owner_sub_var.get(),
+            params=params,
+        )
+        try:
+            # A multi-step run keeps a log of its steps, so its error result is
+            # stored as uncertain when a step ended uncertain (_composite_steps).
+            with (
+                track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"),
+                # What this operation sent, and the step the block list refused.
+                tracking_run(
+                    is_step=composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL,
+                    login=(operator.sub, operator.tenant_id),
+                    op_id=op_id,
+                    agent_name=acting_agent_name(operator),
+                ),
+            ):
+                use_kept_login_secrets(target)
+                result = await _execute_and_audit_inner(
+                    op_id=op_id,
+                    connector_id=connector_id,
+                    descriptor=descriptor,
+                    connector_instance=connector_instance,
+                    operator=operator,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    audit_id=audit_id,
+                    started=started,
+                    secret_view=secret_view,
+                )
+        finally:
+            # Persists the trace via record_trace on the recorder's best-effort
+            # path (owning root only); never raises (F7). Inside the call's list
+            # of secrets, so the target's login secret is removed from the trace.
+            await flight_recorder_capture.end_dispatch_capture(capture_handle)
     # Agent read-surface live trigger (#3216, F5). Only the owning ROOT dispatch
     # (whose OperationResult the agent sees) surfaces a trace handle; nested
     # composite children never persist their own trace, so they never attach.

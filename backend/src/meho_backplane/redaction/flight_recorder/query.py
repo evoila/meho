@@ -13,7 +13,8 @@ a dry run (or not) from its ``dryRun`` parameter.
 **value** only when the caller lists the name as safe. Every other value is
 replaced by :data:`QUERY_VALUE_MARKER` without being read. This is an
 allowlist, for the same reason the header filter is one: an unknown parameter
-fails closed. A kept value still passes the credential-shape scrub.
+fails closed. A kept value still loses the login secrets of the call and then
+passes the credential-shape scrub.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
-from meho_backplane.redaction.flight_recorder._content import scrub_content
+from meho_backplane.redaction.flight_recorder._content import scrub_recorded
 from meho_backplane.redaction.flight_recorder.verdict import RedactionOutcome
 
 __all__ = ["QUERY_VALUE_MARKER", "redact_query"]
@@ -35,8 +36,9 @@ def redact_query(params: Any, safe_names: Iterable[str]) -> RedactionOutcome:
 
     *params* is a mapping or a sequence of ``(name, value)`` pairs (the shape
     an SDK hands its HTTP layer). ``None`` or empty gives ``value=None``.
-    A shape the engine cannot walk records nothing and is ``uncertain``, so
-    the trace degrades to operator-only (F5).
+    A shape the engine cannot walk, or a call whose secrets are not all known,
+    records nothing and is ``uncertain``, so the trace degrades to
+    operator-only (F5).
     """
     if not params:
         return RedactionOutcome(value=None)
@@ -44,17 +46,19 @@ def redact_query(params: Any, safe_names: Iterable[str]) -> RedactionOutcome:
         pairs = list(params.items()) if isinstance(params, Mapping) else list(params)
         safe = frozenset(safe_names)
         parts: list[str] = []
+        text_cut = False
         for name, value in pairs:
             key = str(name)
             if key in safe and isinstance(value, (str, int, float, bool)):
-                scrubbed, _ = scrub_content(str(value))
+                scrubbed, cut = scrub_recorded(str(value))
+                text_cut = text_cut or cut
                 parts.append(f"{key}={scrubbed}")
             else:
                 parts.append(f"{key}={QUERY_VALUE_MARKER}")
-    except Exception:
+    except Exception as exc:
         return RedactionOutcome(
             value=None,
             uncertain=True,
-            reasons=("query is not a list of name/value pairs: dropped (fail-closed)",),
+            reasons=(f"query redaction failed ({type(exc).__name__}): dropped fail-closed",),
         )
-    return RedactionOutcome(value="&".join(parts))
+    return RedactionOutcome(value="&".join(parts), text_cut=text_cut)

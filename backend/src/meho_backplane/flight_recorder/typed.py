@@ -73,7 +73,8 @@ from meho_backplane.flight_recorder.capture import (
     _OpContext,
 )
 from meho_backplane.flight_recorder.store import SpanInput
-from meho_backplane.redaction.flight_recorder import redact_span
+from meho_backplane.redaction.flight_recorder import SpanRedaction, redact_span
+from meho_backplane.redaction.target_secrets import known_login_secrets
 
 __all__ = [
     "TypedSpanStart",
@@ -138,9 +139,10 @@ def record_typed_call(
     try:
         op = _op_context_var.get()
         attributes = _typed_base_attributes(op, extra)
-        uncertain = False
+        known = known_login_secrets()
+        redaction: SpanRedaction | None = None
         if request_body is not None or response_body is not None:
-            uncertain = _record_typed_bodies(
+            redaction = _record_typed_bodies(
                 attributes,
                 op,
                 request_body=request_body,
@@ -159,9 +161,10 @@ def record_typed_call(
                 duration_ms=elapsed_ms(start.monotonic),
                 status=status,
                 attributes=attributes,
-            )
+            ),
+            cut_with=known if redaction is not None and redaction.text_cut else None,
         )
-        if uncertain:
+        if redaction is not None and redaction.uncertain:
             scope.redaction_uncertain = True
     except Exception:
         _log.warning("flight_recorder_typed_span_failed", exc_info=True)
@@ -188,13 +191,13 @@ def _record_typed_bodies(
     response_body: Any,
     request_content_type: str | None,
     response_content_type: str | None,
-) -> bool:
-    """Cap + redact a typed span's bodies onto *attributes*; return uncertainty.
+) -> SpanRedaction:
+    """Cap + redact a typed span's bodies onto *attributes*; return the redaction.
 
     Reuses the fail-closed engine (:func:`redact_span`) exactly as the
     vendor-call seam does, so a typed body is held to the identical redaction
-    contract. Returns the OR of the two bodies' redaction-uncertainty (the F5
-    operator-only degrade signal).
+    contract. The caller reads the redaction-uncertainty (the F5 operator-only
+    degrade signal) and whether any text was replaced.
     """
     req_body, req_truncated = cap_body(request_body)
     resp_body, resp_truncated = cap_body(response_body)
@@ -221,7 +224,7 @@ def _record_typed_bodies(
         attributes["truncated"] = True
     if redaction.reasons:
         attributes["redaction_reasons"] = list(redaction.reasons)
-    return redaction.uncertain
+    return redaction
 
 
 @contextmanager

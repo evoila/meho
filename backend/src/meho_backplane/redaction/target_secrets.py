@@ -52,8 +52,11 @@ __all__ = [
     "MAX_KEPT_READS",
     "MAX_KEPT_TARGETS",
     "MIN_ANYWHERE_LENGTH",
+    "call_secrets_complete",
     "forget_all_login_secrets",
+    "has_new_login_secrets",
     "kept_login_secrets",
+    "known_login_secrets",
     "note_login_secrets",
     "restore_kept_login_secrets",
     "scrub_login_secrets",
@@ -269,6 +272,30 @@ def _reads_for_call(call: CallSecrets) -> tuple[CallSecrets, ...]:
                 if not any(known.same_as(read) for known in reads):
                     reads.append(read)
     return tuple(reads)
+
+
+def known_login_secrets() -> tuple[CallSecrets, ...]:
+    """The login secrets known to the running call now; empty outside a call."""
+    call = current_call_secrets()
+    return () if call is None else _reads_for_call(call)
+
+
+def has_new_login_secrets(before: Sequence[CallSecrets]) -> bool:
+    """True when the running call knows a login secret that is not in *before*."""
+    return any(
+        not any(read is known or read.same_as(known) for known in before)
+        for read in known_login_secrets()
+    )
+
+
+def call_secrets_complete() -> bool:
+    """False when any secret of the running call could not be read: a login or a parameter.
+
+    For a stored trace. :func:`scrub_login_secrets` alone does not look at the
+    parameters, because an answer is not refused for them.
+    """
+    call = current_call_secrets()
+    return call is None or (call.complete and all(read.complete for read in _reads_for_call(call)))
 
 
 def scrub_login_secrets(node: Any) -> Any:

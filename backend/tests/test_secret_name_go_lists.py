@@ -70,6 +70,7 @@ def test_go_and_python_secret_name_word_lists_match_exactly() -> None:
     assert _go_words(source, "nameWordEndings") == frozenset(py_events._SECRET_WORD_ENDINGS)
     assert _go_words(source, "plainNameWordEndings") == frozenset(py_events._PLAIN_WORD_ENDINGS)
     assert _go_words(source, "nameWhole") == py_events._SECRET_WHOLE_NAMES
+    assert _go_words(source, "nameJoinedEndings") == frozenset(py_events._SECRET_JOINED_ENDINGS)
     assert _go_words(source, "certificatePinWords") == py_events._CERTIFICATE_PIN_WORDS
     assert _go_words(source, "publicKeyWords") == py_events._PUBLIC_KEY_WORDS
     assert _go_words(source, "plainKeyNames") == py_events._PLAIN_KEY_NAMES

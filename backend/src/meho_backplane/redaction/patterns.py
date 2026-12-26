@@ -33,8 +33,8 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. Six named patterns, ``api_key``, ``bind_key_secret``,
-``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
+operator-facing signal. Seven named patterns, ``api_key``, ``bind_key_secret``,
+``kubeconfig``, ``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
 ``command_line_secret``, are not a regex: each is a :class:`SecretFinder`.
 ``bind_key_secret`` (see :mod:`.bind_secret`)
 reads BIND config text the way BIND does and reports only the value
@@ -542,11 +542,52 @@ _PEM_PRIVATE_KEY_TAIL = _PemPrivateKeyTail()
 # of string (whichever comes first). Operators paste these into ticket
 # bodies wholesale; redacting the file shell + leaving the structure is
 # pointless, so we redact the full match.
-_KUBECONFIG = re.compile(
+_KUBECONFIG_BLOB = re.compile(
     r"apiVersion\s*:\s*v1[ \t]*\r?\n(?:.*\n){0,80}?kind\s*:\s*Config[ \t]*(?=\r?\n|$)"
     r"(?:\r?\n(?:.*\n){0,200}?(?:\r?\n|$))?",
     re.IGNORECASE,
 )
+
+# The private key of a kubeconfig, ``client-key-data``, is also hidden on its
+# own: in JSON (escaped too), in a cut part of the file, in a file with a
+# blank line or another key order, and in a sentence. The value is base64.
+# After the ``:`` may stand comments, a tag (``!!binary``), an anchor and a
+# block sign (``|``, ``>-``); the value may start on a later line and go on
+# over the lines after it. A next line that is a ``key:`` is not a part of it.
+# A line break may also be written as ``\\n``. Only the value is replaced.
+# Repeats are possessive, and a comment or a tag has a length limit, so the
+# scan time grows in line with the text.
+_BREAK: Final[str] = r"(?:\r?\n|\\r\\n|\\n)"
+_CLIENT_KEY_DATA = re.compile(
+    r"client[_-]?key[_-]?data(?:\\*+['\"])?"
+    r"(?:[ \t]|" + _BREAK + r")*+[:=]"
+    r"(?:[ \t]|" + _BREAK + r"|\#[^\r\n]{0,200}+|[!&][^\s,{}\[\]]{0,100}+|[|>][0-9+\-]*+)*+"
+    r"(?:\\*+['\"])?(?:[ \t]|" + _BREAK + r")*+"
+    r"(?P<value>[A-Za-z0-9+/=]{16,}+"
+    r"(?:(?:[ \t]*+\\?"
+    + _BREAK
+    + r")++[ \t]*+[A-Za-z0-9+/=]++(?![A-Za-z0-9_.\-]*+['\"]?[ \t]*+:))*+)",
+    re.IGNORECASE,
+)
+
+
+class _Kubeconfig:
+    """Rule ``kubeconfig``: a whole kubeconfig file, and each ``client-key-data`` value."""
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the file spans and the key values outside them, left to right."""
+        files = [match.span() for match in _KUBECONFIG_BLOB.finditer(text)]
+        values = [match.span("value") for match in _CLIENT_KEY_DATA.finditer(text)]
+        spans: list[tuple[int, int]] = []
+        for start, end in sorted(files + values):
+            if spans and start < spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(spans[-1][1], end))
+            else:
+                spans.append((start, end))
+        return spans
+
+
+_KUBECONFIG = _Kubeconfig()
 
 # crypt(3) password hashes as in ``/etc/shadow``: ``$<id>$`` then one to
 # four ``$``-ended fields (salt, cost, parameters) then the hash itself.
@@ -687,7 +728,8 @@ def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tup
 
     A regex reports its whole matches. ``api_key`` reports its whole
     matches too, each to the end of its line when the label is the key of
-    the line. A :class:`SecretFinder`
+    the line. ``kubeconfig`` reports a whole file, or only the value of a
+    ``client-key-data`` outside such a file. Any other :class:`SecretFinder`
     (``bind_key_secret``, ``url_secret``, ``pem_private_key``,
     ``pem_private_key_tail``, ``command_line_secret``) reports only the
     secret part, so the text around it stays readable.

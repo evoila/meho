@@ -211,6 +211,9 @@ def redact_body(
     Returns a :class:`RedactionOutcome`. ``uncertain=True`` means the
     caller must degrade this trace to operator-only.
     """
+    # Imported here: that module imports the connectors, which import this one.
+    from meho_backplane.redaction.target_secrets import scrub_login_secrets
+
     if _is_empty_body(body):
         return RedactionOutcome(value=None, reasons=("empty body",))
 
@@ -228,7 +231,11 @@ def redact_body(
     try:
         path_redacted = _apply_path_redaction(parsed, paths)
         prop_redacted = _redact_ovf_property_values(path_redacted)
-        scrubbed, _fired = scrub_content(prop_redacted, op=op_id)
+        # The target's own login secret goes first, while the text is whole: a
+        # later step could hide only a part of it. Raises when the secrets of
+        # the call are not all known, so the body is dropped below.
+        login_scrubbed = scrub_login_secrets(prop_redacted)
+        scrubbed, _fired = scrub_content(login_scrubbed, op=op_id)
     except Exception as exc:  # any walk/glob/scrub fault fails closed (F2 uncertainty)
         # Covers a RecursionError from an adversarially deep pre-parsed
         # body handed straight in (bypassing the guarded JSON parse), so

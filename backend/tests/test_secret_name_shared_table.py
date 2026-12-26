@@ -71,6 +71,7 @@ def _words_of_the_rule() -> set[str]:
         events._SECRET_WORD_ENDINGS,
         events._PLAIN_WORD_ENDINGS,
         events._SECRET_WHOLE_NAMES,
+        events._SECRET_JOINED_ENDINGS,
         events._CERTIFICATE_PIN_WORDS,
         events._PUBLIC_KEY_WORDS,
         events._PLAIN_KEY_NAMES,

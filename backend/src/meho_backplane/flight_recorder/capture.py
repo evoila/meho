@@ -55,13 +55,14 @@ operator-only degrade).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import time
 import uuid
 from collections.abc import Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final
 
@@ -98,6 +99,7 @@ from meho_backplane.flight_recorder.store import SpanInput, record_trace
 from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
 from meho_backplane.redaction.flight_recorder import redact_span
 from meho_backplane.redaction.flight_recorder.families import secret_tag_tokens
+from meho_backplane.redaction.target_secrets import scrub_login_secrets
 
 __all__ = [
     "FIRST_REQUEST_URL_EXTENSION",
@@ -345,8 +347,9 @@ async def end_dispatch_capture(handle: CaptureHandle) -> None:
     Resets the per-dispatch op context always; for the owning root dispatch,
     also unbinds the scope and persists the trace on the store's best-effort
     path. Runs in the dispatcher's ``finally``, so it fires after the audit row
-    has committed -- the trace attaches to a durable ``audit_log.id``. Never
-    raises.
+    has committed -- the trace attaches to a durable ``audit_log.id``. Call it
+    inside the call's ``call_secrets_scope``: the login secrets known there are
+    removed from the trace before it is stored. Never raises.
     """
     try:
         if handle.op_token is not None:
@@ -359,15 +362,70 @@ async def end_dispatch_capture(handle: CaptureHandle) -> None:
         _log.warning("flight_recorder_end_capture_failed", exc_info=True)
 
 
+#: Span attributes that hold MEHO's own names and ids, never a system's text.
+#: They stay as they are, so a weak password that is also a word of an
+#: operation id cannot break the lookup of a trace.
+_OWN_ATTRIBUTES: Final[frozenset[str]] = frozenset(
+    {
+        "body_recorded",
+        "connector_id",
+        "exception_class",
+        "handle",
+        "impl_id",
+        "method",
+        "op_id",
+        "phase",
+        "product",
+        "request_id",
+        "source_kind",
+    }
+)
+
+
+def _without_login_secrets(spans: list[SpanInput]) -> tuple[list[SpanInput], bool]:
+    """Return *spans* without the login secrets of the call, and whether that failed.
+
+    The bodies are cleaned when they are recorded. This last pass covers all
+    other parts of a span (its name, address, headers, query), and a login
+    secret that was read only after the span was recorded. When it fails,
+    each span keeps only its kind, times and status.
+    """
+    try:
+        return [
+            replace(
+                span,
+                name=scrub_login_secrets(span.name),
+                attributes={
+                    key: value if key in _OWN_ATTRIBUTES else scrub_login_secrets(value)
+                    for key, value in span.attributes.items()
+                },
+            )
+            for span in spans
+        ], False
+    except Exception as exc:
+        # Only the class name: the text of the error could hold the secret.
+        _log.warning("flight_recorder_login_scrub_failed", error_type=type(exc).__name__)
+        return [
+            replace(
+                span,
+                name=f"{span.span_kind} (withheld)",
+                attributes={"withheld": "the login secrets could not be removed"},
+            )
+            for span in spans
+        ], True
+
+
 async def _persist(scope: _CaptureScope) -> None:
-    """Finalize + write the trace, best-effort. Wrapped for F7 defense."""
+    """Finalize, clean and write the trace, best-effort. Wrapped for F7 defense."""
     try:
         scope.finalize(now_utc())
+        # In a worker thread: a large trace takes time to read.
+        spans, withheld = await asyncio.to_thread(_without_login_secrets, scope.spans)
         await record_trace(
             audit_id=scope.audit_id,
             tenant_id=scope.tenant_id,
-            spans=scope.spans,
-            redaction_uncertain=scope.redaction_uncertain,
+            spans=spans,
+            redaction_uncertain=scope.redaction_uncertain or withheld,
             request_id=scope.request_id,
             operator_sub=scope.operator_sub,
         )

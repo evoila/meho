@@ -985,7 +985,9 @@ What keeps the setting for an update:
    file that is there, and is off at first.
 3. Run the action `on`, with the client secret on standard input. It checks
    the MEHO groups and lets Keycloak read the discovery document before it
-   writes anything. Then it runs `ensure_company_login`. The document must
+   writes anything. An address that is not `https://`, or that is private and
+   not in the target networks, stops the command. Then it runs
+   `ensure_company_login`. The document must
    be readable now, also when the same login is set up already. Only the
    bootstrap Job goes on with the saved addresses, so that an update works
    while the company login is down.
@@ -998,8 +1000,10 @@ so it works while the company login is down.
 
 `off` runs the action `off`: it removes the redirect, disables the
 provider, and takes the people who are linked to it out of the groups of
-its rules. A linked person with a Keycloak password stays, so a local admin
-who linked their account is not locked out. The provider is disabled and
+its rules. A linked local account with its own password or passkey stays, so
+a local admin who linked their account is not locked out. A person whom the
+company login created is taken out also when they set a password. Last, it
+ends every login of the linked people, also offline ones. The provider is disabled and
 not deleted: a deleted provider loses the links to its people, and Keycloak
 would then ask them for a password they do not have when the login comes
 back. Then it deletes the file and the Secret, in this order. When the

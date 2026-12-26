@@ -752,7 +752,11 @@ from v0.53.0. It restarts nothing, and people can log in the whole time.
     ```
 
     When the address does not answer, or a MEHO group does not exist, the
-    command stops and changes nothing.
+    command stops and changes nothing. It also stops when the address is not
+    `https://`, or is in a private network that MEHO does not know. Then add
+    the network of your login system to
+    [the target networks](#change-the-target-networks). That command replaces
+    the whole list, so give all your networks.
 
 4. Test it with a person who is not an admin. Run
    `meho login https://meho.example.com` and click **Company account** on
@@ -760,7 +764,9 @@ from v0.53.0. It restarts nothing, and people can log in the whole time.
    in to `https://meho.example.com/ui/` the same way.
 
 The first admin and every other local account still log in with their
-password on the same page, also when the company login is down.
+password on the same page, also when the company login is down. A person
+from the company login gets in only through the company login. When they set
+a password in Keycloak, MEHO refuses a login with it.
 
 | You want to | Do this |
 |---|---|
@@ -775,11 +781,12 @@ secret from a file, `--groups-claim <name>` names the token field with the
 groups (default `groups`), and `--name <text>` is the text of the button.
 
 **What `off` does.** Nobody can log in with the company login any more.
-The people who came in through it lose the MEHO groups it gave, so a login
-that still runs loses its access within a few minutes. Their accounts and
+The people who came in through it lose the MEHO groups it gave, and Keycloak
+ends their logins. MEHO refuses them within a few minutes. Their accounts and
 the settings of the login stay in Keycloak, turned off. When you turn the
-login on again, the same people come back. A person who also has a Keycloak
-password keeps the MEHO groups, so a local admin is not locked out. If the
+login on again, the same people come back. A local account that was linked to
+the login keeps its password and its MEHO groups, so a local admin is not
+locked out. If the
 command stops and says that the client secret could not be deleted, run it
 again.
 

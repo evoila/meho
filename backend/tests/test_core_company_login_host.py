@@ -729,6 +729,8 @@ async def test_an_odd_answer_of_keycloak_is_never_a_success(
         ("/credentials", [{}]),
         ("/authentication/flows", {}),
         ("/authentication/flows", [{}]),
+        ("/roles/meho-company-login-company", {}),
+        ("/roles/meho-company-login-company/users", {}),
     ],
 )
 async def test_off_does_not_skip_the_people_on_an_odd_answer(

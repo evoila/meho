@@ -203,7 +203,9 @@ async def test_the_re_run_runs_only_what_the_policy_now_lets_the_approver_approv
     await _store_tenant_policy(_CAUTION_NEEDS_AN_ADMIN)
 
     response = await ac.post(
-        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=lv._headers(key, "person-1")
+        f"/api/v1/approvals/{request_id}/rerun",
+        json={},
+        headers=lv._headers(key, "person-1", fresh=False),
     )
 
     assert response.status_code == 409, response.text

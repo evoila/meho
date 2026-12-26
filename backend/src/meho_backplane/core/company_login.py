@@ -23,6 +23,9 @@ and come back with a MEHO token from Keycloak:
   groups on the provider (config key ``meho.groupCleanup``) and clears the
   note when the people are out, so a run that stops in the middle of the
   cleanup finishes it at the next run;
+* the mark on the people the company login creates, so that MEHO refuses a
+  Keycloak password they set for themselves
+  (:mod:`meho_backplane.core.company_login_people`);
 * the company login as the default of the "Identity Provider Redirector"
   step when ``autoRedirect`` is on; that default is removed when it is off.
   This is done on the realm's login flow and, when the realm has it, on
@@ -31,6 +34,8 @@ and come back with a MEHO token from Keycloak:
 A second run with the same inputs changes nothing. Output lines never hold
 the client secret, and errors name only Keycloak's HTTP status: Keycloak's own
 message could repeat the secret. A reply in another form stops the run.
+Every address is HTTPS, and one that Keycloak calls is not private unless the
+install allows it (:mod:`meho_backplane.core.company_login_address`).
 Details: docs/codebase/core-bootstrap.md.
 
 ``meho-host company-login`` (:mod:`meho_backplane.core.company_login_host`)
@@ -51,6 +56,12 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meho_backplane.core.company_login_address import (
+    AddressRefusedError,
+    check_discovered,
+    check_https,
+)
+from meho_backplane.core.company_login_people import CompanyPeople
 from meho_backplane.core.keycloak_api import (
     REALM,
     Admin,
@@ -108,7 +119,6 @@ _FROM_DISCOVERY = (
     "metadataDescriptorUrl",
 )
 _SECRET_KEY = "clientSecret"
-_PAGE = 100
 
 GroupLookup = Callable[[str], Awaitable[str | None]]
 
@@ -166,6 +176,7 @@ class _CompanyLogin:
         self.base = f"/admin/realms/{REALM}"
         self.idp_url = f"{self.base}/identity-provider/instances/{_part(plan.alias)}"
         self.label = f"identity provider {plan.alias}"
+        self.people = CompanyPeople(self.admin, plan.alias)
 
     async def _current(self) -> dict[str, Any] | None:
         what = f"cannot read {self.label}"
@@ -188,7 +199,32 @@ class _CompanyLogin:
         the company login is down. "Cannot be reached" is an error reply
         from Keycloak or no reply at all, when the request to Keycloak times
         out while Keycloak waits for the company login.
+
+        Every address is checked first
+        (:mod:`meho_backplane.core.company_login_address`). The Job goes on with
+        the saved addresses here too, so an update does not stop on a company
+        login that worked until now; Keycloak then reads nothing new.
         """
+        try:
+            await check_https(self.plan.discovery_url, "the discovery address")
+            found = await self._read_discovery(current)
+            await check_discovered(found)
+        except AddressRefusedError as exc:
+            saved = self._saved(current)
+            if saved is None:
+                raise RealmStageError(str(exc)) from None
+            _say(f"{self.label}: {exc}. Kept the saved addresses")
+            return saved
+        return found
+
+    def _saved(self, current: Mapping[str, Any] | None) -> dict[str, str] | None:
+        """The addresses from an earlier run, for the same discovery address."""
+        saved = dict((current or {}).get("config") or {})
+        if self.saved_addresses and saved.get("metadataDescriptorUrl") == self.plan.discovery_url:
+            return {k: saved[k] for k in _FROM_DISCOVERY if k in saved}
+        return None
+
+    async def _read_discovery(self, current: Mapping[str, Any] | None) -> dict[str, str]:
         reply: Reply | None
         try:
             reply = await self.admin.call(
@@ -212,10 +248,10 @@ class _CompanyLogin:
                     "such as RS256"
                 )
             return found
-        saved = dict((current or {}).get("config") or {})
-        if self.saved_addresses and saved.get("metadataDescriptorUrl") == self.plan.discovery_url:
+        saved = self._saved(current)
+        if saved is not None:
             _say(f"{self.label}: discovery document not readable, kept the saved addresses")
-            return {k: saved[k] for k in _FROM_DISCOVERY if k in saved}
+            return saved
         what = f"Keycloak cannot read the discovery document of {self.label}"
         if reply is None:
             raise RealmStageError(f"{what}: {failure}")
@@ -415,26 +451,12 @@ class _CompanyLogin:
         return str(mapper["config"]["group"])
 
     async def _members(self, group_id: str) -> list[dict[str, Any]]:
-        members: list[dict[str, Any]] = []
-        what = "cannot list the members of a group"
-        while True:
-            reply = expect(
-                await self.admin.call(
-                    "GET",
-                    f"{self.base}/groups/{_part(group_id)}/members",
-                    params={
-                        "first": str(len(members)),
-                        "max": str(_PAGE),
-                        "briefRepresentation": "true",
-                    },
-                ),
-                200,
-                what=what,
-            )
-            page = json_objects(reply.data, "id", what=what)
-            members.extend(page)
-            if len(page) < _PAGE:
-                return members
+        return await self.people.pages(
+            f"{self.base}/groups/{_part(group_id)}/members",
+            "id",
+            what="cannot list the members of a group",
+            params={"briefRepresentation": "true"},
+        )
 
     async def _linked(self, user_id: str) -> bool:
         what = "cannot read the linked logins of a person"
@@ -442,13 +464,6 @@ class _CompanyLogin:
         reply = expect(await self.admin.call("GET", url), 200, what=what)
         links = json_objects(reply.data, "identityProvider", what=what)
         return any(link["identityProvider"] == self.plan.alias for link in links)
-
-    async def _has_password(self, user_id: str) -> bool:
-        what = "cannot read how a person logs in"
-        url = f"{self.base}/users/{_part(user_id)}/credentials"
-        reply = expect(await self.admin.call("GET", url), 200, what=what)
-        credentials = json_objects(reply.data, "type", what=what)
-        return any(credential["type"] == "password" for credential in credentials)
 
     async def _leave_groups(
         self, paths: set[str], groups: GroupLookup, *, keep_local: bool = False
@@ -460,9 +475,12 @@ class _CompanyLogin:
         Only people linked to this provider leave, and only these groups;
         local accounts and other memberships stay. A person whom another
         line still maps to the group gets it back at the next login. With
-        ``keep_local``, a linked person who also has a Keycloak password
-        stays: that is a local account, such as the first admin.
+        ``keep_local``, a linked person who has a Keycloak password stays when
+        the company login did not create them: that is a local account, such
+        as the first admin. A password that a company person set does not
+        count.
         """
+        created = await self.people.marked() if keep_local else set()
         for path in sorted(paths):
             group_id = await groups(path.lstrip("/"))
             if group_id is None:
@@ -471,7 +489,11 @@ class _CompanyLogin:
             for member in await self._members(group_id):
                 if not await self._linked(member["id"]):
                     continue
-                if keep_local and await self._has_password(member["id"]):
+                if (
+                    keep_local
+                    and member["id"] not in created
+                    and await self.people.has_own_sign_in(member["id"])
+                ):
                     continue
                 expect(
                     await self.admin.call(
@@ -627,7 +649,7 @@ class _CompanyLogin:
         return settings
 
     async def turn_off(self, groups: GroupLookup) -> bool:
-        """Show the password form, disable the provider, take its people out.
+        """Show the password form, disable the provider, take its people out, sign them out.
 
         The provider and its rules stay, so a run that stops half-way does
         the rest at the next run, and turning the login on again finds the
@@ -648,6 +670,8 @@ class _CompanyLogin:
         paths = {self._group_of(m) for m in (await self._our_mappers()).values()}
         paths |= self._noted_cleanup(current)
         await self._leave_groups(paths, groups, keep_local=True)
+        # Last, so nobody gets a new login in between.
+        await self.people.sign_out()
         return True
 
 
@@ -672,6 +696,8 @@ async def ensure_company_login(
     try:
         await login.check_groups(groups)
         await login.ensure_provider()
+        await login.people.ensure_mark()
+        await login.people.mark_earlier_people()
         await login.ensure_mappers(groups)
         await login.ensure_redirect()
     except RealmStageError as exc:

@@ -201,13 +201,13 @@ def _person(sub: str) -> Operator:
     )
 
 
-def _headers(key: Any, sub: str) -> dict[str, str]:
+def _headers(key: Any, sub: str, *, fresh: bool = True) -> dict[str, str]:
     token = mint_token(
         key,
         sub=sub,
         tenant_role=TenantRole.OPERATOR.value,
         tenant_id=str(_TENANT),
-        fresh_sign_in=True,
+        fresh_sign_in=fresh,
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -590,7 +590,9 @@ async def test_rerun_does_not_run_a_call_whose_level_rose(
         await _mark_high_risk()
 
     response = await ac.post(
-        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key, "person-1")
+        f"/api/v1/approvals/{request_id}/rerun",
+        json={},
+        headers=_headers(key, "person-1", fresh=False),
     )
 
     if not mark:

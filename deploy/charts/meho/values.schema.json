@@ -1132,7 +1132,7 @@
             "allowLater": { "type": "boolean", "description": "Give the Job's Keycloak account `manage-identity-providers` at the first start, also while `enabled` is off, so that the company login can be turned on later." },
             "alias": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Short name of the login in Keycloak; part of the redirect address `https://<hostname>/auth/realms/meho/broker/<alias>/endpoint`." },
             "displayName": { "type": "string", "minLength": 1, "description": "Name of the button on the Keycloak login page." },
-            "discoveryUrl": { "type": "string", "pattern": "^(https://\\S+)?$", "description": "The company login's discovery address (https). Required when `enabled` is true." },
+            "discoveryUrl": { "type": "string", "pattern": "^(https://\\S+)?$", "description": "The company login's discovery address (https). A private address must be on `config.targetSsrfAllowlist`. Required when `enabled` is true." },
             "clientId": { "type": "string", "description": "The client id from the company login system. Required when `enabled` is true." },
             "clientSecret": {
               "type": "object",

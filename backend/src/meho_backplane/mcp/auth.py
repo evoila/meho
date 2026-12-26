@@ -51,6 +51,7 @@ import structlog
 from fastapi import Depends, Header, HTTPException, status
 
 from meho_backplane.auth.addon_routes import reject_addon_on_mcp
+from meho_backplane.auth.approval_token_routes import reject_approval_token_on_mcp
 from meho_backplane.auth.caller_record import bind_request_caller
 from meho_backplane.auth.conventions_drift_login import (
     SCOPE_VIOLATION as CONVENTIONS_DRIFT_SCOPE_VIOLATION,
@@ -262,6 +263,8 @@ async def verify_mcp_jwt_and_bind(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail=CONVENTIONS_DRIFT_SCOPE_VIOLATION
         )
+    # The token of an approval sign-in is for approvals only (B-168).
+    reject_approval_token_on_mcp(operator)
     # The add-on login cage: the REST sign-in step refuses an add-on off
     # its short list, and /mcp is on no list.
     await reject_addon_on_mcp(operator)

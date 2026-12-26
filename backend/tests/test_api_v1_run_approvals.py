@@ -564,7 +564,7 @@ def test_an_approve_when_the_block_list_cannot_be_read_gets_503_and_stores_nothi
 
 
 def test_person_cannot_ask_for_a_run_approval(client: TestClient, key: Any) -> None:
-    response = client.post(_BASE, headers=_person(key), json=_BODY)
+    response = client.post(_BASE, headers=_person(key, fresh=False), json=_BODY)
 
     assert response.status_code == 403
     assert response.json() == {"detail": "service_principal_required"}

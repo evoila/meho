@@ -92,6 +92,7 @@ from meho_backplane.auth.approval_sign_in_flow import (
     read_approval_sign_in,
     read_web_approval_sign_in,
 )
+from meho_backplane.auth.approval_token_routes import reject_approval_token_off_its_routes
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.jwt import verify_jwt_allow_unchosen
 from meho_backplane.auth.operator import Operator, TenantMembership, TenantRole, group_grant
@@ -1241,6 +1242,8 @@ async def _status_operator(
     only lists the person's tenants, so there is no tenant to record.
     """
     if not operator.tenant_chosen:
+        # The bind step below refuses this token too, but it does not run here.
+        reject_approval_token_off_its_routes(operator, request)
         return operator
     bound = await verify_jwt_and_bind(request, operator)
     return _operator_role_check(bound)

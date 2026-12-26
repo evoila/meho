@@ -3916,6 +3916,21 @@ dispatch, on the audit ledger.</p>
 <td>Give the check-runner Vault role read access to the event-source secrets (<a href="https://github.com/evoila/meho/blob/main/docs/cross-repo/vault-provisioning.md"><code>docs/cross-repo/vault-provisioning.md</code></a>).</td>
 </tr>
 <tr>
+<td>Deliveries return <code>503 intake_unavailable</code></td>
+<td>MEHO could not reach Valkey, so it accepts no delivery for any source. Nothing was stored.</td>
+<td>Check Valkey. Senders that retry on <code>503</code> deliver again by themselves.</td>
+</tr>
+<tr>
+<td>Deliveries return <code>413 payload_too_large</code></td>
+<td>The body is over 256 KiB, or over the source's own lower <code>max_body_bytes</code>. MEHO applies the source's own cap only after the credential was checked.</td>
+<td>Send a smaller body, or raise the source's <code>max_body_bytes</code> (256 KiB at most).</td>
+</tr>
+<tr>
+<td>Deliveries return <code>429 rate_limited</code></td>
+<td>The source sent more accepted deliveries in one minute than its limit. A delivery with a wrong credential always gets <code>401</code>, never <code>429</code>.</td>
+<td>Wait for the time in <code>Retry-After</code>, or raise the source's <code>rate_per_minute</code>.</td>
+</tr>
+<tr>
 <td>Ingest returns <code>202</code> (or <code>200</code> for a repeat of the same delivery) but no agent run fires</td>
 <td>The event was accepted but no <code>event</code> trigger's filter matched it. A filter without <code>source</code> never matches a webhook event.</td>
 <td>Add <code>"source": {"slug": "&lt;source-slug&gt;"}</code> to the trigger's <code>--event-filter</code>, then compare the rest against the lifted top-level fields.</td>

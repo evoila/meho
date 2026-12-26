@@ -20,6 +20,7 @@ import respx
 from sqlalchemy import update
 
 import meho_backplane.api.v1.gateway as gateway_route
+import meho_backplane.gateway.queue as queue
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GatewayCommand, GatewayCommandStatus, RunnerPrincipal
 from meho_backplane.gateway.queue import claim_next_command, enqueue_command
@@ -64,6 +65,24 @@ async def _revoke(tenant_id: uuid.UUID = _TENANT_A) -> None:
             update(RunnerPrincipal)
             .where(RunnerPrincipal.tenant_id == tenant_id, RunnerPrincipal.name == _RUNNER_A_NAME)
             .values(revoked=True)
+        )
+        await session.commit()
+
+
+async def _seed_same_name_in_tenant_b() -> None:
+    """A live runner of tenant B with the name of runner A."""
+    async with get_sessionmaker()() as session:
+        session.add(
+            RunnerPrincipal(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT_B,
+                name=_RUNNER_A_NAME,
+                keycloak_client_id="runner:tenant-b-runner-a",
+                keycloak_internal_id="kc-tenant-b-runner-a",
+                owner_sub="op-admin",
+                revoked=False,
+                created_by_sub="op-admin",
+            )
         )
         await session.commit()
 
@@ -141,6 +160,35 @@ async def test_a_command_queued_before_the_revoke_stays_pending(safety_level: st
     await _assert_pending(command_id)
 
 
+@pytest.mark.parametrize("safety_level", ["safe", "caution"])
+async def test_a_revoke_between_the_check_and_the_delivery_stops_the_delivery(
+    monkeypatch: pytest.MonkeyPatch, safety_level: str
+) -> None:
+    """The claim finds a live runner; the revoke is committed before the delivery.
+
+    SQLite has no row lock that holds the revoke back, so the delivery itself
+    must look at the runner row. A live runner of the same name in another
+    tenant does not count.
+    """
+    await _seed()
+    await _seed_same_name_in_tenant_b()
+    command_id = await _enqueue(safety_level)
+    answers: list[bool] = []
+    real_check = queue._lock_live_runner
+
+    async def _check_then_revoke(*args: Any, **kwargs: Any) -> bool:
+        live = await real_check(*args, **kwargs)
+        answers.append(live)
+        await _revoke()  # on its own connection, committed
+        return live
+
+    monkeypatch.setattr(queue, "_lock_live_runner", _check_then_revoke)
+
+    assert await _claim() is None
+    assert answers == [True]
+    await _assert_pending(command_id)
+
+
 async def test_an_unknown_runner_claims_nothing() -> None:
     await _seed()
     command_id = await _enqueue("safe", runner_id="no-such-runner")
@@ -152,20 +200,7 @@ async def test_an_unknown_runner_claims_nothing() -> None:
 async def test_a_revoke_counts_only_for_that_runner_and_tenant() -> None:
     """Another runner, and a runner of the same name in another tenant, go on."""
     await _seed()
-    async with get_sessionmaker()() as session:
-        session.add(
-            RunnerPrincipal(
-                id=uuid.uuid4(),
-                tenant_id=_TENANT_B,
-                name=_RUNNER_A_NAME,
-                keycloak_client_id="runner:tenant-b-runner-a",
-                keycloak_internal_id="kc-tenant-b-runner-a",
-                owner_sub="op-admin",
-                revoked=False,
-                created_by_sub="op-admin",
-            )
-        )
-        await session.commit()
+    await _seed_same_name_in_tenant_b()
     revoked_one = await _enqueue("safe")
     other_runner = await _enqueue("safe", runner_id=_RUNNER_B_NAME)
     other_tenant = await _enqueue("safe", tenant_id=_TENANT_B)

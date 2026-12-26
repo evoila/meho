@@ -441,7 +441,9 @@ only; the claim of a queued command checks it for every tier.
   during an open long-poll counts at the next attempt (about one second) and
   the poll ends with 204. The read is in the transaction of the claim and
   takes a `FOR SHARE` lock on the row, so a claim and a revoke take turns:
-  after a revoke is committed no command is handed out. The command stays
+  after a revoke is committed no command is handed out. The `UPDATE` that
+  hands the command out has the same condition, so this also holds on SQLite,
+  which has no row locks. The command stays
   `pending` and expires under its TTL. A runner name with no row in the
   tenant claims nothing either. The claim takes the lock only when there is a
   command to hand out, so an idle poll locks nothing.

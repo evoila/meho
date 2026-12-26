@@ -53,6 +53,7 @@ from typing import Any, Final
 import structlog
 from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from meho_backplane.db.models import GatewayCommand, GatewayCommandStatus, RunnerPrincipal
 from meho_backplane.runner.work_item_signing import params_digest
@@ -278,24 +279,28 @@ def _pending_claim_stmt(
     return stmt
 
 
+def _live_runner_stmt(*, tenant_id: uuid.UUID, runner_id: str) -> Select[tuple[uuid.UUID]]:
+    """The runner row named *runner_id* in *tenant_id*, when it is not revoked."""
+    return select(RunnerPrincipal.id).where(
+        RunnerPrincipal.tenant_id == tenant_id,
+        RunnerPrincipal.name == runner_id,
+        RunnerPrincipal.revoked.is_(False),
+    )
+
+
 async def _lock_live_runner(session: AsyncSession, *, tenant_id: uuid.UUID, runner_id: str) -> bool:
     """True when the runner exists in *tenant_id* and is not revoked, held until commit.
 
     Reads the row now, in the transaction of the claim. On PostgreSQL the
     ``FOR SHARE`` lock makes a claim and a revoke take turns: the revoke
     waits for the commit of a claim that came first, and a claim that comes
-    second waits for the revoke and then no longer finds the row. On SQLite
-    the clause does nothing (one writer at a time). A name with no row
-    counts as not live.
+    second waits for the revoke and then no longer finds the row. SQLite has
+    no row locks, so a revoke can still commit after this read. There the
+    flip in :func:`claim_next_command` decides: it has the same condition. A
+    name with no row counts as not live.
     """
     live = await session.scalar(
-        select(RunnerPrincipal.id)
-        .where(
-            RunnerPrincipal.tenant_id == tenant_id,
-            RunnerPrincipal.name == runner_id,
-            RunnerPrincipal.revoked.is_(False),
-        )
-        .with_for_update(read=True)
+        _live_runner_stmt(tenant_id=tenant_id, runner_id=runner_id).with_for_update(read=True)
     )
     return live is not None
 
@@ -343,8 +348,9 @@ async def claim_next_command(
     stamped) on a win, or ``None`` when the queue is empty, a concurrent
     claimer won the row between the SELECT and the UPDATE, **or** the runner
     is revoked or unknown. A revoked runner gets no command of any risk
-    level. Each attempt checks this again (:func:`_lock_live_runner`), so a
-    revoke during a long-poll counts for the rest of that poll.
+    level. Each attempt checks this again (:func:`_lock_live_runner`, and once
+    more in the ``UPDATE`` itself), so a revoke during a long-poll counts for
+    the rest of that poll.
 
     The claim candidate is built by :func:`_pending_claim_stmt` (the #2500
     capability predicate) and the stored ``params`` are re-hashed by
@@ -385,22 +391,25 @@ async def claim_next_command(
 
     # Conditional flip: the predicate + write commit together, so a second
     # in-process claimer that SELECTed the same pending row loses (0 rows).
+    # So does a claimer whose runner was revoked after the check above.
     result = await session.execute(
         update(GatewayCommand)
         .where(
             GatewayCommand.id == row.id,
             GatewayCommand.status == GatewayCommandStatus.PENDING.value,
+            _live_runner_stmt(tenant_id=tenant_id, runner_id=runner_id).exists(),
         )
         .values(status=GatewayCommandStatus.DELIVERED.value, delivered_at=now)
+        .execution_options(synchronize_session=False)
     )
     await session.flush()
     rowcount: int = result.rowcount  # type: ignore[attr-defined]
     if rowcount == 0:
         return None
-    # Reflect the flip on the local row so the caller sees it without a
-    # re-query (mould: advance_cron_trigger).
-    row.status = GatewayCommandStatus.DELIVERED.value
-    row.delivered_at = now
+    # Show the flip on the local row, without a re-query and without a second
+    # UPDATE at commit that would not have the conditions above.
+    set_committed_value(row, "status", GatewayCommandStatus.DELIVERED.value)
+    set_committed_value(row, "delivered_at", now)
     structlog.get_logger(__name__).info(
         "gateway_command_delivered",
         command_id=str(row.id),

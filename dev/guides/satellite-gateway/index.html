@@ -3994,6 +3994,8 @@ Two times decide how long:</p>
 </ul>
 <p>With the shipped realm, a token issued just before the revoke works for about
 330 seconds.</p>
+<p>A revoked runner gets no queued command, even while its token still works. A
+long-poll that is open during the revoke ends with no command.</p>
 <h2 id="satellite-vs-the-in-process-check-runner">Satellite vs. the in-process check runner<a class="headerlink" href="#satellite-vs-the-in-process-check-runner" title="Permanent link">&para;</a></h2>
 <p>Do not confuse the satellite with the <strong>in-process check runner</strong> that
 evaluates <a href="../sensors-quickstart/">sensors</a> inside the central pod.

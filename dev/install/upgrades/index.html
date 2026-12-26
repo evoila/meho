@@ -5865,6 +5865,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>A satellite runner no longer gets an operation that <code>approvals.operations</code> of the install's or the tenant's policy file names, because it waits for a person on every call. It leaves the runner's list at the next poll, a check of it at a site reads <code>unknown</code> with <code>op_requires_approval</code>, and a new list or check with it is refused (422). A new runner list with an operation whose own row needs approval is refused too. A revoked runner gets no queued command, read or write, also when its long-poll was open during the revoke.</td>
+<td>Look for checks with a <code>runner_name</code> that read <code>unknown</code> with <code>op_requires_approval</code> after the upgrade. Take the operation out of <code>approvals.operations</code> if it may run with no person there, or delete the check.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A satellite runner that has <code>SATELLITE_WRITE_VERIFY_KEY</code> set asks MEHO for signed commands between two check rounds, runs each command at most once, and reports its result with the audit records of the change. A runner without this key works as before. MEHO does not send approved changes to a runner yet. One nullable column is added to the table <code>gateway_command</code>.</td>
 <td>None. Keep the folder <code>/var/lib/meho/runner-spool</code> of each runner on a kept volume.</td>
 </tr>

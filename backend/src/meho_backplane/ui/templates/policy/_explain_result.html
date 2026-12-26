@@ -12,7 +12,7 @@
                     the id of the login asked for, else empty.
 -#}
 {% macro card(answer, title, mark) %}
-  <div class="rounded-box border border-base-300 p-3 text-sm space-y-1" {{ mark }}="{{ answer.answer }}">
+  <div class="mt-2 rounded-box border border-base-300 p-3 text-sm space-y-1" {{ mark }}="{{ answer.answer }}">
     {% if title %}<p class="text-muted">{{ title }}</p>{% endif %}
     <p><span class="font-semibold">{{ answer.answer }}</span>: {{ answer.connector_id }} {{ answer.op_id }}{% if answer.target %} on {{ answer.target }}{% endif %}</p>
     {% if answer.asker %}<p>Asked as {{ answer.asker.kind }} with the role {{ answer.asker.role }}{% if answer.asker.kind == "user" %}, {{ "in the web console" if answer.asker.via == "web" else "with a tool" }}{% endif %}{% if login %}, login {{ login }}{% endif %}.</p>{% endif %}

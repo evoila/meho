@@ -27,6 +27,11 @@ reads those parts
 operation (:mod:`meho_backplane.connectors.policy.op_edit`). They follow
 the same rules as ``policy.classify``. Only a platform admin approves one
 that ends approval or changes the whole install.
+
+``policy.read`` gives an Admin's own assistant the policy of the tenant, to
+draft a change for ``policy.apply``
+(:mod:`meho_backplane.connectors.policy.read`). Only an Admin who is a
+person reads it, in the web console or with their own login.
 """
 
 from meho_backplane.auth.operator import TenantRole
@@ -63,6 +68,12 @@ from meho_backplane.connectors.policy.preview import (
     POLICY_CLASSIFY_PREVIEW_OP_ID,
     register_policy_classify_preview_operation,
 )
+from meho_backplane.connectors.policy.read import (
+    POLICY_READ_OP_ID,
+    policy_read_denial,
+    policy_read_refusal,
+    register_policy_read_operation,
+)
 from meho_backplane.op_classes import declare_per_call_approval
 from meho_backplane.operations._park_check import register_park_check
 from meho_backplane.operations._preview import (
@@ -79,7 +90,11 @@ from meho_backplane.operations.platform_admin_card import (
     register_card_view,
     register_platform_admin_card_filter,
 )
-from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
+from meho_backplane.operations.role_floors import (
+    register_requester_check,
+    register_role_floor,
+    register_stored_result_check,
+)
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
 register_typed_op_registrar(register_policy_classify_operation)
@@ -105,6 +120,11 @@ register_card_view(POLICY_APPLY_OP_ID, policy_card_as_read)
 register_permission_preflight(POLICY_APPLY_OP_ID, record_policy_apply_requester)
 register_platform_admin_card_filter(POLICY_APPLY_OP_ID, card_without_tenant_parts)
 
+register_typed_op_registrar(register_policy_read_operation)
+register_role_floor(POLICY_READ_OP_ID, TenantRole.TENANT_ADMIN)
+register_requester_check(POLICY_READ_OP_ID, policy_read_refusal)
+register_stored_result_check(POLICY_READ_OP_ID, policy_read_denial)
+
 register_typed_op_registrar(register_policy_op_edit_operations)
 for _op_id, _card, _park_check in (
     (POLICY_OP_EDIT_OP_ID, build_op_edit_preview, op_edit_park_check),
@@ -123,4 +143,5 @@ __all__ = [
     "register_policy_apply_operation",
     "register_policy_classify_operation",
     "register_policy_classify_preview_operation",
+    "register_policy_read_operation",
 ]

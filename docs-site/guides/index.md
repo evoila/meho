@@ -41,6 +41,7 @@ backplane — reach for whichever the task in front of you needs:
 | [Agent sessions](agent-sessions.md) | Keep uploaded agent sessions in your own object storage: turn the store on with Helm values, rights, retention and quarantine. |
 | [Audit forensics](audit-forensics.md) | Reconstructing "who did X to Y and when" from the append-only ledger, and tracing an agent session end to end. |
 | [The policy file](policy-file.md) | Keep the categories and classifications of operations in one file: validate it, see a diff, and import it after an admin approves. Off by default. |
+| [Change the policy with your AI assistant](policy-with-your-assistant.md) | An Admin's own assistant reads the current policy, drafts a change and asks for it. Nothing changes until an Admin approves in the web console. |
 | [The settings file](settings-file.md) | Export a tenant's policies, conventions and targets as one file, import a file after a preview of every change, and read who changed what and when. REST only for now. |
 | [Move an imported connector](move-a-connector.md) | Take the setup of an imported connector to another MEHO with a setup file, confirm it there, and compare both sides. |
 | [Flight recorder](flight-recorder.md) | The redacted per-dispatch record of the vendor traffic behind an audit row — what it captures, and who can read it back. |

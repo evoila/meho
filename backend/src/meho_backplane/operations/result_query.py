@@ -26,6 +26,11 @@ additionally checks the spilling operator's ``sub`` so another operator in
 the same tenant gets the same not-found miss as a stranger, leaking no
 existence signal across the operator boundary.
 
+An operation can also say who may read its stored answer
+(:func:`~meho_backplane.operations.role_floors.register_stored_result_check`,
+for example ``policy.read``). The check runs at every read, with the login
+and the hosted agent run of that read. A refused caller gets the same miss.
+
 Not-found is recoverable
 ========================
 
@@ -60,12 +65,14 @@ import asyncio
 import contextlib
 import threading
 from collections.abc import Callable
+from contextvars import copy_context
 from typing import Any
 from uuid import UUID
 
 import duckdb
 import msgspec
 import pyarrow as pa
+import structlog
 
 from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
@@ -74,6 +81,7 @@ from meho_backplane.connectors.result_handle_store import (
     SpilledRowSet,
     get_result_handle_store,
     record_connector_scope,
+    record_op_id,
     result_profile_scope,
 )
 from meho_backplane.jsonflux.query.contract import (
@@ -109,6 +117,7 @@ from meho_backplane.operations.result_read_admission import (
     admit_result_read,
     run_on_result_read_executor,
 )
+from meho_backplane.operations.role_floors import stored_result_denial
 from meho_backplane.operations.untrusted_fields import StoredText
 from meho_backplane.untrusted_text import with_data_notice
 
@@ -126,6 +135,8 @@ __all__ = [
     "read_result_window",
     "run_result_query",
 ]
+
+_log = structlog.get_logger(__name__)
 
 #: Upper bound on a single read-back page: one call returns at most this many
 #: rows (or items of an array value read by ``path``) so a reader can't pull
@@ -575,6 +586,26 @@ def _filter_matches(
     return bool(found)
 
 
+def _reader_refused(raw: bytes, operator: Operator, handle_id: UUID) -> bool:
+    """True when the operation of the raw record refuses *operator* as its reader.
+
+    Runs in the context of the request, so that the check sees a hosted
+    agent run (:func:`~meho_backplane.auth.delegation.resolve_actor_sub`).
+    """
+    op_id = record_op_id(raw)
+    if stored_result_denial(op_id, operator) is None:
+        return False
+    _log.info(
+        "result_query_reader_refused",
+        handle_id=str(handle_id),
+        op_id=op_id,
+        operator_sub=operator.sub,
+        principal_kind=operator.principal_kind.value,
+        tenant_id=str(operator.tenant_id),
+    )
+    return True
+
+
 async def _run_admitted_read[T](
     operator: Operator,
     handle_id: UUID,
@@ -597,9 +628,10 @@ async def _run_admitted_read[T](
     at once, and the worker keeps the lease until it finishes.
 
     Raises :class:`ResultHandleNotFoundError` when the operator has no
-    tenant, the store holds no record, or a hosted agent with a connector
+    tenant, the store holds no record, a hosted agent with a connector
     list reads a record not stored under a list inside its own
-    (:func:`~._target_connector_limit.stored_result_within_limit`),
+    (:func:`~._target_connector_limit.stored_result_within_limit`), or the
+    operation of the record refuses this reader (:func:`_reader_refused`),
     :class:`ResultReadRejectedError` from admission, :class:`ResultQueryTimeoutError` on expiry, and
     whatever *work* raises.
     """
@@ -608,6 +640,8 @@ async def _run_admitted_read[T](
     timeout_seconds = answer_limits.QUERY_SECONDS
     guard = _WorkerGuard()
     allowed = allowed_connectors_var.get()
+    # The worker thread does not get the context of the request by itself.
+    context = copy_context()
 
     def limited_work(raw: bytes, guard: _WorkerGuard) -> T:
         # A hosted agent with a connector list reads only results stored
@@ -615,6 +649,8 @@ async def _run_admitted_read[T](
         if allowed is not None and not stored_result_within_limit(
             record_connector_scope(raw), allowed
         ):
+            raise ResultHandleNotFoundError(handle_id)
+        if context.run(_reader_refused, raw, operator, handle_id):
             raise ResultHandleNotFoundError(handle_id)
         return work(raw, guard)
 

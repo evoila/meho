@@ -140,6 +140,7 @@ __all__ = [
     "dispose_result_handle_store",
     "get_result_handle_store",
     "record_connector_scope",
+    "record_op_id",
     "reset_result_handle_store_for_testing",
     "result_connector_scope_var",
     "result_profile_scope",
@@ -371,6 +372,24 @@ def record_connector_scope(raw: bytes) -> list[str] | None:
     """The connector list a raw record keeps, or ``None`` (also when it does not decode)."""
     try:
         return msgspec.json.decode(raw, type=_ConnectorScopeOnly).connector_scope
+    except (msgspec.DecodeError, msgspec.ValidationError):
+        return None
+
+
+class _OpIdOnly(msgspec.Struct):
+    """The one field :func:`record_op_id` reads."""
+
+    op_id: str | None = None
+
+
+def record_op_id(raw: bytes) -> str | None:
+    """The operation whose answer a raw record holds, or ``None``.
+
+    ``None`` also when the record does not decode; the ``decode_*`` methods
+    then answer a miss.
+    """
+    try:
+        return msgspec.json.decode(raw, type=_OpIdOnly).op_id
     except (msgspec.DecodeError, msgspec.ValidationError):
         return None
 

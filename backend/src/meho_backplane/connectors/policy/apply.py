@@ -74,6 +74,8 @@ if TYPE_CHECKING:
     from meho_backplane.retrieval.embedding import EmbeddingService
 
 __all__ = [
+    "GROUP_KEY",
+    "GROUP_WHEN_TO_USE",
     "IMPORT_NEEDS_APPROVAL",
     "INSTALL_POLICY_CHANGED",
     "POLICY_APPLY_OP_ID",
@@ -204,10 +206,11 @@ RESPONSE_SCHEMA: Final[dict[str, Any]] = {
     "required": ["scope", "applied", "message", "revision_id"],
 }
 
-_GROUP_KEY = "policy-file"
-_GROUP_WHEN_TO_USE = (
-    "Import a whole policy file (policy: v1): the categories and classifications of "
-    "your tenant, or of the whole install. An import is a change of rights: a call "
+GROUP_KEY = "policy-file"
+GROUP_WHEN_TO_USE = (
+    "Read the policy of your tenant, or import a whole policy file (policy: v1): the "
+    "categories, classifications and agent rules of your tenant, or the policy of the "
+    "whole install. An import is a change of rights: a call "
     "with a token waits until an admin approves it in the web console. Use "
     "`meho policy import` to plan it first."
 )
@@ -221,7 +224,8 @@ _DESCRIPTION = (
 _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
     "when_to_call": (
         "An admin wants to import a policy file. Prefer `meho policy import FILE` or "
-        "POST /api/v1/policy/import: they plan the file and fill file_sha256 and based_on."
+        "POST /api/v1/policy/import: they plan the file and fill file_sha256 and based_on. "
+        "Without them, call policy.read first: it gives the current file and based_on."
     ),
     "preconditions": (
         "Needs the tenant_admin role. A call with a token waits for approval; an admin "
@@ -485,8 +489,8 @@ async def register_policy_apply_operation(
         credential="none",
         caller_address=False,
         handler=policy_apply,
-        group_key=_GROUP_KEY,
-        when_to_use=_GROUP_WHEN_TO_USE,
+        group_key=GROUP_KEY,
+        when_to_use=GROUP_WHEN_TO_USE,
         summary="Import a whole policy file.",
         description=_DESCRIPTION,
         parameter_schema=PARAMETER_SCHEMA,

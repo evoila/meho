@@ -459,16 +459,15 @@ the source's Vault-custodied secret, not by a Keycloak JWT.
 1. **Resolve** the source by slug via
    `resolve_event_source_by_slug` (global — the webhook carries no
    tenant). A missing or paused source does not stop the request here:
-   it goes on with the default config and is refused at the auth step,
-   so a missing, a paused and a wrongly signed delivery all get the same
+   it is refused at the auth step, so a missing, a paused and a wrongly signed delivery all get the same
    uniform `401` with the same body (see the note below).
 2. **Body cap** (`413`) is enforced *before* the whole body is buffered:
    a `Content-Length` fast-reject plus a streaming running-total guard
    (`_read_capped_body`) so an absent/understated length header cannot
    get an oversize body past it (the `ui/csrf.py` DoS lesson). The
-   cap defaults to 256 KiB; a source's `extras["max_body_bytes"]` can
-   only *lower* it, never raise it above the ceiling. The default cap
-   applies when there is no source.
+   cap is 256 KiB for every slug. A source's `extras["max_body_bytes"]`
+   can only *lower* it, and the lower cap applies after the sender check
+   (step 4), so an unknown sender cannot read it.
 3. **Auth** (`401`) per the source's `auth_strategy`, **constant-time**
    (`events/ingest/auth.py`, every secret comparison through
    `hmac.compare_digest`): `hmac-sha256` over the raw body (with an
@@ -486,15 +485,10 @@ the source's Vault-custodied secret, not by a Keycloak JWT.
    success the check returns the **signed message**: `"<ts>." + body`
    for a timestamped HMAC, else the raw body.
 
-   **Failed checks have their own limit.** Before the check, each
-   delivery takes a slot in
-   `meho:ratelimit:ingest-failed:{tenant}:{source}` with one atomic
-   `INCR` + `EXPIRE` (`take_check_slot`; same per-minute cap as the
-   delivery limit, `events/ingest/rate_limit.py`). A check that passes
-   gives the slot back (`release_check_slot`, `DECR`); a failed check or
-   a failed Vault read keeps it. A failed check whose slot is over the
-   cap answers `429` + `Retry-After`. A flood of bad deliveries does not
-   block the real sender.
+   **Every failed check answers `401`,** however many came before. A `429`
+   there would show that the slug exists. Failed checks do not count
+   against the source's rate limit, so a flood of them does not block the
+   real sender.
 
    **A short copy of the secret.** Each process keeps the secret it read
    for a source (`events/ingest/secret_cache.py`). The copy is used only
@@ -505,18 +499,17 @@ the source's Vault-custodied secret, not by a Keycloak JWT.
    together read Vault about once per source, minute and process. A
    failed Vault read is kept the same way: until the window or the
    secret version changes, later deliveries get the same `503` without a
-   new Vault read. A
-   secret change through `PATCH /api/v1/event-sources/{slug}` raises the
+   new Vault read. A path that holds no usable secret refuses every
+   sender with the `401`, like a source with no secret. A secret change through `PATCH /api/v1/event-sources/{slug}` raises the
    version after the Vault write, so every process reads the new secret
    on its next delivery; if Valkey cannot be reached, the change answers
-   `503 secret_renew_failed`. With limits off (cap `0`) there is no copy
-   and every delivery reads Vault. The secret itself never goes to
+   `503 secret_renew_failed`. The secret itself never goes to
    Valkey.
 4. **Rate limit** (`429` + `Retry-After`) — the broadcast fixed-window
    `INCR`/`EXPIRE` pattern under the key namespace
    `meho:ratelimit:ingest:{tenant}:{source}`. It runs **after** the
    sender check, so only deliveries that passed it count. Fail-loud on a
-   Valkey outage (`503`; a webhook sender retries).
+   Valkey outage. Then the source's own lower body cap applies (`413`).
 5. **Dedupe** — a SHA-256 of the signed message, namespaced by source
    id, written as `event_outbox.dedupe_key` (#2879). Only data the
    credential covers goes into the key; no request header does. So a
@@ -573,10 +566,25 @@ A missing source, a paused source, a source with no secret, and a bad
 or missing credential all answer `401` with the same body. The reason
 (`unknown_source`,
 `source_paused`, `no_secret_configured`, `bad_signature`, ...) goes to
-the server log only. The body cap runs before that answer, so an
-oversize body gets `413` whether or not the slug exists. What still
-differs is work: an active source costs a Vault read and a failed-check
-count before its answer, a missing one does not.
+the server log only. The shared body cap runs before that answer, so a
+body over 256 KiB gets `413` whether or not the slug exists.
+
+A real sender must retry while Vault is down, so an active source then
+answers `503`. A delivery with no secret to check (a missing or paused
+source, or one with no secret) therefore first checks that MEHO can log
+in to Vault (`refuse_without_secret`) and answers the same `503` when it
+cannot. The result is kept for the window like a secret, so a flood of
+unknown slugs logs in about once per minute and process.
+
+Two things still differ. A source whose own secret path Vault refuses
+(`403`) answers `503` while other slugs answer `401`; the fix is the
+runner's Vault policy. And an active source does a little more work, so
+its answer may take longer.
+
+MEHO sets no limit per client address on this route. A limit per slug
+before the sender check would let anyone lock out the real sender. Put a
+limit per client address on the ingress when unknown networks can reach
+the route.
 
 ## First-wave payload normalisers (#2882)
 

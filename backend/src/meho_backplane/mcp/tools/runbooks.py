@@ -96,7 +96,7 @@ from typing import Any, Final
 import structlog
 from pydantic import ValidationError
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole, is_admin_person
 from meho_backplane.input_refusal import error_text
 from meho_backplane.kb.schemas import InvalidKbSlugError
 from meho_backplane.mcp.human_only import ensure_human_mcp_caller, person_only_check
@@ -369,8 +369,8 @@ _LIST_DESCRIPTION: Final[str] = (
     "List runbook templates in the operator's tenant. Returns "
     "template_slugs + titles + status\n"
     "+ target_kind + edited_at. Does NOT return step bodies — use\n"
-    "`meho_runbook_show_template` to read full content (TENANT_ADMIN "
-    "unconditionally; OPERATOR only for a template they hold a "
+    "`meho_runbook_show_template` to read full content (a person who is "
+    "TENANT_ADMIN unconditionally; OPERATOR or a machine login only for a template they hold a "
     "completed or abandoned run against).\n\n"
     "Operators see this surface to discover available procedures before\n"
     "`meho_runbook_start` — each summary's `template_slug` is accepted "
@@ -382,7 +382,8 @@ _LIST_DESCRIPTION: Final[str] = (
 
 _SHOW_DESCRIPTION: Final[str] = (
     "Read the full body of a runbook template, including step contents.\n\n"
-    "ROLE GATE: TENANT_ADMIN unconditionally; OPERATOR only with the "
+    "ROLE GATE: a person who is TENANT_ADMIN unconditionally; OPERATOR, "
+    "or a machine login with any role, only with the "
     "post-completion\n"
     "carve-out below.\n\n"
     "For TENANT_ADMIN this is the authoring/review surface — admins read "
@@ -635,9 +636,9 @@ async def _show_template_handler(
 ) -> dict[str, Any]:
     """Return the full template body for ``(slug, version?)``.
 
-    Role floor: ``OPERATOR``. ``TENANT_ADMIN`` is a pass-through (the
-    authoring / review surface). An ``OPERATOR`` is granted the read only
-    when
+    Role floor: ``OPERATOR``. A person who is ``TENANT_ADMIN`` is a
+    pass-through (the authoring / review surface). An ``OPERATOR``, and a
+    machine login whatever its role, is granted the read only when
     :meth:`~meho_backplane.runbooks.run_service.RunbookRunService.can_show_template_post_completion`
     returns ``True`` for the resolved ``(slug, version)`` -- i.e. the
     operator has a ``completed`` or ``abandoned`` run against that pinned
@@ -663,7 +664,7 @@ async def _show_template_handler(
     # structured ``-32603`` envelope instead of the dispatcher catch-all's
     # opaque ``internal error: ValidationError``.
     try:
-        if operator.effective_tenant_role == TenantRole.TENANT_ADMIN:
+        if is_admin_person(operator):
             try:
                 response = await template_service.show_template(
                     tenant_id=operator.tenant_id, slug=slug, version=requested_version

@@ -62,8 +62,8 @@ after T1's literal ``/ui/runbooks/runs/start``)
   alerts.
 
 * ``POST /ui/runbooks/runs/{run_id}/abort`` -- ``require_ui_operator`` role
-  floor; passes
-  ``caller_is_admin = probe.is_tenant_admin``. The reason is **required**
+  floor; passes ``caller_is_admin`` from
+  :func:`~meho_backplane.ui.roles.is_ui_admin_person`. The reason is **required**
   client-side (HTMX ``required``) AND a tampered empty reason is handled
   cleanly (the schema's ``min_length=1`` 422s server-side; the reason is
   persisted to the abort audit row, so the audit guarantee holds even on a
@@ -148,7 +148,6 @@ from meho_backplane.ui.auth.middleware import (
     require_ui_admin_person,
     require_ui_operator,
 )
-from meho_backplane.ui.routes.connectors.operator import resolve_role_probe
 from meho_backplane.ui.routes.runbooks.driver_render import (
     StepView,
     may_view_run,
@@ -412,9 +411,9 @@ async def _abort(
     ``min_length=1`` would 422 anyway (the reason is persisted to the abort
     audit row, so the audit guarantee holds even on a forged form), and
     surfacing it inline keeps the page navigable rather than dropping a raw
-    422 body. ``caller_is_admin`` is the soft probe: an admin may abort any
-    tenant run; an operator may abort only their own (the service enforces
-    the ``{assignee, tenant_admin}`` allowance).
+    422 body. ``caller_is_admin`` is the soft probe: a person who is an
+    admin may abort any tenant run; an operator or a machine login may
+    abort only their own (the service enforces it).
     """
     cleaned = reason.strip()
     if not cleaned:
@@ -426,7 +425,7 @@ async def _abort(
             error_message="An abort reason is required (it is recorded in the audit log).",
         )
 
-    probe = await resolve_role_probe(request, session)
+    is_admin = await ui_roles.is_ui_admin_person(session)
     service = RunbookRunService()
     structlog.contextvars.bind_contextvars(
         operator_sub=session.operator_sub,
@@ -441,7 +440,7 @@ async def _abort(
             session.operator_sub,
             run_id,
             AbortRunRequest(reason=cleaned),
-            caller_is_admin=probe.is_tenant_admin,
+            caller_is_admin=is_admin,
         )
     except NotRunAssigneeError:
         return await _reassigned_away_fragment(request, session, run_id)

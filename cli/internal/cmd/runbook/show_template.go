@@ -59,7 +59,8 @@ func newShowTemplateCmd() *cobra.Command {
 			"steps with verify summary) to stdout. --version pins to a " +
 			"specific version; omitted means the latest non-deprecated " +
 			"version the operator can see.\n\n" +
-			"ROLE GATE: tenant_admin unconditionally; operator only with " +
+			"ROLE GATE: a person with tenant_admin unconditionally; " +
+			"operator, or a machine login with any role, only with " +
 			"the post-completion carve-out — once the operator has a " +
 			"completed or abandoned run against (slug, version), they " +
 			"can read the template for post-mortem / learning. While a " +

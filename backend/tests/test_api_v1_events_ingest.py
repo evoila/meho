@@ -9,8 +9,9 @@ Acceptance-criteria coverage:
   Content-Length endpoint path)
 * missing / paused source -> the same 401 as a bad signature
 * bad signature -> 401; a non-ASCII signature or a ``nan`` timestamp too
-* failed sender checks have their own limit: they do not use up the
-  source's delivery limit, and past their limit they make no Vault read
+* failed sender checks always get the same 401: they do not use up the
+  source's delivery limit, and together they read Vault once
+* a source's own body cap and a Vault outage do not show that a slug exists
 * an empty or blank stored secret refuses every sender
 * accepted delivery -> 202 ``{event_id}`` with one ``event_outbox`` row
   (``origin`` = source id, ``dedupe_key`` set) and one synchronous
@@ -32,21 +33,25 @@ import hmac
 import json
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
+import hvac.exceptions
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import func, select
+from structlog.testing import capture_logs
 
 from meho_backplane.api.v1.events_ingest import _read_capped_body, router
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError, _resolve_login_role
+from meho_backplane.connectors.secret.vault_endpoint import VaultSecretRefError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EventOutbox, Tenant
 from meho_backplane.events.ingest.rate_limit import IngestRateLimitError
@@ -98,9 +103,6 @@ class _FakePipeline:
     def incr(self, name: str) -> None:
         self._ops.append((name, 1))
 
-    def decr(self, name: str) -> None:
-        self._ops.append((name, -1))
-
     def expire(self, name: str, time: int) -> None:
         return None
 
@@ -132,9 +134,9 @@ class _FakeValkey:
 
 @pytest.fixture(autouse=True)
 def _stub_service_seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Stub the Vault read and the Valkey counters for the endpoint.
+    """Stub the Vault read, the Vault login check and the Valkey counters.
 
-    The Vault read returns the known secret (no socket); the rate limits run
+    The Vault read returns the known secret and the login works (no socket); the rate limits run
     for real against an in-memory fake Valkey, in one fixed window. Individual tests re-patch a
     seam to drive its failure path.
     """
@@ -143,6 +145,7 @@ def _stub_service_seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         return SecretStr(_SECRET_VALUE)
 
     fake = _FakeValkey()
+    _vault_logins(monkeypatch)
     monkeypatch.setattr(
         "meho_backplane.events.ingest.service.read_event_source_secret", _read_secret
     )
@@ -162,6 +165,23 @@ def _stub_service_seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_secret_cache()
     yield
     clear_secret_cache()
+
+
+def _vault_logins(
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None = None
+) -> list[str | None]:
+    """Stub the Vault login of a delivery with no secret; gives the roles it used."""
+    roles: list[str | None] = []
+
+    @asynccontextmanager
+    async def _login(_operator: Operator, *, role: str | None = None) -> AsyncIterator[None]:
+        roles.append(role)
+        if error is not None:
+            raise error
+        yield
+
+    monkeypatch.setattr("meho_backplane.events.ingest.service.vault_client_for_operator", _login)
+    return roles
 
 
 async def _seed_tenant() -> None:
@@ -278,9 +298,9 @@ async def test_capped_reader_streams_before_buffering() -> None:
             yield b"a" * 100
 
     request = SimpleNamespace(headers={}, stream=_stream)
-    with pytest.raises(Exception) as exc:  # _IngestBodyTooLargeError
+    with pytest.raises(Exception) as exc:  # IngestBodyTooLargeError
         await _read_capped_body(request, max_bytes=150)  # type: ignore[arg-type]
-    assert type(exc.value).__name__ == "_IngestBodyTooLargeError"
+    assert type(exc.value).__name__ == "IngestBodyTooLargeError"
 
 
 @pytest.mark.asyncio
@@ -298,9 +318,44 @@ async def test_capped_reader_returns_wire_bytes_under_content_encoding() -> None
 
     request = SimpleNamespace(headers={"content-encoding": "gzip"}, stream=_stream)
     assert await _read_capped_body(request, max_bytes=len(wire)) == wire  # type: ignore[arg-type]
-    with pytest.raises(Exception) as exc:  # _IngestBodyTooLargeError
+    with pytest.raises(Exception) as exc:  # IngestBodyTooLargeError
         await _read_capped_body(request, max_bytes=len(wire) - 1)  # type: ignore[arg-type]
-    assert type(exc.value).__name__ == "_IngestBodyTooLargeError"
+    assert type(exc.value).__name__ == "IngestBodyTooLargeError"
+
+
+@pytest.mark.asyncio
+async def test_a_lower_cap_of_a_source_shows_only_to_its_sender(client: TestClient) -> None:
+    """A body over the source's own cap: 401 without the credential, 413 with it."""
+    await _seed_source(extras={"max_body_bytes": 4096})
+    over = json.dumps({"pad": "x" * 5000}).encode()
+    at_cap = json.dumps({"pad": "x" * (4096 - 11)}).encode()
+    assert len(at_cap) == 4096
+    url = "/api/v1/events/ingest/prod-am"
+
+    unknown = client.post(url, content=over, headers=_bad_signature(over))
+    no_headers = client.post(url, content=over)
+    missing = client.post("/api/v1/events/ingest/nope", content=over)
+    sender = client.post(url, content=over, headers=_signed(over))
+    assert await _count(EventOutbox) == 0
+    fits = client.post(url, content=at_cap, headers=_signed(at_cap))
+
+    assert unknown.status_code == no_headers.status_code == missing.status_code == 401
+    assert unknown.json() == no_headers.json() == missing.json()
+    assert sender.status_code == 413
+    assert sender.json()["detail"] == {"error": "payload_too_large", "max_bytes": 4096}
+    assert fits.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_a_body_over_the_shared_cap_answers_the_same_for_every_slug(
+    client: TestClient,
+) -> None:
+    await _seed_source(extras={"max_body_bytes": 4096})
+    huge = b"x" * (256 * 1024 + 1)
+    capped = client.post("/api/v1/events/ingest/prod-am", content=huge)
+    missing = client.post("/api/v1/events/ingest/nope", content=huge)
+    assert capped.status_code == missing.status_code == 413
+    assert capped.json() == missing.json()
 
 
 # --------------------------------------------------------------------------
@@ -374,12 +429,35 @@ async def test_bad_deliveries_do_not_use_up_the_source_limit(client: TestClient)
 
 
 @pytest.mark.asyncio
-async def test_bad_deliveries_over_their_limit_get_429_and_no_vault_read(
+async def test_many_bad_deliveries_answer_the_same_for_every_slug(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Past the failed-check limit, bad deliveries get 429 and read no secret;
-    the real sender is still checked and accepted."""
+    """Past the source's limit a bad delivery still gets the plain 401 that a
+    missing or a paused slug gets, and the real sender is still accepted."""
     await _seed_source(extras={"rate_per_minute": 2})
+    await _seed_source(slug="paused-am", name="paused-am", status="paused")
+    reads = _count_secret_reads(monkeypatch)
+    body = b'{"alert":"firing"}'
+
+    for slug in ("prod-am", "paused-am", "nope"):
+        answers = [
+            client.post(f"/api/v1/events/ingest/{slug}", content=body, headers=_bad_signature(body))
+            for _ in range(5)
+        ]
+        assert [r.status_code for r in answers] == [401] * 5, slug
+        assert all(r.json() == {"detail": {"error": "unauthorized"}} for r in answers), slug
+        assert all("Retry-After" not in r.headers for r in answers), slug
+
+    good = client.post("/api/v1/events/ingest/prod-am", content=body, headers=_signed(body))
+    assert good.status_code == 202
+    assert len(reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_source_with_its_limit_off_reads_the_secret_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_source(extras={"rate_per_minute": 0})
     reads = _count_secret_reads(monkeypatch)
     body = b'{"alert":"firing"}'
     url = "/api/v1/events/ingest/prod-am"
@@ -387,13 +465,7 @@ async def test_bad_deliveries_over_their_limit_get_429_and_no_vault_read(
     codes = [
         client.post(url, content=body, headers=_bad_signature(body)).status_code for _ in range(5)
     ]
-    assert codes == [401, 401, 429, 429, 429]
-    assert len(reads) == 1
-
-    over = client.post(url, content=body, headers=_bad_signature(body))
-    assert over.headers["Retry-After"].isdigit()
-    good = client.post(url, content=body, headers=_signed(body))
-    assert good.status_code == 202
+    assert codes == [401] * 5
     assert len(reads) == 1
 
 
@@ -414,11 +486,10 @@ async def test_good_deliveries_over_the_limit_get_429_and_read_the_secret_once(
 
 
 @pytest.mark.asyncio
-async def test_a_changed_secret_works_at_once_while_the_failed_check_limit_is_reached(
+async def test_a_changed_secret_works_at_once_after_bad_deliveries(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """After a secret change, the new secret is accepted and the old one is
-    refused, also when the source is over its failed-check limit."""
+    """After a secret change, the new secret is accepted and the old one is refused."""
     await _seed_source(extras={"rate_per_minute": 2})
     body = b'{"alert":"firing"}'
     url = "/api/v1/events/ingest/prod-am"
@@ -433,7 +504,7 @@ async def test_a_changed_secret_works_at_once_while_the_failed_check_limit_is_re
     old_body = b'{"alert":"resolved"}'
     old = client.post(url, content=old_body, headers=_signed(old_body))
     assert new.status_code == 202
-    assert old.status_code == 429
+    assert old.status_code == 401
     assert len(reads) == 1
 
 
@@ -441,8 +512,7 @@ async def test_a_changed_secret_works_at_once_while_the_failed_check_limit_is_re
 async def test_parallel_bad_deliveries_read_the_secret_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Bad deliveries that arrive at the same time read the secret once; only
-    ``limit`` of them get 401, the rest get 429."""
+    """Bad deliveries that arrive at the same time read the secret once; all get 401."""
     await _seed_source(extras={"rate_per_minute": 2})
     reads: list[str] = []
 
@@ -463,21 +533,22 @@ async def test_parallel_bad_deliveries_read_the_secret_once(
         )
         codes = [r.status_code for r in responses]
         assert len(reads) == 1
-        assert codes.count(401) == 2
-        assert codes.count(429) == 18
+        assert codes == [401] * 20
 
         good = await ac.post(url, content=body, headers=_signed(body))
     assert good.status_code == 202
     assert len(reads) == 1
 
 
-def _failing_secret_reads(monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0) -> list[str]:
+def _failing_secret_reads(
+    monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0, error: Exception | None = None
+) -> list[str]:
     reads: list[str] = []
 
     async def _read_secret(_operator: object, ref: str) -> SecretStr:
         reads.append(ref)
         await asyncio.sleep(delay)
-        raise VaultClientError("vault down")
+        raise error or VaultClientError("vault down")
 
     monkeypatch.setattr(
         "meho_backplane.events.ingest.service.read_event_source_secret", _read_secret
@@ -498,6 +569,70 @@ async def test_failed_secret_read_is_not_repeated_in_the_same_window(
     codes = [client.post(url, content=body, headers=_signed(body)).status_code for _ in range(10)]
     assert codes == [503] * 10
     assert len(reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_vault_outage_answers_the_same_for_every_slug(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While MEHO cannot log in to Vault, no slug stands out, and the answer
+    and the log hold no text of the Vault error."""
+    outage = VaultClientError("made-up-vault-text")
+    _failing_secret_reads(monkeypatch, error=outage)
+    logins = _vault_logins(monkeypatch, error=outage)
+    await _seed_source()
+    await _seed_source(slug="paused-am", name="paused-am", status="paused")
+    await _seed_source(slug="no-secret", name="no-secret", secret_ref=None)
+    body = b'{"alert":"firing"}'
+
+    with capture_logs() as logs:
+        answers = [
+            client.post(f"/api/v1/events/ingest/{slug}", content=body, headers=_bad_signature(body))
+            for slug in ("prod-am", "paused-am", "no-secret", "nope", "nope")
+        ]
+
+    assert [r.status_code for r in answers] == [503] * 5
+    assert {r.text for r in answers} == {'{"detail":{"error":"secret_unavailable"}}'}
+    assert len(logins) == 1
+    assert "made-up-vault-text" not in str(logs)
+
+
+@pytest.mark.asyncio
+async def test_a_flood_of_missing_slugs_logs_in_to_vault_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The login names its role, so a list of tenants for the shared role does
+    not turn the 401 of a missing slug into a 503."""
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", DEFAULT_TENANT_ID)
+    get_settings.cache_clear()
+    logins = _vault_logins(monkeypatch)
+    codes = [client.post(f"/api/v1/events/ingest/nope-{n}").status_code for n in range(10)]
+    assert codes == [401] * 10
+    assert logins == [get_settings().vault_oidc_role]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status_code"),
+    [
+        (hvac.exceptions.InvalidPath("made-up-vault-text"), 401),
+        (VaultSecretRefError("made-up-vault-text"), 401),
+        (hvac.exceptions.Forbidden("made-up-vault-text"), 503),
+        (hvac.exceptions.VaultDown("made-up-vault-text"), 503),
+        (TimeoutError("made-up-vault-text"), 503),
+    ],
+)
+async def test_a_failed_secret_read_is_never_a_500(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, error: Exception, status_code: int
+) -> None:
+    """No secret at the path refuses like a missing slug; any other failure is a 503."""
+    _failing_secret_reads(monkeypatch, error=error)
+    await _seed_source()
+    body = b'{"alert":"firing"}'
+    resp = client.post("/api/v1/events/ingest/prod-am", content=body, headers=_signed(body))
+    assert resp.status_code == status_code
+    assert "made-up-vault-text" not in resp.text
+    assert await _count(EventOutbox) == 0
 
 
 @pytest.mark.asyncio

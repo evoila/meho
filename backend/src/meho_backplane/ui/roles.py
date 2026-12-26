@@ -34,7 +34,7 @@ from dataclasses import dataclass
 import structlog
 from fastapi import HTTPException, status
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole, is_admin_person
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.auth.refresh import (
@@ -47,6 +47,7 @@ from meho_backplane.ui.auth.tenant import TenantChangedError, TenantRemovedError
 
 __all__ = [
     "OperatorRoleProbe",
+    "is_ui_admin_person",
     "is_ui_operator",
     "is_ui_tenant_admin",
     "lift_ui_operator",
@@ -171,6 +172,18 @@ async def is_ui_tenant_admin(session_ctx: UISessionContext) -> bool:
     """
     operator = await resolve_ui_operator(session_ctx)
     return operator is not None and operator.effective_tenant_role is TenantRole.TENANT_ADMIN
+
+
+async def is_ui_admin_person(session_ctx: UISessionContext) -> bool:
+    """Resolve whether the session's login is a person who is a tenant admin.
+
+    The console twin of :func:`~meho_backplane.auth.operator.is_admin_person`,
+    for the runbook pages that show or end the runs of other people. Fails
+    soft to ``False``: a machine login, or a role lift that cannot complete,
+    gets what an operator gets.
+    """
+    operator = await resolve_ui_operator(session_ctx)
+    return operator is not None and is_admin_person(operator)
 
 
 async def is_ui_operator(session_ctx: UISessionContext) -> bool:

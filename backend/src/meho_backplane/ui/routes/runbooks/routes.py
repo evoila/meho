@@ -54,7 +54,7 @@ The role lift fails **soft** to operator-level privileges (no admin) when
 the JWT round-trip can't complete for a *transient* reason (session row
 vanished mid-request, JWKS transiently unreachable, a malformed stored
 token) -- the same posture
-:func:`meho_backplane.ui.routes.connectors.operator.resolve_role_probe`
+:func:`meho_backplane.ui.roles.is_ui_admin_person`
 adopts. The restricted-detail render is the safe default, never a 5xx. The
 one exception is a **terminal** ``session_expired`` (the token aged out and
 its refresh failed): that is re-raised so the app-level handler redirects to
@@ -99,7 +99,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import StringConstraints
 
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import is_admin_person
 from meho_backplane.runbooks.run_service import RunbookRunService
 from meho_backplane.runbooks.schemas import (
     ListTemplatesFilter,
@@ -210,7 +210,7 @@ async def _render_index(
     """
     summaries = await _list_summaries(session.tenant_id, status, target_kind)
     csrf_token = mint_csrf_token(str(session.session_id))
-    is_admin = await ui_roles.is_ui_tenant_admin(session)
+    is_admin = await ui_roles.is_ui_admin_person(session)
     context = {
         "summaries": summaries,
         "status_filter": status or "",
@@ -248,7 +248,7 @@ async def _render_list_fragment(
     """
     summaries = await _list_summaries(session.tenant_id, status, target_kind)
     csrf_token = mint_csrf_token(str(session.session_id))
-    is_admin = await ui_roles.is_ui_tenant_admin(session)
+    is_admin = await ui_roles.is_ui_admin_person(session)
     context = {
         "summaries": summaries,
         "status_filter": status or "",
@@ -270,8 +270,9 @@ async def _render_detail(
 ) -> HTMLResponse:
     """Render the opacity-floor-aware template detail page.
 
-    A ``tenant_admin`` always sees full steps. An ``operator`` sees full
-    steps only with a completed/abandoned run against the resolved
+    A person who is a ``tenant_admin`` always sees full steps. An
+    ``operator``, and a machine login whatever its role, sees full steps
+    only with a completed/abandoned run against the resolved
     ``(slug, version)``; otherwise the summary + restricted-detail notice
     renders (never a raw 403). A missing slug 404s for an admin and
     collapses to the restricted state for an operator -- the same
@@ -292,7 +293,7 @@ async def _render_detail(
     re-auth redirect (#2114).
     """
     operator = await ui_roles.resolve_ui_operator(session)
-    is_admin = operator is not None and operator.effective_tenant_role == TenantRole.TENANT_ADMIN
+    is_admin = operator is not None and is_admin_person(operator)
     admin_lift_degraded = operator is None
     detail = await _resolve_detail(session, slug, version, is_admin=is_admin)
     csrf_token = mint_csrf_token(str(session.session_id))

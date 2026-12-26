@@ -12,20 +12,15 @@ this order:
    the webhook is JWT-less). An empty or blank stored secret refuses every
    sender.
 2. Verify the sender against the source's auth strategy (constant-time).
-   Before the check, the delivery takes a slot in the source's
-   **failed-check** counter
-   (:mod:`~meho_backplane.events.ingest.rate_limit`) with one atomic
-   ``INCR``. A check that passes gives the slot back; a failed check or a
-   failed Vault read keeps it. A failed check whose slot is over the
-   per-minute cap answers ``429``, so a flood of bad deliveries does not
-   block the real sender. The secret comes from this process's short copy
+   Every failure raises the same error, whatever the number of failures
+   before it. The secret comes from this process's short copy
    (:mod:`~meho_backplane.events.ingest.secret_cache`): Vault is read about
    once per source, minute and process, and again at once after the
    secret is changed through the update route. A failed Vault read is
    kept the same way, so a burst of deliveries during a Vault failure
    does not read Vault again.
-3. Enforce the per-source delivery rate limit. Only deliveries that passed
-   step 2 count against it.
+3. Enforce the per-source delivery rate limit, then the source's own body
+   cap. Only deliveries that passed step 2 count and learn either one.
 4. Compute the dedupe key: a SHA-256 of the signed message (the
    timestamped message for ``hmac-sha256`` with a timestamp, else the raw
    body), namespaced by source id. Only data the credential covers goes
@@ -37,6 +32,11 @@ this order:
    spec's "no success without a committed audit row" invariant (CLAUDE.md
    postulate 7). A ``dedupe_key`` collision is mapped to an idempotent
    acknowledgement, never a second outbox row.
+
+A delivery with no secret to check it against (a missing or paused source,
+or a source with no secret) is refused by :func:`refuse_without_secret`. It
+first checks that MEHO can log in to Vault, so a Vault outage gives such a
+delivery the same ``503`` as one for an active source.
 
 No Broadcast event is published (#3758): the feed carries deliberate agent
 announcements only. The audit row and the outbox row are the record.
@@ -78,8 +78,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
+import hvac.exceptions
 import structlog
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -88,20 +89,15 @@ from sqlalchemy.exc import IntegrityError
 from meho_backplane.auth.caller_record import system_columns
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.runner_identity import check_runner_jwt
-from meho_backplane.auth.vault import VaultClientError
+from meho_backplane.auth.vault import vault_client_for_operator
+from meho_backplane.connectors.secret.vault_endpoint import VaultSecretRefError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EventOutbox
 from meho_backplane.event_source.schemas import EventSourceAuthStrategy
 from meho_backplane.event_source.secrets import read_event_source_secret
 from meho_backplane.events.ingest.auth import IngestAuthError, verify_ingest_auth
 from meho_backplane.events.ingest.config import IngestConfig
-from meho_backplane.events.ingest.rate_limit import (
-    CheckSlot,
-    enforce_ingest_rate_limit,
-    failed_check_limit_error,
-    release_check_slot,
-    take_check_slot,
-)
+from meho_backplane.events.ingest.rate_limit import current_window, enforce_ingest_rate_limit
 from meho_backplane.events.ingest.secret_cache import cached_secret
 from meho_backplane.events.normalizers import normalize_event
 from meho_backplane.events.outbox import publish
@@ -112,11 +108,13 @@ __all__ = [
     "INGEST_AUDIT_PATH",
     "INGEST_OPERATOR_SUB",
     "MAX_JSON_DEPTH",
+    "IngestBodyTooLargeError",
     "IngestOutcome",
     "IngestPayloadError",
     "IngestVaultError",
     "ResolvedSource",
     "accept_ingest_event",
+    "refuse_without_secret",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -130,6 +128,14 @@ INGEST_OPERATOR_SUB: str = "__ingest__"
 #: ``path``-is-op-id convention the internal-audit writer documents).
 INGEST_AUDIT_METHOD: str = "INGEST"
 INGEST_AUDIT_PATH: str = "events.ingest"
+
+
+class IngestBodyTooLargeError(Exception):
+    """The body is over the cap *max_bytes* (413 at the boundary)."""
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(f"body is larger than {max_bytes} bytes")
+        self.max_bytes = max_bytes
 
 
 class IngestPayloadError(Exception):
@@ -184,45 +190,61 @@ async def _build_ingest_operator(tenant_id: uuid.UUID) -> Operator:
     )
 
 
-async def _read_secret_or_fail(source: ResolvedSource) -> SecretStr:
+async def _read_secret_or_fail(source: ResolvedSource, secret_ref: str) -> SecretStr:
     """Read the source's Vault secret, mapping failures to fail-closed errors.
 
-    A source with no ``secret_ref`` cannot authenticate any sender, so it
-    fails closed as an auth error (uniform 401). A Vault I/O / auth failure
-    is transient and maps to :class:`IngestVaultError` (503); the sender
-    retries.
+    A path that holds no usable secret refuses every sender (uniform 401),
+    the same as a source with no secret. Any other failure maps to
+    :class:`IngestVaultError` (503); the sender retries.
     """
-    if source.secret_ref is None:
-        raise IngestAuthError("no_secret_configured")
     operator = await _build_ingest_operator(source.tenant_id)
     try:
-        secret = await read_event_source_secret(operator, source.secret_ref)
-    except VaultClientError as exc:
-        _log.warning(
-            "ingest_secret_read_failed",
-            slug=source.slug,
-            error_class=type(exc).__name__,
-        )
-        raise IngestVaultError(str(type(exc).__name__)) from exc
-    return secret
+        return await read_event_source_secret(operator, secret_ref)
+    except (VaultSecretRefError, hvac.exceptions.InvalidPath) as exc:
+        _log.warning("ingest_secret_missing", slug=source.slug, error_class=type(exc).__name__)
+        raise IngestAuthError("no_secret_stored") from exc
+    except Exception as exc:
+        _log.warning("ingest_secret_read_failed", slug=source.slug, error_class=type(exc).__name__)
+        raise IngestVaultError(type(exc).__name__) from exc
 
 
-async def _source_secret(source: ResolvedSource, slot: CheckSlot | None) -> SecretStr:
-    """Return the source's secret, from the per-process copy when limits are on.
+#: Cache key of the Vault login check. No source has the all-zero id.
+_NO_SOURCE_ID: Final = uuid.UUID(int=0)
+_LOGIN_CHECK_REF: Final = "login-check"
 
-    With no slot (limits off), every delivery reads Vault.
+
+async def _vault_login_or_fail() -> SecretStr:
+    """Log in to Vault the way a secret read does, and read nothing.
+
+    The role is named here because there is no tenant to choose it by.
+    Returns an empty secret, because :func:`cached_secret` keeps one.
     """
-    if slot is None or source.secret_ref is None:
-        return await _read_secret_or_fail(source)
-    return await cached_secret(
-        source.id, source.secret_ref, slot.window, lambda: _read_secret_or_fail(source)
-    )
+    settings = get_settings()
+    role = settings.vault_check_runner_role or settings.vault_oidc_role
+    operator = await _build_ingest_operator(_NO_SOURCE_ID)
+    try:
+        async with vault_client_for_operator(operator, role=role):
+            return SecretStr("")
+    except Exception as exc:
+        _log.warning("ingest_vault_login_failed", error_class=type(exc).__name__)
+        raise IngestVaultError(type(exc).__name__) from exc
+
+
+async def refuse_without_secret(reason: str) -> NoReturn:
+    """Refuse a delivery that has no secret to check it against.
+
+    Answers what a wrongly signed delivery to an active source would get:
+    :class:`IngestVaultError` when MEHO cannot log in to Vault, else
+    :class:`IngestAuthError`. The login result is kept like a secret, so a
+    flood of unknown slugs logs in about once per minute and process.
+    """
+    await cached_secret(_NO_SOURCE_ID, _LOGIN_CHECK_REF, current_window(), _vault_login_or_fail)
+    raise IngestAuthError(reason)
 
 
 async def _check_sender(
     source: ResolvedSource,
     *,
-    limit: int,
     config: IngestConfig,
     headers: Any,
     raw_body: bytes,
@@ -230,31 +252,24 @@ async def _check_sender(
 ) -> bytes:
     """Check the sender against the source secret; return the signed message.
 
-    The delivery first takes a slot in the failed-check counter. A check
-    that passes gives the slot back; a failed check or a failed Vault read
-    keeps it. A failed check whose slot is over *limit* answers ``429``.
     An empty or blank secret refuses every sender (``no_secret_configured``).
     """
-    slot = await take_check_slot(source.tenant_id, source.slug, limit)
-    try:
-        secret = await _source_secret(source, slot)
-        if not secret.get_secret_value().strip():
-            raise IngestAuthError("no_secret_configured")
-        signed_message = verify_ingest_auth(
-            strategy=source.auth_strategy,
-            secret=secret,
-            headers=headers,
-            raw_body=raw_body,
-            config=config,
-            now=now.timestamp(),
-        )
-    except IngestAuthError as exc:
-        if slot is not None and slot.over_limit:
-            _log.info("ingest_failed_check_limit", slug=source.slug, reason=exc.reason)
-            raise failed_check_limit_error(limit) from exc
-        raise
-    await release_check_slot(slot)
-    return signed_message
+    secret_ref = source.secret_ref
+    if secret_ref is None:
+        await refuse_without_secret("no_secret_configured")
+    secret = await cached_secret(
+        source.id, secret_ref, current_window(), lambda: _read_secret_or_fail(source, secret_ref)
+    )
+    if not secret.get_secret_value().strip():
+        raise IngestAuthError("no_secret_configured")
+    return verify_ingest_auth(
+        strategy=source.auth_strategy,
+        secret=secret,
+        headers=headers,
+        raw_body=raw_body,
+        config=config,
+        now=now.timestamp(),
+    )
 
 
 def _dedupe_key(source: ResolvedSource, signed_message: bytes) -> str:
@@ -423,20 +438,23 @@ async def accept_ingest_event(
     Raises the typed ingest errors on a fail-closed guard; returns an
     :class:`IngestOutcome` on accept or on a duplicate delivery (no second
     outbox/audit row). Only a delivery that passed the sender check counts
-    against the source's delivery limit; failed checks have their own
-    counter, and a short per-process copy of the secret keeps Vault reads
-    low (see the module docstring).
+    against the source's delivery limit and learns the source's own body
+    cap; a short per-process copy of the secret keeps Vault reads low (see
+    the module docstring).
     The JSON body is parsed only after auth passes, so a parse failure (400)
     is never reachable unauthenticated.
     """
     started = time.perf_counter()
     now = datetime.now(UTC)
 
-    limit = _resolve_rate_limit(source, config)
     signed_message = await _check_sender(
-        source, limit=limit, config=config, headers=headers, raw_body=raw_body, now=now
+        source, config=config, headers=headers, raw_body=raw_body, now=now
     )
-    await enforce_ingest_rate_limit(source.tenant_id, source.slug, limit)
+    await enforce_ingest_rate_limit(
+        source.tenant_id, source.slug, _resolve_rate_limit(source, config)
+    )
+    if len(raw_body) > config.max_body_bytes:
+        raise IngestBodyTooLargeError(config.max_body_bytes)
 
     dedupe_key = _dedupe_key(source, signed_message)
     parsed_body = _parse_json_or_fail(raw_body)

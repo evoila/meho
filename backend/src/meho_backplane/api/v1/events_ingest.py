@@ -15,16 +15,15 @@ Request path (the order is load-bearing)
 =======================================
 
 1. **Resolve** the source by slug (global, tenant-less -- the webhook carries
-   no tenant). A missing or paused source does not stop the request here:
-   it continues with the default config and fails at the auth step below,
-   so a missing, a paused and a wrongly signed delivery all get the same
-   uniform ``401`` with the same body.
+   no tenant). A missing or paused source does not stop the request here: it
+   fails at the auth step below, so a missing, a paused and a wrongly signed
+   delivery all get the same uniform ``401`` with the same body.
 2. **Body cap** (``413``) enforced *before* buffering the whole body -- a
    ``Content-Length`` fast-reject plus a streaming running-total guard so a
    lying/absent length header cannot get an oversize body past it (the
-   ``ui/csrf.py`` DoS lesson). The cap is the source's ``extras`` override
-   clamped to 256 KiB; the default cap applies when there is no source.
-3-6. **Rate limit / auth / dedupe / publish+audit** run in
+   ``ui/csrf.py`` DoS lesson). This cap is 256 KiB for every slug.
+3-7. **Auth / rate limit / the source's own lower body cap / dedupe /
+   publish+audit** run in
    :func:`~meho_backplane.events.ingest.service.accept_ingest_event`.
 
 CSRF does not apply: ``/api/*`` is structurally outside the ``/ui/`` prefix
@@ -34,12 +33,12 @@ One answer for every refusal
 ============================
 
 A missing source, a paused source, a source with no secret, and a bad or
-missing credential all answer ``401`` with the same body. The reason
-(``unknown_source``, ``source_paused``, ``bad_signature``, ...) is logged
-server-side only. The body cap runs before that answer, so an oversize body
-gets ``413`` whether or not the slug exists. What still differs is work: an
-active source costs a rate-limit count and a Vault read before its answer,
-a missing one does not.
+missing credential all answer ``401`` with the same body, however many came
+before. The reason (``unknown_source``, ``source_paused``, ``bad_signature``,
+...) is logged server-side only. When MEHO cannot log in to Vault, all of
+them answer ``503`` instead, so a real sender retries. The source's rate
+limit (``429``) and its own body cap (``413``) apply only after the sender
+check. MEHO has no limit per client address here; put one on the ingress.
 """
 
 from __future__ import annotations
@@ -53,13 +52,15 @@ from meho_backplane.db.engine import get_raw_session
 from meho_backplane.event_source.resolver import resolve_event_source_by_slug
 from meho_backplane.event_source.schemas import EventSourceAuthStrategy, EventSourceStatus
 from meho_backplane.events.ingest.auth import IngestAuthError
-from meho_backplane.events.ingest.config import IngestConfig, resolve_ingest_config
+from meho_backplane.events.ingest.config import DEFAULT_MAX_BODY_BYTES, resolve_ingest_config
 from meho_backplane.events.ingest.rate_limit import IngestRateLimitError
 from meho_backplane.events.ingest.service import (
+    IngestBodyTooLargeError,
     IngestPayloadError,
     IngestVaultError,
     ResolvedSource,
     accept_ingest_event,
+    refuse_without_secret,
 )
 
 __all__ = ["router"]
@@ -81,10 +82,6 @@ class EventIngestResponse(BaseModel):
     deduplicated: bool
 
 
-class _IngestBodyTooLargeError(Exception):
-    """Raised by the capped reader when the body exceeds the source's cap."""
-
-
 async def _read_capped_body(request: Request, max_bytes: int) -> bytes:
     """Read the request body, rejecting oversize input before full buffering.
 
@@ -97,7 +94,7 @@ async def _read_capped_body(request: Request, max_bytes: int) -> bytes:
     if declared is not None:
         try:
             if int(declared) > max_bytes:
-                raise _IngestBodyTooLargeError
+                raise IngestBodyTooLargeError(max_bytes)
         except ValueError:
             # A malformed Content-Length is ignored here; the streaming
             # running-total below is the real guard.
@@ -108,7 +105,7 @@ async def _read_capped_body(request: Request, max_bytes: int) -> bytes:
     async for chunk in request.stream():
         total += len(chunk)
         if total > max_bytes:
-            raise _IngestBodyTooLargeError
+            raise IngestBodyTooLargeError(max_bytes)
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -128,21 +125,18 @@ def _snapshot_source(row: object) -> ResolvedSource:
 
 async def _resolve_source(
     session: AsyncSession, source_slug: str
-) -> tuple[ResolvedSource | None, IngestConfig, str | None]:
+) -> tuple[ResolvedSource | None, str]:
     """Resolve the active source for *source_slug*.
 
-    Returns ``(source, config, reason)``. For an active source *reason* is
-    ``None``. For a missing or paused one *source* is ``None``, *config* is
-    the default config (so the body cap still applies), and *reason* is the
-    server-side log token the auth step refuses with.
+    Returns ``(source, "")``, or ``(None, reason)`` for a missing or paused
+    one. *reason* is the server-side log token the auth step refuses with.
     """
     row = await resolve_event_source_by_slug(session, source_slug)
     if row is None:
-        return None, resolve_ingest_config({}), "unknown_source"
+        return None, "unknown_source"
     if row.status != EventSourceStatus.ACTIVE.value:
-        return None, resolve_ingest_config({}), "source_paused"
-    source = _snapshot_source(row)
-    return source, resolve_ingest_config(source.extras), None
+        return None, "source_paused"
+    return _snapshot_source(row), ""
 
 
 @router.post(
@@ -157,22 +151,23 @@ async def ingest_event(
     session: AsyncSession = Depends(get_raw_session),
 ) -> EventIngestResponse:
     """Accept one external event for *source_slug*. See the module docstring."""
-    source, config, refusal = await _resolve_source(session, source_slug)
+    source, refusal = await _resolve_source(session, source_slug)
 
     try:
-        raw_body = await _read_capped_body(request, config.max_body_bytes)
-    except _IngestBodyTooLargeError as exc:
+        raw_body = await _read_capped_body(request, DEFAULT_MAX_BODY_BYTES)
+        if source is None:
+            await refuse_without_secret(refusal)
+        outcome = await accept_ingest_event(
+            source=source,
+            config=resolve_ingest_config(source.extras),
+            headers=request.headers,
+            raw_body=raw_body,
+        )
+    except IngestBodyTooLargeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail={"error": "payload_too_large", "max_bytes": config.max_body_bytes},
+            detail={"error": "payload_too_large", "max_bytes": exc.max_bytes},
         ) from exc
-
-    try:
-        if source is None:
-            raise IngestAuthError(refusal or "unknown_source")
-        outcome = await accept_ingest_event(
-            source=source, config=config, headers=request.headers, raw_body=raw_body
-        )
     except IngestAuthError as exc:
         # Uniform 401; the specific reason is logged, never returned.
         _log.info("ingest_auth_rejected", slug=source_slug[:120], reason=exc.reason)

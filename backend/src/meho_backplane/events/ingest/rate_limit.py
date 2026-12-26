@@ -1,19 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Per-source fixed-window rate limits for the inbound ingest endpoint.
+"""Per-source fixed-window delivery limit for the inbound ingest endpoint.
 
-Two counters per source and window:
-
-* the **delivery** counter (:func:`enforce_ingest_rate_limit`) counts only
-  deliveries that passed the sender check;
-* the **failed-check** counter (:func:`take_check_slot`,
-  :func:`release_check_slot`) counts deliveries that failed it. Each
-  delivery takes a slot before its check; a delivery that passes gives the
-  slot back.
-
-So a flood of wrongly signed deliveries fills its own counter and leaves the
-real sender's delivery limit alone. Both use the same per-minute cap.
+The counter counts only deliveries that passed the sender check, so a flood
+of wrongly signed deliveries leaves the real sender's limit alone. A failed
+check always answers the same ``401``: a ``429`` there would show that the
+source exists, because a missing source has no counter.
 
 The broadcast-announce limiter (``broadcast/rate_limit.py``) proved out the
 fixed-window ``INCR`` + ``EXPIRE`` shape on the shared Valkey; this is the
@@ -43,7 +36,6 @@ broadcast limiter's fail-loud contract.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from typing import Final
 from uuid import UUID
 
@@ -51,13 +43,9 @@ from meho_backplane.broadcast.client import get_broadcast_client
 
 __all__ = [
     "INGEST_RATE_LIMIT_WINDOW_SECONDS",
-    "CheckSlot",
     "IngestRateLimitError",
     "current_window",
     "enforce_ingest_rate_limit",
-    "failed_check_limit_error",
-    "release_check_slot",
-    "take_check_slot",
 ]
 
 #: Fixed window width. One minute, matching the ``*_per_minute`` cap unit.
@@ -88,11 +76,6 @@ def _window_key(tenant_id: UUID, source_slug: str, bucket: int) -> str:
     return f"meho:ratelimit:ingest:{tenant_id}:{source_slug}:{bucket}"
 
 
-def _failed_check_key(tenant_id: UUID, source_slug: str, bucket: int) -> str:
-    """Build the per-``(tenant, source, window)`` key of failed sender checks."""
-    return f"meho:ratelimit:ingest-failed:{tenant_id}:{source_slug}:{bucket}"
-
-
 def _limit_error(limit: int, now: int) -> IngestRateLimitError:
     window = INGEST_RATE_LIMIT_WINDOW_SECONDS
     return IngestRateLimitError(
@@ -121,60 +104,6 @@ async def _count_in_window(key: str) -> int:
 def current_window() -> int:
     """Return the number of the current fixed window."""
     return int(time.time()) // INGEST_RATE_LIMIT_WINDOW_SECONDS
-
-
-@dataclass(frozen=True)
-class CheckSlot:
-    """One slot taken in a source's failed-check counter.
-
-    ``window`` is the window the slot counts in. ``over_limit`` is ``True``
-    when the count, with this slot, is above the cap.
-    """
-
-    key: str
-    window: int
-    over_limit: bool
-
-
-async def take_check_slot(tenant_id: UUID, source_slug: str, limit: int) -> CheckSlot | None:
-    """Count one sender check for the source in the current window.
-
-    Runs **before** the check and its secret read. ``INCR`` and ``EXPIRE``
-    run in one transaction, so parallel deliveries each get their own
-    count, and at most *limit* of them get a slot that is not over the
-    limit. A check that passes gives its slot back
-    (:func:`release_check_slot`), so the counter keeps only failed checks
-    and checks still running.
-
-    A *limit* of ``0`` (or negative) disables the limit: returns ``None``
-    with no Valkey round-trip.
-    """
-    if limit <= 0:
-        return None
-    window = current_window()
-    key = _failed_check_key(tenant_id, source_slug, window)
-    count = await _count_in_window(key)
-    return CheckSlot(key=key, window=window, over_limit=count > limit)
-
-
-async def release_check_slot(slot: CheckSlot | None) -> None:
-    """Give back the slot of a check that passed. ``None`` is a no-op.
-
-    ``EXPIRE`` runs with the ``DECR`` in one transaction, so the key still
-    expires if its window ended while the check ran.
-    """
-    if slot is None:
-        return
-    client = get_broadcast_client()
-    async with client.pipeline(transaction=True) as pipe:
-        pipe.decr(slot.key)
-        pipe.expire(slot.key, INGEST_RATE_LIMIT_WINDOW_SECONDS)
-        await pipe.execute()
-
-
-def failed_check_limit_error(limit: int) -> IngestRateLimitError:
-    """The ``429`` error for a source over its failed-check limit."""
-    return _limit_error(limit, int(time.time()))
 
 
 async def enforce_ingest_rate_limit(

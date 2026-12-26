@@ -2017,8 +2017,9 @@ audit `path` and `payload.uri`. The substitution runs only after the
 URI matches a registered template, so an unmatched URI (404) still
 records the attempted value.
 
-The answer wraps each hit's `body` in the untrusted-text envelope and
-carries `data_notice`. It stays under
+The answer wraps each hit's `body`, and every text value in its
+`doc_metadata` (title, tags, heading path), in the untrusted-text envelope
+and carries `data_notice`. It stays under
 256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`): when the hits do not all fit, the
 lowest-ranked are left out, `delivery` is `partial` and `omitted_hits` says
 how many (`mcp/wire_trim.py`).

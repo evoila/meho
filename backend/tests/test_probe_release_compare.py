@@ -503,14 +503,7 @@ class _Store:
         return self._systems.secret()
 
 
-_GUID_SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
-_GUID_TENANT = "00000000-0000-0000-0000-000000000002"
 _TARGET_SETTINGS: dict[str, dict[str, Any]] = {
-    "azure": {
-        "host": "management.azure.com",
-        "port": None,
-        "extras": {"subscription_id": _GUID_SUBSCRIPTION, "tenant_id": _GUID_TENANT},
-    },
     "gcloud": {
         "extras": {
             "gcp_project": "example-project",
@@ -600,8 +593,6 @@ async def _target(product: str, case: str, systems: _StandIns, side: str) -> Tar
         "extras": {"app_id": "meho", "managed_realm": "example"},
         **_TARGET_SETTINGS.get(product, {}),
     }
-    if product == "azure":
-        settings["verify_tls"] = True
     return await _insert_target(
         tenant_id=_TENANT_ID,
         name=f"{side}-{product}-{case}",

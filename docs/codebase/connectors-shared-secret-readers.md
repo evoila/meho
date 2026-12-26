@@ -165,7 +165,6 @@ login, and the target update route calls it after a target change
 | GitHub | `_installation_tokens`, `_pat_tokens` | target |
 | Keycloak | `_admin_tokens` | target |
 | Profiled (ingested) connectors | `_session_tokens` | credential |
-| Azure | `_credentials`, `_tokens` | target + secret (tokens: also login + scope) |
 | FreeIPA | `_sessions` | credential |
 | phpIPAM | `_credentials`, `_tokens` | credential / target + secret |
 

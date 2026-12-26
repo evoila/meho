@@ -39,15 +39,12 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.vault import VaultRoleDeniedError
 from meho_backplane.connectors._shared.cache_key import (
     credential_cache_key,
-    target_cache_key,
     target_secret_cache_key,
 )
-from meho_backplane.connectors._shared.microsoft_login import ClientSecretCredentials
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vcf_auth import CredentialsCache
 from meho_backplane.connectors.argocd.connector import ArgoCdConnector
-from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.freeipa.connector import FreeipaConnector, _FreeipaSession
 from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.github.session import GitHubPATCredentials
@@ -194,23 +191,6 @@ def _kubernetes_case(name: str, cache_attr: str, method: str) -> _Case:
     )
 
 
-def _microsoft_case(name: str, cls: type) -> _Case:
-    creds = ClientSecretCredentials(
-        tenant_id="00000000-0000-0000-0000-00000000aaaa",
-        client_id="00000000-0000-0000-0000-00000000bbbb",
-        client_secret="made-up-secret",
-    )
-    return _Case(
-        name=name,
-        secret=creds,
-        make=lambda loader: cls(credentials_loader=loader),
-        warm=lambda c, t: c._credentials.__setitem__((*target_cache_key(t), t.secret_ref), creds),
-        call=lambda c, t, op: c._credentials_for(t, op),
-        readers=lambda c: c._readers,
-        cached=lambda c, t: (*target_cache_key(t), t.secret_ref) in c._credentials,
-    )
-
-
 def _warm_phpipam(c: Any, t: _Target) -> None:
     key = PhpipamConnector._key(t)
     c._credentials[key] = PhpipamCredentials(username="svc", password="made-up-password")
@@ -281,7 +261,6 @@ CASES: list[_Case] = [
         readers=lambda c: c._readers,
         cached=lambda c, t: credential_cache_key(t) in c._sessions,
     ),
-    _microsoft_case("azure", AzureConnector),
 ]
 
 

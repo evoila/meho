@@ -53,7 +53,6 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.realm_users import RealmUser
 from meho_backplane.connectors.argocd.connector import ArgoCdConnector
-from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.bind9.connector import Bind9Connector
 from meho_backplane.connectors.freeipa.connector import FreeipaConnector
@@ -349,28 +348,6 @@ def _linux_packages(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) ->
     )
     _fake_run_command(monkeypatch, LinuxSshConnector, lambda _cmd: answer)
     return LinuxSshConnector()
-
-
-def _azure(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
-    """The Resource Manager GET of the record set answers with the version the params name."""
-    record_set = {
-        "id": f"/dnsZones/{params['zone']}/{params['record_type']}/{params['name']}",
-        "etag": params.get("etag") or "example-etag",
-        "name": params["name"],
-        "type": f"Microsoft.Network/dnsZones/{params['record_type']}",
-        "properties": {
-            "fqdn": f"{params['name']}.{params['zone']}.",
-            "TTL": 300,
-            "provisioningState": "Succeeded",
-            "ARecords": [{"ipv4Address": "198.51.100.77"}],
-        },
-    }
-
-    async def arm_get(_self: Any, _target: Any, _path: str, **_kwargs: Any) -> dict[str, Any]:
-        return record_set
-
-    monkeypatch.setattr(AzureConnector, "arm_get", arm_get)
-    return AzureConnector()
 
 
 class _FakeKubeApi:
@@ -692,15 +669,9 @@ class BuilderCase:
 _KC_TARGET: Final[Target] = _target(
     "keycloak", extras={"managed_realm": _KC_REALM, "admin_realm": "master"}
 )
-_AZURE_TARGET: Final[Target] = _target(
-    "azure",
-    host="management.azure.com",
-    extras={"subscription_id": "11111111-0000-0000-0000-00000000e001"},
-)
 
 #: op id -> how its builder runs. One row per marked op.
 MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
-    "azure.network.dns.recordset.delete": BuilderCase(_azure, _AZURE_TARGET, {}),
     "bind9.record.delete": BuilderCase(
         _bind9, _target("bind9"), {"fqdn": "web.example.com", "type": "A"}
     ),
@@ -752,7 +723,6 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         _target("argocd"),
         {"project": {"metadata": {"name": "team-a"}, "spec": {"sourceRepos": ["*"]}}},
     ),
-    "azure.network.dns.recordset.upsert": BuilderCase(_azure, _AZURE_TARGET, {}),
     "freeipa.hbacrule.disable": BuilderCase(_freeipa, _target("freeipa"), {}),
     "freeipa.host.delete": BuilderCase(_freeipa, _target("freeipa"), {}),
     "freeipa.role.delete": BuilderCase(_freeipa, _target("freeipa"), {}),

@@ -1187,7 +1187,6 @@ const (
 // Defines values for TargetCreateProduct.
 const (
 	TargetCreateProductArgocd     TargetCreateProduct = "argocd"
-	TargetCreateProductAzure      TargetCreateProduct = "azure"
 	TargetCreateProductBind9      TargetCreateProduct = "bind9"
 	TargetCreateProductFreeipa    TargetCreateProduct = "freeipa"
 	TargetCreateProductGcloud     TargetCreateProduct = "gcloud"

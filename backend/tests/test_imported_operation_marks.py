@@ -253,7 +253,7 @@ async def test_an_import_never_changes_a_built_in_row(
     code_marks: dict[RowKey, Marks], embedding: AsyncMock
 ) -> None:
     built_in = [row for row in await register_all_descriptors() if row.source_kind != "ingested"]
-    assert len(built_in) > 500
+    assert len(built_in) > 400
     assert {_key(row) for row in built_in} == set(code_marks)
     before = _all_fields(built_in)
 

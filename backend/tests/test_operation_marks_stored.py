@@ -1271,7 +1271,7 @@ async def test_each_start_stores_the_marks_of_the_code(_a_real_start: _Tracked) 
             )
         )
         await session.commit()
-    assert emptied.rowcount > 500
+    assert emptied.rowcount > 400
     _a_real_start.clear()
     _assert_rows_match_code(await _built_in_rows(), _a_real_start)
 

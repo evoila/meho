@@ -166,11 +166,12 @@ is made from a vendor's API file (for example an OpenAPI file). A
 protocol, where no usable API file exists. Each
 connector publishes a catalog of operations with descriptions, safety
 levels, and approval requirements — that catalog is what agents search
-and call. The public image carries connectors for Kubernetes, the
-Microsoft estate, Linux hosts, Vault, Keycloak, cloud and network
+and call. The public image carries connectors for Kubernetes,
+Linux hosts, Vault, Keycloak, cloud and network
 systems ([connector inventory](reference/connectors.md)). evoila's
 enterprise pack adds the VMware and VCF estate (vCenter, NSX, SDDC
-Manager, VCF Operations, Fleet, Logs and Automation).
+Manager, VCF Operations, Fleet, Logs and Automation) and the Microsoft
+estate (Azure, Entra ID, Windows Server, Active Directory and more).
 
 ## Operators: CLI and browser console
 

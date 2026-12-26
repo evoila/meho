@@ -237,7 +237,6 @@ class _StandIns:
             "client_secret": "made-up-secret",
             "known_hosts": f"[127.0.0.1]:{self.ssh} {key}\n[up.test]:{self.ssh} {key}",
             "ssh_private_key": self.client_key.export_private_key().decode(),
-            "tenant_id": _GUID_TENANT,
             "kubeconfig": json.dumps(
                 {
                     "apiVersion": "v1",
@@ -291,17 +290,9 @@ def _port(cls: type[Connector], systems: _StandIns) -> int:
     return systems.https  # Kubernetes: its own aiohttp client over TLS.
 
 
-_GUID_SUBSCRIPTION = "00000000-0000-0000-0000-000000000001"
-_GUID_TENANT = "00000000-0000-0000-0000-000000000002"
 #: Target settings a kind refuses to run without (its own check of the
 #: target). With them the kind sends its requests, and gets the answer.
 _TARGET_SETTINGS: dict[str, dict[str, Any]] = {
-    "azure": {
-        "host": "management.azure.com",
-        "port": None,
-        "verify_tls": True,
-        "extras": {"subscription_id": _GUID_SUBSCRIPTION, "tenant_id": _GUID_TENANT},
-    },
     "gcloud": {
         "extras": {
             "gcp_project": "example-project",

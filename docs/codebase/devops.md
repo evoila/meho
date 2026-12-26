@@ -3804,7 +3804,7 @@ list on purpose, in the pull request that brings it.
 The real-spec lanes check ingest and op_id reconciliation against **real**
 vendor API files that are deliberately not in this public repo (often
 because of their licence). The lists in `ci/spec-shelf/` name the files
-(today Argo CD, Azure ARM, Harbor, Hetzner Robot, Keycloak, Loki, Proxmox
+(today Argo CD, Harbor, Hetzner Robot, Keycloak, Loki, Proxmox
 and RabbitMQ). The vCenter files that started this wiring left with
 evoila's own connectors. `ci.yml` provisions the files at runtime, gated
 on a secret:

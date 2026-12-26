@@ -26,8 +26,11 @@ of the inventory, their tests and their docs pages leave with them.
 ## What stays public
 
 - The shared SSH code, and every connector that is not in the table.
-- `connectors/_shared/microsoft_login.py`, because the Azure connector
+- `connectors/_shared/no_redirect_client.py`, because the Loki connector
   uses it.
+- The export of an inventory as an Azure Migrate CSV file
+  (`connectors/inventory/azure_migrate_csv.py`). It writes a file and does
+  not call Azure.
 - The code that reads one Windows Server for the inventory
   (`connectors/inventory/source_hosts.py`). MEHO shows its operation only
   when the Windows Server connector is loaded as a package.
@@ -36,8 +39,13 @@ of the inventory, their tests and their docs pages leave with them.
 
 ## Azure
 
-`azure` is still in the public tree. It moves as its own step, after this
-one. Nothing here changes that.
+The program owner decided on 17 November 2026 that `azure` leaves too. It
+goes in its own commit, right after the seven folders, because Entra ID used
+its code. The Microsoft login helper (`connectors/_shared/microsoft_login.py`),
+the tests, the docs pages and the risk level page leave with it.
+
+The connector id stays `azure-arm-2026.10`, and the operation ids stay too.
+FreeIPA stays public.
 
 ## The order
 

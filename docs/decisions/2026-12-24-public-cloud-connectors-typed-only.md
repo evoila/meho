@@ -21,9 +21,9 @@
 ## What holds it in place
 
 - `accepts_ingested_operations` is `False` on the three connector classes. MEHO then refuses the import, and refuses a call of an imported operation that would run on such a class ([spec-ingestion.md](../codebase/spec-ingestion.md), "Which connector class ingested operations run on").
-- `backend/tests/cross/test_cloud_risk_levels.py` fails when one of the three classes takes imported operations, or when the catalog offers an API file for one of them. A new public cloud connector is added to that test.
-- The vendor's API files still have a use: a test compares the path and API version of each hand-written Azure call with them.
-- [Azure risk levels](../../docs-site/reference/azure-risk-levels.md) lists every operation with its level. It is generated from the code.
+- `backend/tests/cross/test_public_cloud_connectors_are_typed.py` fails when a public cloud connector of this repository takes imported operations, or when the catalog offers an API file for it. Today that is Google Cloud. A new public cloud connector is added to that test.
+- The vendor's API files still have a use: a test in the enterprise pack compares the path and API version of each hand-written Azure call with them.
+- The Azure and Entra ID connectors are part of evoila's enterprise pack now ([decision](2026-11-06-microsoft-estate-connectors-leave-the-public-tree.md)). The rule still holds for them.
 
 ## What it costs
 

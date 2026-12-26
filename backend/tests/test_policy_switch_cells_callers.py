@@ -4,15 +4,14 @@
 """One cell for each other caller of the policy gate (release 0.50).
 
 A direct call and a preview ask the gate through the routes
-(``test_policy_switch_cells_routes.py``). Five more places ask it. Each has a
+(``test_policy_switch_cells_routes.py``). Four more places ask it. Each has a
 cell here, with made-up operations that declare all their facts, and each
 cell checks the rule the gate kept:
 
 * the step pre-check of a preview (``operations/_preview_steps.py``);
 * the step gate of a multi-step operation (``operations/composite.py``);
 * the write on a second target (``operations/secondary_target_policy.py``);
-* a command for a satellite runner (``operations/gateway_commands.py``);
-* a read over several Azure subscriptions (``connectors/azure/_subscription_set.py``).
+* a command for a satellite runner (``operations/gateway_commands.py``).
 
 ``tests/cross/test_policy_level_callers.py`` names the cell of every caller
 and fails when a caller has none.
@@ -27,7 +26,6 @@ import pytest
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors.azure._subscription_set import _permission_check
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AuditLog,
@@ -140,21 +138,6 @@ async def test_the_gateway_command_cell(target: Target) -> None:
         MintRefusalCode.POLICY_DENIED,
     ), result
     assert _kept() == "model:safe_runs"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("level", "allowed", "rule"),
-    [("safe", True, "model:safe_runs"), ("caution", False, "model:waits_for_person")],
-)
-async def test_the_azure_subscription_set_cell(
-    target: Target, level: str, allowed: bool, rule: str
-) -> None:
-    """A read over several subscriptions asks the gate for each other target."""
-    op_id = _op_id(level)
-    answer = await _permission_check(_service(), await _row(op_id), target, _CONNECTOR, op_id)
-    assert (answer is None) is allowed, answer
-    assert _kept() == rule
 
 
 @pytest.mark.asyncio

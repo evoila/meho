@@ -18,12 +18,11 @@ public because core code and the public connectors import it:
   `ConnectorAuthError` into the `connector_auth_failed` error envelope.
 - `connectors/profiled.py` uses the auth-model check and
   `session_establish_auth_error` for profile-backed connectors.
-- The `azure`, `entra`, `freeipa`, `keycloak` and `phpipam` connectors
+- The `freeipa`, `keycloak` and `phpipam` connectors
   import the auth-model check, the Basic header helper (`phpipam`),
   `session_establish_auth_error` (`freeipa`) or the error class. No
   connector in this repo uses `CredentialsCache` or `vcf_session_login`;
   the control flows below are guidance for a connector that does.
-- `connectors/_shared/microsoft_login.py` builds on the same error class.
 
 The test is `backend/tests/test_connectors_vcf_shared_auth.py`.
 

@@ -107,7 +107,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_flight_recorder_secret_field_guard.py",
     # Generated reference docs, maturity labels and the MCP tool list.
     "tests/cross/test_reference_docs_drift.py",
-    "tests/cross/test_cloud_risk_levels.py",
+    "tests/cross/test_public_cloud_connectors_are_typed.py",
     "tests/cross/test_maturity_surface_drift.py",
     "tests/cross/test_mcp_surface_conformance.py",
     # The target product list in the OpenAPI document.
@@ -224,7 +224,6 @@ WALKS_SOMETHING_ELSE: dict[str, str] = {
     "tests/test_chart_core_keycloak.py": "the Keycloak subchart login theme folder",
     "tests/test_checks_events.py": "the backend source for removed CHECKS_AGENT_EVENTS",
     "tests/test_connector_overlay_build.py": "a temp output folder of the overlay build",
-    "tests/connectors/azure/test_connectors_azure_spec_reconcile.py": "the azure spec files",
     "tests/test_connectors_bind9_atomic.py": "a temp folder",
     "tests/test_capture_secret_scan.py": "the saved test captures",
     "tests/test_docs_site_links.py": "the docs site links in the backend and CLI source",

@@ -252,7 +252,6 @@ def _shim(module: str, cls: str) -> _Build:
 #: Each connector with a legacy shim: its folder and its class.
 _SHIMS: tuple[tuple[str, str], ...] = (
     ("argocd", "ArgoCdConnector"),
-    ("azure", "AzureConnector"),
     ("freeipa", "FreeipaConnector"),
     ("gcloud", "GcloudConnector"),
     ("harbor", "HarborConnector"),

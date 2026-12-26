@@ -213,11 +213,12 @@ For a target tagged `shared_service_account`:
 | SSH adapter (every connector built on `SshConnector`) | `backend/src/meho_backplane/connectors/adapters/ssh.py` | `_connections` (in `_connect`) | Open SSH connection pool, keyed on `(tenant_id, id, secret_ref, caller kind, caller sub, change time)`. The change time is the target's `connection_changed_at` (else `updated_at`), so after a change of host, port, secret reference, secret field map or any other connection setting, a call uses only a connection opened with the values it was given. When the pool keeps a connection with a newer change time, it closes every connection of the same target with an older one, and a call with older values does not log in (`SshTargetChangedError`). Not a credential cache: an entry is a logged-in session, so it is handed back only to the caller whose own Vault read opened it. The caller kind keeps the check runner, a satellite runner, a call without a token (a runbook verification) and an operator-less probe in their own slots, also when they run under a person's `sub`. `invalidate_credentials` drops every caller's connection to the target. |
 
 The other public connectors follow the same pattern: a `SecretReaders` list
-and an `invalidate_credentials` hook. They are `argocd`, `azure`, `entra`,
-`gcloud`, `github`, `hetzner_robot`, `keycloak`, `kubernetes`, `phpipam`,
+and an `invalidate_credentials` hook. They are `argocd`, `gcloud`,
+`github`, `hetzner_robot`, `keycloak`, `kubernetes`, `phpipam`,
 `proxmox`, `rabbitmq` and the profiled connectors (`connectors/profiled.py`).
-The vRLI, vcf-automation, vmware-rest and sddc-manager caches ship with the
-VMware connectors in the enterprise pack.
+The caches of the VMware and Microsoft connectors (vRLI, vcf-automation,
+vmware-rest, sddc-manager, Azure and Entra ID) ship with those connectors in
+the enterprise pack.
 
 Every cache site applies a fail-closed guard before the cache lookup so a
 cache hit can never short-circuit past the loader and return

@@ -601,7 +601,7 @@ async def test_registered_rows_plus_parts_ops_keep_their_parts_on_reduction(
         for d in descriptors
         if _rows_plus_parts_payload(d.response_schema, _result_digest_from_descriptor(d))
     ]
-    assert len(qualifying) >= 50, "the sweep found too few rows-plus-parts ops to check"
+    assert len(qualifying) >= 25, "the sweep found too few rows-plus-parts ops to check"
     assert any(d.source_kind == "composite" for d in qualifying)
     qualifying_ids = {d.op_id for d in qualifying}
     stale = sorted(set(_PARTS_HELD_BACK) - qualifying_ids)

@@ -637,7 +637,7 @@ Not changed, on purpose:
   per-target HTTP client (the NSX `JSESSIONID` cookie, the vSphere SOAP
   cookies and the many per-target session maps). Sharing the token alone
   would not share the session.
-- **Keycloak, GitHub, Google Cloud, Azure**: OAuth-style tokens. A new
+- **Keycloak, GitHub, Google Cloud**: OAuth-style tokens. A new
   token does not end the old one, and the Keycloak token also depends on
   the realm set on the target.
 

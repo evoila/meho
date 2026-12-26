@@ -718,6 +718,10 @@ opened (5 tests, none skipped).
 
 ### Extension: azure / azure-arm-2026.10 (#5081)
 
+Withdrawn: the connector and its check are part of evoila's enterprise pack
+now, see [the decision](2026-11-06-microsoft-estate-connectors-leave-the-public-tree.md).
+CI here does not fetch these files any more. The text below is the record.
+
 The same secret-gated checkout also fetches the shelf's
 `docs/azure-arm-2026.10/` directory (~9.8 MB: 38 Swagger 2.0 files plus
 `LICENSE` and `MANIFEST.md`) for the Azure spec path check

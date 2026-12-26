@@ -8,10 +8,6 @@
     "with_secrets": 0,
     "without_secrets": 1
    },
-   "tests/connectors/azure/test_connectors_azure_spec_reconcile.py": {
-    "with_secrets": 0,
-    "without_secrets": 1
-   },
    "tests/test_connectors_freeipa_spec_reconcile.py": 1,
    "tests/test_connectors_gcloud_e2e.py": 2,
    "tests/test_connectors_harbor_spec_reconcile.py": {

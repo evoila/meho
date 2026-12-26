@@ -44,7 +44,6 @@ from meho_backplane.settings import get_settings
 #: The connector folders of this Task (API connectors).
 _FOLDERS = (
     "argocd",
-    "azure",
     "gcloud",
     "github",
     "hetzner_robot",
@@ -61,12 +60,6 @@ _FOLDERS = (
 #: Class name -> (default port, target field keys, {way key: field names}, test read).
 _EXPECTED: dict[str, tuple[int | None, tuple[str, ...], dict[str, tuple[str, ...]], str | None]] = {
     "ArgoCdConnector": (443, (), {"token": ("token",)}, "argocd.app.list"),
-    "AzureConnector": (
-        443,
-        ("subscription_id", "tenant_id", "cloud"),
-        {"client_secret": ("tenant_id", "client_id", "client_secret")},
-        "azure.about",
-    ),
     "GcloudConnector": (None, ("gcp_project", "gcp_impersonate_sa"), {}, "gcloud.about"),
     "GitHubRestConnector": (
         None,
@@ -157,7 +150,6 @@ def test_the_declarations_match_the_table() -> None:
 
 def test_the_declared_names_are_the_names_the_code_reads() -> None:
     from meho_backplane.connectors.argocd.session import ARGOCD_TOKEN_FIELD
-    from meho_backplane.connectors.azure import session as azure_session
     from meho_backplane.connectors.github.session import _GH_APP_FIELDS, _GH_PAT_FIELD
     from meho_backplane.connectors.keycloak import session as keycloak_session
     from meho_backplane.connectors.prometheus.connector import _VALID_FLAVOURS
@@ -175,9 +167,6 @@ def test_the_declared_names_are_the_names_the_code_reads() -> None:
         return field
 
     assert way_fields("ArgoCdConnector", "token") == (ARGOCD_TOKEN_FIELD,)
-    assert way_fields("AzureConnector", "client_secret") == azure_session._SECRET_KEYS
-    assert target_field("AzureConnector", "cloud").choices == tuple(azure_session.AZURE_CLOUDS)
-    assert target_field("AzureConnector", "cloud").default == azure_session.DEFAULT_CLOUD
     assert way_fields("GitHubRestConnector", "app") == _GH_APP_FIELDS
     assert way_fields("GitHubRestConnector", "token") == (_GH_PAT_FIELD,)
     assert way_fields("KeycloakConnector", "client") == keycloak_session._CLIENT_FIELDS

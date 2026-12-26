@@ -37,7 +37,7 @@ from meho_backplane.connectors.inventory.ops import inventory_export
 from meho_backplane.connectors.inventory.source_hosts import linux_migration_inventory
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.operations import _left_out, level_exceptions, level_fit
+from meho_backplane.operations import _left_out, embed, level_exceptions, level_fit
 from meho_backplane.operations.typed_register import (
     derive_handler_ref,
     register_composite_operation,
@@ -324,36 +324,37 @@ async def test_a_built_in_spec_list_names_each_op_with_a_missing_fact_and_regist
 async def test_a_built_in_builder_passes_a_left_out_fact_on_and_registers_the_next(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, fact: str
 ) -> None:
-    """The Azure Migrate write builder without one fact, then a full operation."""
-    from meho_backplane.connectors.azure import migrate_write_ops, typed_ops
+    """The RabbitMQ row builder without one fact, then a full operation."""
+    from meho_backplane.connectors.rabbitmq import connector as rabbitmq
+    from meho_backplane.connectors.rabbitmq import ops
 
-    facts = {k: v for k, v in _CHANGE.items() if k not in ("effect", fact)}
-    facts["deletes"] = True
-    facts["cannot_be_undone"] = True
-    left_out = migrate_write_ops._write(
-        "azure.migrate.import.start",
-        "migrate_import_start",
-        "Import a CSV file of servers.",
-        "Imports a CSV file of servers into an Azure Migrate project.",
-        migrate_write_ops.IMPORT_START_PARAMS,
-        migrate_write_ops.IMPORT_START_RESPONSE,
-        migrate_write_ops._IMPORT_GUIDANCE,
-        effect="change",
-        safety_level="dangerous",
+    facts = {k: v for k, v in _CHANGE.items() if k != fact}
+    left_out = ops._op(
+        op_id="rabbitmq.demo.change",
+        handler_attr="overview",
+        summary="A made-up change.",
+        description="A made-up change that leaves out one fact.",
+        group_key="rabbitmq-cluster",
+        user_tag="administrator",
+        when_to_use="Never: it is only in this test.",
+        output_shape="An object.",
+        safety_level="caution",
+        requires_approval=True,
         **facts,
     )
     assert getattr(left_out, fact) is None
-    full = next(op for op in migrate_write_ops.WRITE_OPS if op.op_id == "azure.migrate.job.list")
-    monkeypatch.setattr(typed_ops, "AZURE_TYPED_OPS", (left_out, full))
+    full = next(op for op in ops.RABBITMQ_OPS if op.op_id == "rabbitmq.overview")
+    monkeypatch.setattr(rabbitmq, "RABBITMQ_OPS", (left_out, full))
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
+    monkeypatch.setattr(embed, "get_embedding_service", lambda: embedding)
 
     with capture_logs() as logs:
-        await typed_ops.register_azure_typed_operations(embedding_service=embedding)
+        await rabbitmq.RabbitMqConnector.register_operations()
 
     reasons = {e["op_id"]: e["reason"] for e in _events(logs, "operation_left_out")}
-    assert set(reasons) == {"azure.migrate.import.start"}
-    assert f"it leaves out {fact}" in reasons["azure.migrate.import.start"]
+    assert set(reasons) == {"rabbitmq.demo.change"}
+    assert f"it leaves out {fact}" in reasons["rabbitmq.demo.change"]
     stored = (
         await session.execute(
             select(EndpointDescriptor.op_id).where(
@@ -361,7 +362,7 @@ async def test_a_built_in_builder_passes_a_left_out_fact_on_and_registers_the_ne
             )
         )
     ).scalars()
-    assert set(stored) == {"azure.migrate.job.list"}
+    assert set(stored) == {"rabbitmq.overview"}
 
 
 @pytest.mark.asyncio

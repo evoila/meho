@@ -67,14 +67,6 @@ _NO_PREVIEW: Final[dict[str, frozenset[str]]] = {
             "argocd.appproject.update",
         }
     ),
-    "azure-arm-2026.10": frozenset(
-        {
-            "azure.migrate.import.start",
-            "azure.network.dns.recordset.upsert",
-            "azure.role.assignment.delete",
-            "azure.storage.blob.link.create",
-        }
-    ),
     "bind9-ssh-9.x": frozenset(
         {
             "bind9.config.apply_file",

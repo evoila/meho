@@ -17,8 +17,6 @@ registries — no database, no live backplane:
   by :func:`~meho_backplane.mcp.registry.eager_import_mcp_modules`) plus
   the human-only decision verbs
   (:data:`meho_backplane.mcp.human_only.HUMAN_ONLY_MCP_TOOLS`).
-* ``docs-site/reference/azure-risk-levels.md`` — the risk level of every
-  Azure operation (:mod:`scripts.cloud_risk_levels`).
 
 All pages are **committed**, not built on the fly: the docs-site CI job
 installs only the ``docs`` dependency group (``uv sync --locked
@@ -66,7 +64,6 @@ if __package__ in (None, ""):
     # Run as a file (``python scripts/...py``): make ``scripts`` importable.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.cloud_risk_levels import CLOUD_RISK_RELPATH, render_cloud_risk_levels
 from scripts.live_test_cells import LiveTestRecord
 
 #: Where the rendered pages land, relative to the repo root.
@@ -325,6 +322,13 @@ _ENTERPRISE_PACK: tuple[tuple[str, str, str, str], ...] = (
         "hyperv-ssh-2022.x",
         "no range stated",
         "Reads and manages virtual machines, disks and checkpoints.",
+    ),
+    (
+        "Microsoft Azure",
+        "azure-arm-2026.10",
+        "cloud service",
+        "Reads VMs, clusters, networks, storage, costs and security, and changes tags, "
+        "DNS records and role assignments.",
     ),
     (
         "Fortinet FortiGate",
@@ -706,17 +710,11 @@ def render_mcp_tool_index() -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_cloud_risk_page() -> str:
-    """Render the page with the risk level of every Azure operation."""
-    return render_cloud_risk_levels(_REPO_ROOT)
-
-
 def main() -> None:
     """Write the rendered reference pages."""
     for relpath, render in (
         (CONNECTORS_RELPATH, render_connector_index),
         (MCP_TOOLS_RELPATH, render_mcp_tool_index),
-        (CLOUD_RISK_RELPATH, render_cloud_risk_page),
     ):
         target = _REPO_ROOT / relpath
         target.write_text(render(), encoding="utf-8")

@@ -20,8 +20,7 @@ A field looks like an address when:
 A marker on the field itself or on a field around it counts (a list of URLs
 may carry the marker on the list). A field that only looks like an address
 goes in :data:`NOT_CALLER_ADDRESSES` with its reason: MEHO and the target
-never connect to it, MEHO connects to it only on the target's own host
-(the Azure poll URL), or it is the address of a built-in network check
+never connect to it, or it is the address of a built-in network check
 (``net.*``), which the probe allowlist guards instead of approval.
 
 Rule 14 uses :func:`stored_secret_fields` and :func:`caller_address_fields`:
@@ -85,14 +84,6 @@ _NEW_TARGET_ADDRESS: Final[str] = (
     "(connectors/targets/register_secret_ref.py)"
 )
 NOT_CALLER_ADDRESSES: Final[Mapping[tuple[str, str], str]] = {
-    ("azure.operation.status", "operation.poll_url"): (
-        "the poll URL an earlier Azure write returned; MEHO polls it only when it is "
-        "on the target's own Azure host (check_poll_url)"
-    ),
-    ("azure.storage.blob.link.create", "allowed_ip"): (
-        "the one IPv4 address Azure lets use the download link (the SAS sip field); "
-        "MEHO and the target never connect to it"
-    ),
     ("bind9.record.add", "fqdn"): _DNS_RECORD_NAME,
     ("bind9.record.delete", "fqdn"): _DNS_RECORD_NAME,
     ("bind9.record.get", "fqdn"): (

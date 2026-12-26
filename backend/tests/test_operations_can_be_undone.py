@@ -47,7 +47,6 @@ _CAN_BE_UNDONE: dict[str, str] = {
     "policy.apply": "dangerous",
     "vault.auth.approle.write": "dangerous",
     "bind9.record.remove": "dangerous",
-    "azure.tag.update": "dangerous",
     "keycloak.user.update": "dangerous",
     "keycloak.group.update_attributes": "dangerous",
 }
@@ -63,7 +62,6 @@ _STORED: dict[str, tuple[str, bool]] = {
     "vault.auth.approle.write": ("dangerous", True),
     "vault.token.role.write": ("dangerous", True),
     "vault.identity.entity_alias.write": ("dangerous", True),
-    "azure.tag.update": ("dangerous", True),
     "keycloak.user.update": ("dangerous", True),
     "keycloak.group.update_attributes": ("dangerous", True),
     "keycloak.client_scope.protocol_mapper.update": ("dangerous", True),

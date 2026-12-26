@@ -77,7 +77,7 @@ searches operations and calls one. MEHO does the rest.
 The public repository ships the backplane and the connectors for common
 products under
 [`backend/src/meho_backplane/connectors/`](./backend/src/meho_backplane/connectors/):
-Kubernetes, Vault, Keycloak, Harbor, GitHub, Argo CD, Google Cloud, Azure,
+Kubernetes, Vault, Keycloak, Harbor, GitHub, Argo CD, Google Cloud,
 Hetzner Robot, Proxmox, Linux over SSH, BIND 9 DNS, PostgreSQL,
 MongoDB, RabbitMQ, Loki, Tempo, Prometheus, pfSense, phpIPAM and more. Each one is a governed operation surface, not a
 thin API wrapper: curated operation groups, risk levels, approval gates,
@@ -87,7 +87,7 @@ The connectors for the VMware and Broadcom estate (vSphere, NSX, VCF
 Operations, VCF Automation, SDDC Manager, VCF Installer, Cloud Director,
 HCX, Site Recovery Manager, vSphere Replication, Orchestrator, Aria
 Automation Config, VMware Holodeck and the VCF Identity Broker), the
-Microsoft estate (Windows Server, Active Directory, Entra ID, Windows
+Microsoft estate (Azure, Windows Server, Active Directory, Entra ID, Windows
 DNS, failover clusters, SQL Server and Hyper-V), the Fortinet connectors (FortiGate, FortiManager, FortiAnalyzer, FortiMail
 and FortiSIEM) and the CrowdStrike Falcon connector are evoila's own.
 They ship as a commercial enterprise pack: an overlay image built on

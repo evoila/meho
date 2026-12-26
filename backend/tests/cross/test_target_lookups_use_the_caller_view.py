@@ -59,12 +59,6 @@ _REVIEWED: dict[str, str] = {
         "Names the targets that the live grants of an agent already name, for the "
         "person who reads that agent's grants."
     ),
-    "connectors/azure/_subscription_set.py::_live_targets": (
-        "The rows go through rows_in_view first."
-    ),
-    "connectors/azure/inventory_reads.py::_registered_subscription_ids": (
-        "The rows go through rows_in_view first."
-    ),
     "connectors/net/http_probe_trust.py::resolve_probe_trust": (
         "The rows go through rows_in_view first."
     ),

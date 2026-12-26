@@ -1245,3 +1245,371 @@ approved:
     connector_id: wsfc-ssh-2022.x
     change: removed
     reason: the Microsoft estate connectors left the public tree; they come with the enterprise pack
+  - op_id: azure.about
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.activity.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.advisor.recommendation.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.aks.cluster.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.aks.cluster.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.aks.nodepool.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.aks.version.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.arc.machine.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.arc.machine.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.automation.account.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.automation.job.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.automation.runbook.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.automation.schedule.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.avs.cluster.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.avs.host.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.avs.privatecloud.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.avs.quota.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.cost.budget.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.cost.forecast
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.cost.query
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.disk.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.graph.query
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.image.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.inventory.aks.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.inventory.network.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.inventory.summary
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.inventory.vm.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.location.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.lock.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.aks_assessment.create
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.aks_assessment.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.assessment.create
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.assessment.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.assessment.machine.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.avs_assessment.create
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.avs_assessment.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.group.create
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.group.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.group.update
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.import.start
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.job.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.machine.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.project.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.site.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.sql_assessment.create
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.migrate.sql_assessment.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.dns.recordset.delete
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.dns.recordset.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.dns.recordset.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.dns.recordset.upsert
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.dns.zone.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.expressroute.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.gateway.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.lb.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.nsg.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.nsg.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.privatedns.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.publicip.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.routetable.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.vnet.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.network.vnet.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.operation.status
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.patching.assessment.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.patching.assessment.start
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.patching.installation.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.policy.assignment.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.policy.compliance.summary
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.price.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.resource.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.resource_group.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.role.assignment.create
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.role.assignment.delete
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.role.assignment.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.security.alert.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.security.control.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.security.plan.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.security.recommendation.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.security.score.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.storage.account.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.storage.blob.link.create
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.storage.blob.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.storage.blob.read
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.storage.container.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.subscription.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.tag.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.tag.update
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.vm.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.vm.metric.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.vm.show
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.vm.size.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.vm.utilization.summary
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack
+  - op_id: azure.vmss.list
+    connector_id: azure-arm-2026.10
+    change: removed
+    reason: the Azure connector left the public tree; it comes with the enterprise pack

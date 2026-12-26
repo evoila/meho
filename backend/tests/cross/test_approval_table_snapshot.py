@@ -171,7 +171,7 @@ def test_the_table_marks_each_root_shell_operation() -> None:
 
 def test_the_checked_in_table_is_sorted_and_whole() -> None:
     rows = json.loads(_TABLE.read_text(encoding="utf-8"))
-    assert len(rows) > 500
+    assert len(rows) > 400
     assert all(set(row) == _FIELDS for row in rows)
     assert all(
         isinstance(row["agent_preview"], dict)

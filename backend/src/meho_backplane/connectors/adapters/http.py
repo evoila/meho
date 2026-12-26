@@ -1409,7 +1409,7 @@ class HttpConnector(Connector):
     #: The ``httpx`` client class :meth:`_build_http_client` builds, or
     #: ``None`` for the shared :class:`_SameOriginRedirectClient`, which
     #: follows redirects on the same origin only. A connector whose vendor
-    #: never redirects (Azure) sets a class that follows none, so a redirect
+    #: never redirects (Loki) sets a class that follows none, so a redirect
     #: on the same host can never carry a token to another path.
     _client_class: type[httpx.AsyncClient] | None = None
 

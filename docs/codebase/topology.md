@@ -2284,8 +2284,7 @@ Load-bearing details:
   being forwarded. The caller is forwarded too
   (`list_candidates(seed, operator=operator)`), so a connector that must
   read the seed's secret reads it under the caller's identity, like the
-  probe. A candidate may carry `secret_ref` and `extras` (the Azure
-  connector sets both), and `meho targets discover <product>
+  probe. A candidate may carry `secret_ref` and `extras`, and `meho targets discover <product>
   --import-yaml` prints the candidates as a file for `meho targets
   import`. The verb never creates `targets` rows
   (auto-registration is v0.2.next per #363).
@@ -2762,8 +2761,8 @@ behaviour is controlled by `Settings.topology_estate_graph`
   without `node` or `name`, for example), a Keycloak identity provider
   with no `alias` and no `internalId`, or a Keycloak page that repeats the
   previous page.
-- **Wave C declarative passive coverage (12 in-tree connectors):**
-  `argocd`, `azure`, `freeipa`, `gcloud`, `harbor`, `mongodb`, `phpipam`,
+- **Wave C declarative passive coverage (11 in-tree connectors):**
+  `argocd`, `freeipa`, `gcloud`, `harbor`, `mongodb`, `phpipam`,
   `postgres`, `prometheus`, `rabbitmq`, `rke2`, and `vault` register
   declarative `TOPOLOGY_RULES` in `<connector>/_topology.py` so standard
   read operations passively enrich `graph_node`, `graph_edge`, and

@@ -19,7 +19,6 @@ MEHO has two kinds of connector, both first-class and indistinguishable to an ag
 | Connector | Product | What it does | Built for | Tested live on | Kind | Docs |
 | --- | --- | --- | --- | --- | --- | --- |
 | `argocd-api-3.x` | `argocd` | — | >=3.0,<4.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-argocd.md) |
-| `azure-arm-2026.10` | `azure` | Reads Azure subscriptions (VMs, Kubernetes clusters, networks, storage, costs, security and policy), changes tags and starts patch checks. | Azure has no product version. Each call names the API version of its resource type. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-azure.md) |
 | `bind9-ssh-9.x` | `bind9` | — | >=9.18,<9.21 | not yet recorded | typed | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-bind9.md) |
 | `freeipa-jsonrpc-4.x` | `freeipa` | Reads FreeIPA users, groups, hosts and access rules; creates users, groups, hosts, host groups and rules, adds members, deletes hosts, users and roles, and sets the password policy. | >=4.9,<5.0 | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-freeipa.md) |
 | `gcloud-rest-1.0` | `gcloud` | — | Google Cloud has no product version. Each call uses the versioned path of its API. | not yet recorded | — | [docs](https://github.com/evoila/meho/blob/main/docs/codebase/connectors-gcloud.md) |
@@ -72,6 +71,7 @@ evoila's enterprise pack is a commercial add-on. It adds the VMware and VCF conn
 | Microsoft Failover Clustering | `wsfc-ssh-2022.x` | 2019 to 2025 | not yet recorded | Reads cluster health, moves clustered roles, and pauses and resumes nodes. |
 | Microsoft SQL Server | `mssql-tds-2022.x` | 2016 to 2022 | not yet recorded | Reads instances, databases and availability groups, and starts backups. |
 | Microsoft Hyper-V | `hyperv-ssh-2022.x` | no range stated | not yet recorded | Reads and manages virtual machines, disks and checkpoints. |
+| Microsoft Azure | `azure-arm-2026.10` | cloud service | not yet recorded | Reads VMs, clusters, networks, storage, costs and security, and changes tags, DNS records and role assignments. |
 | Fortinet FortiGate | `fortigate-rest-7.x` | 7.2 to 7.x | not yet recorded | Reads firewalls and changes interfaces, routes, addresses, policies and IPsec VPNs. |
 | Fortinet FortiManager | `fortimanager-jsonrpc-7.x` | 7.2 to 7.x | not yet recorded | Changes addresses, groups and policies, then installs the policy package to devices. |
 | Fortinet FortiAnalyzer | `fortianalyzer-jsonrpc-7.x` | 7.2 to 7.x | not yet recorded | Searches the logs and events that FortiAnalyzer keeps for many devices. |

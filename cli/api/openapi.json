@@ -53223,7 +53223,6 @@
             "title": "Product",
             "enum": [
               "argocd",
-              "azure",
               "bind9",
               "freeipa",
               "gcloud",

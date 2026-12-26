@@ -27,7 +27,6 @@ from meho_backplane.connectors.schemas import OperationResult
 # (module, class, operator sub, connector id)
 _SHIMS = [
     ("argocd", "ArgoCdConnector", "system:argocd-api-connector-shim", "argocd-api-3.x"),
-    ("azure", "AzureConnector", "system:azure-arm-connector-shim", "azure-arm-2026.10"),
     ("freeipa", "FreeipaConnector", "system:freeipa-jsonrpc-connector-shim", "freeipa-jsonrpc-4.x"),
     ("gcloud", "GcloudConnector", "system:gcloud-rest-connector-shim", "gcloud-rest-1.0"),
     ("harbor", "HarborConnector", "system:harbor-rest-connector-shim", "harbor-rest-2.x"),

@@ -37,7 +37,7 @@ versions that a person ran against a real system, are on the
 | Secrets and login | Vault and OpenBao, Keycloak, FreeIPA | Keycloak 26.x, FreeIPA 4.9 and later |
 | Databases and queues | PostgreSQL, MongoDB, RabbitMQ | PostgreSQL 13 to 17, MongoDB 5 to 8, RabbitMQ 3.8 to 4.x |
 | Monitoring and logs | Prometheus, Loki, Tempo | Prometheus 2.x, Loki 2.9 to 3.x, Tempo 2.x |
-| Cloud | Azure, Google Cloud, Hetzner | Current cloud APIs |
+| Cloud | Google Cloud, Hetzner | Current cloud APIs |
 | Network and servers | pfSense, BIND 9, phpIPAM, Linux over SSH, Proxmox | Proxmox 7 to 8 |
 | Code hosting | GitHub | GitHub REST API |
 
@@ -75,6 +75,7 @@ contact evoila.
 | Microsoft Failover Clustering | 2019 to 2025 | not yet recorded |
 | Microsoft SQL Server | 2016 to 2022 | not yet recorded |
 | Microsoft Hyper-V | no range stated | not yet recorded |
+| Microsoft Azure | cloud service | not yet recorded |
 | Fortinet FortiGate | 7.2 to 7.x | not yet recorded |
 | Fortinet FortiManager | 7.2 to 7.x | not yet recorded |
 | Fortinet FortiAnalyzer | 7.2 to 7.x | not yet recorded |
